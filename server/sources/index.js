@@ -43,6 +43,128 @@ const byId = new Map(providers.map((item) => [item.id, item]));
 const CACHE_TTL = { home: 5 * 60 * 1000, list: 3 * 60 * 1000, detail: 10 * 60 * 1000 };
 const MEDIA_MAX = 64 * 1024 * 1024;
 
+/**
+ * 取一张封面，解成能直接渲染的图片字节。
+ *
+ * 路由和「首屏预热」共用这一份逻辑：预热只是提前把结果塞进 coverCache，
+ * 用户真正请求时就是内存命中，不用再等一趟境外 CDN（单张 300~400KB，2~3 秒）。
+ * 返回 { body, type, expires }；拿不到图返回 null。
+ */
+async function loadCover(sourceId, targetUrl) {
+  const cacheKey = `${sourceId}|${targetUrl}`;
+  const hit = coverCache.get(cacheKey);
+  if (hit && hit.expires > Date.now()) return hit;
+  let target;
+  try {
+    target = new URL(String(targetUrl || ''));
+  } catch {
+    return null;
+  }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') return null;
+  // 封面 CDN 的防盗链规则两派都有：有的认 Referer，有的只要带 Referer 就 403
+  // （黄果旧版那张图就是后者）。所以先裸取，被拒了再补源站 Referer 重试一次，
+  // 两次都不行再走管理台的后端代理（帝果按出口 IP 拦，只有代理能治）。
+  const fetchCover = async (referer, viaBackendProxy) => {
+    try {
+      return await requestVia(
+        target.toString(),
+        {
+          headers: { Accept: 'image/*,*/*', ...(referer ? { Referer: `${target.origin}/` } : {}) },
+          timeout: viaBackendProxy ? 12000 : 15000,
+          maxBytes: 8 << 20,
+          backendProxy: viaBackendProxy,
+        },
+        ''
+      );
+    } catch {
+      // 连接层直接失败（超时/重置）也要能走到代理那一档，不能在这里抛死
+      return null;
+    }
+  };
+  let upstream = await fetchCover(false, false);
+  if (upstream && (upstream.status === 401 || upstream.status === 403)) upstream = await fetchCover(true, false);
+  if (!upstream || upstream.status < 200 || upstream.status >= 300) upstream = await fetchCover(true, true);
+  if (!upstream || upstream.status < 200 || upstream.status >= 300) return null;
+  /*
+   * 黄果旧版的封面是 AES 密文（响应头还给成 binary/octet-stream），直接转发必破图：
+   * 浏览器拿到一堆乱码当图片渲染，用户看到的就是"封面加载不出来"。
+   * 这里解一次，再按魔数纠正 Content-Type —— 源站那个类型浏览器不认。
+   */
+  const body = decryptHuangguoCover(upstream.body);
+  const looksImage = body.length > 8 && (
+    (body[0] === 0xff && body[1] === 0xd8) ||
+    (body[0] === 0x89 && body[1] === 0x50) ||
+    (body[0] === 0x47 && body[1] === 0x49) ||
+    (body[0] === 0x52 && body[1] === 0x49)
+  );
+  if (!looksImage) return null;
+  const declared = String(upstream.headers['content-type'] || '');
+  const type = body[0] === 0xff && body[1] === 0xd8 ? 'image/jpeg'
+    : body[0] === 0x89 && body[1] === 0x50 && body[2] === 0x4e && body[3] === 0x47 ? 'image/png'
+      : (/^image\//.test(declared) ? declared : 'image/jpeg');
+  if (coverCache.size >= COVER_MAX) coverCache.delete(coverCache.keys().next().value);
+  const entry = { body, type, expires: Date.now() + COVER_TTL };
+  coverCache.set(cacheKey, entry);
+  return entry;
+}
+
+/** 把首页/分类返回里的所有条目拉平，预热时按顺序取前几个。 */
+function flattenItems(payload) {
+  const out = [];
+  const add = (list) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) if (item && item.id) out.push(item);
+  };
+  if (!payload) return out;
+  add(payload.items);
+  add(payload.featured);
+  add(payload.homepageRecommend);
+  add(payload.homepageNewest);
+  add(payload.recommend && payload.recommend.items);
+  add(payload.newest && payload.newest.items);
+  if (Array.isArray(payload.sections)) for (const section of payload.sections) add(section && section.items);
+  return out;
+}
+
+/**
+ * 首屏封面预热：列表一给出去就在后台把前几张图取回来。
+ * 三路并发、首张延后 400ms 起 —— 别和刚返回的列表数据抢同一条 TLS 连接，
+ * 也别在源站那边表现得像被爬。失败静默，反正用户真请求时还会再试。
+ */
+function warmCovers(sourceId, items, limit = 9) {
+  const urls = [];
+  for (const item of items || []) {
+    if (urls.length >= limit) break;
+    const url = String((item && item.cover) || '');
+    if (/^https?:/i.test(url) && !urls.includes(url)) urls.push(url);
+  }
+  if (!urls.length) return;
+  let index = 0;
+  const step = () => {
+    if (index >= urls.length) return;
+    const url = urls[index++];
+    loadCover(sourceId, url).catch(() => {}).then(() => setTimeout(step, 120));
+  };
+  for (let lane = 0; lane < 3; lane += 1) setTimeout(step, 400 + lane * 160);
+}
+
+/**
+ * 详情预热：列表里的前几部先把详情（含分集）取回来。
+ * 点进去时 provider 内部缓存已经命中，分集是立刻出来的，不用再等一趟源站。
+ */
+function warmDetails(provider, items, limit = 3) {
+  if (!provider || typeof provider.detail !== 'function') return;
+  const ids = (items || []).map((item) => String((item && item.id) || '')).filter(Boolean).slice(0, limit);
+  if (!ids.length) return;
+  let index = 0;
+  const step = () => {
+    if (index >= ids.length) return;
+    const id = ids[index++];
+    Promise.resolve().then(() => provider.detail(id)).catch(() => {}).then(() => setTimeout(step, 260));
+  };
+  setTimeout(step, 700);
+}
+
 function list() {
   return providers.map((item) => ({
     id: item.id,
@@ -609,7 +731,12 @@ function mount(app, deps) {
     const provider = providerOf(req, res);
     if (!provider) return;
     try {
-      res.json(await cached(`${provider.id}:home`, CACHE_TTL.home, () => provider.home()));
+      const data = await cached(`${provider.id}:home`, CACHE_TTL.home, () => provider.home());
+      res.json(data);
+      /* 首屏预热：App 开始画格子的同时，后端已经在把封面和前几部的分集取回来 */
+      const items = flattenItems(data);
+      warmCovers(provider.id, items, 9);
+      warmDetails(provider, items, 3);
     } catch (error) {
       res.status(502).json({ error: error.message || '首页加载失败' });
     }
@@ -622,7 +749,11 @@ function mount(app, deps) {
     const slug = String(req.query.slug || '');
     const page = Math.min(200, Math.max(1, Number(req.query.page) || 1));
     try {
-      res.json(await cached(`${provider.id}:cat:${slug}:${page}`, CACHE_TTL.list, () => provider.category(slug, page)));
+      const data = await cached(`${provider.id}:cat:${slug}:${page}`, CACHE_TTL.list, () => provider.category(slug, page));
+      res.json(data);
+      const items = flattenItems(data);
+      warmCovers(provider.id, items, 9);
+      if (page === 1) warmDetails(provider, items, 3);
     } catch (error) {
       res.status(502).json({ error: error.message || '分类加载失败' });
     }
@@ -788,13 +919,6 @@ function mount(app, deps) {
     // 有些封面 CDN 只认「住宅 IP / 手机网络」，机房出口一律 403。
     // 客户端带 redirect=1 时由它自己去取：图片从手机发出，跟后端出口无关。
     if (req.query.redirect === '1') return res.redirect(302, target.toString());
-    const cacheKey = `${req.params.source}|${target.toString()}`;
-    const hit = coverCache.get(cacheKey);
-    if (hit && hit.expires > Date.now()) {
-      res.setHeader('Content-Type', hit.type);
-      res.setHeader('Cache-Control', 'private, max-age=600');
-      return res.end(hit.body);
-    }
     const provider = byId.get(String(req.params.source || '')) || null;
     /*
      * 取不到图时的退路：帝果这类站的图床只认住宅/手机出口，机房 IP 直接掐。
@@ -809,58 +933,12 @@ function mount(app, deps) {
       return res.status(404).end();
     };
     try {
-      // 封面 CDN 的防盗链规则两派都有：有的认 Referer，有的只要带 Referer 就 403
-      // （黄果旧版那张图就是后者）。所以先裸取，被拒了再补源站 Referer 重试一次。
-      // 三次都失败再走管理台的后端代理（帝果按出口 IP 拦，只有代理能治）。
-      const fetchCover = async (referer, viaBackendProxy) => {
-        try {
-          return await requestVia(
-            target.toString(),
-            {
-              headers: { Accept: 'image/*,*/*', ...(referer ? { Referer: `${target.origin}/` } : {}) },
-              timeout: viaBackendProxy ? 12000 : 15000,
-              maxBytes: 8 << 20,
-              backendProxy: viaBackendProxy,
-            },
-            ''
-          );
-        } catch {
-          // 连接层直接失败（超时/重置）也要能走到代理那一档，不能在这里抛死
-          return null;
-        }
-      };
-      let upstream = await fetchCover(false, false);
-      if (upstream && (upstream.status === 401 || upstream.status === 403)) upstream = await fetchCover(true, false);
-      if (!upstream || upstream.status < 200 || upstream.status >= 300) upstream = await fetchCover(true, true);
-      if (!upstream || upstream.status < 200 || upstream.status >= 300) {
-        const status = upstream ? upstream.status : 0;
-        if (status) res.setHeader('X-Veyra-Error', encodeURIComponent(`封面返回 ${status}`));
-        return handOverToClient();
-      }
-      /*
-       * 黄果旧版的封面是 AES 密文（响应头还给成 binary/octet-stream），直接转发必破图：
-       * 浏览器拿到一堆乱码当图片渲染，控制台一片红，用户看到的就是"封面加载不出来"。
-       * 这里解一次，再按魔数纠正 Content-Type —— 源站那个类型浏览器不认。
-       */
-      const body = decryptHuangguoCover(upstream.body);
-      // 解完还不是图片（黄果旧版有少部分图头部损坏得没法还原）就干脆给 404，
-      // 让前端换成占位图 —— 返回乱码只会换来浏览器里一块说不清的白
-      const looksImage = body.length > 8 && (
-        (body[0] === 0xff && body[1] === 0xd8) ||
-        (body[0] === 0x89 && body[1] === 0x50) ||
-        (body[0] === 0x47 && body[1] === 0x49) ||
-        (body[0] === 0x52 && body[1] === 0x49)
-      );
-      if (!looksImage) return handOverToClient();
-      const type = String(upstream.headers['content-type'] || '');
-      const sniff = body.length > 3 && body[0] === 0xff && body[1] === 0xd8 ? 'image/jpeg'
-        : body.length > 8 && body[0] === 0x89 && body[1] === 0x50 && body[2] === 0x4e && body[3] === 0x47 ? 'image/png'
-          : (/^image\//.test(type) ? type : 'image/jpeg');
-      res.setHeader('Content-Type', sniff);
+      /* 取图/解密/判魔数全在 loadCover 里，预热走的是同一份，命中就是内存直出 */
+      const entry = await loadCover(String(req.params.source || ''), target.toString());
+      if (!entry) return handOverToClient();
+      res.setHeader('Content-Type', entry.type);
       res.setHeader('Cache-Control', 'private, max-age=600');
-      if (coverCache.size >= COVER_MAX) coverCache.delete(coverCache.keys().next().value);
-      coverCache.set(cacheKey, { body, type: sniff, expires: Date.now() + COVER_TTL });
-      res.end(body);
+      res.end(entry.body);
     } catch (error) {
       if (provider && provider.coverDirect) return handOverToClient();
       res.status(502).json({ error: error.message || '封面下载失败' });

@@ -370,22 +370,37 @@ function cacheSet(key, value, ttl) {
   store.set(key, { value, expires: ttl ? Date.now() + ttl : 0 });
 }
 
-/** 带缓存取数：同一 key 并发只打一次源站。 */
+/**
+ * 带缓存取数：同一 key 并发只打一次源站。
+ *
+ * 过期不阻塞（stale-while-revalidate）：手里有旧值就先把旧的给出去，后台悄悄换新。
+ * 私密源的首页/分类动辄 1~3 秒，以前缓存一过期就让人干等一遍骨架屏 ——
+ * 这是「慢」最直观的来源，尤其是在外面用流量的时候。
+ * 只有从来没取到过数据，才真的等上游。
+ */
 const inflight = new Map();
 async function cached(key, ttl, loader) {
-  const hit = cacheGet(key);
-  if (hit) return hit;
-  if (inflight.has(key)) return inflight.get(key);
-  const job = (async () => {
-    try {
-      const value = await loader();
-      cacheSet(key, value, ttl);
-      return value;
-    } finally {
-      inflight.delete(key);
-    }
-  })();
-  inflight.set(key, job);
+  const entry = store.get(key);
+  const fresh = entry && (!entry.expires || entry.expires >= Date.now());
+  if (fresh) return entry.value;
+  let job = inflight.get(key);
+  if (!job) {
+    job = (async () => {
+      try {
+        const value = await loader();
+        cacheSet(key, value, ttl);
+        return value;
+      } finally {
+        inflight.delete(key);
+      }
+    })();
+    inflight.set(key, job);
+  }
+  if (entry) {
+    // 后台刷新失败就当没发生：用户手里这份旧的还能用
+    job.catch(() => {});
+    return entry.value;
+  }
   return job;
 }
 

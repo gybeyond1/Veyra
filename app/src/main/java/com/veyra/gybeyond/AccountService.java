@@ -61,6 +61,9 @@ final class AccountService {
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
                 .build();
+        /* OkHttp 默认「同一 host 最多 5 个并发」。封面全部打同一个后端地址，
+           不放开这条，哪怕线程池开到 8 也只有 5 路在跑，剩下 3 路干等。 */
+        this.client.dispatcher().setMaxRequestsPerHost(16);
         this.prefs = context.getSharedPreferences("chengzi-auth", Context.MODE_PRIVATE);
     }
 

@@ -64,9 +64,14 @@ public final class MainActivity extends Activity {
     private static final int AVATAR_PICKER = 7101;
     /* 刷剧 Activity 的请求码；电视端没有刷剧，常量留着不影响 */
     private static final int BINGE_REQUEST = 7102;
-    private final ExecutorService requests = Executors.newFixedThreadPool(4);
+    /* 4 条太紧：打开详情时 detail + 收藏状态 + 观看进度 + 片单同时进来就占满了，
+       任何一条慢一点，后面的全排队。6 条既能并行又不至于把手机网络挤死。 */
+    private final ExecutorService requests = Executors.newFixedThreadPool(6);
     private final ExecutorService localRequests = Executors.newSingleThreadExecutor();
-    private final ExecutorService coverRequests = Executors.newFixedThreadPool(2);
+    /* 封面单独一条池：一屏 20 多张，2 个线程就是两路串行，每张境外 CDN 300ms~3s，
+       24 张排下来要十几秒 —— 用户看到的就是「封面一张一张往外蹦」。8 路和 OkHttp
+       的连接池（默认 5 个空闲连接）匹配，再多也不会更宽，只是多排几个等着。 */
+    private final ExecutorService coverRequests = Executors.newFixedThreadPool(8);
     private WebView webView;
     private FrameLayout root;
     private View splash;
