@@ -1106,3 +1106,21 @@ html[data-legacy] .relay-qr svg { position: absolute; top: 0; left: 0; width: 10
 html[data-mode=private] #dock{grid-template-columns:repeat(2,minmax(0,1fr))}
 html[data-mode=private] #dock [data-nav=adult],
 html[data-mode=private] #dock [data-nav=ai]{display:none}
+
+/* 分类页 / 列表页统一成纯瀑布流：搜索框底下直接三列海报。
+   原来的大标题、副标题、分类 tab、首图 banner、「XX作品 已显示 N 部」和「返回首页」
+   都撤掉了，padding 也跟着收掉，只留网格自己的 18px 边距。 */
+.category-page.flow,
+.listing-page.flow { padding: 0 }
+.category-page.flow .category-grid,
+.listing-page.flow .listing-grid { margin-top: 6px; padding: 0 18px }
+.category-page.flow .category-footer,
+.listing-page.flow .listing-footer { margin-top: 4px }
+/* 公开模式的分类页还留一行胶囊（短剧/漫剧 · 热播榜），压薄一点，不抢海报 */
+.category-page.flow .segmented { margin: 14px 17px 15px; height: 44px }
+.category-page.flow .segmented button { font-size: 13px }
+.category-page.flow .empty-state,
+.listing-page.flow .empty-state { margin: 40px 18px }
+/* 分类页 / 列表页骨架：三列海报位，跟真实网格同宽同比例 */
+.skeleton-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 17px 9px }
+.skeleton-grid-poster { height: 0; padding-bottom: 134.2%; border-radius: calc(10px * var(--corner-scale, 1)) }

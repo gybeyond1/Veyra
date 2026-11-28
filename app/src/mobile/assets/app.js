@@ -1044,7 +1044,8 @@ function goCampaign(item) {
     + '<section class="campaign-message"><h2>共庆好时光</h2><p>' + esc(item.message || '') + '</p><button type="button" data-back>返回首页</button></section></article>';
   scroll.scrollTop = 0;
 }
-function isBannerRoute() { return state.route === 'home' || (state.route === 'category' && !privateMode()); }
+/* 分类页改成纯瀑布流后就没有轮播了，横幅只属于首页。 */
+function isBannerRoute() { return state.route === 'home'; }
 function bannerSlides() { return state.route === 'category' ? asArray(state.category?.items).slice(0, 5) : homeSlides(); }
 function bannerIndex() { return state.route === 'category' ? state.categoryBanner : state.banner; }
 function restoreBannerIndex() {
@@ -1247,53 +1248,42 @@ function categoryId() {
   return list[index];
 }
 function compactMarkup() {
-  if (!privateMode()) return '';
-  const tabs = tabNames(state.tab);
-  const name = tabs[state.sub[state.tab]] || tabs[0] || '';
-  return `<strong>${esc(name)}</strong><div class="compact-tabs" role="tablist">${tabs.map((name, index) => `<button type="button" role="tab" aria-selected="${index === state.sub[state.tab]}" data-sub="${index}" class="${index === state.sub[state.tab] ? 'selected' : ''}">${esc(name)}</button>`).join('')}</div>`;
+  /* 分类页改成纯瀑布流后，页内已经没有分类切换了，吸顶条再挂一条分类名 + tab 只会
+     重复信息、还压住第一排海报。整条停用（公开模式本来就不用它）。 */
+  return '';
 }
 function updateCompact() {
-  const eligible = privateMode() && state.route === 'category';
-  if (!eligible || scroll.scrollTop <= 0) state.compactHeld = false;
-  else if (scroll.scrollTop > 92) state.compactHeld = true;
-  const visible = eligible && state.compactHeld;
-  compact.classList.toggle('visible', visible);
-  compact.setAttribute('aria-hidden', String(!visible));
-  compact.inert = !visible;
-  content.querySelector('.category-page')?.classList.toggle('is-collapsed', visible);
+  state.compactHeld = false;
+  /* 吸顶条已经整条停用，滚动回调每帧都会进来 —— 先短路，别每次都去动 DOM。 */
+  if (!compact.classList.contains('visible')) return;
+  compact.classList.remove('visible');
+  compact.setAttribute('aria-hidden', 'true');
+  compact.inert = true;
+  content.querySelector('.category-page')?.classList.remove('is-collapsed');
 }
 scroll.addEventListener('scroll', updateCompact, { passive: true });
 
 function renderCategory(keepCompact = false) {
   categoryObserver?.disconnect();
-  const adult = state.tab === 'adult';
-  const currentId = categoryId();
-  const currentName = tabNames(state.tab)[state.sub[state.tab]] || tabNames(state.tab)[0] || '';
   const tabs = tabNames(state.tab);
   const items = asArray(state.category?.items);
-  const lead = items[0] || null;
-  const slides = privateMode() ? [] : items.slice(0, 5);
-  const banner = Math.min(state.categoryBanner, Math.max(0, slides.length - 1));
-  state.categoryBanner = banner;
-  const spotlight = !privateMode() && slides.length ? `<div class="hero category-spotlight category-carousel">${categorySlide(slides[banner], banner, slides.length)}</div><div class="hero-dots">${slides.map((_, index) => `<i class="${index === banner ? 'active' : ''}" data-slide="${index}"></i>`).join('')}</div>` : lead ? `<div class="category-spotlight"><img data-cover="${esc(lead.cover)}" alt=""><div class="category-spotlight-copy"><h2>${esc(lead.title)}</h2><button type="button" data-open-id="${esc(lead.id)}">查看作品 ${icon('arrow')}</button></div></div>` : '';
-  /* 二级切换：私密源是两个分类；公开源是「短剧/漫剧 + 热播榜」，两边都要有入口 */
-  const switcher = tabs.length > 1 ? `<div class="segmented cols-${tabs.length}" role="tablist">${tabs.map((name, index) => `<button type="button" role="tab" data-sub="${index}" aria-selected="${index === state.sub[state.tab]}" class="${index === state.sub[state.tab] ? 'selected' : ''}">${name}</button>`).join('')}</div>` : '';
-  // 私密模式的标题就是源站分类名（「成人」「都市」「最新」…），不再写死「成人剧场 / AI专区」
-  const heading = privateMode() ? (currentName || '全部') : currentName;
-  const intro = isRankId(currentId) ? '红果官方热播榜，按观看与互动综合热度排序，每日更新。' : privateMode() ? '按源站分类浏览，下拉继续加载。' : (adult ? '真人演的看了不烧心' : '探索热门漫剧。');
-  content.innerHTML = `<div class="category-page"><div class="category-head"><h1>${esc(heading)}</h1><p>${intro}</p></div>
-    ${switcher}
-    ${spotlight}
-    <section class="category-section"><div class="section-heading"><h2>${esc(isRankId(currentId) ? currentName : currentName + '作品')}</h2><span class="category-count">已显示 ${items.length} 部</span></div>
-    <div class="search-grid category-grid">${items.map(itemCard).join('')}</div><div class="category-footer">${categoryFooter()}</div></section></div>`;
-  compact.innerHTML = compactMarkup();
+  /* 分类页 = 纯瀑布流：搜索框底下直接就是三列海报。
+     原来压在网格上面的五层外壳（大标题、副标题「按源站分类浏览…」、分类 tab 切换、
+     首图 banner、「XX作品 已显示 N 部」）全部去掉 —— 用户原话：点进来后就不要再分类了，
+     直接对应所选分类的内容，形态对齐红果首页点「推荐更多」。
+     公开模式例外：顶上那一行胶囊是「热播榜」唯一入口，砍掉就再也进不去了。 */
+  const switcher = !privateMode() && tabs.length > 1
+    ? `<div class="segmented cols-${tabs.length}" role="tablist">${tabs.map((name, index) => `<button type="button" role="tab" data-sub="${index}" aria-selected="${index === state.sub[state.tab]}" class="${index === state.sub[state.tab] ? 'selected' : ''}">${name}</button>`).join('')}</div>`
+    : '';
+  content.innerHTML = `<div class="category-page flow">${switcher}
+    <div class="search-grid category-grid">${items.map(itemCard).join('')}</div>
+    <div class="category-footer">${categoryFooter()}</div></div>`;
   scroll.scrollTop = keepCompact ? 150 : 0;
-  state.compactHeld = keepCompact;
+  state.compactHeld = false;
   updateCompact();
   hydrateImages();
   observeCategoryEnd();
-  slides.forEach(item => { if (item.cover) getCover(item.cover).catch(() => {}); });
-  scheduleBannerAuto();
+  window.__bingeUpdateChrome && window.__bingeUpdateChrome();
 }
 
 function categoryFooter() {
@@ -3132,16 +3122,11 @@ function updateListingFooter() {
 
 function renderListing() {
   const listing = state.listing;
-  if (!listing?.items.length && listing?.refreshing) { renderSkeleton(); return; }
-  const tagName = String(listing.label || listing.slug).replace(/^#+/, '');
-  const tagTitle = privateMode() ? `#${tagName}` : `${listing.slug?.startsWith('comic:') ? '漫剧' : '短剧'} · ${tagName}`;
-  const title = listing.kind === 'tag-list' ? tagTitle : listing.kind === 'recommend' ? '精选推荐' : privateMode() ? '最近上新' : '热门漫剧';
-  const backLabel = listing.kind === 'tag-list' && state.listingReturn?.route === 'tags' ? '返回全部类型' : '返回首页';
-  /* 私密模式不放「返回首页」：底栏就在下面，返回键也能退，顶上再压一行入口只会
-     把第一行海报挤下去（用户原话：我自己会返回）。 */
-  const backButton = privateMode() ? '' : `<button class="listing-back" type="button" data-back="1">${icon('back')} ${backLabel}</button>`;
-  content.innerHTML = `<div class="listing-page">${backButton}
-    <h1>${esc(title)}</h1><p>已显示 ${listing.items.length} 部作品</p>
+  if (!listing?.items.length && listing?.refreshing) { renderGridSkeleton(); return; }
+  /* 列表页也只剩搜索框 + 三列海报：大标题（「精选推荐」/「最近上新」/「#标签」）、
+     「已显示 N 部作品」、左上角「返回首页」全去掉 —— 返回交给系统返回键，
+     顶上再压一行入口只会把第一排海报往下挤（用户原话：冗余功能，我自己会返回）。 */
+  content.innerHTML = `<div class="listing-page flow">
     ${listing.items.length ? `<div class="search-grid listing-grid">${listing.items.map(itemCard).join('')}</div>` : '<div class="empty-state">这个标签下暂无作品</div>'}
     <div class="listing-footer">${listingFooter()}</div></div>`;
   hydrateImages();
@@ -3696,6 +3681,13 @@ function renderSearchLoading() {
 function renderSkeleton() {
   content.innerHTML = '<div class="skeleton-home" role="status" aria-label="正在加载内容"><div class="skeleton skeleton-hero"></div><div class="skeleton skeleton-title"></div><div class="skeleton-row"><div class="skeleton skeleton-poster"></div><div class="skeleton skeleton-poster"></div><div class="skeleton skeleton-poster"></div></div><div class="skeleton skeleton-line"></div></div>';
 }
+/* 分类 / 列表页的骨架：只铺三列海报。用首页那套带大 hero 的骨架会闪一下
+   一大块轮播位，而这两页根本没有轮播。 */
+function renderGridSkeleton() {
+  let cells = '';
+  for (let i = 0; i < 9; i += 1) cells += '<div class="skeleton skeleton-grid-poster"></div>';
+  content.innerHTML = `<div class="skeleton-home" role="status" aria-label="正在加载内容"><div class="skeleton-grid">${cells}</div></div>`;
+}
 function renderError(error, retry) {
   if (state.route === 'detail') window.AndroidHost?.setDetailMode?.(false);
   if (/站点连接失败|站点请求失败|failed to connect|unable to resolve host|unknownhost|connectexception|sockettimeoutexception|timed? out|network is unreachable|connection reset|connection refused|网络|连接失败|无法连接/i.test(error?.message || '')) {
@@ -3797,7 +3789,13 @@ function scheduleSwipePrefetch(delay = 260) {
   }, delay);
 }
 
-function isRootColumn() { return ['home', 'category', 'library'].includes(state.route); }
+function isRootColumn() {
+  /* 私密模式的分类页是二级页：底栏只有「首页 / 我的」，只能从首页板块点进来，
+     所以系统返回必须回首页 —— 以前它算根列，返回一路走到 moveTaskToBack，直接退桌面。
+     公开模式的分类页就是底栏的「剧场 / 漫剧」，仍算根列，返回照旧退出。 */
+  if (state.route === 'category') return !privateMode();
+  return ['home', 'library'].includes(state.route);
+}
 
 function backDestination() {
   if (isRootColumn()) return null;
@@ -4202,7 +4200,7 @@ async function loadMoreListing() {
       images.forEach((image, index) => index < 8 ? loadCoverInto(image) : observer.observe(image));
     }
     const count = content.querySelector('.listing-page > p');
-    if (count) count.textContent = `已显示 ${listing.items.length} 部作品`;
+    if (count) count.textContent = `共 ${listing.items.length} 部`;
   } catch (error) {
     if (token === routeToken && state.listing === listing && state.route === 'listing') listing.error = true;
   } finally {
@@ -4215,6 +4213,7 @@ async function goCategory(tab, sub = state.sub[tab], keepCompact = false) {
   const token = ++routeToken;
   const adopted = swipeAdopting; swipeAdopting = false;
   categoryObserver?.disconnect();
+  stopBannerAuto();
   if (state.route === 'home') rememberScreen();
   setRoute('category'); state.tab = tab; state.sub[tab] = sub; state.category = null; state.categoryBanner = 0;
   if (!keepCompact) setNav(tab);
@@ -4226,7 +4225,7 @@ async function goCategory(tab, sub = state.sub[tab], keepCompact = false) {
   // adopted：滑动已把这一页真实 DOM 放下 —— 绝不换骨架、绝不重渲染（那一闪就是它）。
   // 只补图片 + 续上「滚动到底加载更多」；底层数据等 fresh 到了再更新（见下方 try）。
   if (adopted) { try { hydrateImages(); } catch (ignore) { } if (state.category) observeCategoryEnd(); }
-  else if (state.category) renderCategory(keepCompact); else renderSkeleton();
+  else if (state.category) renderCategory(keepCompact); else renderGridSkeleton();
   try {
     const fresh = await refreshing;
     if (token !== routeToken) return;
@@ -4601,7 +4600,7 @@ async function loadMoreCategory() {
         .forEach((image, index) => index < 8 ? loadCoverInto(image) : observer.observe(image));
     }
     const count = content.querySelector('.category-count');
-    if (count) count.textContent = `已显示 ${category.items.length} 部`;
+    if (count) count.textContent = `共 ${category.items.length} 部`;
   } catch (error) {
     if (token === routeToken && state.category === category && state.route === 'category') category.error = true;
   } finally {
