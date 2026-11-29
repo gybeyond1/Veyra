@@ -51,14 +51,16 @@ final class AppStore {
     private static final char BUCKET_SEP = '@';
     /** 云端墓碑键里的源前缀：dsd|123（云端一份 payload 装五个源）。 */
     private static final char SITE_SEP = '|';
-    /** 分表迁移是否已经跑过（按账户命名空间各记一次）。 */
-    private static final String SPLIT_FLAG = "ledgerSplit";
 
     private static final String[] LEDGERS = {"bookmarks", "progress", "bookmarkDeleted", "historyDeleted"};
 
     private final SharedPreferences preferences;
     final String source;
     private final Context context;
+    /** 仅单测用：固定当前源，不走 PrivateSite。 */
+    private final String fixedSite;
+    /** 本次进程已经扫过旧表（每写一次播放进度都会走到这里，不必反复全表扫）。 */
+    private boolean splitDone;
 
     AppStore(Context context) {
         this(context, ContentMode.get(context).active());
@@ -67,7 +69,16 @@ final class AppStore {
     AppStore(Context context, String source) {
         this.source = source;
         this.context = context.getApplicationContext();
+        this.fixedSite = null;
         preferences = context.getSharedPreferences(ContentMode.PRIVATE.equals(source) ? "huangguo-data" : "dual-data-hongguo", Context.MODE_PRIVATE);
+    }
+
+    /** 单测用：直接给存储和固定的源，绕开 Context / PrivateSite。 */
+    AppStore(SharedPreferences preferences, String source, String siteId) {
+        this.source = source;
+        this.context = null;
+        this.fixedSite = siteId;
+        this.preferences = preferences;
     }
 
     private boolean privateMode() {
@@ -80,6 +91,7 @@ final class AppStore {
      * 每次现取，不缓存：切换源时 store 实例不会重建，缓存下来就会把记录写到上一个源头上。
      */
     private String site() {
+        if (fixedSite != null) return fixedSite;
         return privateMode() ? PrivateSite.get(context) : "";
     }
 
@@ -137,6 +149,19 @@ final class AppStore {
     }
 
     /**
+     * 封面明明来自另一个源的记录，一个都不显示。
+     *
+     * 拆表时会按封面把记录搬回各自的源，但总有搬不动的（封面为空、封面域名不认识）。
+     * 万一还有漏网的，靠这条兜住：界面上永远看不到别人家的封面 —— 数据层没清干净，
+     * 也不会让用户觉得「又串了」。
+     */
+    private static boolean foreign(JSONObject item, String current) {
+        if (current == null || current.isEmpty()) return false;
+        String byCover = LedgerSplit.siteOfCover(item.optString("cover", ""));
+        return !byCover.isEmpty() && !byCover.equals(current);
+    }
+
+    /**
      * 输出给前端前盖上来源码。
      *
      * 前端按 site 精确过滤（{@code entry.site === 当前源}），桶里的记录虽然一定属于
@@ -162,55 +187,64 @@ final class AppStore {
      * 硬塞给任何一个源都会让用户看到「禁果里有帝果的剧」，所以宁可留空。
      */
     private synchronized void ensureSplit() {
-        if (!privateMode()) return;
-        String flag = scoped(SPLIT_FLAG);
-        if (preferences.getBoolean(flag, false)) return;
+        if (!privateMode() || splitDone) return;
+        Set<String> keys = preferences.getAll().keySet();
+        ArrayList<String> legacy = new ArrayList<>();
+        for (String name : LEDGERS) {
+            for (String key : keys) {
+                if (key.equals(name) || key.endsWith(":" + name)) legacy.add(key);
+            }
+        }
+        if (legacy.isEmpty()) { splitDone = true; return; }
+        /*
+         * 先全部拆到内存再落盘：旧表可能同时存在「未登录」和「user:xxx:」两份，
+         * 逐张写盘的话第二张读不到第一张刚写进去的东西，会互相覆盖。
+         */
+        Map<String, JSONObject> pending = new LinkedHashMap<>();
+        for (String legacyKey : legacy) {
+            String name = "";
+            for (String candidate : LEDGERS) {
+                if (legacyKey.equals(candidate) || legacyKey.endsWith(":" + candidate)) name = candidate;
+            }
+            if (!name.isEmpty()) splitFrom(legacyKey, name, pending);
+        }
         SharedPreferences.Editor editor = preferences.edit();
-        moveRecords(editor, "bookmarks");
-        moveRecords(editor, "progress");
-        moveStamps(editor, "bookmarkDeleted");
-        moveStamps(editor, "historyDeleted");
-        editor.putBoolean(flag, true).apply();
+        for (Map.Entry<String, JSONObject> entry : pending.entrySet()) editor.putString(entry.getKey(), entry.getValue().toString());
+        for (String legacyKey : legacy) editor.remove(legacyKey);
+        editor.apply();
+        splitDone = true;
     }
 
-    private void moveRecords(SharedPreferences.Editor editor, String name) {
-        String raw = preferences.getString(scoped(name), null);
-        if (raw == null) return;
+    /**
+     * 拆一张旧表到 pending（键是目标存储键）。
+     *
+     * legacyKey 可能是 {@code bookmarks}，也可能是 {@code user:abc:bookmarks}。拆出来的桶
+     * 一律落到**当前活跃账户**的命名空间 —— 读取永远走 scoped()，写到别处等于没写。
+     *
+     * 这里不看任何「已经拆过」的标记，表还在就拆。0.31.77 第一版栽在这个标记上：
+     * 标记按 activeUserId 存，而启动那一刻账号还没读出来（activeUserId 为空），于是只把
+     * 未登录空间那张空表拆了一遍、打了个勾；真正的旧表躺在 {@code user:xxx:bookmarks}
+     * 里原封不动，被当成当前源的片单整张读了出来 —— 五个源全在里面，所以看着还是全串。
+     */
+    private void splitFrom(String legacyKey, String name, Map<String, JSONObject> pending) {
         JSONObject old;
-        try { old = new JSONObject(raw); } catch (Exception broken) { return; }
-        Map<String, JSONObject> buckets = LedgerSplit.records(old, siteIds());
+        try { old = new JSONObject(preferences.getString(legacyKey, "{}")); }
+        catch (Exception broken) { return; }
+        boolean stamps = name.startsWith("bookmarkDeleted") || name.startsWith("historyDeleted");
+        Map<String, JSONObject> buckets = stamps ? LedgerSplit.stamps(old, siteIds()) : LedgerSplit.records(old, siteIds());
         for (Map.Entry<String, JSONObject> entry : buckets.entrySet()) {
             String target = scoped(ledgerOf(name, entry.getKey()));
-            JSONObject merged = entry.getValue();
-            JSONObject existing = readObject(target);
-            for (Iterator<String> keys = existing.keys(); keys.hasNext();) {
-                String key = keys.next();
-                if (!merged.has(key)) {
-                    try { merged.put(key, existing.get(key)); } catch (Exception ignored) { }
-                }
+            JSONObject merged = pending.get(target);
+            if (merged == null) {
+                merged = readObject(target);
+                pending.put(target, merged);
             }
-            editor.putString(target, merged.toString());
-        }
-        editor.remove(scoped(name));
-    }
-
-    private void moveStamps(SharedPreferences.Editor editor, String name) {
-        String raw = preferences.getString(scoped(name), null);
-        if (raw == null) return;
-        JSONObject old;
-        try { old = new JSONObject(raw); } catch (Exception broken) { return; }
-        Map<String, JSONObject> buckets = LedgerSplit.stamps(old, siteIds());
-        for (Map.Entry<String, JSONObject> entry : buckets.entrySet()) {
-            String target = scoped(ledgerOf(name, entry.getKey()));
-            JSONObject merged = entry.getValue();
-            JSONObject existing = readObject(target);
-            for (Iterator<String> keys = existing.keys(); keys.hasNext();) {
+            JSONObject incoming = entry.getValue();
+            for (Iterator<String> keys = incoming.keys(); keys.hasNext();) {
                 String key = keys.next();
-                try { merged.put(key, Math.max(merged.optLong(key), existing.optLong(key))); } catch (Exception ignored) { }
+                try { merged.put(key, incoming.get(key)); } catch (Exception ignored) { }
             }
-            editor.putString(target, merged.toString());
         }
-        editor.remove(scoped(name));
     }
 
     /* ---------------- 账户命名空间 ---------------- */
@@ -241,7 +275,6 @@ final class AppStore {
                 }
                 editor.remove(name);
             }
-            editor.putBoolean(prefix + SPLIT_FLAG, true);
         }
         editor.putString("activeUserId", userId).apply();
     }
@@ -450,14 +483,14 @@ final class AppStore {
         ArrayList<JSONObject> saved = new ArrayList<>();
         for (Iterator<String> keys = bookmarks.keys(); keys.hasNext();) {
             JSONObject item = bookmarks.optJSONObject(keys.next());
-            if (item == null) continue;
+            if (item == null || foreign(item, current)) continue;
             stamp(item, current);
             saved.add(item);
         }
         Map<String, JSONObject> latestByWork = new LinkedHashMap<>();
         for (Iterator<String> keys = progress.keys(); keys.hasNext();) {
             JSONObject item = progress.optJSONObject(keys.next());
-            if (item == null) continue;
+            if (item == null || foreign(item, current)) continue;
             if (!item.optBoolean("completed") && item.optLong("position") <= 5000) continue;
             stamp(item, current);
             String id = item.optString("id");

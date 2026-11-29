@@ -17,10 +17,28 @@ const currentSiteId = () => (state.privateSite && state.privateSite.id) || '';
  * 让它们在每个源里都显示，结果就是黄果的「继续观看」写着帝果的剧。
  * 现在一律只认精确匹配：宁可老记录不显示，也不能串源。
  */
+/* 封面域名 → 源：和 Java 侧 LedgerSplit 用同一张表。
+   数据层已经按源分表，这里再兜一次：万一还有漏网的记录，
+   界面上也不会把别人家源的封面画出来。 */
+const COVER_SITES = [
+  ['dsd.com.se', 'dsd'], ['huangju.net', 'huangju'],
+  ['huangguoai.io', 'huangguoai'], ['huangguodrama.io', 'huangguoai'],
+  ['jinguoduanju.app', 'jinguoduanju'], ['jgdj.app', 'jinguoduanju'],
+  ['zdmhyg.cn', 'cloudfront'], ['lkkwip.cn', 'cloudfront'],
+  ['dr6skssi3nxbk.cloudfront.net', 'cloudfront'], ['d2pypzndaqisk.cloudfront.net', 'cloudfront']
+];
+function coverSiteOf(cover) {
+  const value = String(cover || '').toLowerCase();
+  if (!value) return '';
+  for (const row of COVER_SITES) if (value.includes(row[0])) return row[1];
+  return '';
+}
 function inCurrentSite(entry) {
   if (!privateMode()) return true;
   const site = entry && entry.site;
-  return Boolean(site) && site === currentSiteId();
+  if (!site || site !== currentSiteId()) return false;
+  const owner = coverSiteOf(entry.cover);
+  return !owner || owner === site;
 }
 /* 远端任务（NAS / 电脑 / 电视）：后端建任务时根本没记 site，一律不显示等于把整页清空。
    记了 site 的仍按当前源过滤；没记的只能照常显示（这些任务本来就不分源）。 */
