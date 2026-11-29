@@ -4004,16 +4004,24 @@ window.hgPredictiveBackStart = fromRight => {
     header.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
     preview.appendChild(header);
   }
+  /*
+   * 内容装进「和 #scroll 同尺寸同裁剪线」的盒子里（见 .back-preview-body）。
+   * 直接挂在 .back-preview 上的话，translateY(-滚动量) 会把海报顶到状态栏里，
+   * 首页那条「滑到就消失」的线就没了。
+   */
+  const previewBody = document.createElement('div');
+  previewBody.className = 'back-preview-body';
+  preview.appendChild(previewBody);
   if (fromDetail) {
     const holder = document.createElement('div');
     holder.style.transform = `translateY(${-snapshot.scrollTop}px)`;
     predictiveSourceNode = snapshot.pageNode;
     holder.appendChild(predictiveSourceNode);
-    preview.appendChild(holder);
+    previewBody.appendChild(holder);
   } else {
     predictiveSourceNode = snapshot.content;
     predictiveSourceNode.style.transform = `translateY(${-snapshot.scrollTop}px)`;
-    preview.appendChild(predictiveSourceNode);
+    previewBody.appendChild(predictiveSourceNode);
   }
   document.getElementById('app').appendChild(preview);
   preview.querySelectorAll('.film-row,.filter-row,.home-tag-scroll').forEach((row, index) => {

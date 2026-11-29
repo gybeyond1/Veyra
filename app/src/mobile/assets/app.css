@@ -16,7 +16,17 @@ img[data-cover]:not([src]){opacity:0}.poster img,.hero img,.category-spotlight>i
 /* 预览层铺满整屏、自己用 padding-top 让内容从「#scroll 内容顶」开始。
    以前从 65px+状态栏 起裁：顶部搜索框背后没有任何内容，玻璃采样到纯背景 → 渲染成一块色块；
    克隆内容又在 65px 处被硬切，海报只剩半截，返回完成才复原 —— 那一下就是割裂感。 */
-.back-preview{position:absolute;inset:0;z-index:1;overflow:hidden;background:var(--mat-page);padding-top:calc(58px + var(--status-bar-height));pointer-events:none}
+.back-preview{position:absolute;inset:0;z-index:1;overflow:hidden;background:var(--mat-page);pointer-events:none}
+/*
+ * 预览内容和 #scroll 必须是同一个盒子、同一条裁剪线。
+ * #scroll 在 top:calc(-2px + 状态栏) 处 overflow 裁掉内容 —— 那就是首页那条「消失线」：
+ * 海报往上滚过它就不见了。预览层以前是 inset:0 直接往整屏上摆内容，内容又被
+ * translateY(-滚动量) 顶上去，状态栏那块照样画，于是滑动/返回时海报满屏、没有这条线。
+ * 这里补齐：同样的 top、同样的 padding-top:60px、overflow:hidden。
+ */
+.back-preview-body{position:absolute;left:0;right:0;top:calc(-2px + var(--status-bar-height));bottom:0;overflow:hidden;padding-top:60px}
+/* 预览里的页头克隆要压在内容之上（返回详情时它才在），否则被顶上来的海报盖掉。 */
+.back-preview>.app-top{z-index:2}
 /* 刷剧态返回：预览层必须透明 —— 后面暂停住的原生视频帧就是「刷剧页」本身，
    再叠一层克隆的底栏/卡片，看着就是原地返回，不会闪一下传统首页。 */
 .back-preview.back-preview-binge{inset:0;background:transparent;padding-top:0}
