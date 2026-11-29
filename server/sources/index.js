@@ -814,6 +814,15 @@ function mount(app, deps) {
       const items = flattenItems(data);
       warmCovers(provider.id, items, 9);
       if (page === 1) warmDetails(provider, items, 3);
+      /*
+       * 预取下一页：用户滑到底才发请求的话，那一次要现场等一趟源站，
+       * 界面上就是「一直在加载更多」。列表一给出去就顺手把下一页取回来，
+       * 等真正翻页时直接命中缓存。不阻塞响应，失败也不影响当前页。
+       */
+      const next = Math.min(200, Number(data && data.nextPage) || 0);
+      if (next > page) {
+        cached(`${provider.id}:cat:${slug}:${next}`, CACHE_TTL.list, () => provider.category(slug, next)).catch(() => {});
+      }
     } catch (error) {
       res.status(502).json({ error: error.message || '分类加载失败' });
     }
