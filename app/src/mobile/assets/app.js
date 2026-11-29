@@ -2368,6 +2368,11 @@ async function pickPrivateSite(id, name) {
     const result = await api('private-site', { id, name });
     state.privateSite = { id: (result && result.id) || id, name: (result && result.name) || name };
     state.home = null; state.category = null; state.tags = null;
+    // 页面快照属于上一个源：不清掉，返回键会把旧源的首页原样放回来
+    delete screenSnapshots.home;
+    delete screenSnapshots.category;
+    delete screenSnapshots.listing;
+    delete screenSnapshots.tags;
     // 片单是按源分开存的：不清掉就会拿上一个源的收藏/历史先画一帧，看着像串源
     state.library = null;
     // 分类是源站自己的：不清掉的话会拿上一个源的分类去请求新源（列表必空）
@@ -3732,10 +3737,57 @@ function rememberScreen() {
   if (state.route === 'detail') return;
   const previewContent = content.cloneNode(true);
   previewContent.removeAttribute('id');
+  // 带上「正在加载」标记的图克隆过来以后永远不会再请求，恢复出来就是一排白框
+  swipeCleanCloneImages(previewContent);
   screenSnapshots[state.route] = {
     content: previewContent, scrollTop: scroll.scrollTop,
+    source: contentSource, site: (state.privateSite && state.privateSite.id) || '',
     horizontalScroll: [...content.querySelectorAll('.film-row,.filter-row,.home-tag-scroll')].map(row => row.scrollLeft)
   };
+}
+
+/**
+ * 从分类 / 列表 / 搜索回首页：把离开时那一屏原样放回去。
+ *
+ * 系统预测性返回的预览画面，用的就是 screenSnapshots.home 这份克隆，按离开时的
+ * 滚动位置摆着（见 hgPredictiveBackBegin 的 translateY(-scrollTop)）。可落位时
+ * 走的是 goHome()：setNav 先把 scrollTop 归零，goHomePrivate 再 renderHome() 整页
+ * 重画 —— 动画首尾对不上，用户看到的就是「返回过程中首页还在原位，返回完跳回顶部」。
+ *
+ * 这里改用同一份快照落位：DOM、滚动位置、横向滑动位置全部照旧，只补图和刷继续观看。
+ * 页面容器、底栏、吸顶条这些壳照常走 setRoute / setNav 那套，不重画内容。
+ */
+function restoreHomeFromBack() {
+  const snapshot = screenSnapshots.home;
+  if (!snapshot || !snapshot.content || !snapshot.content.children.length) return false;
+  // 骨架屏 / 错误态不算「那一屏」，别把它当首页恢复出来
+  const firstCls = String(snapshot.content.firstElementChild.className || '');
+  if (firstCls.includes('skeleton') || firstCls.includes('error-state')) return false;
+  // 换过源：快照是上一个源的首页，不能用
+  if (snapshot.source !== contentSource) return false;
+  if (String(snapshot.site || '') !== String((state.privateSite && state.privateSite.id) || '')) return false;
+  ++routeToken;                 // 让还在飞的分类/列表请求作废
+  stopBannerAuto();
+  setRoute('home');
+  state.tab = 'home';
+  document.querySelectorAll('#dock [data-nav]').forEach(button =>
+    button.classList.toggle('active', button.dataset.nav === 'home'));
+  compact.classList.remove('visible');
+  compact.inert = true;
+  state.compactHeld = false;
+  // 快照是 #content 这个容器的克隆（预测性返回里整块平移），落位时只取里面的页面节点
+  const node = snapshot.content.cloneNode(true);
+  swipeCleanCloneImages(node);
+  content.replaceChildren(...node.children);
+  content.querySelectorAll('.film-row,.filter-row,.home-tag-scroll').forEach((row, index) => {
+    row.scrollLeft = snapshot.horizontalScroll?.[index] || 0;
+  });
+  scroll.scrollTop = snapshot.scrollTop || 0;
+  updateCompact();
+  hydrateImages();
+  if (isBannerRoute()) { restoreBannerIndex(); scheduleBannerAuto(); }
+  refreshHomeHistory();
+  return true;
 }
 function captureScreen() {
   rememberScreen();
@@ -4012,6 +4064,9 @@ function setNav(tab, keepScroll) {
 }
 
 async function goHome(keepScroll = false) {
+  // 横滑落位（keepScroll）时优先复用离开时的快照：重画一次整页，封面会重新解码，
+  // 那一下白闪就是「滑回来卡一下」。swipeAdopting 为真说明真实 DOM 已就位，不用管。
+  if (keepScroll && !swipeAdopting && restoreHomeFromBack()) return;
   const token = ++routeToken;
   const adopted = swipeAdopting; swipeAdopting = false;   // 滑动已把首页真实 DOM 放好了就别再画一遍
   stopBannerAuto();
@@ -4527,9 +4582,15 @@ window.hgBack = () => {
   if (state.route === 'detail') { if (state.detailStack.length) { restoreDetailFromStack(); return true; } if (detailCard) detailCard.close(); else returnFromDetail(); return true; }
   if (state.route === 'listing' && state.listing?.kind === 'tag-list') { restoreScreen(state.listingReturn); return true; }
   if (state.route === 'tags') { restoreScreen(state.tagsReturn); return true; }
-  if (state.route === 'listing') { goHome(); return true; }
-  if (state.route === 'search') { searchInput.value = ''; goHome(); return true; }
-  if (state.route !== 'home') { goHome(); return true; }
+  /*
+   * 回首页统一走「快照落位」：从「更多推荐」进来的列表/分类，离开时已经把那一屏
+   * 克隆存进 screenSnapshots.home，预测性返回的预览用的就是它。落位再调 goHome()
+   * 重画一遍，就等于把滚动位置和 DOM 一起重置 —— 用户看到返回过程中首页不动，
+   * 返回完立刻跳回顶部。快照不在（冷启动 / 换过源）才退回原来那条路。
+   */
+  if (state.route === 'listing') { if (restoreHomeFromBack()) return true; goHome(); return true; }
+  if (state.route === 'search') { searchInput.value = ''; if (restoreHomeFromBack()) return true; goHome(); return true; }
+  if (state.route !== 'home') { if (restoreHomeFromBack()) return true; goHome(); return true; }
   return false;
 };
 window.hgResume = () => {
