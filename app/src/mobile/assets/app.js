@@ -571,10 +571,9 @@ function hideAuth() {
   if (scanBox) scanBox.hidden = true;
 }
 avatarButton.addEventListener('click', () => {
-  // 我的页：头像既是身份标识也是设置入口（原来右上角那颗设置按钮已去掉）
-  if (state.route === 'library') { goSettings(); return; }
-  if (state.account.loggedIn) goAccountManagement();
-  else showAuth();
+  /* 底栏三页（首页 / 剧场 / 我的，含私密模式）头像是同一个设置入口：
+     头像显示在搜索框左侧，点它进设置。账号管理、登录都在设置页里。 */
+  goSettings();
 });
 headerSettings.addEventListener('click', goSettings);
 document.querySelectorAll('[data-auth-mode]').forEach(button => button.addEventListener('click', () => showAuth(button.dataset.authMode)));
@@ -3914,6 +3913,7 @@ function clearPredictivePreview() {
   clearTimeout(predictiveTimer);
   if (predictiveFrame) cancelAnimationFrame(predictiveFrame);
   predictiveFrame = null;
+  document.querySelector('#app > .app-top')?.classList.remove('show-account-avatar');
   if (predictiveSourceNode && predictivePreview?.contains(predictiveSourceNode)) predictiveSourceNode.remove();
   predictiveSourceNode = null;
   predictivePreview?.remove();
@@ -3995,6 +3995,9 @@ window.hgPredictiveBackStart = fromRight => {
   preview.setAttribute('aria-hidden', 'true');
   if (state.route === 'detail' || state.route === 'settings') {
     const header = document.querySelector('#app > .app-top').cloneNode(true);
+    /* 预览层不是 #app 的直接子元素，data-route 的页头规则命中不了，
+       头像要按「返回到哪一页」显式打开，否则返回过程中头像消失、落位又冒出来。 */
+    header.classList.toggle('show-account-avatar', ['home', 'category', 'library'].includes(destination));
     const settings = header.querySelector('.header-settings');
     settings.hidden = true;
     if (destination === 'library') {
@@ -4024,6 +4027,10 @@ window.hgPredictiveBackStart = fromRight => {
     previewBody.appendChild(predictiveSourceNode);
   }
   document.getElementById('app').appendChild(preview);
+  /* 预览期间 #app 的 data-route 还停在旧页（listing/search…）：返回底栏页时先把头像打开，
+     否则从「更多推荐」/搜索回到首页，头像会在动画结束后凭空冒出来。 */
+  document.querySelector('#app > .app-top')?.classList.toggle(
+    'show-account-avatar', ['home', 'category', 'library'].includes(destination));
   preview.querySelectorAll('.film-row,.filter-row,.home-tag-scroll').forEach((row, index) => {
     row.scrollLeft = snapshot.horizontalScroll?.[index] || 0;
   });

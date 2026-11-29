@@ -77,7 +77,11 @@
       const stage = document.createElement('div');
       stage.className = 'card-transition-stage';
       stage.setAttribute('aria-hidden', 'true');
-      stage.appendChild(this.source.header.cloneNode(true));
+      const headerClone = this.source.header.cloneNode(true);
+      // 转场层里的页头不是 #app 的直接子元素，data-route 的显示规则命中不了：
+      // 按「返回哪一页」显式打开头像，否则详情返回底栏页时头像会在动画中消失。
+      headerClone.classList.toggle('show-account-avatar', ['home', 'category', 'library'].includes(this.snapshot.route));
+      stage.appendChild(headerClone);
       const compact = this.source.compact.cloneNode(true);
       stripIds(compact); compact.classList.add('card-background-compact'); stage.appendChild(compact);
       const viewport = document.createElement('div');
