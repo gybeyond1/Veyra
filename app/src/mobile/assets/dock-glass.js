@@ -233,6 +233,11 @@
   buttons.forEach(b => mo.observe(b, { attributes: true, attributeFilter: ['class'] }));
 
   window.addEventListener('resize', () => paint(current(), false));
+  /* 私密模式把底栏从四列改成两列（剧场/漫剧被藏掉），但 active 仍是「首页」，
+     MutationObserver 盯的是 active 的 class，不会因此触发 —— 透镜会停在公开模式的
+     列宽/位置上，看着就是「私密模式这个高亮框位置不对」。data-mode 一变就重排一次。 */
+  new MutationObserver(() => requestAnimationFrame(() => paint(current(), false)))
+    .observe(document.documentElement, { attributes: true, attributeFilter: ['data-mode'] });
   window.addEventListener('orientationchange', () => {
     setTimeout(() => paint(current(), false), 260);
   });

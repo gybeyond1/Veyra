@@ -600,14 +600,14 @@ public final class MainActivity extends Activity {
                         | WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
                 int appearance = 0;
                 if (!dark) appearance |= WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-                if (!dark && !detailSystemBars) appearance |= WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
+                if (!dark) appearance |= WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS;
                 controller.setSystemBarsAppearance(appearance, mask);
             }
             return;
         }
         int flags = View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
         if (!dark) flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-        if (!dark && !detailSystemBars) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+        if (!dark) flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
         getWindow().getDecorView().setSystemUiVisibility(flags);
     }
 

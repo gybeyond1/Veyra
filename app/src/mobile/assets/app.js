@@ -1165,7 +1165,7 @@ function continueWatchingMarkup() {
   const finished = Boolean(item.completed) && total > 0 && episode >= total;
   const seconds = Math.floor(Math.max(0, Number(item.position) || 0) / 1000);
   const time = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
-  return `<section class="continue-section"><div class="section-heading"><h2>继续观看</h2><button type="button" class="more" data-all-history="1">全部历史 ${icon('arrow')}</button></div>
+  return `<section class="continue-section"><div class="section-heading"><h2>继续观看</h2></div>
     <button type="button" class="continue-card" data-continue-id="${esc(item.id)}" aria-label="${esc(item.title)}，${finished ? '打开详情' : '继续观看'}">
       <span class="continue-poster poster loading"><span class="poster-letter">${esc(String(item.title || '影片').slice(0, 1))}</span><img data-cover="${esc(item.cover || '')}" alt=""></span>
       <span class="continue-copy"><strong>${esc(item.title || '影片')}</strong><span>已看到第 ${episode} 集${total ? ` · 共 ${total} 集` : ''}</span><span class="continue-time">${finished ? '全剧已看完' : item.completed ? '本集已看完，接着看下一集' : `上次看到 ${time}`}</span></span>
@@ -2132,7 +2132,7 @@ async function submitDownloadTo(target, remoteId) {
 /* 设置主界面。私密内容源的切换只保留在「黄果网络通道」弹窗里（第一项「内容源」），
    这里不再单独放一个入口 —— 两处打开的是同一个弹窗，重复一项只会让人以为设了两个东西。 */
 function renderSettings() {
-  content.innerHTML = `<div class="settings-page"><button type="button" class="listing-back" data-back="1">${icon('back')} 返回我的</button><h1>设置</h1>
+  content.innerHTML = `<div class="settings-page"><h1>设置</h1>
     ${window.renderAppearance ? window.renderAppearance() : ''}
     <section><button type="button" class="settings-link" data-account-management="1"><span><strong>账号管理</strong><small>${state.account.loggedIn ? esc(state.account.username) : '登录或注册账号'}</small></span>${icon('arrow')}</button></section>
 
@@ -4414,7 +4414,10 @@ async function goLibrary(tab = 'history', keepScroll = false, toTop = false) {
 
 function goSettings() {
   state.settingsReturn = captureScreen();
-  setRoute('settings'); state.tab = 'library'; setNav('library');
+  /* 设置是独立页面，不归属任何一个底栏页：从首页进来底栏就还亮在首页，
+     从剧场进来就还亮在剧场，不因为打开设置就跳到「我的」。返回时由
+     restoreScreen(settingsReturn) 把页面和底栏原样还原。 */
+  setRoute('settings');
   refreshPrivateStatus();
   renderSettings();
 }
@@ -5071,7 +5074,12 @@ const SWIPE_IGNORE = '.filter-row,.home-tag-scroll,.search-form,input,textarea,s
 function swipeScrollOwner(node, dx) {
   let el = node;
   while (el && el !== scroll && el.nodeType === 1) {
-    if (el.scrollWidth - el.clientWidth > 4) {
+    /* 只有 overflow-x 真的是 auto/scroll 才算「这一栏能横着滚」。
+       以前只看 scrollWidth > clientWidth：<img> 的 scrollWidth 是图片内在宽度，
+       首页「更多推荐」卡整块都是封面图，手指落上去永远被判定成在滚列表，
+       横滑切页就不生效（普通卡落在文字上时又正常，所以特别像「只有这张卡坏了」）。 */
+    const overflowX = getComputedStyle(el).overflowX;
+    if ((overflowX === 'auto' || overflowX === 'scroll') && el.scrollWidth - el.clientWidth > 4) {
       const max = el.scrollWidth - el.clientWidth;
       if (dx < 0 && el.scrollLeft < max - 1) return el;
       if (dx > 0 && el.scrollLeft > 1) return el;
@@ -5230,9 +5238,11 @@ function swipeResolve(delta) {
   return {
     mode: 'page',       // 底栏页之间：整页平移
     key,
-    /* 私密的底栏只有两个按钮，按钮下标和这份顺序对不上；透镜让它落位时自己跳过去，
-       不做跟手插值，免得从藏掉的「分类」按钮位置上滑过去 */
-    step: privateMode() ? null : [index, index + delta],
+    /* 透镜下标必须按 #dock 的真实 DOM 顺序（公开四格 home/adult/ai/library）。
+       私密模式 dockOrder 只有 home/library 两格，但 #dock 里藏起来的两格还在，
+       用 0/1 会指到隐藏的「剧场」—— 透镜跑到左边缘、拖动时也不跟手。
+       私密 home→library 要传 [0,3]，两边都是可见按钮，位置和宽度才对。 */
+    step: [DOCK_ORDER.indexOf(routeKey), DOCK_ORDER.indexOf(next)],
     // 跨页：新页必须落到自己的顶部（预览也是顶部），不能继承当前页的滚动量
     go: () => navigateDock(next, true, true),
     build: () => swipeBuildCached(key) || swipeBuildSkeleton(key),
