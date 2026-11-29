@@ -47,6 +47,16 @@ final class AppStore {
      */
     private static final Pattern ID = Pattern.compile("[A-Za-z0-9_.:\\-]{1,160}");
 
+    /**
+     * 「这条记录是分表之后写的」标记。
+     *
+     * 光看 site 分不出「本来就是这个源的」和「老数据被旧版本盖章洗白的」——
+     * 后者 site 也是当前源，但封面要么空、要么是别人家的域，用户点开就是「打不开」。
+     * 分表后新写的记录带这个标记，据此可以把那批洗白的记录一次性清干净。
+     */
+    private static final String LEDGER = "ledger";
+    private static final int LEDGER_V2 = 2;
+
     /** 表名与源 id 的分隔符：bookmarks@dsd。 */
     private static final char BUCKET_SEP = '@';
     /** 云端墓碑键里的源前缀：dsd|123（云端一份 payload 装五个源）。 */
@@ -149,28 +159,101 @@ final class AppStore {
     }
 
     /**
-     * 封面明明来自另一个源的记录，一个都不显示。
+     * 这条记录到底属不属于当前源。判不出来就当它不属于 —— 宁可少一条，绝不串一条。
      *
-     * 拆表时会按封面把记录搬回各自的源，但总有搬不动的（封面为空、封面域名不认识）。
-     * 万一还有漏网的，靠这条兜住：界面上永远看不到别人家的封面 —— 数据层没清干净，
-     * 也不会让用户觉得「又串了」。
+     * 判定顺序：
+     * <ol>
+     *   <li>封面域名：各家图床是自己的域，比任何字段都可靠，而且能纠正被旧版本
+     *       盖错 {@code site} 的记录；</li>
+     *   <li>记录里的 {@code site}；</li>
+     *   <li>都判不出来 —— 不属于任何源（老数据、占位封面）。</li>
+     * </ol>
+     *
+     * 这里绝不能「补写 site」。0.31.78 之前的版本在输出前把空 site 的记录一律
+     * 盖成当前源，等于把别的源的记录永久洗成了自己的 —— 越修越串，正是这样来的。
      */
-    private static boolean foreign(JSONObject item, String current) {
-        if (current == null || current.isEmpty()) return false;
+    private static boolean belongs(JSONObject item, String current) {
+        if (current == null || current.isEmpty()) return true;
         String byCover = LedgerSplit.siteOfCover(item.optString("cover", ""));
-        return !byCover.isEmpty() && !byCover.equals(current);
+        if (!byCover.isEmpty()) return byCover.equals(current);
+        String declared = item.optString("site", "");
+        return current.equals(declared) && item.optInt(LEDGER, 0) >= LEDGER_V2;
     }
 
     /**
-     * 输出给前端前盖上来源码。
+     * 逐条体检所有「源桶」，把串进去的记录搬回它自己的桶，判不出归属的直接抹掉。
      *
-     * 前端按 site 精确过滤（{@code entry.site === 当前源}），桶里的记录虽然一定属于
-     * 当前源，但字段可能为空或者带着上一个版本留下的错值 —— 一律覆盖成当前源，
-     * 不给自己留「明明在桶里却显示不出来」的坑。
+     * 0.31.77 / 0.31.78 那两次都是「拆表」思路：只在升级后扫一遍旧表。可旧表早就被
+     * 0.31.77 删掉了，拆出来的桶里躺着被盖章洗过的记录，之后永远没人再检查 —— 所以
+     * 装完依旧一堆别的源。这里改成每次读片单前都体检一遍：数据在，就一定会被查。
      */
-    private static void stamp(JSONObject item, String owner) {
-        if (owner == null || owner.isEmpty()) return;
-        try { item.put("site", owner); } catch (Exception ignored) { }
+    private synchronized void sanitize() {
+        if (!privateMode()) return;
+        List<String> ids = siteIds();
+        Set<String> all = new HashSet<>(preferences.getAll().keySet());
+        Map<String, JSONObject> pending = new LinkedHashMap<>();
+        boolean dirty = false;
+        String scope = scoped("");
+        for (String key : all) {
+            // 只体检当前账户空间：别的账户的表不归这次管，也不能搬进来
+            if (scope.isEmpty() ? key.startsWith("user:") : !key.startsWith(scope)) continue;
+            String tail = key;
+            if (tail.startsWith("user:")) {
+                int cut = tail.indexOf(':', 5);
+                if (cut < 0) continue;
+                tail = tail.substring(cut + 1);
+            }
+            int at = tail.indexOf(BUCKET_SEP);
+            if (at <= 0) continue;
+            String base = tail.substring(0, at);
+            String bucketSite = tail.substring(at + 1);
+            boolean bookmarks = "bookmarks".equals(base);
+            if (!bookmarks && !"progress".equals(base)) continue;
+            if (!LedgerSplit.known(bucketSite, ids)) continue;
+
+            JSONObject table = readObject(key);
+            ArrayList<String> drop = new ArrayList<>();
+            for (Iterator<String> rows = table.keys(); rows.hasNext();) {
+                String rowKey = rows.next();
+                JSONObject item = table.optJSONObject(rowKey);
+                if (item == null) { drop.add(rowKey); dirty = true; continue; }
+                String byCover = LedgerSplit.siteOfCover(item.optString("cover", ""));
+                String declared = item.optString("site", "");
+                String owner = !byCover.isEmpty() ? byCover : (LedgerSplit.known(declared, ids) ? declared : "");
+                if (owner.isEmpty()) {
+                    /*
+                     * 两面都判不出：老数据里那种连封面都没有的裸记录。留着它就一定会
+                     * 出现在某个源的片单里 —— 用户点进去必然是「打不开」。宁可清掉。
+                     * 分表之后新写的记录带 ledger 标记，它们本来就没封面，留着。
+                     */
+                    if (item.optInt(LEDGER, 0) >= LEDGER_V2 && bucketSite.equals(declared)) continue;
+                    drop.add(rowKey);
+                    dirty = true;
+                    continue;
+                }
+                if (owner.equals(bucketSite)) continue;
+                drop.add(rowKey);
+                dirty = true;
+                JSONObject target = pending.get(base + BUCKET_SEP + owner);
+                if (target == null) {
+                    target = readObject(scoped(base + BUCKET_SEP + owner));
+                    pending.put(base + BUCKET_SEP + owner, target);
+                }
+                try {
+                    JSONObject moved = copy(item, owner);
+                    if (bookmarks) moved.put("id", item.optString("id"));
+                    target.put(bookmarks ? moved.optString("id") : rowKey, moved);
+                } catch (Exception ignored) { }
+            }
+            if (!drop.isEmpty()) {
+                for (String rowKey : drop) table.remove(rowKey);
+                pending.put(tail, table);
+            }
+        }
+        if (!dirty) return;
+        SharedPreferences.Editor editor = preferences.edit();
+        for (Map.Entry<String, JSONObject> entry : pending.entrySet()) editor.putString(scoped(entry.getKey()), entry.getValue().toString());
+        editor.apply();
     }
 
     /* ---------------- 一次性分表 ---------------- */
@@ -369,6 +452,7 @@ final class AppStore {
         saved.put("cover", item.optString("cover"));
         String current = site();
         if (!current.isEmpty()) saved.put("site", current);
+        saved.put(LEDGER, LEDGER_V2);
         saved.put("addedAt", System.currentTimeMillis());
         all.put(id, saved);
         deleted.remove(id);
@@ -433,6 +517,7 @@ final class AppStore {
         item.put("completed", input.optBoolean("completed"));
         String current = site();
         if (!current.isEmpty()) item.put("site", current);
+        item.put(LEDGER, LEDGER_V2);
         item.put("updatedAt", System.currentTimeMillis());
         all.put(id + ":" + episode, item);
         JSONObject deleted = table("historyDeleted");
@@ -470,6 +555,7 @@ final class AppStore {
 
     synchronized JSONObject library() throws Exception {
         ensureSplit();
+        sanitize();
         JSONObject bookmarks = table("bookmarks");
         JSONObject progress = table("progress");
         Set<String> removed = trimProgress(progress);
@@ -483,19 +569,19 @@ final class AppStore {
         ArrayList<JSONObject> saved = new ArrayList<>();
         for (Iterator<String> keys = bookmarks.keys(); keys.hasNext();) {
             JSONObject item = bookmarks.optJSONObject(keys.next());
-            if (item == null || foreign(item, current)) continue;
-            stamp(item, current);
-            saved.add(item);
+            if (item == null || !belongs(item, current)) continue;
+            // 副本 + 补 site：前端按 site 精确过滤，老记录可能没这个字段。
+            // 只补返回值，不写回表里 —— 落盘洗白正是前几版越修越串的原因。
+            saved.add(copy(item, current));
         }
         Map<String, JSONObject> latestByWork = new LinkedHashMap<>();
         for (Iterator<String> keys = progress.keys(); keys.hasNext();) {
             JSONObject item = progress.optJSONObject(keys.next());
-            if (item == null || foreign(item, current)) continue;
+            if (item == null || !belongs(item, current)) continue;
             if (!item.optBoolean("completed") && item.optLong("position") <= 5000) continue;
-            stamp(item, current);
             String id = item.optString("id");
             JSONObject previous = latestByWork.get(id);
-            if (previous == null || item.optLong("updatedAt") > previous.optLong("updatedAt")) latestByWork.put(id, item);
+            if (previous == null || item.optLong("updatedAt") > previous.optLong("updatedAt")) latestByWork.put(id, copy(item, current));
         }
         ArrayList<JSONObject> recent = new ArrayList<>(latestByWork.values());
         saved.sort(Comparator.comparingLong((JSONObject value) -> value.optLong("addedAt")).reversed());
@@ -517,6 +603,7 @@ final class AppStore {
      */
     synchronized JSONObject cloudSnapshot() throws Exception {
         ensureSplit();
+        sanitize();
         JSONObject bookmarks = new JSONObject();
         JSONObject history = new JSONObject();
         JSONObject bookmarkDeleted = new JSONObject();
@@ -613,6 +700,8 @@ final class AppStore {
 
         flush(bookmarkTables, "bookmarks");
         flush(progressTables, "progress");
+        // 云端那份是老版本混传的，落地后再体检一次：判不出归属的一条都不留
+        sanitize();
     }
 
     /** 云端记录属于哪个源；私密模式下判定不出来返回 null（丢弃）。 */
