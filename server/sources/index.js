@@ -126,10 +126,17 @@ async function loadCover(sourceId, targetUrl) {
     upstream = await fetchCover(true, true);
   }
   if (!upstream || upstream.status < 200 || upstream.status >= 300) {
-    const fails = (breaker && breaker.fails ? breaker.fails : 0) + 1;
-    hostBreaker.set(coverHost, fails >= BREAKER_AFTER
-      ? { fails: 0, until: Date.now() + BREAKER_MS }
-      : { fails, until: 0 });
+    /*
+     * 只有「连响应都没拿到」才算整个图床不通。
+     * 404/410 是这张图没了，403 是防盗链 —— host 本身是通的，
+     * 拿它们去熔断会把同屏其他正常封面一起断掉 45 秒。
+     */
+    if (!upstream) {
+      const fails = (breaker && breaker.fails ? breaker.fails : 0) + 1;
+      hostBreaker.set(coverHost, fails >= BREAKER_AFTER
+        ? { fails: 0, until: Date.now() + BREAKER_MS }
+        : { fails, until: 0 });
+    }
     return null;
   }
   hostBreaker.delete(coverHost);
