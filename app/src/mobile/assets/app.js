@@ -4854,7 +4854,9 @@ async function swipePrefetchAll() {
     return { home, library };
   }, (data) => { if (data.home) state.home = data.home; state.library = data.library; renderHome(); }];
   const categoryJobs = [];
-  for (const tab of ['adult', 'ai']) {
+  /* 私密分类页不让横滑（见 swipeSubTabs），预取这些页只会白占带宽 —— 一屏二十多张
+     封面正等着取的时候，后台再抢四条分类请求对速度只有坏处。 */
+  for (const tab of privateMode() ? [] : ['adult', 'ai']) {
     (categoryIds[tab] || []).forEach((id, index) => {
       categoryJobs.push([
         'category:' + tab + ':' + index,
@@ -4930,7 +4932,12 @@ function swipeScrollOwner(node, dx) {
 
 function swipeSubTabs() {
   if (state.route === 'library') return { list: LIBRARY_TABS, current: state.libraryTab };
-  if (state.route === 'category') {
+  /*
+   * 私密分类页不横滑切分类：这一页是从「更多推荐」点进来的单分类瀑布流，
+   * 左右划却会滑进另一个分类（用户原话：我要进另一个分类会自己点）。
+   * 返回空列表 → swipeResolve 直接走边界回弹，整页纹丝不动。
+   */
+  if (state.route === 'category' && !privateMode()) {
     const ids = categoryIds[state.tab] || [];
     return { list: ids.map((id, index) => index), current: state.sub[state.tab] };
   }

@@ -39,8 +39,13 @@ const BREAKER_MS = 45 * 1000;
 /** 这个图床是不是正处在熔断期（路由据此给出 503，而不是让手机再试一遍） */
 function isCoverHostBroken(url) {
   try {
-    const hit = hostBreaker.get(new URL(String(url || '')).host);
-    return Boolean(hit && hit.until > Date.now());
+    const variants = coverVariants(new URL(String(url || '')));
+    /* 有镜像域名时，只有一个都不可达才算「整站不通」—— 主域名挂了但镜像还活着，
+       直接 503 就把本来能出来的封面挡掉了。 */
+    return variants.every((candidate) => {
+      const hit = hostBreaker.get(candidate.host);
+      return Boolean(hit && hit.until > Date.now());
+    });
   } catch {
     return false;
   }
@@ -64,6 +69,39 @@ const byId = new Map(providers.map((item) => [item.id, item]));
 const CACHE_TTL = { home: 5 * 60 * 1000, list: 3 * 60 * 1000, detail: 10 * 60 * 1000 };
 const MEDIA_MAX = 64 * 1024 * 1024;
 
+/* 黄果旧版的图床换过域名：upload 那批写死在 pic.zdmhyg.cn 上，这个域名现在已经解析不出来。
+   同一批对象在 lkkwip 那个域名上还在，取不到就换域名再取一次（路径不变）。
+   只对这两个域名生效，别的源站不受影响。 */
+const COVER_MIRRORS = {
+  'pic.zdmhyg.cn': ['zzzznnn.lkkwip.cn'],
+  'zzzznnn.lkkwip.cn': ['pic.zdmhyg.cn'],
+};
+function coverVariants(target) {
+  const out = [target];
+  for (const host of COVER_MIRRORS[target.host] || []) {
+    try {
+      const alt = new URL(target.toString());
+      alt.host = host;
+      out.push(alt);
+    } catch { /* 非法 URL 就不加 */ }
+  }
+  return out;
+}
+
+/**
+ * 按魔数判断图片类型。以前只认 JPEG/PNG/GIF，WebP（RIFF....WEBP）会被当成「不是图片」
+ * 直接丢掉 —— 黄果旧版有一批封面就是 WebP，表现就是同一排里只有那几张永远灰着。
+ */
+function imageType(body) {
+  if (!body || body.length < 12) return '';
+  if (body[0] === 0xff && body[1] === 0xd8) return 'image/jpeg';
+  if (body[0] === 0x89 && body[1] === 0x50 && body[2] === 0x4e && body[3] === 0x47) return 'image/png';
+  if (body[0] === 0x47 && body[1] === 0x49 && body[2] === 0x46) return 'image/gif';
+  if (body[0] === 0x52 && body[1] === 0x49 && body[8] === 0x57 && body[9] === 0x45
+    && body[10] === 0x42 && body[11] === 0x50) return 'image/webp';
+  return '';
+}
+
 /**
  * 取一张封面，解成能直接渲染的图片字节。
  *
@@ -83,27 +121,18 @@ async function loadCover(sourceId, targetUrl) {
   }
   if (target.protocol !== 'http:' && target.protocol !== 'https:') return null;
 
-  /*
-   * 整个图床不通时，一屏 24 张图不该各跑一遍超时。
-   * 同一个 host 连着两次彻底失败就先熔断 45 秒：期间直接返回「没有」，
-   * 前端秒出色块，等熔断过去自己会恢复。这比让用户对着空白干等两分钟强。
-   */
-  const coverHost = target.host;
-  const breaker = hostBreaker.get(coverHost);
-  if (breaker && breaker.until > Date.now()) return null;
-
   const deadline = Date.now() + COVER_BUDGET;
   const left = () => Math.max(1200, deadline - Date.now());
 
   // 封面 CDN 的防盗链规则两派都有：有的认 Referer，有的只要带 Referer 就 403
   // （黄果旧版那张图就是后者）。所以先裸取，被拒了再补源站 Referer 重试一次，
   // 真被出口 IP 拦（401/403）才走管理台的后端代理。
-  const fetchCover = async (referer, viaBackendProxy) => {
+  const fetchCover = async (candidate, referer, viaBackendProxy) => {
     try {
       return await requestVia(
-        target.toString(),
+        candidate.toString(),
         {
-          headers: { Accept: 'image/*,*/*', ...(referer ? { Referer: `${target.origin}/` } : {}) },
+          headers: { Accept: 'image/*,*/*', ...(referer ? { Referer: `${candidate.origin}/` } : {}) },
           /* 总预算之内才有意义：剩下的时间不够就别再开一条注定超时的连接 */
           timeout: Math.min(left(), viaBackendProxy ? 12000 : 15000),
           maxBytes: 8 << 20,
@@ -116,51 +145,57 @@ async function loadCover(sourceId, targetUrl) {
       return null;
     }
   };
-  let upstream = await fetchCover(false, false);
-  if (upstream && (upstream.status === 401 || upstream.status === 403)) upstream = await fetchCover(true, false);
-  /*
-   * 只有 401/403 才值得动用代理 —— 那是「你的出口 IP 被拦」，换个出口能治。
-   * 连接超时/DNS 不通走代理只是把同一段等待再付一次，所以不再触发。
-   */
-  if (upstream && (upstream.status === 401 || upstream.status === 403) && Date.now() < deadline) {
-    upstream = await fetchCover(true, true);
-  }
-  if (!upstream || upstream.status < 200 || upstream.status >= 300) {
+
+  for (const candidate of coverVariants(target)) {
+    if (Date.now() >= deadline) break;
     /*
-     * 只有「连响应都没拿到」才算整个图床不通。
-     * 404/410 是这张图没了，403 是防盗链 —— host 本身是通的，
-     * 拿它们去熔断会把同屏其他正常封面一起断掉 45 秒。
+     * 整个图床不通时，一屏 24 张图不该各跑一遍超时。
+     * 同一个 host 连着两次彻底失败就先熔断 45 秒：期间直接跳过，
+     * 前端秒出色块，等熔断过去自己会恢复。这比让用户对着空白干等两分钟强。
      */
-    if (!upstream) {
-      const fails = (breaker && breaker.fails ? breaker.fails : 0) + 1;
-      hostBreaker.set(coverHost, fails >= BREAKER_AFTER
-        ? { fails: 0, until: Date.now() + BREAKER_MS }
-        : { fails, until: 0 });
+    const coverHost = candidate.host;
+    const breaker = hostBreaker.get(coverHost);
+    if (breaker && breaker.until > Date.now()) continue;
+
+    let upstream = await fetchCover(candidate, false, false);
+    if (upstream && (upstream.status === 401 || upstream.status === 403)) upstream = await fetchCover(candidate, true, false);
+    /*
+     * 只有 401/403 才值得动用代理 —— 那是「你的出口 IP 被拦」，换个出口能治。
+     * 连接超时/DNS 不通走代理只是把同一段等待再付一次，所以不再触发。
+     */
+    if (upstream && (upstream.status === 401 || upstream.status === 403) && Date.now() < deadline) {
+      upstream = await fetchCover(candidate, true, true);
     }
-    return null;
+    if (!upstream || upstream.status < 200 || upstream.status >= 300) {
+      /*
+       * 只有「连响应都没拿到」才算整个图床不通。
+       * 404/410 是这张图没了，403 是防盗链 —— host 本身是通的，
+       * 拿它们去熔断会把同屏其他正常封面一起断掉 45 秒。
+       */
+      if (!upstream) {
+        const fails = (breaker && breaker.fails ? breaker.fails : 0) + 1;
+        hostBreaker.set(coverHost, fails >= BREAKER_AFTER
+          ? { fails: 0, until: Date.now() + BREAKER_MS }
+          : { fails, until: 0 });
+      }
+      continue;
+    }
+    hostBreaker.delete(coverHost);
+    /*
+     * 黄果旧版的封面是 AES 密文（响应头还给成 binary/octet-stream），直接转发必破图：
+     * 浏览器拿到一堆乱码当图片渲染，用户看到的就是"封面加载不出来"。
+     * 这里解一次，再按魔数纠正 Content-Type —— 源站那个类型浏览器不认。
+     */
+    const body = decryptHuangguoCover(upstream.body);
+    const declared = String(upstream.headers['content-type'] || '');
+    const type = imageType(body) || (/^image\//.test(declared) ? declared : '');
+    if (!type) continue;
+    if (coverCache.size >= COVER_MAX) coverCache.delete(coverCache.keys().next().value);
+    const entry = { body, type, expires: Date.now() + COVER_TTL };
+    coverCache.set(cacheKey, entry);
+    return entry;
   }
-  hostBreaker.delete(coverHost);
-  /*
-   * 黄果旧版的封面是 AES 密文（响应头还给成 binary/octet-stream），直接转发必破图：
-   * 浏览器拿到一堆乱码当图片渲染，用户看到的就是"封面加载不出来"。
-   * 这里解一次，再按魔数纠正 Content-Type —— 源站那个类型浏览器不认。
-   */
-  const body = decryptHuangguoCover(upstream.body);
-  const looksImage = body.length > 8 && (
-    (body[0] === 0xff && body[1] === 0xd8) ||
-    (body[0] === 0x89 && body[1] === 0x50) ||
-    (body[0] === 0x47 && body[1] === 0x49) ||
-    (body[0] === 0x52 && body[1] === 0x49)
-  );
-  if (!looksImage) return null;
-  const declared = String(upstream.headers['content-type'] || '');
-  const type = body[0] === 0xff && body[1] === 0xd8 ? 'image/jpeg'
-    : body[0] === 0x89 && body[1] === 0x50 && body[2] === 0x4e && body[3] === 0x47 ? 'image/png'
-      : (/^image\//.test(declared) ? declared : 'image/jpeg');
-  if (coverCache.size >= COVER_MAX) coverCache.delete(coverCache.keys().next().value);
-  const entry = { body, type, expires: Date.now() + COVER_TTL };
-  coverCache.set(cacheKey, entry);
-  return entry;
+  return null;
 }
 
 /** 把首页/分类返回里的所有条目拉平，预热时按顺序取前几个。 */

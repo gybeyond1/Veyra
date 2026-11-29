@@ -22,6 +22,8 @@ final class DualContentRepository {
 
     private final String source;
     private final ContentMode mode;
+    // 当前私密源 id（公开模式为空）
+    private final String siteId;
     // 后端网关：解析与播放的主通道，私密源清单里的五个源都走它
     private final BackendSiteRepository remote;
     // 端侧实现：黄果旧版 / 黄果 AI / 帝果 / 剧果 能在手机上自己解析
@@ -40,6 +42,7 @@ final class DualContentRepository {
         this.source = source;
         mode = ContentMode.get(context);
         String site = PrivateSite.get(context);
+        siteId = site;
         local = LocalSiteRepository.supports(site) ? new LocalSiteRepository(context, site) : null;
         remote = new BackendSiteRepository(context, site);
         hongguo = new HongguoRepository();
@@ -49,6 +52,17 @@ final class DualContentRepository {
     private boolean privateMode() {
         mode.require(source);
         return ContentMode.PRIVATE.equals(source);
+    }
+
+    /**
+     * 封面要不要手机直连优先。
+     *
+     * 只有「图就是源站自己的普通图片」的源才这么干（帝果）：没有加密、不校验 Referer，
+     * 直连比「手机 → 后端 → 源站 → 后端 → 手机」少一整圈。一屏二十多张、源站又在境外，
+     * 这一圈就是几十秒的差距。黄果旧版/AI 的图要解乱码头，必须让后端先来。
+     */
+    private boolean coverDirectFirst() {
+        return "dsd".equals(siteId);
     }
 
     /** 列表类：手机直连优先，端侧失败再走后端。 */
@@ -111,6 +125,11 @@ final class DualContentRepository {
 
     String coverData(String url) throws Exception {
         if (!privateMode()) return hongguo.coverData(url);
+        /* 帝果这类纯图源：手机直连优先，省掉「后端中转」那一整圈（详见 coverDirectFirst）。 */
+        if (coverDirectFirst() && local != null) {
+            try { return local.coverData(url, 5000); }
+            catch (Exception error) { Log.w(TAG, "封面直连失败，改走后端：" + error.getMessage()); }
+        }
         /*
          * 私密封面改「后端优先」。
          *
@@ -126,8 +145,12 @@ final class DualContentRepository {
             /*
              * 503 = 后端明确说「这个图床现在整站取不到」（已经连续失败在熔断期）。
              * 手机出口一样不通，再直连只会把这条线程占住 8 秒，同屏其他封面全跟着排队。
+             * 纯图源（帝果）例外：它认手机出口，后端不通不代表手机也不通。
              */
-            if (error.status == 503) throw new IllegalStateException(error.getMessage());
+            if (error.status == 503) {
+                if (coverDirectFirst() && local != null) return local.coverData(url, 5000);
+                throw new IllegalStateException(error.getMessage());
+            }
             Log.w(TAG, "后端封面失败，改走端侧直连：" + error.getMessage());
         } catch (Exception error) {
             Log.w(TAG, "后端封面失败，改走端侧直连：" + error.getMessage());

@@ -160,7 +160,38 @@ final class LocalSiteRepository {
 
     /* ---------------- 封面 ---------------- */
 
+    /*
+     * 黄果旧版的图床换过域名：upload 那批写死在 pic.zdmhyg.cn 上，这个域名已经解析不出来，
+     * 同一批对象在 lkkwip 上还在。取不到就换域名再取一次（路径不变）。
+     */
+    private static final Map<String, String[]> COVER_MIRRORS = new LinkedHashMap<>();
+    static {
+        COVER_MIRRORS.put("pic.zdmhyg.cn", new String[] { "zzzznnn.lkkwip.cn" });
+        COVER_MIRRORS.put("zzzznnn.lkkwip.cn", new String[] { "pic.zdmhyg.cn" });
+    }
+
+    private static java.util.List<String> coverUrls(String url) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        out.add(url);
+        try {
+            java.net.URI uri = java.net.URI.create(url);
+            String[] mirrors = COVER_MIRRORS.get(uri.getHost());
+            if (mirrors != null) for (String host : mirrors) {
+                try {
+                    out.add(new java.net.URI(uri.getScheme(), uri.getUserInfo(), host, uri.getPort(),
+                            uri.getPath(), uri.getQuery(), uri.getFragment()).toString());
+                } catch (Exception ignored) { /* 换不了域名就只试原地址 */ }
+            }
+        } catch (Exception ignored) { /* 非法 URL 交给上面拒绝 */ }
+        return out;
+    }
+
     String coverData(String value) throws Exception {
+        return coverData(value, 8000);
+    }
+
+    /** budgetMs：这次取图的总预算（多域名共用，不是每个域名各给一份）。 */
+    String coverData(String value, int budgetMs) throws Exception {
         String url = value == null ? "" : value.trim();
         if (!url.startsWith("https://") && !url.startsWith("http://")) throw new IllegalArgumentException("无效封面地址");
         File file = new File(coverDir, key(url) + ".img");
@@ -174,23 +205,31 @@ final class LocalSiteRepository {
         if (bytes == null || bytes.length < 64) {
             /*
              * 封面直连：图床多半不校验 Referer，带上反而 403（黄果旧版那个 CDN 就是这样）。
-             * 超时给 8 秒 —— 这是「后端也取不到」之后的兜底，再久也不会更通，
+             * 超时按预算走 —— 这是「后端也取不到」之后的兜底，再久也不会更通，
              * 只会把端侧那几条线程一起堵住，让同屏其他封面排队。
              */
-            bytes = com.veyra.gybeyond.localsrc.Net.peek(url, null, 8000, 8L << 20, true);
-            if (bytes == null || bytes.length < 64) throw new IllegalStateException("封面下载失败");
-            String mime = ImageBytes.mimeOf(bytes);
-            /*
-             * 黄果旧版的图床会把 JPEG 的头部几十上百字节换成乱码（服务端有专门的补头逻辑）。
-             * 端侧直连拿到这种字节时别再往上交：交给 <img> 只会是一块灰，
-             * 抛出去让上层改走服务端（那边会解/补），或者由前端显示占位。
-             */
+            long deadline = System.currentTimeMillis() + Math.max(1500, budgetMs);
+            byte[] fetched = null;
+            for (String candidate : coverUrls(url)) {
+                long left = deadline - System.currentTimeMillis();
+                if (left < 800) break;
+                fetched = com.veyra.gybeyond.localsrc.Net.peek(candidate, null, (int) Math.min(left, 12000), 8L << 20, true);
+                /*
+                 * 黄果旧版的图床会把 JPEG 的头部几十上百字节换成乱码（服务端有专门的补头逻辑）。
+                 * 端侧直连拿到这种字节时别再往上交：交给 <img> 只会是一块灰，
+                 * 抛出去让上层改走服务端（那边会解/补），或者由前端显示占位。
+                 */
+                if (fetched != null && fetched.length >= 64 && !ImageBytes.mimeOf(fetched).isEmpty()) break;
+                fetched = null;
+            }
+            if (fetched == null) throw new IllegalStateException("封面下载失败");
+            String mime = ImageBytes.mimeOf(fetched);
             if (mime.isEmpty()) throw new IllegalStateException("封面不是可识别的图片");
             try (FileOutputStream output = new FileOutputStream(file)) {
-                output.write(bytes);
+                output.write(fetched);
             }
             trim();
-            return "data:" + mime + ";base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
+            return "data:" + mime + ";base64," + Base64.encodeToString(fetched, Base64.NO_WRAP);
         }
         String mime = ImageBytes.mimeOf(bytes);
         return "data:" + mime + ";base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
