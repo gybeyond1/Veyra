@@ -122,6 +122,13 @@ final class DualContentRepository {
          */
         try {
             return remote.coverData(url);
+        } catch (AccountService.AccountApiException error) {
+            /*
+             * 503 = 后端明确说「这个图床现在整站取不到」（已经连续失败在熔断期）。
+             * 手机出口一样不通，再直连只会把这条线程占住 8 秒，同屏其他封面全跟着排队。
+             */
+            if (error.status == 503) throw new IllegalStateException(error.getMessage());
+            Log.w(TAG, "后端封面失败，改走端侧直连：" + error.getMessage());
         } catch (Exception error) {
             Log.w(TAG, "后端封面失败，改走端侧直连：" + error.getMessage());
         }

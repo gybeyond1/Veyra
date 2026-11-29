@@ -179,6 +179,17 @@ final class BackendSiteRepository {
             String encoded = URLEncoder.encode(url, "UTF-8");
             try {
                 bytes = account.getBytes("api/sources/" + site + "/cover?url=" + encoded);
+            } catch (AccountService.AccountApiException first) {
+                /*
+                 * 503 = 后端判定这个图床整站都不通，换 redirect=1 让手机自己取也没意义，
+                 * 只会再多挂一条线程。直接交给上层放弃。
+                 */
+                if (first.status == 503) throw first;
+                /*
+                 * 后端取不到这张图（源站 CDN 会因为机房出口直接 403），那就让它 302 回来，
+                 * 由手机自己去拉：同一张图，出口换成用户的网络就能拿到。
+                 */
+                bytes = account.getBytes("api/sources/" + site + "/cover?redirect=1&url=" + encoded);
             } catch (Exception first) {
                 /*
                  * 后端取不到这张图（源站 CDN 会因为机房出口直接 403），那就让它 302 回来，

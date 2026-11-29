@@ -488,7 +488,8 @@ final class AccountService {
         }
     }
 
-    private static final class AccountApiException extends Exception {
+    /* 包内可见：调用方要按状态码区分「服务器网络问题」和「源站确实没图」 */
+    static final class AccountApiException extends Exception {
         final int status;
         AccountApiException(int status, String message) {
             super(message);

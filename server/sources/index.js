@@ -26,6 +26,27 @@ const COVER_TTL = 10 * 60 * 1000;
 const COVER_MAX = 240;
 
 /*
+ * 单张封面的总预算：从开始取到放弃，最多 8 秒。
+ * 以前没有上限，一条链路能串成「直连 15s + curl 15s + 代理 12s」= 40 多秒，
+ * 一屏 24 张就够用户等一两分钟 —— 用户反馈的「慢得离谱」正是这个。
+ */
+const COVER_BUDGET = 8000;
+/* 同一个图床连续失败几次就熔断，别让 24 张图各跑一遍超时 */
+const hostBreaker = new Map();
+const BREAKER_AFTER = 2;
+const BREAKER_MS = 45 * 1000;
+
+/** 这个图床是不是正处在熔断期（路由据此给出 503，而不是让手机再试一遍） */
+function isCoverHostBroken(url) {
+  try {
+    const hit = hostBreaker.get(new URL(String(url || '')).host);
+    return Boolean(hit && hit.until > Date.now());
+  } catch {
+    return false;
+  }
+}
+
+/*
  * 私密源清单 —— 只保留这五个，顺序即客户端「切源」弹窗里的顺序。
  * 下架过的（黄豆 tideember.cc 已无 DNS、野果只认手机出口、禁果正片要 VIP）
  * 实现已删除，别再往这里加「留着当备胎」的代码：留着的选项点了必失败，
@@ -61,30 +82,57 @@ async function loadCover(sourceId, targetUrl) {
     return null;
   }
   if (target.protocol !== 'http:' && target.protocol !== 'https:') return null;
+
+  /*
+   * 整个图床不通时，一屏 24 张图不该各跑一遍超时。
+   * 同一个 host 连着两次彻底失败就先熔断 45 秒：期间直接返回「没有」，
+   * 前端秒出色块，等熔断过去自己会恢复。这比让用户对着空白干等两分钟强。
+   */
+  const coverHost = target.host;
+  const breaker = hostBreaker.get(coverHost);
+  if (breaker && breaker.until > Date.now()) return null;
+
+  const deadline = Date.now() + COVER_BUDGET;
+  const left = () => Math.max(1200, deadline - Date.now());
+
   // 封面 CDN 的防盗链规则两派都有：有的认 Referer，有的只要带 Referer 就 403
   // （黄果旧版那张图就是后者）。所以先裸取，被拒了再补源站 Referer 重试一次，
-  // 两次都不行再走管理台的后端代理（帝果按出口 IP 拦，只有代理能治）。
+  // 真被出口 IP 拦（401/403）才走管理台的后端代理。
   const fetchCover = async (referer, viaBackendProxy) => {
     try {
       return await requestVia(
         target.toString(),
         {
           headers: { Accept: 'image/*,*/*', ...(referer ? { Referer: `${target.origin}/` } : {}) },
-          timeout: viaBackendProxy ? 12000 : 15000,
+          /* 总预算之内才有意义：剩下的时间不够就别再开一条注定超时的连接 */
+          timeout: Math.min(left(), viaBackendProxy ? 12000 : 15000),
           maxBytes: 8 << 20,
           backendProxy: viaBackendProxy,
         },
         ''
       );
     } catch {
-      // 连接层直接失败（超时/重置）也要能走到代理那一档，不能在这里抛死
+      // 连接层失败（超时/重置）由通道记忆那条路兜，这里只管返回失败
       return null;
     }
   };
   let upstream = await fetchCover(false, false);
   if (upstream && (upstream.status === 401 || upstream.status === 403)) upstream = await fetchCover(true, false);
-  if (!upstream || upstream.status < 200 || upstream.status >= 300) upstream = await fetchCover(true, true);
-  if (!upstream || upstream.status < 200 || upstream.status >= 300) return null;
+  /*
+   * 只有 401/403 才值得动用代理 —— 那是「你的出口 IP 被拦」，换个出口能治。
+   * 连接超时/DNS 不通走代理只是把同一段等待再付一次，所以不再触发。
+   */
+  if (upstream && (upstream.status === 401 || upstream.status === 403) && Date.now() < deadline) {
+    upstream = await fetchCover(true, true);
+  }
+  if (!upstream || upstream.status < 200 || upstream.status >= 300) {
+    const fails = (breaker && breaker.fails ? breaker.fails : 0) + 1;
+    hostBreaker.set(coverHost, fails >= BREAKER_AFTER
+      ? { fails: 0, until: Date.now() + BREAKER_MS }
+      : { fails, until: 0 });
+    return null;
+  }
+  hostBreaker.delete(coverHost);
   /*
    * 黄果旧版的封面是 AES 密文（响应头还给成 binary/octet-stream），直接转发必破图：
    * 浏览器拿到一堆乱码当图片渲染，用户看到的就是"封面加载不出来"。
@@ -149,8 +197,18 @@ function warmCovers(sourceId, items, limit = 9) {
 }
 
 /**
+ * 详情（含分集）统一入口：预热和路由共用同一份缓存，谁先取到谁填。
+ * 以前路由每次都直连源站，退出再点进来又等一遍 —— 这是「分集加载很慢」的一半原因。
+ * 5 分钟足够覆盖「点开 → 退出 → 再点开」，也不至于让新上线的集太久看不到。
+ */
+const DETAIL_TTL = 5 * 60 * 1000;
+function detailOf(provider, id) {
+  return cached(`${provider.id}:detail:${id}`, DETAIL_TTL, () => provider.detail(id));
+}
+
+/**
  * 详情预热：列表里的前几部先把详情（含分集）取回来。
- * 点进去时 provider 内部缓存已经命中，分集是立刻出来的，不用再等一趟源站。
+ * 点进去时缓存已经命中，分集是立刻出来的，不用再等一趟源站。
  */
 function warmDetails(provider, items, limit = 3) {
   if (!provider || typeof provider.detail !== 'function') return;
@@ -160,7 +218,7 @@ function warmDetails(provider, items, limit = 3) {
   const step = () => {
     if (index >= ids.length) return;
     const id = ids[index++];
-    Promise.resolve().then(() => provider.detail(id)).catch(() => {}).then(() => setTimeout(step, 260));
+    Promise.resolve().then(() => detailOf(provider, id)).catch(() => {}).then(() => setTimeout(step, 260));
   };
   setTimeout(step, 700);
 }
@@ -731,7 +789,8 @@ function mount(app, deps) {
     const provider = providerOf(req, res);
     if (!provider) return;
     try {
-      const data = await cached(`${provider.id}:home`, CACHE_TTL.home, () => provider.home());
+      /* 硬超时兜底：通道再出问题也最多让用户等 15 秒接到明确的错，而不是无限转圈 */
+      const data = await withTimeout(cached(`${provider.id}:home`, CACHE_TTL.home, () => provider.home()), 15000, '首页');
       res.json(data);
       /* 首屏预热：App 开始画格子的同时，后端已经在把封面和前几部的分集取回来 */
       const items = flattenItems(data);
@@ -749,7 +808,8 @@ function mount(app, deps) {
     const slug = String(req.query.slug || '');
     const page = Math.min(200, Math.max(1, Number(req.query.page) || 1));
     try {
-      const data = await cached(`${provider.id}:cat:${slug}:${page}`, CACHE_TTL.list, () => provider.category(slug, page));
+      /* 翻页最容易被一条挂住的连接拖住，这里给单页 15 秒上限 */
+      const data = await withTimeout(cached(`${provider.id}:cat:${slug}:${page}`, CACHE_TTL.list, () => provider.category(slug, page)), 15000, '分类');
       res.json(data);
       const items = flattenItems(data);
       warmCovers(provider.id, items, 9);
@@ -778,7 +838,9 @@ function mount(app, deps) {
     const provider = providerOf(req, res);
     if (!provider) return;
     try {
-      res.json(publicDetail(await provider.detail(String(req.query.id || ''))));
+      /* 详情要连打列表页 + 详情页，比单页慢，给 18 秒；命中缓存则是毫秒级 */
+      const id = String(req.query.id || '');
+      res.json(publicDetail(await withTimeout(detailOf(provider, id), 18000, '详情')));
     } catch (error) {
       res.status(502).json({ error: error.message || '详情加载失败' });
     }
@@ -932,6 +994,15 @@ function mount(app, deps) {
       }
       return res.status(404).end();
     };
+    /*
+     * 图床已经判定不通时给 503 而不是 404：手机端收到 404 会以为「后端没这张图」，
+     * 再自己直连试 8 秒 —— 同一张挂住的图，手机出口也一样不通，纯属白等。
+     * 503 让它立刻放弃，只画占位色块。帝果例外（302 让手机自己取，它认手机出口）。
+     */
+    if (!(provider && provider.coverDirect) && isCoverHostBroken(target.toString())) {
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(503).json({ error: '封面图床暂时不可达，稍后自动恢复' });
+    }
     try {
       /* 取图/解密/判魔数全在 loadCover 里，预热走的是同一份，命中就是内存直出 */
       const entry = await loadCover(String(req.params.source || ''), target.toString());

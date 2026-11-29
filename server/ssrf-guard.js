@@ -94,8 +94,19 @@ function isPrivateIp(ip) {
   return true;
 }
 
+/*
+ * 解析结果缓存 60 秒：一屏 24 张封面连着请求同一个图床，
+ * 以前每张都走一次 getaddrinfo（境外域名 100~300ms），光 DNS 就白花几秒。
+ * 只缓存成功且非空的结果 —— 解析失败立刻重试，不能把「暂时解析不出来」记成 60 秒。
+ * 代价是 DNS rebinding 的判定窗口变成 60 秒，对一个只取图片的出口可以接受。
+ */
+const dnsCache = new Map();
+const DNS_CACHE_MS = 60 * 1000;
+
 /** 解析域名的全部 A/AAAA 记录，带超时（系统解析器卡住时别把请求一起拖死）。 */
 function lookupAll(host) {
+  const hit = dnsCache.get(host);
+  if (hit && Date.now() - hit.at < DNS_CACHE_MS) return Promise.resolve(hit.list);
   return new Promise((resolve, reject) => {
     let settled = false;
     const timer = setTimeout(() => {
@@ -108,7 +119,12 @@ function lookupAll(host) {
       settled = true;
       clearTimeout(timer);
       if (err) return reject(new Error('域名解析失败：' + host));
-      resolve(Array.isArray(list) ? list : []);
+      const out = Array.isArray(list) ? list : [];
+      if (out.length) {
+        if (dnsCache.size > 400) dnsCache.clear();
+        dnsCache.set(host, { list: out, at: Date.now() });
+      }
+      resolve(out);
     });
   });
 }

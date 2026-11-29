@@ -172,8 +172,12 @@ final class LocalSiteRepository {
             file.delete();
         }
         if (bytes == null || bytes.length < 64) {
-            // 封面直连：图床多半不校验 Referer，带上反而 403（黄果旧版那个 CDN 就是这样）
-            bytes = com.veyra.gybeyond.localsrc.Net.peek(url, null, 15000, 8L << 20, true);
+            /*
+             * 封面直连：图床多半不校验 Referer，带上反而 403（黄果旧版那个 CDN 就是这样）。
+             * 超时给 8 秒 —— 这是「后端也取不到」之后的兜底，再久也不会更通，
+             * 只会把端侧那几条线程一起堵住，让同屏其他封面排队。
+             */
+            bytes = com.veyra.gybeyond.localsrc.Net.peek(url, null, 8000, 8L << 20, true);
             if (bytes == null || bytes.length < 64) throw new IllegalStateException("封面下载失败");
             String mime = ImageBytes.mimeOf(bytes);
             /*

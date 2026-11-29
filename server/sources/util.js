@@ -204,7 +204,8 @@ function curlOnce(url, options = {}, proxyUrl = '', insecure = false) {
 /** Node 侧失败里哪些值得再用 curl 试一次：TLS 指纹被拒、连接被重置、干等超时 */
 function worthCurlRetry(error) {
   const text = String((error && error.message) || error || '');
-  return /ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|TLS|SSL|handshake|请求超时|EAI_AGAIN|ETIMEDOUT|other side closed|aborted/i.test(text);
+  // 域名解析不出来（EAI_AGAIN）换客户端一样不通，试了纯属白花时间，所以不在列
+  return /ECONNRESET|ECONNREFUSED|EPIPE|socket hang up|TLS|SSL|handshake|请求超时|ETIMEDOUT|other side closed|aborted/i.test(text);
 }
 
 /* 管理台配的后端代理：由 sources/index.js 在 mount 时注册，provider 不用自己拿配置 */
@@ -212,6 +213,27 @@ let proxyProvider = null;
 function setBackendProxy(fn) {
   proxyProvider = typeof fn === 'function' ? fn : null;
 }
+
+/*
+ * 「这个 host 得用哪个客户端」的记忆。
+ *
+ * 有些源站按 TLS 指纹拦 Node：不 reset、不 403，就是不回包，一直挂到超时。
+ * 以前每次请求都要先白等满 15 秒才轮到 curl —— 一屏 24 张封面就是 24 次 15 秒，
+ * 表现成「图片最后都能出来，但要等一两分钟」。
+ *
+ * 现在第一次用 3 秒短超时试探，记住结果：能过 curl 的 host 之后直接走 curl，
+ * 一次都不再白等；直连正常的 host 则用完整超时，不受影响。
+ */
+const channelMemo = new Map(); // host -> { via: 'curl' | 'node', at }
+const CHANNEL_TTL = 10 * 60 * 1000;
+const PROBE_TIMEOUT = 3000;
+/* 探测失败的 host 也要有耐心：源站换个网络环境可能就好了，别记一辈子 */
+const channelOf = (host) => {
+  const hit = host && channelMemo.get(host);
+  if (!hit) return '';
+  if (Date.now() - hit.at > CHANNEL_TTL) { channelMemo.delete(host); return ''; }
+  return hit.via;
+};
 
 /**
  * 有代理走代理，没代理走原生 keep-alive 直连。
@@ -231,11 +253,37 @@ async function requestVia(url, options = {}, proxyUrl) {
     }
   }
   if (via) return requestViaProxy(url, rest, via);
+
+  let host = '';
+  try { host = new URL(url).host; } catch { /* 地址不合法就退化成不记忆 */ }
+  const known = host ? channelOf(host) : '';
+
+  // 认 curl 的站：直接走，省掉那次必然超时的直连
+  if (known === 'curl' && fallbackCurl) {
+    try {
+      const result = await requestCurl(url, rest, '');
+      if (host) channelMemo.set(host, { via: 'curl', at: Date.now() });
+      return result;
+    } catch (error) {
+      // curl 忽然不通了，忘掉这条记忆，下一次重新从直连探
+      if (host) channelMemo.delete(host);
+      throw error;
+    }
+  }
+
+  // 没见过的 host 用短超时探一下：能通 3 秒内就有响应，不能通也别在这儿干等 15 秒
+  const probing = !known && fallbackCurl;
+  const budget = Number(rest.timeout) || 15000;
   try {
-    return await request(url, rest);
+    const result = await request(url, probing ? { ...rest, timeout: Math.min(budget, PROBE_TIMEOUT) } : rest);
+    if (host && probing) channelMemo.set(host, { via: 'node', at: Date.now() });
+    return result;
   } catch (error) {
     if (!fallbackCurl || !worthCurlRetry(error)) throw error;
-    return requestCurl(url, rest, '');
+    // 探测阶段的 curl 同样别给满额：能通就是秒级，给 6 秒足够
+    const result = await requestCurl(url, probing ? { ...rest, timeout: Math.min(budget, PROBE_TIMEOUT * 2) } : rest, '');
+    if (host) channelMemo.set(host, { via: 'curl', at: Date.now() });
+    return result;
   }
 }
 
