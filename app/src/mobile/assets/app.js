@@ -2345,6 +2345,8 @@ async function pickPrivateSite(id, name) {
     const result = await api('private-site', { id, name });
     state.privateSite = { id: (result && result.id) || id, name: (result && result.name) || name };
     state.home = null; state.category = null; state.tags = null;
+    // 片单是按源分开存的：不清掉就会拿上一个源的收藏/历史先画一帧，看着像串源
+    state.library = null;
     // 分类是源站自己的：不清掉的话会拿上一个源的分类去请求新源（列表必空）
     state.privateCats = [];
     categoryIds.adult = ['', 'new'];

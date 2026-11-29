@@ -17,9 +17,11 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -290,15 +292,34 @@ final class AccountService {
         JSONObject result = new JSONObject();
         mergeGroup(result, "bookmarks", "bookmarkDeleted", "addedAt", local, remote);
         mergeGroup(result, "history", "historyDeleted", "updatedAt", local, remote);
+        /*
+         * 历史只留最近 50 部，但要按源分组算。
+         *
+         * 云端是一份 payload 装五个源，按总数裁 50 会让禁果的播放把帝果的历史挤掉；
+         * 裁下来的记录要在墓碑里写「源|id」——只写裸 id 的话，私密模式那边认不出是谁的，
+         * 下次同步又整条回来。
+         */
         JSONObject history = result.getJSONObject("history");
-        ArrayList<String> ids = new ArrayList<>();
-        for (Iterator<String> keys = history.keys(); keys.hasNext();) ids.add(keys.next());
-        ids.sort((a, b) -> Long.compare(history.optJSONObject(b).optLong("updatedAt"), history.optJSONObject(a).optLong("updatedAt")));
         JSONObject deleted = result.getJSONObject("historyDeleted");
-        for (int i = 50; i < ids.size(); i++) {
-            String id = ids.get(i);
-            deleted.put(id, Math.max(System.currentTimeMillis(), history.optJSONObject(id).optLong("updatedAt") + 1));
-            history.remove(id);
+        Map<String, ArrayList<String>> bySite = new HashMap<>();
+        for (Iterator<String> keys = history.keys(); keys.hasNext();) {
+            String id = keys.next();
+            JSONObject item = history.optJSONObject(id);
+            String site = item == null ? "" : item.optString("site", "");
+            ArrayList<String> group = bySite.get(site);
+            if (group == null) { group = new ArrayList<>(); bySite.put(site, group); }
+            group.add(id);
+        }
+        for (Map.Entry<String, ArrayList<String>> entry : bySite.entrySet()) {
+            ArrayList<String> ids = entry.getValue();
+            ids.sort((a, b) -> Long.compare(history.optJSONObject(b).optLong("updatedAt"), history.optJSONObject(a).optLong("updatedAt")));
+            for (int i = 50; i < ids.size(); i++) {
+                String id = ids.get(i);
+                JSONObject item = history.optJSONObject(id);
+                String key = entry.getKey().isEmpty() ? id : entry.getKey() + "|" + id;
+                deleted.put(key, Math.max(System.currentTimeMillis(), item == null ? 0 : item.optLong("updatedAt") + 1));
+                history.remove(id);
+            }
         }
         return result;
     }
