@@ -387,7 +387,7 @@ function setAccount(profile) {
   if (profile?.avatar) avatarImage.src = profile.avatar;
   else avatarImage.removeAttribute('src');
   avatarButton.classList.toggle('is-signed-in', Boolean(profile?.loggedIn));
-  avatarButton.setAttribute('aria-label', profile?.loggedIn ? `打开${profile.username}的账号管理` : '登录账号');
+  avatarButton.setAttribute('aria-label', profile?.loggedIn ? `打开${profile.username}的账号与设置` : '登录账号');
   const roleBadge = document.getElementById('account-role-badge');
   if (roleBadge) {
     const role = profile?.role === 'admin' ? 'admin' : profile?.role === 'vip' ? 'vip' : 'user';
@@ -571,6 +571,8 @@ function hideAuth() {
   if (scanBox) scanBox.hidden = true;
 }
 avatarButton.addEventListener('click', () => {
+  // 我的页：头像既是身份标识也是设置入口（原来右上角那颗设置按钮已去掉）
+  if (state.route === 'library') { goSettings(); return; }
   if (state.account.loggedIn) goAccountManagement();
   else showAuth();
 });
@@ -3759,7 +3761,7 @@ function rememberScreen() {
  * 这里改用同一份快照落位：DOM、滚动位置、横向滑动位置全部照旧，只补图和刷继续观看。
  * 页面容器、底栏、吸顶条这些壳照常走 setRoute / setNav 那套，不重画内容。
  */
-function restoreHomeFromBack() {
+function restoreHomeFromBack(toTop) {
   const snapshot = screenSnapshots.home;
   if (!snapshot || !snapshot.content || !snapshot.content.children.length) return false;
   // 骨架屏 / 错误态不算「那一屏」，别把它当首页恢复出来
@@ -3791,7 +3793,7 @@ function restoreHomeFromBack() {
    * 用户看到的就是「返回动画里首页还在原位，落位完一下跳回顶部 banner」。
    * 先记下来，等预览层撤掉、布局恢复可滚时（clearPredictivePreview / 下一帧）再写。
    */
-  const targetTop = snapshot.scrollTop || 0;
+  const targetTop = toTop ? 0 : (snapshot.scrollTop || 0);
   scroll.scrollTop = targetTop;
   const settle = () => {
     if (state.route !== 'home' || touching) return;
@@ -3864,11 +3866,11 @@ function setRoute(route) {
   window.hgThemeRefresh?.();
   document.getElementById('app').classList.toggle('route-detail', route === 'detail');
   window.AndroidHost?.setDetailMode?.(route === 'detail');
-  headerSettings.hidden = route !== 'library';
+  headerSettings.hidden = true;
   // 刷剧形态的可见性跟着 route 走：回首页 → resume，离开首页 → pause（不销毁播放器）
   window.__bingeSync && window.__bingeSync();
-  searchInput.placeholder = libraryArea ? '搜索观看历史和收藏' : privateMode() ? '搜索剧名或 #标签' : '搜索剧名';
-  searchInput.setAttribute('aria-label', libraryArea ? '搜索观看历史和收藏' : '搜索剧名或标签');
+  searchInput.placeholder = '搜索剧名';
+  searchInput.setAttribute('aria-label', '搜索剧名');
   if (route === 'library') searchInput.value = state.libraryQuery;
   updateBackEnabled();
   // 落到根页面就补预取：否则用户点 tab 进来立刻横滑时，相邻页还没缓存、落的是骨架，
@@ -3994,10 +3996,9 @@ window.hgPredictiveBackStart = fromRight => {
   if (state.route === 'detail' || state.route === 'settings') {
     const header = document.querySelector('#app > .app-top').cloneNode(true);
     const settings = header.querySelector('.header-settings');
-    settings.hidden = destination !== 'library';
+    settings.hidden = true;
     if (destination === 'library') {
       const input = header.querySelector('.search-input');
-      input.placeholder = '搜索观看历史和收藏';
       input.value = state.libraryQuery;
     }
     header.querySelectorAll('[id]').forEach(node => node.removeAttribute('id'));
@@ -4100,15 +4101,15 @@ function setNav(tab, keepScroll) {
   if (!keepScroll) scroll.scrollTop = 0;
 }
 
-async function goHome(keepScroll = false) {
+async function goHome(keepScroll = false, toTop = false) {
   pendingHomeScroll = null;
   // 横滑落位（keepScroll）时优先复用离开时的快照：重画一次整页，封面会重新解码，
   // 那一下白闪就是「滑回来卡一下」。swipeAdopting 为真说明真实 DOM 已就位，不用管。
-  if (keepScroll && !swipeAdopting && restoreHomeFromBack()) return;
+  if (keepScroll && !swipeAdopting && restoreHomeFromBack(toTop)) return;
   const token = ++routeToken;
   const adopted = swipeAdopting; swipeAdopting = false;   // 滑动已把首页真实 DOM 放好了就别再画一遍
   stopBannerAuto();
-  setRoute('home'); state.tab = 'home'; setNav('home', keepScroll);
+  setRoute('home'); state.tab = 'home'; setNav('home', keepScroll && !toTop);
   if (privateMode()) { await goHomePrivate(token, adopted); return; }
   const refreshing = api('home');
   const [cached, library] = await Promise.all([api('cached', { key: 'home' }).catch(() => null), api('library').catch(() => null)]);
@@ -4329,14 +4330,14 @@ async function loadMoreListing() {
   }
 }
 
-async function goCategory(tab, sub = state.sub[tab], keepCompact = false, keepScroll = false) {
+async function goCategory(tab, sub = state.sub[tab], keepCompact = false, keepScroll = false, toTop = false) {
   const token = ++routeToken;
   const adopted = swipeAdopting; swipeAdopting = false;
   categoryObserver?.disconnect();
   stopBannerAuto();
   if (state.route === 'home') rememberScreen();
   setRoute('category'); state.tab = tab; state.sub[tab] = sub; state.category = null; state.categoryBanner = 0;
-  if (!keepCompact) setNav(tab, keepScroll);
+  if (!keepCompact) setNav(tab, keepScroll && !toTop);
   const id = categoryId();
   const refreshing = api('category', { id, page: 1 });
   const cached = await api('cached', { key: `category:${id}:1` }).catch(() => null);
@@ -4378,12 +4379,12 @@ async function goCategory(tab, sub = state.sub[tab], keepCompact = false, keepSc
   }
 }
 
-async function goLibrary(tab = 'history', keepScroll = false) {
+async function goLibrary(tab = 'history', keepScroll = false, toTop = false) {
   const token = ++routeToken;
   const adopted = swipeAdopting; swipeAdopting = false;
   if (state.route === 'home') rememberScreen();
   state.libraryTab = tab;
-  setRoute('library'); state.tab = 'library'; setNav('library', keepScroll);
+  setRoute('library'); state.tab = 'library'; setNav('library', keepScroll && !toTop);
   if (!adopted) renderSkeleton();
   try {
     const library = await api('library'); if (token !== routeToken) return; state.library = library;
@@ -4585,6 +4586,15 @@ function returnFromDetail() {
   document.querySelectorAll('#dock [data-nav]').forEach(button =>
     button.classList.toggle('active', button.dataset.nav === state.tab));
   scroll.scrollTop = previous.scrollTop || 0;
+  /*
+   * 转场层（stage/surface）要到 close 动画结束才撤，在那之前 #scroll 的布局还夹着
+   * 转场层，这次写入会被 clamp 回 0 —— 表现就是「返回首页后停在最上面」。
+   * 等布局彻底恢复后再补一次；转场层里画的就是同一位置，补这一下看不出跳。
+   */
+  const restoreTop = previous.scrollTop || 0;
+  if (restoreTop) requestAnimationFrame(() => {
+    if (state.route === previous.route && Math.abs(scroll.scrollTop - restoreTop) > 2) scroll.scrollTop = restoreTop;
+  });
   if (previous.route === 'category') compact.innerHTML = compactMarkup();
   updateCompact();
   hydrateImages();
@@ -5208,7 +5218,8 @@ function swipeResolve(delta) {
     /* 私密的底栏只有两个按钮，按钮下标和这份顺序对不上；透镜让它落位时自己跳过去，
        不做跟手插值，免得从藏掉的「分类」按钮位置上滑过去 */
     step: privateMode() ? null : [index, index + delta],
-    go: () => navigateDock(next, true),
+    // 跨页：新页必须落到自己的顶部（预览也是顶部），不能继承当前页的滚动量
+    go: () => navigateDock(next, true, true),
     build: () => swipeBuildCached(key) || swipeBuildSkeleton(key),
   };
 }
@@ -5302,7 +5313,20 @@ function swipeOpenTrack(delta, dx) {
    * 而且是相对「未滚动的内容坐标」。所以这里要把滚动量加回去，少加就是整页下移一屏。
    */
   const contentTop = Math.round((content.getBoundingClientRect() || box).top);
-  const panelTop = Math.round(contentTop - box.top + scroll.scrollTop);
+  /*
+   * 跨底栏页（page）：新页从它自己的顶部开始。以前一律加 scroll.scrollTop，
+   * 首页滚到 2/3 处再滑到剧场，剧场也停在 2/3 —— 滑过去看到的是半截列表。
+   * 页内子项（inline）本来就是同一页，仍按当前滚动位置对齐。
+   */
+  /*
+   * fixed 的包含块是 #scroll 的「未滚动坐标」，实际视口位置 = box.top + top - scrollTop。
+   *  - inline：跟着当前滚动位置走（同一页），所以 top 要含 contentTop 的滚动偏移。
+   *  - page  ：新页要显示自己的顶部，视口位置必须恒为内容顶 —— top 取 padding-top + 滚动量。
+   */
+  const scrollPadTop = parseFloat(getComputedStyle(scroll).paddingTop) || 0;
+  const panelTop = resolve.mode === 'inline'
+    ? Math.round(contentTop - box.top + scroll.scrollTop)
+    : Math.round(scrollPadTop + scroll.scrollTop);
   content.appendChild(panel);
   panel.style.position = 'fixed';
   panel.style.left = '0';
@@ -5358,6 +5382,14 @@ function swipeOpenTrack(delta, dx) {
         shell.style.cssText += `;position:fixed;left:${Math.round(pageRect.left)}px;top:${Math.round(pageRect.top)}px;width:${Math.round(pageRect.width)}px;z-index:14;pointer-events:none;`;
         document.body.appendChild(shell);
         track.clones.push(shell);
+        /*
+         * 壳是 position:fixed，自己就建立了 BFC —— 子元素（.segmented 的 margin-top:14px）
+         * 不再和父级折叠，壳里整块内容比原页低 14px。滑动全程 tab 偏下、松手壳一撤
+         * 又弹回去，就是「上面两个子项下移一下」的来源。
+         * 别去改 margin：壳里对了原页又错。按两边矩形差把壳整体提上去。
+         */
+        const shellDrift = Math.round(tab.getBoundingClientRect().top - shellTab.getBoundingClientRect().top);
+        if (shellDrift) shell.style.top = `${Math.round(pageRect.top) + shellDrift}px`;
         // 壳里的 tab 栏是克隆体：只要它的透镜跟手，不要再绑一套手势（它也收不到 pointer 事件）
         shellTab.setAttribute('data-seg-no-gesture', '');
         track.tabAnim = swipeBuildTabAnim(shellTab, resolve.step);
@@ -5497,7 +5529,8 @@ function swipeCloseTrack(commit) {
        * 开轨时把纵向滚动锁了（overflowY/touch-action），锁与放之间浏览器可能把
        * scrollTop 调一下，落位这里显式写回，画面才不会在松手时跳一格。
        */
-      scroll.scrollTop = t.previousScrollTop;
+      // 跨页落位：新页从顶部接手（滑动中它也是按顶部预览的），页内子项保持原滚动位置。
+      scroll.scrollTop = t.mode === 'page' ? 0 : t.previousScrollTop;
       swiping = false;
       swipeAdopting = swipeAdoptable(t.panel);
       swipeSaveGuard = true;
@@ -5599,12 +5632,12 @@ scroll.addEventListener('touchcancel', () => {
   else if (axis === 'x') swipeSettleBack();
 });
 
-function navigateDock(tab, keepScroll = false) {
+function navigateDock(tab, keepScroll = false, toTop = false) {
   try { swipeSaveCurrent(); } catch (ignore) { }   // 点底栏离开时也存一份，滑动回来能直接秒出
   if (state.route === 'detail') state.previous = null;
-  if (tab === 'home') goHome(keepScroll);
-  else if (tab === 'library') goLibrary('history', keepScroll);
-  else goCategory(tab, state.sub[tab], false, keepScroll);
+  if (tab === 'home') goHome(keepScroll, toTop);
+  else if (tab === 'library') goLibrary('history', keepScroll, toTop);
+  else goCategory(tab, state.sub[tab], false, keepScroll, toTop);
 }
 
 function tapDock(button) {

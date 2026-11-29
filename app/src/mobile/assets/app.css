@@ -13,10 +13,18 @@ img[data-cover]:not([src]){opacity:0}.poster img,.hero img,.category-spotlight>i
 .hero-slide{position:absolute;inset:0;overflow:hidden;background:var(--hero-tint-light);will-change:transform}html[data-theme=dark] .hero-slide{background:var(--hero-tint-dark)}.hero-slide.animating{transition:transform .32s cubic-bezier(.2,.72,.16,1)}.poster-letter{display:none}.poster.fallback .poster-letter{display:grid;place-items:center;position:absolute;inset:0}.poster.loading:before{content:"";position:absolute;inset:0;z-index:1;background:linear-gradient(105deg,var(--panel) 23%,#fff7 45%,var(--panel) 68%);background-size:230% 100%;animation:shimmer 1.5s linear infinite}html[data-theme=dark] .poster.loading:before{background:linear-gradient(105deg,var(--panel) 23%,#fff2 45%,var(--panel) 68%);background-size:230% 100%}@media(prefers-reduced-motion:reduce){.hero-slide.animating{transition:none}.poster.loading:before{animation:none}}
 .hero-copy h2{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}.hero-index,.hero-index b,html[data-theme=dark] .hero-index,html[data-theme=dark] .hero-index b{color:#fff;text-shadow:0 1px 5px #000c}
 .app-icon{clip-path:inset(0 9% 0 0)}
-.back-preview{position:absolute;inset:calc(65px + var(--status-bar-height)) 0 0;z-index:1;overflow:hidden;background:var(--bg);pointer-events:none}
+/* 预览层铺满整屏、自己用 padding-top 让内容从「#scroll 内容顶」开始。
+   以前从 65px+状态栏 起裁：顶部搜索框背后没有任何内容，玻璃采样到纯背景 → 渲染成一块色块；
+   克隆内容又在 65px 处被硬切，海报只剩半截，返回完成才复原 —— 那一下就是割裂感。 */
+.back-preview{position:absolute;inset:0;z-index:1;overflow:hidden;background:var(--mat-page);padding-top:calc(58px + var(--status-bar-height));pointer-events:none}
 /* 刷剧态返回：预览层必须透明 —— 后面暂停住的原生视频帧就是「刷剧页」本身，
    再叠一层克隆的底栏/卡片，看着就是原地返回，不会闪一下传统首页。 */
-.back-preview.back-preview-binge{inset:0;background:transparent}
+.back-preview.back-preview-binge{inset:0;background:transparent;padding-top:0}
+/* 预览层铺满了：#scroll 平移出去时，顶部搜索框要留在最上层（它背后就是预览内容，
+   玻璃才有东西可采样），否则会被预览层整块盖住。 */
+#app.predictive-active>.app-top{z-index:3}
+/* 「我的」页：头像在搜索框左侧同一行（搜索框随之变短），设置入口就是这个头像。 */
+#app[data-route=library] .app-top .account-avatar{display:grid}
 #app.binge-preview{background:transparent!important}
 body.binge-preview{background:transparent!important}
 /* 预览期间给 #app 临时挂了 .binge（让克隆的底栏/卡片吃刷剧玻璃），
@@ -25,7 +33,7 @@ body.binge-preview{background:transparent!important}
 .back-preview-binge>#dock,.back-preview-binge>nav,.back-preview-binge>button{pointer-events:none}
 .back-preview-binge #binge{display:flex}
 .back-preview-binge>button#binge-fab,.back-preview-binge #binge-fab{position:absolute}.back-preview>div{min-height:100%;padding-bottom:110px}.predictive-active #scroll{position:relative;z-index:2;background:var(--bg);will-change:transform;overflow:hidden}
-#app{--screen-corner-topLeft:22px;--screen-corner-topRight:22px;--screen-corner-bottomRight:22px;--screen-corner-bottomLeft:22px}#app.route-detail>.app-top{display:none}#app.route-detail>#scroll{height:100%}#app.route-detail>.back-preview{inset:0}.predictive-active #scroll{border-radius:var(--screen-corner-topLeft) var(--screen-corner-topRight) var(--screen-corner-bottomRight) var(--screen-corner-bottomLeft)}
+#app{--screen-corner-topLeft:22px;--screen-corner-topRight:22px;--screen-corner-bottomRight:22px;--screen-corner-bottomLeft:22px}#app.route-detail>.app-top{display:none}#app.route-detail>#scroll{height:100%}#app.route-detail>.back-preview{inset:0;padding-top:0}.predictive-active #scroll{border-radius:var(--screen-corner-topLeft) var(--screen-corner-topRight) var(--screen-corner-bottomRight) var(--screen-corner-bottomLeft)}
 .listing-page{padding:20px 17px 0}.listing-back{display:inline-flex;align-items:center;gap:4px;padding:0;border:0;background:none;color:var(--muted);font-size:12px}.listing-back svg{width:16px;height:16px}.listing-page h1{font-size:26px;letter-spacing:-.04em;margin:18px 0 5px}.listing-page>p{color:var(--muted);font-size:12px;margin:0}.listing-grid{margin-top:20px}.listing-footer{min-height:78px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px}.listing-footer button{border:1px solid var(--line);border-radius:calc(10px * var(--corner-scale,1));background:var(--panel);color:var(--text);padding:10px 14px;font-size:12px}
 .category-spotlight-copy button{display:inline-flex;align-items:center;justify-content:center;gap:4px;line-height:1.2}.category-spotlight-copy button svg{display:block;width:14px;height:14px;flex:none}
 .category-section{margin:24px -17px 0}.category-section .section-heading{align-items:center}.category-count{color:var(--muted);font-size:11px}.category-grid{margin-top:0;padding:0 18px}.category-footer{min-height:78px;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px}.category-sentinel{display:block;width:100%;height:1px}.category-footer button{border:1px solid var(--line);border-radius:calc(10px * var(--corner-scale,1));background:var(--panel);color:var(--text);padding:10px 14px;font-size:12px}
@@ -111,7 +119,7 @@ button,a,input,[role=tab]{-webkit-tap-highlight-color:transparent}button{transit
 #app[data-route=settings]>.app-top{display:none}
 #app[data-route=settings]::before{content:"";position:absolute;top:0;left:0;right:0;height:calc(-2px + var(--status-bar-height));pointer-events:none;z-index:5;background:linear-gradient(180deg,rgba(34,32,25,.012),rgba(34,32,25,.012) calc(100% - 1px),rgba(34,32,25,.06) calc(100% - 1px),rgba(34,32,25,.06))}html[data-theme=dark] #app[data-route=settings]::before{background:linear-gradient(180deg,rgba(245,241,231,.012),rgba(245,241,231,.012) calc(100% - 1px),rgba(245,241,231,.06) calc(100% - 1px),rgba(245,241,231,.06))}#app[data-route=settings]>#scroll{height:100%}
 #app[data-route=settings] .settings-page{padding-top:8px}
-#app[data-route=settings]>.back-preview{inset:0}
+#app[data-route=settings]>.back-preview{inset:0;padding-top:0}
 
 /* Homepage shelves show two rows while retaining horizontal browsing. */
 .home-page .film-row{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));grid-auto-flow:row;column-gap:10px;row-gap:18px;align-items:start;padding:0 18px}
