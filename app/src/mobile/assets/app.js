@@ -265,6 +265,8 @@ let observer;
 let listingObserver;
 let categoryObserver;
 const screenSnapshots = {};
+/* 返回首页时，滚动位置要等预测性返回的预览层撤掉才能落地（见 restoreHomeFromBack） */
+let pendingHomeScroll = null;
 let predictivePreview;
 let predictiveTimer;
 let predictiveSourceNode;
@@ -3782,7 +3784,25 @@ function restoreHomeFromBack() {
   content.querySelectorAll('.film-row,.filter-row,.home-tag-scroll').forEach((row, index) => {
     row.scrollLeft = snapshot.horizontalScroll?.[index] || 0;
   });
-  scroll.scrollTop = snapshot.scrollTop || 0;
+  /*
+   * 滚动位置要「等能滚了再设」。预测性返回的预览层还挂着时 #app 上带
+   * .predictive-active，那条规则把 #scroll 改成 overflow:hidden 且高度被内容撑开
+   * （scrollHeight === clientHeight），这一瞬间写 scrollTop 会被直接吃掉 ——
+   * 用户看到的就是「返回动画里首页还在原位，落位完一下跳回顶部 banner」。
+   * 先记下来，等预览层撤掉、布局恢复可滚时（clearPredictivePreview / 下一帧）再写。
+   */
+  const targetTop = snapshot.scrollTop || 0;
+  scroll.scrollTop = targetTop;
+  const settle = () => {
+    if (state.route !== 'home' || touching) return;
+    if (scroll.scrollHeight - scroll.clientHeight < 1) return;   // 还锁着，等下一拍
+    if (Math.abs(scroll.scrollTop - targetTop) > 2) scroll.scrollTop = targetTop;
+  };
+  // 只有「预览层还挂着」这一种情况才需要延后补一次；否则 pending 会留到下次
+  // 关预览时把用户自己滚到的位置拽回去。
+  if (document.getElementById('app').classList.contains('predictive-active')) pendingHomeScroll = targetTop;
+  requestAnimationFrame(settle);
+  setTimeout(settle, 260);
   updateCompact();
   hydrateImages();
   if (isBannerRoute()) { restoreBannerIndex(); scheduleBannerAuto(); }
@@ -3904,6 +3924,23 @@ function clearPredictivePreview() {
     bingePreviewClass = false;
     document.getElementById('app').classList.remove('binge');
     window.__bingeSync && window.__bingeSync();
+  }
+  /*
+   * 预览层撤掉，#scroll 从 overflow:hidden 恢复成可滚，这一帧才量得到真实高度。
+   * 顺序很重要：先把返回位置放回去，再撤掉平移。反过来会闪一帧「内容停在顶部」，
+   * 就是用户说的「彻底返回后又跳回最上面的 banner」。
+   */
+  if (pendingHomeScroll != null) {
+    const top = pendingHomeScroll;
+    pendingHomeScroll = null;
+    requestAnimationFrame(() => {
+      // 这里不看 touching：系统返回手势的 touchend 未必派发到 WebView，
+      // 卡在 true 就永远补不上，宁可多校正这一次。
+      if (state.route === 'home' && Math.abs(scroll.scrollTop - top) > 2) scroll.scrollTop = top;
+      scroll.style.removeProperty('transition');
+      scroll.style.removeProperty('transform');
+    });
+    return;
   }
   scroll.style.removeProperty('transition');
   scroll.style.removeProperty('transform');
@@ -4064,6 +4101,7 @@ function setNav(tab, keepScroll) {
 }
 
 async function goHome(keepScroll = false) {
+  pendingHomeScroll = null;
   // 横滑落位（keepScroll）时优先复用离开时的快照：重画一次整页，封面会重新解码，
   // 那一下白闪就是「滑回来卡一下」。swipeAdopting 为真说明真实 DOM 已就位，不用管。
   if (keepScroll && !swipeAdopting && restoreHomeFromBack()) return;
@@ -5238,6 +5276,7 @@ function swipeOpenTrack(delta, dx) {
     width: panel.style.width, zIndex: panel.style.zIndex,
   };
   const scrollOverflowX = scroll.style.overflowX;
+  const scrollOverflowY = scroll.style.overflowY;
   const previousScrollTop = scroll.scrollTop;
   /*
    * 旧页原地不动，改由「目标页浮起来」来预览。
@@ -5250,6 +5289,14 @@ function swipeOpenTrack(delta, dx) {
    * 视觉位置上横向平移；落位时它恢复普通流、旧页删掉，滚动位置全程不变，垂直零跳变。
    */
   scroll.style.overflowX = 'hidden';
+  /*
+   * 纵向也一起锁住。touchmove 里确实 preventDefault 了，可安卓 WebView 的滚动会先在
+   * 合成线程跑一段，主线程这一下拦不住 —— 手指从斜上方拖过来时页面还是往下滑，
+   * 目标页是按「开轨那一刻的滚动位置」定位的，一滚就整页错位（用户看到的就是
+   * 左右滑到一半、内容上下漂）。
+   */
+  scroll.style.touchAction = 'none';
+  scroll.style.overflowY = 'hidden';
   /*
    * fixed 的包含块不是视口：#scroll 上有 will-change:transform，fixed 会相对它定位，
    * 而且是相对「未滚动的内容坐标」。所以这里要把滚动量加回去，少加就是整页下移一屏。
@@ -5264,16 +5311,19 @@ function swipeOpenTrack(delta, dx) {
   panel.style.marginTop = '0';
   panel.style.zIndex = '1';
   /*
-   * 再补一次「内容首块」的落差：旧页可能已经滚到页头收起的状态，克隆体是未滚动形态，
-   * 页头高度差十几像素，卡片就会比旧页低一截。旧页这次不动、新页刚定位，两边都量得准。
+   * 页内子项（inline）：页头已被钉住、目标页的页头也摘掉了，只剩内容区在动，
+   * 那就比「tab 栏下方第一块」—— 旧页页头可能已收起，按页面顶部对齐会差一截。
+   *
+   * 跨底栏页（page）：两页各自从自己的页头开始画，顶部对齐才是对的。以前这里
+   * 一律按内容首块去补，两页页头结构不一样（首页是 hero / 搜索栏，我的页是标题+tab）
+   * 时整页被推下去几十像素 —— 屏幕上就并排站着两组「我的」，用户说「凭空多出一组」。
    */
-  {
-    const firstOf = el => el && (el.querySelector('.library-count') || el.querySelector('.poster')
-      || el.querySelector('.search-grid') || el.querySelector('.listing-grid')
-      || el.querySelector('.download-card') || el.querySelector('#library-downloads')
-      || el.firstElementChild);
-    const from = current && firstOf(current);
-    const to = firstOf(panel);
+  const afterTab = el => {
+    const bar = el && el.querySelector(SWIPE_TAB_BAR_SELECTOR);
+    return bar && bar.parentElement ? bar.nextElementSibling : null;
+  };
+  if (resolve.mode === 'inline') {
+    const from = afterTab(current), to = afterTab(panel);
     if (from && to) {
       const drift = Math.round(from.getBoundingClientRect().top - to.getBoundingClientRect().top);
       if (drift) panel.style.top = `${panelTop + drift}px`;
@@ -5281,7 +5331,7 @@ function swipeOpenTrack(delta, dx) {
   }
   // inline（页内子项）：页头克隆到独立固定层绝对钉住（不可能被任何容器裁剪），
   // 内容区单独平移；面板从内容区顶部开始，目标页页头临时摘除使内容对齐。
-  const track = { panel, current, currentStyle, panelMotion, scrollOverflowX, previousScrollTop, mode: 'page', width: Math.round(box.width || scroll.clientWidth || 360), dirSign: delta > 0 ? 1 : -1, guard: 0, resolve, pinned: [], clones: [], moving: [], savedDisplays: [] };
+  const track = { panel, current, currentStyle, panelMotion, scrollOverflowX, scrollOverflowY, previousScrollTop, mode: 'page', width: Math.round(box.width || scroll.clientWidth || 360), dirSign: delta > 0 ? 1 : -1, guard: 0, resolve, pinned: [], panelHeader: [], clones: [], moving: [], savedDisplays: [] };
   const pageNode = current;
   if (resolve.mode === 'inline' && pageNode) {
     const tab = pageNode.querySelector(SWIPE_TAB_BAR_SELECTOR);
@@ -5313,6 +5363,18 @@ function swipeOpenTrack(delta, dx) {
         track.tabAnim = swipeBuildTabAnim(shellTab, resolve.step);
       }
       for (const el of track.pinned) el.style.visibility = 'hidden';   // 原页头让位给壳
+      /*
+       * 目标页的页头也得摘掉。
+       * 壳里已经钉着一份页头，目标页若带着自己的「我的 / 观看历史·我的收藏」一起
+       * 横移进来，屏幕上就并排出现两组子项（用户截图：两个「我的」、四五个 tab）。
+       * 用 visibility 而不是 display：高度留着，内容区的位置才跟旧页对得上。
+       */
+      const panelTab = panel.querySelector(SWIPE_TAB_BAR_SELECTOR);
+      if (panelTab && panelTab.parentElement) {
+        const pk = [...panelTab.parentElement.children];
+        track.panelHeader = pk.slice(0, pk.indexOf(panelTab) + 1);
+        for (const el of track.panelHeader) el.style.visibility = 'hidden';
+      }
     }
   }
   if (track.mode === 'inline') {
@@ -5346,6 +5408,9 @@ function swipeLayTrack(dx) {
 // 收拾：把为跟手临时加的行内样式/克隆全部撤掉
 function swipeClearTabs(t) {
   for (const el of t.pinned || []) el.style.visibility = '';
+  // 目标页页头必须在 SegGlass 重新测量之前恢复：量到隐藏态会得到 0 宽度，
+  // 高亮落位后就直接消失。
+  for (const el of t.panelHeader || []) el.style.visibility = '';
   for (const [el, d] of t.savedDisplays || []) el.style.display = d;
   for (const el of t.moving || []) { el.style.transform = ''; el.style.transition = ''; }
   // 预览时真实目标页头 display:none，SegGlass 首次测量会得到 0 宽度。
@@ -5395,6 +5460,8 @@ function swipeCloseTrack(commit) {
     t.panel.style.width = m.width;
     t.panel.style.zIndex = m.zIndex;
     scroll.style.overflowX = t.scrollOverflowX;
+    scroll.style.overflowY = t.scrollOverflowY;
+    scroll.style.touchAction = '';
   };
   const moveCurrent = x => {
     if (t.mode === 'inline') {
@@ -5427,12 +5494,10 @@ function swipeCloseTrack(commit) {
       if (t.current) t.current.remove();
       /*
        * 页内子项：保持原来的滚动位置。
-       * 预览阶段目标页的 marginTop 是按「当前滚动位置」算出来的（M = 页头高 - 滚动量），
-       * 落位时页头恢复、margin 撤销，只有把 scrollTop 一起还原，三者才刚好抵消。
-       * 以前这里一律归零 —— 在中部滑动时，画面会先对齐预览、松手再整体弹回顶部，
-       * 那一下就是「卡一下」。
+       * 开轨时把纵向滚动锁了（overflowY/touch-action），锁与放之间浏览器可能把
+       * scrollTop 调一下，落位这里显式写回，画面才不会在松手时跳一格。
        */
-      // 旧页全程没动过，滚动位置也一直在原位：目标页恢复普通流后直接接手，不碰 scrollTop。
+      scroll.scrollTop = t.previousScrollTop;
       swiping = false;
       swipeAdopting = swipeAdoptable(t.panel);
       swipeSaveGuard = true;
