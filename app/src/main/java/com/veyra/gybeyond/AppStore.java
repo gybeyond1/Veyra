@@ -635,11 +635,18 @@ final class AppStore {
                 if (item != null && at >= item.optLong(timestamp)) table.remove(id);
                 continue;
             }
+            // 历史表的键是「id:集数」，墓碑一般只写裸 id（删整部剧），也可能精确到某一集
+            JSONObject direct = table.optJSONObject(id);
+            if (direct != null && at >= direct.optLong(timestamp)) {
+                table.remove(id);
+                continue;
+            }
+            String workId = id.indexOf(':') > 0 ? id.substring(0, id.indexOf(':')) : id;
             ArrayList<String> gone = new ArrayList<>();
             for (Iterator<String> inner = table.keys(); inner.hasNext();) {
                 String rowKey = inner.next();
                 JSONObject item = table.optJSONObject(rowKey);
-                if (item != null && id.equals(item.optString("id")) && at >= item.optLong(timestamp)) gone.add(rowKey);
+                if (item != null && workId.equals(item.optString("id")) && at >= item.optLong(timestamp)) gone.add(rowKey);
             }
             for (String rowKey : gone) table.remove(rowKey);
         }
