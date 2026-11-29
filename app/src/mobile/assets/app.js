@@ -5207,8 +5207,10 @@ function swipeOpenTrack(delta, dx) {
    * 页头高度差十几像素，卡片就会比旧页低一截。旧页这次不动、新页刚定位，两边都量得准。
    */
   {
-    const firstOf = el => el && (el.querySelector('.poster') || el.querySelector('.search-grid')
-      || el.querySelector('.listing-grid') || el.querySelector('.library-body') || el.firstElementChild);
+    const firstOf = el => el && (el.querySelector('.library-count') || el.querySelector('.poster')
+      || el.querySelector('.search-grid') || el.querySelector('.listing-grid')
+      || el.querySelector('.download-card') || el.querySelector('#library-downloads')
+      || el.firstElementChild);
     const from = current && firstOf(current);
     const to = firstOf(panel);
     if (from && to) {
