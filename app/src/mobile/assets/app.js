@@ -1281,7 +1281,7 @@ function updateCompact() {
 }
 scroll.addEventListener('scroll', updateCompact, { passive: true });
 
-function renderCategory(keepCompact = false) {
+function renderCategory(keepCompact = false, keepScroll = false) {
   categoryObserver?.disconnect();
   const tabs = tabNames(state.tab);
   const items = asArray(state.category?.items);
@@ -1296,7 +1296,12 @@ function renderCategory(keepCompact = false) {
   content.innerHTML = `<div class="category-page flow">${switcher}
     <div class="search-grid category-grid">${items.map(itemCard).join('')}</div>
     <div class="category-footer">${categoryFooter()}</div></div>`;
-  scroll.scrollTop = keepCompact ? 150 : 0;
+  /*
+   * keepScroll：滑动落位后的数据刷新不能把页面拉回顶部。
+   * 以前这里无条件归零，横向切完子项、fresh 数据一到就重画 + 回顶，
+   * 用户看到的就是「滑过来又跳回去」——滑动本身没问题，是这一次重渲染干的。
+   */
+  if (!keepScroll) scroll.scrollTop = keepCompact ? 150 : 0;
   state.compactHeld = false;
   updateCompact();
   hydrateImages();
@@ -3990,7 +3995,7 @@ window.hgPredictiveBackCommit = () => {
   return true;
 };
 
-function setNav(tab) {
+function setNav(tab, keepScroll) {
   // 刷剧形态是首页自己的记忆，切 tab 不再退出：离开首页由 syncBinge 暂停，回到首页自动 resume
   listingObserver?.disconnect();
   categoryObserver?.disconnect();
@@ -4001,14 +4006,16 @@ function setNav(tab) {
   compact.classList.remove('visible');
   compact.inert = true;
   state.compactHeld = false;
-  scroll.scrollTop = 0;
+  /* keepScroll：页内子项横滑时用。那一页从头到尾没换，预览也是按当前滚动位置对齐的，
+     这里再归零一次，松手就会整体弹回顶部 —— 就是「卡一下」的来源。 */
+  if (!keepScroll) scroll.scrollTop = 0;
 }
 
-async function goHome() {
+async function goHome(keepScroll = false) {
   const token = ++routeToken;
   const adopted = swipeAdopting; swipeAdopting = false;   // 滑动已把首页真实 DOM 放好了就别再画一遍
   stopBannerAuto();
-  setRoute('home'); state.tab = 'home'; setNav('home');
+  setRoute('home'); state.tab = 'home'; setNav('home', keepScroll);
   if (privateMode()) { await goHomePrivate(token, adopted); return; }
   const refreshing = api('home');
   const [cached, library] = await Promise.all([api('cached', { key: 'home' }).catch(() => null), api('library').catch(() => null)]);
@@ -4229,14 +4236,14 @@ async function loadMoreListing() {
   }
 }
 
-async function goCategory(tab, sub = state.sub[tab], keepCompact = false) {
+async function goCategory(tab, sub = state.sub[tab], keepCompact = false, keepScroll = false) {
   const token = ++routeToken;
   const adopted = swipeAdopting; swipeAdopting = false;
   categoryObserver?.disconnect();
   stopBannerAuto();
   if (state.route === 'home') rememberScreen();
   setRoute('category'); state.tab = tab; state.sub[tab] = sub; state.category = null; state.categoryBanner = 0;
-  if (!keepCompact) setNav(tab);
+  if (!keepCompact) setNav(tab, keepScroll);
   const id = categoryId();
   const refreshing = api('category', { id, page: 1 });
   const cached = await api('cached', { key: `category:${id}:1` }).catch(() => null);
@@ -4245,7 +4252,7 @@ async function goCategory(tab, sub = state.sub[tab], keepCompact = false) {
   // adopted：滑动已把这一页真实 DOM 放下 —— 绝不换骨架、绝不重渲染（那一闪就是它）。
   // 只补图片 + 续上「滚动到底加载更多」；底层数据等 fresh 到了再更新（见下方 try）。
   if (adopted) { try { hydrateImages(); } catch (ignore) { } if (state.category) observeCategoryEnd(); }
-  else if (state.category) renderCategory(keepCompact); else renderGridSkeleton();
+  else if (state.category) renderCategory(keepCompact, keepScroll); else renderGridSkeleton();
   try {
     const fresh = await refreshing;
     if (token !== routeToken) return;
@@ -4263,7 +4270,7 @@ async function goCategory(tab, sub = state.sub[tab], keepCompact = false) {
       const firstLoad = !previousCategory;
       const previousScroll = scroll.scrollTop;
       if (firstLoad || changed) {
-        renderCategory(keepCompact || state.compactHeld);
+        renderCategory(keepCompact || state.compactHeld, keepScroll);
         if (!firstLoad) scroll.scrollTop = previousScroll;
       } else {
         refreshMissingImages(asArray(fresh.items));
@@ -4278,12 +4285,12 @@ async function goCategory(tab, sub = state.sub[tab], keepCompact = false) {
   }
 }
 
-async function goLibrary(tab = 'history') {
+async function goLibrary(tab = 'history', keepScroll = false) {
   const token = ++routeToken;
   const adopted = swipeAdopting; swipeAdopting = false;
   if (state.route === 'home') rememberScreen();
   state.libraryTab = tab;
-  setRoute('library'); state.tab = 'library'; setNav('library');
+  setRoute('library'); state.tab = 'library'; setNav('library', keepScroll);
   if (!adopted) renderSkeleton();
   try {
     const library = await api('library'); if (token !== routeToken) return; state.library = library;
@@ -5046,6 +5053,9 @@ function swipeTabNodes(node) {
 
 // 解析本次滑动去哪：先页内子标签，切到头溢出到底栏页；边界返回 null（阻尼回弹）。
 function swipeResolve(delta) {
+  // 页内子项预览是按「当前滚动位置」对齐的（见 swipeOpenTrack 的 marginTop 补偿），
+  // 落位时要把滚动位置一起还原，否则画面会先对齐、松手再弹回顶部。
+  const keepTop = scroll.scrollTop;
   const sub = swipeSubTabs();
   const pos = sub.list.indexOf(sub.current);
   if (sub.list.length > 1 && pos >= 0 && sub.list[pos + delta] !== undefined) {
@@ -5077,8 +5087,8 @@ function swipeResolve(delta) {
               if (next === 'downloads') { try { renderLibraryDownloads(); } catch (ignore) { } }
               try { hydrateImages(); } catch (ignore) { }
             }
-            scroll.scrollTop = 0;
-          } else goCategory(state.tab, next);
+            scroll.scrollTop = keepTop;
+          } else goCategory(state.tab, next, false, true);
         } finally { swipeSaveGuard = false; }
       },
       build: () => swipeBuildCached(key) || swipeBuildSkeleton(key),
@@ -5099,7 +5109,7 @@ function swipeResolve(delta) {
     /* 私密的底栏只有两个按钮，按钮下标和这份顺序对不上；透镜让它落位时自己跳过去，
        不做跟手插值，免得从藏掉的「分类」按钮位置上滑过去 */
     step: privateMode() ? null : [index, index + delta],
-    go: () => navigateDock(next),
+    go: () => navigateDock(next, true),
     build: () => swipeBuildCached(key) || swipeBuildSkeleton(key),
   };
 }
@@ -5163,17 +5173,49 @@ function swipeOpenTrack(delta, dx) {
   const panelMotion = {
     transform: panel.style.transform, transition: panel.style.transition,
     willChange: panel.style.willChange, marginTop: panel.style.marginTop,
+    position: panel.style.position, left: panel.style.left, top: panel.style.top,
+    width: panel.style.width, zIndex: panel.style.zIndex,
   };
   const scrollOverflowX = scroll.style.overflowX;
   const previousScrollTop = scroll.scrollTop;
-  if (current && currentRect) {
-    current.style.cssText += `;position:absolute;left:0;top:${Math.round(currentRect.top - box.top)}px;`
-      + `width:100%;margin:0;z-index:2;background:${getComputedStyle(scroll).background};`;
-  }
+  /*
+   * 旧页原地不动，改由「目标页浮起来」来预览。
+   *
+   * 以前是反过来：旧页改 absolute、滚动归零，目标页留在文档流。可旧页一脱离文档流
+   * 就建立自己的 BFC，子元素的外边距不再和父级折叠，整页内容当场下沉十几像素；
+   * 宽度也得跟着重算一次。滑动过程中一直看得见，松手又弹回去 —— 就是这个手感。
+   *
+   * 现在旧页一个字节都不碰（不换定位、不动滚动），目标页 position:fixed 盖在同一
+   * 视觉位置上横向平移；落位时它恢复普通流、旧页删掉，滚动位置全程不变，垂直零跳变。
+   */
   scroll.style.overflowX = 'hidden';
-  // 同一 JS 帧内归零：旧页由 absolute 保持原视觉位置，目标页从最终滚动位置开始预览。
-  scroll.scrollTop = 0;
+  /*
+   * fixed 的包含块不是视口：#scroll 上有 will-change:transform，fixed 会相对它定位，
+   * 而且是相对「未滚动的内容坐标」。所以这里要把滚动量加回去，少加就是整页下移一屏。
+   */
+  const contentTop = Math.round((content.getBoundingClientRect() || box).top);
+  const panelTop = Math.round(contentTop - box.top + scroll.scrollTop);
   content.appendChild(panel);
+  panel.style.position = 'fixed';
+  panel.style.left = '0';
+  panel.style.top = `${panelTop}px`;
+  panel.style.width = `${Math.round(scroll.clientWidth || box.width)}px`;
+  panel.style.marginTop = '0';
+  panel.style.zIndex = '1';
+  /*
+   * 再补一次「内容首块」的落差：旧页可能已经滚到页头收起的状态，克隆体是未滚动形态，
+   * 页头高度差十几像素，卡片就会比旧页低一截。旧页这次不动、新页刚定位，两边都量得准。
+   */
+  {
+    const firstOf = el => el && (el.querySelector('.poster') || el.querySelector('.search-grid')
+      || el.querySelector('.listing-grid') || el.querySelector('.library-body') || el.firstElementChild);
+    const from = current && firstOf(current);
+    const to = firstOf(panel);
+    if (from && to) {
+      const drift = Math.round(from.getBoundingClientRect().top - to.getBoundingClientRect().top);
+      if (drift) panel.style.top = `${panelTop + drift}px`;
+    }
+  }
   // inline（页内子项）：页头克隆到独立固定层绝对钉住（不可能被任何容器裁剪），
   // 内容区单独平移；面板从内容区顶部开始，目标页页头临时摘除使内容对齐。
   const track = { panel, current, currentStyle, panelMotion, scrollOverflowX, previousScrollTop, mode: 'page', width: Math.round(box.width || scroll.clientWidth || 360), dirSign: delta > 0 ? 1 : -1, guard: 0, resolve, pinned: [], clones: [], moving: [], savedDisplays: [] };
@@ -5194,7 +5236,13 @@ function swipeOpenTrack(delta, dx) {
       if (shellTab) {
         let sib = shellTab.nextElementSibling;
         while (sib) { const next = sib.nextElementSibling; sib.remove(); sib = next; }
-        shell.style.cssText += `;position:fixed;left:${Math.round(pageRect.left)}px;top:${Math.round(pageRect.top)}px;width:${Math.round(pageRect.width)}px;margin:0;z-index:14;pointer-events:none;`;
+        /*
+         * 不要写 margin:0。
+         * 壳是整页节点的克隆，原位靠 top 摆好；原节点自带的外边距（.category-page 那类
+         * 上边距）被清掉后，壳会比原页头高/低十几像素 —— 拖动全程都能看出来，
+         * 松手壳一撤又归位，就是用户说的「整页往下沉一下再回去」。
+         */
+        shell.style.cssText += `;position:fixed;left:${Math.round(pageRect.left)}px;top:${Math.round(pageRect.top)}px;width:${Math.round(pageRect.width)}px;z-index:14;pointer-events:none;`;
         document.body.appendChild(shell);
         track.clones.push(shell);
         // 壳里的 tab 栏是克隆体：只要它的透镜跟手，不要再绑一套手势（它也收不到 pointer 事件）
@@ -5202,30 +5250,14 @@ function swipeOpenTrack(delta, dx) {
         track.tabAnim = swipeBuildTabAnim(shellTab, resolve.step);
       }
       for (const el of track.pinned) el.style.visibility = 'hidden';   // 原页头让位给壳
-      // 目标页页头临时摘除（display:none），其内容上移到面板顶部与当前页内容区对齐
-      const nodeTab = node.querySelector(SWIPE_TAB_BAR_SELECTOR);
-      if (nodeTab && nodeTab.parentElement) {
-        const nk = [...nodeTab.parentElement.children];
-        const ni = nk.indexOf(nodeTab);
-        for (const el of nk.slice(0, ni + 1)) { track.savedDisplays.push([el, el.style.display]); el.style.display = 'none'; }
-      }
     }
   }
   if (track.mode === 'inline') {
-    const firstMoving = track.moving[0];
-    // 垂直对齐补偿：目标页页头摘除后，其根节点自身的 padding-top（如 .library-page 的 20px）
-    // 仍占位，预览内容被往下推 —— 落地后页头恢复、内容上抬，肉眼就是一次跳变。
-    // 测出目标内容首块与当前页内容首块的落差，用负 margin 拉平，预览与落地逐像素一致。
-    const nodeTab = node.querySelector(SWIPE_TAB_BAR_SELECTOR);
-    let firstTarget = null;
-    if (nodeTab && nodeTab.parentElement) {
-      const nk = [...nodeTab.parentElement.children];
-      firstTarget = nk[nk.indexOf(nodeTab) + 1] || null;
-    }
-    if (firstMoving && firstTarget && firstTarget.offsetHeight > 0) {
-      const align = Math.round(firstMoving.getBoundingClientRect().top - firstTarget.getBoundingClientRect().top);
-      if (align) node.style.marginTop = `${align}px`;
-    }
+    /*
+     * 目标页 fixed 时用 contentTop 定位，本身就已经和旧页停在同一滚动位置，
+     * 不需要再算 marginTop。以前那套「摘页头 + 首块矩形差」要同时抵消页头高度和
+     * 滚动量，差一截就在松手时回弹一下。
+     */
   }
   if (track.mode === 'page') track.dockAnim = swipeBuildDockAnim(resolve.step);
   swipeTrack = track;
@@ -5294,6 +5326,11 @@ function swipeCloseTrack(commit) {
     t.panel.style.transition = m.transition;
     t.panel.style.willChange = m.willChange;
     t.panel.style.marginTop = m.marginTop;
+    t.panel.style.position = m.position;
+    t.panel.style.left = m.left;
+    t.panel.style.top = m.top;
+    t.panel.style.width = m.width;
+    t.panel.style.zIndex = m.zIndex;
     scroll.style.overflowX = t.scrollOverflowX;
   };
   const moveCurrent = x => {
@@ -5322,10 +5359,17 @@ function swipeCloseTrack(commit) {
       // 否则下次滑回会把“仍在屏外”的 transform 一起恢复，造成全局页面空白/残条。
       restoreStyle(t.current, t.currentStyle);
       swipeSaveCurrent();
-      // 旧页此刻已在屏外，可以安全 detach；目标页保持在原容器、原文档位置。
-      if (t.current) t.current.remove();
-      scroll.scrollTop = 0;
+      // 先让目标页回到普通流（它此刻盖在屏幕外/边缘），再摘掉旧页：同一帧内完成，不会闪。
       restorePanelMotion();
+      if (t.current) t.current.remove();
+      /*
+       * 页内子项：保持原来的滚动位置。
+       * 预览阶段目标页的 marginTop 是按「当前滚动位置」算出来的（M = 页头高 - 滚动量），
+       * 落位时页头恢复、margin 撤销，只有把 scrollTop 一起还原，三者才刚好抵消。
+       * 以前这里一律归零 —— 在中部滑动时，画面会先对齐预览、松手再整体弹回顶部，
+       * 那一下就是「卡一下」。
+       */
+      // 旧页全程没动过，滚动位置也一直在原位：目标页恢复普通流后直接接手，不碰 scrollTop。
       swiping = false;
       swipeAdopting = swipeAdoptable(t.panel);
       swipeSaveGuard = true;
@@ -5427,12 +5471,12 @@ scroll.addEventListener('touchcancel', () => {
   else if (axis === 'x') swipeSettleBack();
 });
 
-function navigateDock(tab) {
+function navigateDock(tab, keepScroll = false) {
   try { swipeSaveCurrent(); } catch (ignore) { }   // 点底栏离开时也存一份，滑动回来能直接秒出
   if (state.route === 'detail') state.previous = null;
-  if (tab === 'home') goHome();
-  else if (tab === 'library') goLibrary();
-  else goCategory(tab);
+  if (tab === 'home') goHome(keepScroll);
+  else if (tab === 'library') goLibrary('history', keepScroll);
+  else goCategory(tab, state.sub[tab], false, keepScroll);
 }
 
 function tapDock(button) {
