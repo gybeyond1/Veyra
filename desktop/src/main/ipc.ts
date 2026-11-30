@@ -77,7 +77,9 @@ function requireOnline(): { server: string; token: string } {
 }
 
 function settings(): AppSettings {
-  return readSettings();
+  // privateSite 交给 privateSource 归一：历史遗留的「黄果」等 id 在这里就被换掉，
+  // 渲染层拿到的一定是五个真实源之一，不用自己再猜一次
+  return { ...readSettings(), privateSite: privateSource.currentSite() };
 }
 
 const handlers: { [K in ApiName]: (...args: any[]) => any } = {
@@ -291,7 +293,17 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
   'sync.pull': async (payload?: { source?: 'hongguo' | 'huangguo' }) => {
     const { server, token } = requireOnline();
     const source = payload?.source === 'huangguo' ? 'huangguo' : 'hongguo';
-    return requestJson<{ payload: Record<string, unknown> }>(server, `/api/library?source=${source}`, { token });
+    const data = await requestJson<{ payload: Record<string, unknown> }>(server, `/api/library?source=${source}`, { token });
+    if (source !== 'huangguo') return data;
+    // 云端「私密」那一份把五个源混装在一起（每条记录自带 site），
+    // 这里只切出当前源 —— 与手机端「一个源一张表」等价
+    const site = privateSource.currentSite();
+    const info = privateSource.currentSiteInfo();
+    return {
+      payload: privateSource.scopeLibrary((data?.payload || {}) as Record<string, any>, site),
+      site,
+      siteName: info.name,
+    };
   },
 
   'sync.push': async (payload: { library: Record<string, unknown> }) => {

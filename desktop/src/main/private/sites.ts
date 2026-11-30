@@ -110,6 +110,8 @@ export interface SiteProvider {
   noDirectReason?: string;
   /** 封面 CDN 只认住宅出口：后端取不到时允许本机直连 */
   coverDirect?: boolean;
+  /** 站点主页：图床防盗链要 Referer 时用它，而不是图床自己的域名 */
+  referer?: string;
   /** 页面和媒体两套风控：取流建议走代理 */
   mediaProxy?: boolean;
   categories(): Promise<{ id: string; name: string }[]>;

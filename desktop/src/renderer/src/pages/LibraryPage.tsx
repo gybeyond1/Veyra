@@ -50,15 +50,17 @@ export default function LibraryPage({ source, onOpen, tasks, remote, onRefresh, 
   const [error, setError] = useState('');
   const [bookmarks, setBookmarks] = useState<LibraryItem[]>([]);
   const [history, setHistory] = useState<LibraryItem[]>([]);
+  const [siteName, setSiteName] = useState('');
   const [tab, setTab] = useState<'history' | 'bookmarks' | 'downloads'>('history');
 
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    call<{ payload: Record<string, any> }>('sync.pull', { source })
+    call<{ payload: Record<string, any>; siteName?: string }>('sync.pull', { source })
       .then((data) => {
         if (!alive) return;
         const payload = data?.payload || {};
+        setSiteName(String(data?.siteName || ''));
         setBookmarks(toCards(payload.bookmarks, 'addedAt'));
         setHistory(toCards(payload.history || payload.progress, 'updatedAt'));
         setError('');
@@ -80,7 +82,11 @@ export default function LibraryPage({ source, onOpen, tasks, remote, onRefresh, 
     <div className="page">
       <div className="page-head">
         <h1>我的</h1>
-        <p>只显示{source === 'huangguo' ? '私密' : '公开'}模式的记录，和手机端同一个账号。</p>
+        <p>
+          {source === 'huangguo'
+            ? `只显示${siteName ? `「${siteName}」` : '当前私密源'}的记录，换源会换成那一套，和手机端同一个账号。`
+            : '只显示公开模式的记录，和手机端同一个账号。'}
+        </p>
       </div>
 
       <div className="seg">

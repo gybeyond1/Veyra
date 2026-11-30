@@ -10,7 +10,7 @@ import { fetchBinary, fetchBinaryFast, requestJson } from './http';
 import { serverModules } from './server-modules';
 import * as remoteSite from './remote-site';
 import { providerOf } from './private/registry';
-import { loadCover } from './private/cover';
+import { coverHostBroken, loadCover } from './private/cover';
 import { session } from './session';
 import { readSettings } from './store';
 import { list as listTasks } from './downloads';
@@ -1082,7 +1082,24 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const target = url.searchParams.get('url') || '';
     try {
       const entry = await loadCover(decodeURIComponent(siteRaw || ''), target);
-      if (!entry) return json(res, 404, { error: '封面取不到' });
+      if (!entry) {
+        /*
+         * 主进程（Node / curl）取不到时把原图交回渲染层：<img> 跟着这个 302
+         * 用 Chromium 的网络栈去取。帝果这类图床按 TLS 指纹拦 Node —— 手机
+         * （OkHttp）和 WebUI（浏览器）都能过，只有主进程过不去。
+         * 这和 WebUI「后端 302 让客户端自己取」是同一条退路。
+         */
+        if (coverHostBroken(target)) {
+          // 整站熔断期：浏览器去也一样不通，别让一屏 24 张图各等一遍超时
+          return json(res, 503, { error: '封面图床暂时不可达' });
+        }
+        if (/^https?:\/\//i.test(target)) {
+          res.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
+          res.end();
+          return;
+        }
+        return json(res, 404, { error: '封面取不到' });
+      }
       res.writeHead(200, {
         'Content-Type': entry.type,
         'Content-Length': entry.body.length,

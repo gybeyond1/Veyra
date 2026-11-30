@@ -244,3 +244,30 @@ export function currentSiteInfo(): { id: string; name: string } {
   const id = currentSite();
   return { id, name: siteName(id) };
 }
+
+/**
+ * 云端片单的「按源切一份」。
+ *
+ * 后端 /api/library?source=huangguo 只有一档，五个私密源的记录混在同一个 payload 里，
+ * 每条自带 site（手机端 AppStore.cloudSnapshot 就是这么拼的）。这里只挑当前源那一份，
+ * 别的源的收藏 / 观看记录一条都不给渲染层 —— 与手机端「一个源一张表」等价。
+ *
+ * 认不出来源的旧记录（没有 site）一律丢掉：宁可少一条，也不能把帝果的剧塞进禁果。
+ * 封面顺带换成本机 /cover 地址，历史里的帝果封面同样要过本机那一层。
+ */
+export function scopeLibrary(payload: Record<string, any>, site: string): Record<string, unknown> {
+  const pick = (bucket: unknown): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    if (!bucket || typeof bucket !== 'object') return out;
+    for (const [key, raw] of Object.entries(bucket as Record<string, any>)) {
+      if (!raw || typeof raw !== 'object') continue;
+      if (String(raw.site || '') !== site) continue;
+      out[key] = { ...raw, cover: coverProxyUrl(site, String(raw.cover || '')) };
+    }
+    return out;
+  };
+  return {
+    bookmarks: pick(payload?.bookmarks),
+    history: pick(payload?.history || payload?.progress),
+  };
+}

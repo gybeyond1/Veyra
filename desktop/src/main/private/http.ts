@@ -117,7 +117,29 @@ export function request(url: string, options: ReqOptions = {}): Promise<Res> {
             reject(new Error('重定向地址无效'));
             return;
           }
-          resolve(request(next, { ...options, redirects: redirects - 1 }));
+          /*
+           * 跳到别的域名就把账号凭据摘掉。
+           * 后端对帝果这类图床会 302 回源站 —— 跟着跳是正常的，但 Bearer / Cookie
+           * 不该发给第三方图床（有些 CDN 见到陌生 Authorization 直接 400，图也就没了）。
+           */
+          let carried = options;
+          try {
+            /*
+             * 只在换成「另一个 host」时摘凭据；http → https 这种同 host 跳转不算，
+             * 否则服务器强制 https 时会把 Authorization 一起摘掉，登录直接失效。
+             */
+            if (new URL(next).host !== target.host && options.headers) {
+              const kept: Record<string, string> = {};
+              for (const [key, value] of Object.entries(options.headers)) {
+                if (/^(authorization|cookie)$/i.test(key)) continue;
+                kept[key] = value;
+              }
+              carried = { ...options, headers: kept };
+            }
+          } catch {
+            /* 地址不合法上面已经拦过 */
+          }
+          resolve(request(next, { ...carried, redirects: redirects - 1 }));
           return;
         }
         const chunks: Buffer[] = [];

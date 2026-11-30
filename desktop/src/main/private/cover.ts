@@ -23,8 +23,10 @@ import { backendCover } from '../remote-site';
 const COVER_LIMIT = 150 * 1024 * 1024;
 const MEMORY_MAX = 240;
 const MEMORY_TTL = 10 * 60 * 1000;
-/** 单张封面的总预算：多条链路串起来也不该超过这个数 */
-const COVER_BUDGET = 8000;
+/** 单张封面的总预算：多条链路串起来也不该超过这个数。
+ *  12 秒是给「Node 探测 3s + curl 兜底 6s」留够余量 —— 帝果这类站 Node 必然超时，
+ *  预算太紧就会在 curl 还没回来时被截断，表现就是「封面永远是灰的」。 */
+const COVER_BUDGET = 12000;
 
 interface Entry {
   body: Buffer;
@@ -182,6 +184,19 @@ export async function loadCover(site: string, rawUrl: string): Promise<Entry | n
       const body = accept(res);
       if (body) return remember(body, imageType(body));
     }
+    /*
+     * 图床防盗链认站点 Referer 的那一派：裸取会返回 200 的 HTML 反盗链页
+     * （状态码是好的，内容不是图），补上站点主页再试一轮。
+     * 以前这里补的是图床自己的 origin，等于没补。
+     */
+    const siteReferer = String(provider.referer || '').trim();
+    if (siteReferer) {
+      for (const candidate of coverVariants(target)) {
+        const res = await fetchDirect(candidate.toString(), left(), siteReferer);
+        const body = accept(res);
+        if (body) return remember(body, imageType(body));
+      }
+    }
   }
 
   try {
@@ -192,17 +207,29 @@ export async function loadCover(site: string, rawUrl: string): Promise<Entry | n
   } catch (error) {
     const status = Number((error as { status?: number }).status || 0);
     /* 503：后端明确说这个图床整站取不到（熔断期），本机出口也一样不通，别再占线程 */
-    if (status === 503 && !(provider && provider.coverDirect)) return null;
+    if (status === 503 && !(provider && provider.coverDirect)) {
+      markFail(target.host);
+      return null;
+    }
   }
 
-  /* 后端拿不到：让本机自己取，同一张图换个出口往往就有了 */
-  for (const candidate of coverVariants(target)) {
-    if (Date.now() >= deadline) break;
+  /*
+   * 后端拿不到：让本机自己取，同一张图换个出口往往就有了。
+   * 预算可能已经被前面的直连探测吃掉（帝果的 Node 通道必然先超时一次），
+   * 所以第一个候选（原图）不再看 deadline —— 至少给它一次机会，
+   * 否则表现就是「后端 302 了、本机也没试，一张图永远灰着」。
+   */
+  const variants = coverVariants(target);
+  for (let index = 0; index < variants.length; index += 1) {
+    const candidate = variants[index];
+    if (index > 0 && left() <= 1500) break;
     const host = candidate.host;
     if (broken(host)) continue;
-    let res = await fetchDirect(candidate.toString(), left());
+    const budget = index === 0 ? Math.max(left(), 5000) : left();
+    let res = await fetchDirect(candidate.toString(), budget);
     if (res && (res.status === 401 || res.status === 403)) {
-      res = await fetchDirect(candidate.toString(), left(), `${candidate.origin}/`);
+      // 先补站点主页（防盗链最常见的规则），没有站点才补图床自己的 origin
+      res = await fetchDirect(candidate.toString(), budget, provider?.referer || `${candidate.origin}/`);
     }
     const body = accept(res);
     if (body) {
@@ -213,6 +240,15 @@ export async function loadCover(site: string, rawUrl: string): Promise<Entry | n
     if (!res) markFail(host);
   }
   return null;
+}
+
+/** 这个图床是不是正处于熔断期（整站不通）：用来决定「交给浏览器去取」还是直接放弃 */
+export function coverHostBroken(rawUrl: string): boolean {
+  try {
+    return broken(new URL(rawUrl).host);
+  } catch {
+    return false;
+  }
 }
 
 /**

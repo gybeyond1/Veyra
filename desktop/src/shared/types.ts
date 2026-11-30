@@ -78,6 +78,8 @@ export interface DownloadEpisode {
 export interface DownloadTask {
   id: string;
   source: string;
+  /** 私密任务的源 id（huangju / jinguoduanju / cloudfront / huangguoai / dsd）；公开任务为空 */
+  site?: string;
   title: string;
   seriesId: string;
   cover: string;
@@ -241,7 +243,7 @@ export interface Api {
   'player.cacheInfo': () => Promise<{ bytes: number; limit: number }>;
   'player.cacheClear': () => Promise<{ bytes: number; limit: number }>;
 
-  'sync.pull': (payload?: { source?: 'hongguo' | 'huangguo' }) => Promise<{ payload: Record<string, unknown> }>;
+  'sync.pull': (payload?: { source?: 'hongguo' | 'huangguo' }) => Promise<{ payload: Record<string, unknown>; site?: string; siteName?: string }>;
   'sync.push': (payload: { library: Record<string, unknown> }) => Promise<{ ok: boolean; at: number }>;
 }
 

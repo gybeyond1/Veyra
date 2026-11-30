@@ -82,13 +82,17 @@ export default function App() {
     let alive = true;
     (async () => {
       try {
-        const [state, config] = await Promise.all([
+        const [state, config, mode] = await Promise.all([
           call<SessionState>('auth.session'),
           call<AppSettings>('app.settings'),
+          // 私密模式是主进程的内存状态：设置页切源会整页重载，重载后必须把它读回来，
+          // 否则 source 回到初值 hongguo —— 表现就是「换个源就掉回红果」
+          call<{ active: 'hongguo' | 'huangguo'; unlocked: boolean }>('source.state').catch(() => null),
         ]);
         if (!alive) return;
         setSession(state);
         setSettings(config);
+        if (mode?.active === 'huangguo' && mode.unlocked) setSource('huangguo');
         if (state.user) await refreshTasks();
       } catch (error) {
         notify(errorText(error), 'error');
@@ -195,6 +199,19 @@ export default function App() {
     [tasks],
   );
 
+  /** 当前私密源：下载任务按它隔离（公开模式忽略） */
+  const privateSite = settings?.privateSite || 'huangguoai';
+  const libraryTasks = useMemo(
+    () =>
+      tasks.filter((task) => {
+        if ((task.source || 'hongguo') !== source) return false;
+        if (source !== 'huangguo') return true;
+        // 老任务没有 site（那时只有一个「黄果」），归到默认源，不让它在别的源里冒出来
+        return (task.site || 'huangguoai') === privateSite;
+      }),
+    [tasks, source, privateSite],
+  );
+
   if (booting) {
     return (
       <div className="boot">
@@ -238,7 +255,7 @@ export default function App() {
           <LibraryPage
             source={source}
             onOpen={openDetail}
-            tasks={tasks.filter((task) => (task.source || 'hongguo') === source)}
+            tasks={libraryTasks}
             remote={remoteTasks}
             onRefresh={() => {
               void refreshTasks();

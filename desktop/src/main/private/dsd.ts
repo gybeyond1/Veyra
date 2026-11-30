@@ -963,6 +963,8 @@ export const dsd: SiteProvider = {
   content: '短剧',
   // 封面 CDN 只认住宅/手机出口，后端取不到时允许本机直连
   coverDirect: true,
+  // 图床防盗链认站点 Referer：直连失败时补这个再试一轮，别拿图床自己的域名去凑
+  referer: `${SITE}/`,
   // 页面和媒体两套风控：详情页能取到，不代表分片能取到
   mediaProxy: true,
   // 媒体域按出口 IP 拦、也没有 CORS 头，浏览器直连必然播不了

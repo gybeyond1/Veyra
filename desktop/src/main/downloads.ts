@@ -6,6 +6,7 @@ import { serverModules } from './server-modules';
 import { requestJson } from './http';
 import { session } from './session';
 import { deviceId } from './device';
+import { normalizeSite } from './private/sites';
 
 const OWNER = 'desktop';
 
@@ -24,7 +25,17 @@ export function configureDownloads(): { downloadDir: string; concurrency: number
 }
 
 export function list(): DownloadTask[] {
-  return dl().listTasks(OWNER, true) as DownloadTask[];
+  const downloader = dl();
+  const rows = downloader.listTasks(OWNER, true) as DownloadTask[];
+  /*
+   * 私密任务要把源 id 一起带出去：下载器和网页端、手机端共用，认的只有
+   * hongguo / huangguo 两档。site 用 patchTask 挂在任务上（会跟着任务落盘），
+   * 这里从原始任务里读回来，切源后「我的-下载」只显示当前源的。
+   */
+  return rows.map((row) => {
+    const raw = downloader.getRawTask(row.id, OWNER, true) as { site?: string } | null;
+    return { ...row, site: String((raw && raw.site) || '') };
+  });
 }
 
 const PLATFORM_TEXT: Record<string, string> = { android: '手机', tv: '电视', desktop: '电脑' };
@@ -104,6 +115,7 @@ export async function create(payload: {
   const title = String(payload.title || '未命名');
 
   if (target === 'local' || target === '') {
+    const site = normalizeSite(readSettings().privateSite);
     const task = dl().createTask({
       source: payload.source === 'huangguo' ? 'huangguo' : 'hongguo',
       title,
@@ -112,6 +124,11 @@ export async function create(payload: {
       episodes: episodes.map((index) => ({ index })),
       owner: OWNER,
     }) as DownloadTask;
+    // 私密任务记下当前源：下载器本身只认 hongguo/huangguo，隔离靠这个字段
+    if (task.source === 'huangguo') {
+      dl().patchTask(task.id, { site });
+      task.site = site;
+    }
     return { mode: 'local', title: task.title, message: `已加入本机下载队列（${episodes.length} 集）`, task };
   }
 
