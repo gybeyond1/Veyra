@@ -1223,12 +1223,12 @@ export function playUrl(source: 'hongguo' | 'huangguo', seriesId: string, episod
 
 /** 接口型源（后端转发）：三档网络模式都在本机媒体服务里收口，渲染层拿到的永远是 127.0.0.1 */
 export function remoteSitePlayUrl(site: string, seriesId: string, episode: number, sid: string): string {
-  return mediaUrl(`/rs/${encodeURIComponent(site)}/${encodeURIComponent(seriesId)}/${Math.max(1, Number(episode) || 1)}&sid=${encodeURIComponent(sid)}`);
+  return mediaUrl(`/rs/${encodeURIComponent(site)}/${encodeURIComponent(seriesId)}/${Math.max(1, Number(episode) || 1)}?sid=${encodeURIComponent(sid)}`);
 }
 
 /** 端侧源（仅直连 / 仅代理）的本机取流地址 */
 export function localSitePlayUrl(site: string, seriesId: string, episode: number, sid: string): string {
-  return mediaUrl(`/ls/${encodeURIComponent(site)}/${encodeURIComponent(seriesId)}/${Math.max(1, Number(episode) || 1)}&sid=${encodeURIComponent(sid)}`);
+  return mediaUrl(`/ls/${encodeURIComponent(site)}/${encodeURIComponent(seriesId)}/${Math.max(1, Number(episode) || 1)}?sid=${encodeURIComponent(sid)}`);
 }
 
 /** 封面的本机地址：渲染层 <img> 直接加载，解密/缓存/熔断都在主进程里 */

@@ -79,20 +79,25 @@ final class BackendSiteRepository {
                 .append("&episode=").append(Math.max(1, number));
         /*
          * 网络模式是私密模式的全局设置，接口型源只有取播放地址这一段受它影响：
-         *   仅直连 / 仅代理 → 后端只下发源站真实地址 + 凭据，清单 / 分片 / 密钥全部由本机网关
-         *     按自己的通道去取（仅代理时网关走设置里的代理），后端不代取；
-         *   走后端转发 → 后端签发 stream 令牌地址，后端直连取流。
-         * 以前「仅代理」把代理地址一并转交给后端代取：设置里填的多半是局域网地址
-         * （192.168.x.x / 127.0.0.1），服务器根本连不上，后端解析直接失败，再退回本机时
-         * 分片又不走代理 —— 整集播不了。代理地址现在只在本机用，不再发给服务器。
+         *   仅直连 → 后端只下发源站真实地址，播放器直连，后端不代取；
+         *   仅代理 → 后端经代理取流（优先用下面这个地址，没填就用管理台配的后端代理）；
+         *   走后端转发 → 后端直连取流（默认）。
+         * 列表/详情恒由后端解析，不受模式影响。
          */
         int mode = ProxySettings.mode(context);
-        path.append("&net=").append(mode == ProxySettings.MODE_BACKEND ? ProxySettings.MODE_BACKEND : ProxySettings.MODE_DIRECT);
+        path.append("&net=").append(mode);
         // 原生播放器能把 Referer / Cookie 原样贴到清单、分片、密钥上，
         // 带这个标记后「仅直连」才会真的下发源站地址，而不是被后端自动降级
         path.append("&carry=1");
-        // 帝果一次解析 = 播放页 + 签名两次出境，常规 20 秒会在半路掐断，这里给 60 秒
-        JSONObject data = account.getJsonLong(endpoint(path.toString()), 60_000);
+        if (mode == ProxySettings.MODE_PROXY) {
+            String address = ProxySettings.address(context);
+            if (!address.isEmpty()) {
+                // 设置里允许只填 host:port，后端的代理校验要求完整 URL
+                if (!address.matches("(?i)^[a-z0-9]+://.*")) address = "http://" + address;
+                path.append("&proxy=").append(URLEncoder.encode(address, "UTF-8"));
+            }
+        }
+        JSONObject data = call(path.toString());
         /*
          * 「仅直连」拿到的是源站真实地址 + 一套凭据。播放器自己贴头只能在
          * 清单这一层生效，分片和 AES 密钥一旦换域名就掉（而且 ExoPlayer 不肯

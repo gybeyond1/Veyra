@@ -8,23 +8,20 @@ import org.json.JSONObject;
 /**
  * 私密模式的内容仓库：后端网关 + 端侧解析两条路，公开模式只有红果。
  *
- * 网络模式是用户在设置里明确选的，这里严格按它走，不再自动兜底：
- *  · 仅直连：列表 / 详情 / 搜索 / 封面 / 播放全部在手机上直连源站；
- *  · 仅代理：同上，全部从设置里的代理出去（Net 与本机播放网关都认这个代理），服务器一个字节都不参与；
- *  · 后端转发：全部由服务器代取（解析、令牌流、取流），和 WebUI 完全同一条链路。
- * 没有本机实现的源（禁果短剧）在仅直连 / 仅代理下仍由后端「解析」，但播放地址拿的是源站
- * 真实地址（net=1），清单 / 分片 / 密钥由本机网关按自己的通道去取，媒体流量不过服务器。
- *
- * 以前不分模式一律「列表本机优先、失败再后端；播放后端优先、失败再本机」，而且「仅代理」
- * 的代理地址只被转交给后端 —— 关掉 Wi-Fi 用流量时仍然「能播」，其实是后端兜的底；
- * 帝果则先在后端撞一次、再退回本机直连（代理根本没生效），最后报「没有解析到播放地址」。
+ * 为什么要两条路，以及为什么是「列表端侧优先、播放后端优先」：
+ *  · 列表/详情：端侧直连源站更快，而且数据结构和后端同构（后端本来就是照端侧实现抄的），
+ *    手机网络能通时没必要绕一圈服务器；端侧解析失败（站点改版 / 手机出口也被拦）
+ *    立刻改走后端，不让人对着一片空白等。
+ *  · 播放：统一走后端网关，和 WebUI 完全同一条链路（同一份解析、同一个令牌流、
+ *    同一个代理出口）。以前这里端侧优先，结果出现「WebUI 能播、APP 播不了」
+ *    这种谁都解释不清的分叉 —— 播放这种最容易坏的环节，只能有一份实现。
+ *    后端不可达时才退回端侧本机网关（127.0.0.1）直连。
  */
 final class DualContentRepository {
     private static final String TAG = "VeyraContent";
 
     private final String source;
     private final ContentMode mode;
-    private final Context context;
     // 当前私密源 id（公开模式为空）
     private final String siteId;
     // 后端网关：解析与播放的主通道，私密源清单里的五个源都走它
@@ -43,7 +40,6 @@ final class DualContentRepository {
 
     DualContentRepository(Context context, String source, SiteProfile profile) {
         this.source = source;
-        this.context = context.getApplicationContext();
         mode = ContentMode.get(context);
         String site = PrivateSite.get(context);
         siteId = site;
@@ -69,89 +65,57 @@ final class DualContentRepository {
         return "dsd".equals(siteId);
     }
 
-    private int netMode() {
-        return ProxySettings.mode(context);
-    }
-
-    private static String label(int mode) {
-        return mode == ProxySettings.MODE_DIRECT ? "仅直连" : mode == ProxySettings.MODE_PROXY ? "仅代理" : "后端转发";
-    }
-
-    /** 「仅代理」没填地址：没有第二条路，直接说清楚。 */
-    private void requireProxy() {
-        if (ProxySettings.address(context).isEmpty()) {
-            throw new IllegalStateException("仅代理模式需要先在「设置 → 网络」里填写代理地址");
-        }
-    }
-
-    /**
-     * 列表类：按模式选路，不自动兜底。
-     * 后端转发 → 后端；仅直连 / 仅代理 → 本机（没有本机实现的源才让后端解析），失败就把原因报出来。
-     */
-    private JSONObject byMode(Fetcher localCall, Fetcher remoteCall) throws Exception {
-        int mode = netMode();
-        if (mode == ProxySettings.MODE_BACKEND) return remoteCall.run();
-        if (mode == ProxySettings.MODE_PROXY) requireProxy();
+    /** 列表类：手机直连优先，端侧失败再走后端。 */
+    private JSONObject preferLocal(Fetcher localCall, Fetcher remoteCall) throws Exception {
         if (local != null) {
             try {
                 return localCall.run();
             } catch (Exception error) {
-                String reason = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
-                throw new IllegalStateException(label(mode) + "：手机" + (mode == ProxySettings.MODE_PROXY ? "经代理" : "直连")
-                        + "连不上源站（" + reason + "）");
+                Log.w(TAG, "端侧解析失败，改走后端：" + error.getMessage());
             }
         }
         return remoteCall.run();
     }
 
-    /**
-     * 播放：按模式选路。
-     * 后端转发 → 后端签发的 stream 地址（与 WebUI 同一条链路），后端拒绝就把后端的原话报出来；
-     * 仅直连 / 仅代理 → 本机解析 + 本机网关取流（没有本机实现的源才让后端下发真实地址）。
-     */
-    private JSONObject playByMode(String id, int number) throws Exception {
-        int mode = netMode();
-        if (mode == ProxySettings.MODE_BACKEND) {
-            try {
-                return remote.episode(id, number);
-            } catch (Exception error) {
-                String reason = error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage();
-                throw new IllegalStateException("后端转发：服务器没能解析出这一集（" + reason + "）");
-            }
+    /** 播放：后端网关优先（与 WebUI 同一条链路），后端不可达才退回端侧。 */
+    private JSONObject preferBackend(Fetcher remoteCall, Fetcher localCall) throws Exception {
+        try {
+            return remoteCall.run();
+        } catch (Exception error) {
+            if (local == null) throw error;
+            Log.w(TAG, "后端播放地址失败，改走本机直连：" + error.getMessage());
         }
-        if (mode == ProxySettings.MODE_PROXY) requireProxy();
-        if (local != null) return local.episode(id, number);
-        return remote.episode(id, number);
+        return localCall.run();
     }
 
     JSONObject home() throws Exception {
         if (!privateMode()) return hongguo.home();
-        return byMode(() -> local.home(), () -> remote.home());
+        return preferLocal(() -> local.home(), () -> remote.home());
     }
 
     JSONObject category(String id, int page) throws Exception {
         if (!privateMode()) return hongguo.category(id, page);
-        return byMode(() -> local.category(id, page), () -> remote.category(id, page));
+        return preferLocal(() -> local.category(id, page), () -> remote.category(id, page));
     }
 
     JSONObject recommend(int page, boolean newest) throws Exception {
         if (!privateMode()) return hongguo.recommend(page, newest);
-        return byMode(() -> local.recommend(page, newest), () -> remote.recommend(page, newest));
+        return preferLocal(() -> local.recommend(page, newest), () -> remote.recommend(page, newest));
     }
 
     JSONObject search(String term, boolean suggest) throws Exception {
         if (!privateMode()) return hongguo.search(term);
-        return byMode(() -> local.search(term, suggest), () -> remote.search(term, suggest));
+        return preferLocal(() -> local.search(term, suggest), () -> remote.search(term, suggest));
     }
 
     JSONObject detail(String id) throws Exception {
         if (!privateMode()) return hongguo.detail(id);
-        return byMode(() -> local.detail(id), () -> remote.detail(id));
+        return preferLocal(() -> local.detail(id), () -> remote.detail(id));
     }
 
     JSONObject episode(String id, int number) throws Exception {
         if (!privateMode()) return hongguo.episode(id, number);
-        return playByMode(id, number);
+        return preferBackend(() -> remote.episode(id, number), () -> local.episode(id, number));
     }
 
     /** 红果专用：后台把某集解析好并预热首片；私密模式没有这条链路。 */
@@ -161,38 +125,38 @@ final class DualContentRepository {
 
     String coverData(String url) throws Exception {
         if (!privateMode()) return hongguo.coverData(url);
-        int mode = netMode();
-        /*
-         * 仅直连 / 仅代理：封面在本机取（仅代理经代理）。帝果是纯图源，直连比「后端中转」少一整圈；
-         * 黄果旧版 / AI 的密文封面本机解不开时（字节认不出图片类型）才让后端解一次 —— 封面只是图，
-         * 不算把内容请求交给了后端；其余失败一律按模式报错，不悄悄换路。
-         * 后端转发：只让后端取（它会解密 / 补头），后端不通就按后端原话报错。
-         */
-        if (mode != ProxySettings.MODE_BACKEND) {
-            if (mode == ProxySettings.MODE_PROXY) requireProxy();
-            if (local != null) {
-                try {
-                    return local.coverData(url);
-                } catch (IllegalStateException error) {
-                    // 「封面不是可识别的图片」= 密文 / 乱码头，本机解不开；其它失败直接报
-                    if (!String.valueOf(error.getMessage()).contains("不是可识别")) throw error;
-                    Log.w(TAG, "本机解不开这张封面，改让后端解：" + error.getMessage());
-                }
-            }
-            try {
-                return remote.coverData(url);
-            } catch (AccountService.AccountApiException error) {
-                throw new IllegalStateException(label(mode) + "：后端也取不到这张封面（" + error.getMessage() + "）");
-            }
+        /* 帝果这类纯图源：手机直连优先，省掉「后端中转」那一整圈（详见 coverDirectFirst）。 */
+        if (coverDirectFirst() && local != null) {
+            try { return local.coverData(url, 5000); }
+            catch (Exception error) { Log.w(TAG, "封面直连失败，改走后端：" + error.getMessage()); }
         }
+        /*
+         * 私密封面改「后端优先」。
+         *
+         * 以前是端侧优先（手机出口更不容易被图床拦），但黄果旧版/黄果 AI 的图不是普通图片：
+         * 旧版的 JPEG 头部被替换成乱码，AI 的部分图要按源站规则处理，服务端
+         * /api/sources/{site}/cover 里有一整套解密 + 补头逻辑（WebUI 就是走它，所以那边一直正常），
+         * 端侧只会把原始字节原样交给 <img> —— 表现就是「WebUI 有图，手机上全是灰块」。
+         * 现在先请后端解，后端确实拿不到（断网/源站 403 且没配代理）再退回端侧直连。
+         */
         try {
             return remote.coverData(url);
         } catch (AccountService.AccountApiException error) {
-            /* 503 = 后端明确说「这个图床现在整站取不到」（熔断期）；
-               纯图源（帝果）例外：它认手机出口，后端不通不代表手机也不通。 */
-            if (error.status == 503 && coverDirectFirst() && local != null) return local.coverData(url, 5000);
-            throw new IllegalStateException("后端转发：封面取不到（" + error.getMessage() + "）");
+            /*
+             * 503 = 后端明确说「这个图床现在整站取不到」（已经连续失败在熔断期）。
+             * 手机出口一样不通，再直连只会把这条线程占住 8 秒，同屏其他封面全跟着排队。
+             * 纯图源（帝果）例外：它认手机出口，后端不通不代表手机也不通。
+             */
+            if (error.status == 503) {
+                if (coverDirectFirst() && local != null) return local.coverData(url, 5000);
+                throw new IllegalStateException(error.getMessage());
+            }
+            Log.w(TAG, "后端封面失败，改走端侧直连：" + error.getMessage());
+        } catch (Exception error) {
+            Log.w(TAG, "后端封面失败，改走端侧直连：" + error.getMessage());
         }
+        if (local != null) return local.coverData(url);
+        throw new IllegalStateException("封面下载失败");
     }
 
     /*
@@ -235,12 +199,12 @@ final class DualContentRepository {
 
     JSONObject tags() throws Exception {
         if (!privateMode()) return hongguo.tags();
-        return byMode(() -> local.tags(), () -> remote.tags());
+        return preferLocal(() -> local.tags(), () -> remote.tags());
     }
 
     JSONObject tagListing(String slug, int page) throws Exception {
         if (!privateMode()) return hongguo.tagListing(slug, page);
-        return byMode(() -> local.tagListing(slug, page), () -> remote.tagListing(slug, page));
+        return preferLocal(() -> local.tagListing(slug, page), () -> remote.tagListing(slug, page));
     }
 
     org.json.JSONArray sequelCandidates(JSONObject item) throws Exception {

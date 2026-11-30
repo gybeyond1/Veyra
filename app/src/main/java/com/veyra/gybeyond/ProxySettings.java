@@ -43,41 +43,4 @@ final class ProxySettings {
         if (mode < MODE_DIRECT || mode > MODE_BACKEND) mode = MODE_BACKEND;
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(KEY_MODE, mode).apply();
     }
-
-    /**
-     * 「仅代理」时本机取数用的 java.net.Proxy（页 / 封面 / 清单 / 分片 / 密钥全走它）。
-     * 地址允许 host:port、http://host:port、socks5://host:port；没填返回 null。
-     * 以前这个地址只被转交给后端代取，手机自己的解析（Net / 本机播放网关）压根不走它：
-     * 「仅代理」下帝果的页面照样从手机直连源站（被拦），播放就去撞后端的局域网代理（连不上）。
-     */
-    static java.net.Proxy proxy(Context context) {
-        String raw = address(context);
-        if (raw.isEmpty()) return null;
-        boolean socks = false;
-        String value = raw;
-        java.util.regex.Matcher scheme = java.util.regex.Pattern.compile("(?i)^(https?|socks5)://(.*)$").matcher(raw);
-        if (scheme.matches()) {
-            socks = "socks5".equalsIgnoreCase(scheme.group(1));
-            value = scheme.group(2);
-        }
-        value = value.replaceAll("/+$", "");
-        int at = value.lastIndexOf('@');
-        if (at >= 0) value = value.substring(at + 1);   // 代理账号密码本机通道暂不支持，先按匿名连
-        String host = value;
-        int port = socks ? 1080 : 80;
-        int colon = value.lastIndexOf(':');
-        if (colon >= 0) {
-            try {
-                port = Integer.parseInt(value.substring(colon + 1));
-                host = value.substring(0, colon);
-            } catch (NumberFormatException ignored) { /* 没有端口就按默认 */ }
-        }
-        if (host.isEmpty()) return null;
-        try {
-            return new java.net.Proxy(socks ? java.net.Proxy.Type.SOCKS : java.net.Proxy.Type.HTTP,
-                    new java.net.InetSocketAddress(host, port));
-        } catch (Exception error) {
-            return null;
-        }
-    }
 }
