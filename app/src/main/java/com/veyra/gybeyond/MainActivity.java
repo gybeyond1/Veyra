@@ -1330,6 +1330,12 @@ public final class MainActivity extends Activity {
           }
           ProxySettings.setMode(this, args.optInt("value", ProxySettings.MODE_BACKEND)); return true;
         }
+        // 解码方式：0 硬解优先（默认）/ 1 兼容（软解）。部分片源硬解会绿屏，切这一档就正常。
+        if ("get-decode-mode".equals(action)) return PlaybackDecoders.mode(this);
+        if ("set-decode-mode".equals(action)) {
+          PlaybackDecoders.setMode(this, args.optInt("value", PlaybackDecoders.MODE_AUTO));
+          return true;
+        }
         // 私密源清单：以 LocalSources.SITES 为唯一准绳 —— 顺序、条目数都跟后端 providers 对齐，
         // 后端下发了同名源就沿用它的名字/描述（改文案不用发版），后端不可达就用本地兜底。
         // 不在这里「顺手把后端多出来的源补上」：弹窗里多一个点进去必失败的选项，比少一个更糟。

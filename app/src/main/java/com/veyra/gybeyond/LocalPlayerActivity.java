@@ -147,7 +147,8 @@ public final class LocalPlayerActivity extends Activity {
         buildTopBar();
         buildBottomBar();
 
-        ExoPlayer.Builder builder = new ExoPlayer.Builder(this);
+        ExoPlayer.Builder builder = new ExoPlayer.Builder(this)
+                .setRenderersFactory(PlaybackDecoders.factory(this));
         if (nasMode) {
             DefaultHttpDataSource.Factory httpFactory = new DefaultHttpDataSource.Factory()
                     .setAllowCrossProtocolRedirects(true)

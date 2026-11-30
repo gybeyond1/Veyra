@@ -38,6 +38,7 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -459,7 +460,9 @@ public final class PlayerActivity extends Activity {
 
     private ExoPlayer createEpisodePlayer(boolean standby) {
         EpisodeLoadControl control = new EpisodeLoadControl(standby);
-        ExoPlayer engine = new ExoPlayer.Builder(this).setLoadControl(control)
+        ExoPlayer engine = new ExoPlayer.Builder(this)
+                .setRenderersFactory(PlaybackDecoders.factory(this))
+                .setLoadControl(control)
                 .setMediaSourceFactory(VideoPlaybackCache.sources(this)).build();
         if (standby) standbyLoadControl = control;
         Player.Listener listener = buildEngineListener(engine);
@@ -538,6 +541,18 @@ public final class PlayerActivity extends Activity {
                     return;
                 }
                 if (engine != player || currentSource == null || destroyed) return;
+                /* 解码器初始化失败 / 解码出错的片源：硬解多半是「声称支持、实际解不动」。
+                   自动换软解重建一次（只切一次，软解还不行就走下面原有的失败提示），
+                   不用用户自己去按菜单键。 */
+                if (isCodecFailure(error) && PlaybackDecoders.mode(this) == PlaybackDecoders.MODE_AUTO) {
+                    PlaybackDecoders.setMode(this, PlaybackDecoders.MODE_SOFT);
+                    loading.setVisibility(View.VISIBLE);
+                    message.setVisibility(View.GONE);
+                    Toast.makeText(this, "解码失败，已切到兼容（软解）重试", Toast.LENGTH_SHORT).show();
+                    try { saveProgress(false); } catch (Throwable ignored) { }
+                    rebuildCurrentEpisode();
+                    return;
+                }
                 synchronized (episodeCache) { episodeCache.remove(cacheKey(currentId, currentEpisode)); }
                 cancelPrefetch();
                 if (hasTimeout(error) && sourceRetryCount < 2) {
@@ -1481,6 +1496,7 @@ public final class PlayerActivity extends Activity {
         if (previewPlayer != null) return;
         cancelPrefetch();
         previewPlayer = new ExoPlayer.Builder(this)
+                .setRenderersFactory(PlaybackDecoders.factory(this))
                 .setLoadControl(new EpisodeLoadControl(true))
                 .setMediaSourceFactory(VideoPlaybackCache.sources(this)).build();
         previewPlayer.setTrackSelectionParameters(previewPlayer.getTrackSelectionParameters().buildUpon()
@@ -1986,6 +2002,32 @@ public final class PlayerActivity extends Activity {
         stalled.release();
         releaseStandby();
         loadSelection();
+    }
+
+    /**
+     * 切解码方式：硬解优先 ⇄ 兼容（软解）。
+     *
+     * <p>绿屏/花屏是硬解「初始化成功、输出却是坏的」，Media3 不会自己回退，只能人工切一次。
+     * 电视遥控器按「菜单」键触发；切换后立刻重建播放器（沿用当前进度），不用退出重进。
+     * 选择会记住，下次打开还是这一档。
+     */
+    private void toggleDecoder() {
+        int next = PlaybackDecoders.mode(this) == PlaybackDecoders.MODE_SOFT
+                ? PlaybackDecoders.MODE_AUTO : PlaybackDecoders.MODE_SOFT;
+        PlaybackDecoders.setMode(this, next);
+        Toast.makeText(this, "解码方式：" + PlaybackDecoders.label(next), Toast.LENGTH_SHORT).show();
+        if (destroyed || player == null) return;
+        try { saveProgress(false); } catch (Throwable ignored) { }
+        rebuildCurrentEpisode();
+    }
+
+    /** 这几类错误说明问题出在解码器上，换软解还有救；取流/网络错误不在此列。 */
+    private static boolean isCodecFailure(PlaybackException error) {
+        int code = error == null ? 0 : error.errorCode;
+        return code == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED
+                || code == PlaybackException.ERROR_CODE_DECODING_FAILED
+                || code == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
+                || code == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES;
     }
 
     private void maybePrepareNext() {
@@ -3283,6 +3325,11 @@ public final class PlayerActivity extends Activity {
                     || code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT;
             /* 暂停时方向键用来选控件，不拖进度也不切集 */
             if (paused && direction) { showTvBar(); return true; }
+            /* 遥控器「菜单」键：硬解 ⇄ 软解。绿屏/花屏片源用得上，不占任何常规按键。 */
+            if (code == android.view.KeyEvent.KEYCODE_MENU || code == android.view.KeyEvent.KEYCODE_SETTINGS) {
+                if (event.getRepeatCount() == 0) toggleDecoder();
+                return true;
+            }
             switch (code) {
                 case android.view.KeyEvent.KEYCODE_DPAD_CENTER:
                 case android.view.KeyEvent.KEYCODE_ENTER:
