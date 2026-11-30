@@ -544,11 +544,11 @@ public final class PlayerActivity extends Activity {
                 /* 解码器初始化失败 / 解码出错的片源：硬解多半是「声称支持、实际解不动」。
                    自动换软解重建一次（只切一次，软解还不行就走下面原有的失败提示），
                    不用用户自己去按菜单键。 */
-                if (isCodecFailure(error) && PlaybackDecoders.mode(this) == PlaybackDecoders.MODE_AUTO) {
-                    PlaybackDecoders.setMode(this, PlaybackDecoders.MODE_SOFT);
+                if (isCodecFailure(error) && PlaybackDecoders.mode(PlayerActivity.this) == PlaybackDecoders.MODE_AUTO) {
+                    PlaybackDecoders.setMode(PlayerActivity.this, PlaybackDecoders.MODE_SOFT);
                     loading.setVisibility(View.VISIBLE);
                     message.setVisibility(View.GONE);
-                    Toast.makeText(this, "解码失败，已切到兼容（软解）重试", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(PlayerActivity.this, "解码失败，已切到兼容（软解）重试", Toast.LENGTH_SHORT).show();
                     try { saveProgress(false); } catch (Throwable ignored) { }
                     rebuildCurrentEpisode();
                     return;
