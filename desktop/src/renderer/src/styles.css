@@ -1216,14 +1216,32 @@ input::placeholder {
   max-width: none;
 }
 
-.pager {
+/* 无限滚动的收尾：触底自动续页，这里是它的哨兵位置与状态提示 */
+.feed-foot {
   display: flex;
-  align-items: center;
   justify-content: center;
-  gap: 16px;
-  color: var(--muted);
+  padding: 26px 0 10px;
+  min-height: 40px;
+}
+.feed-more {
+  width: 100%;
+}
+.feed-more-btn {
+  padding: 9px 26px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  color: var(--text);
   font-size: 13px;
-  padding-top: 6px;
+}
+.feed-more-btn:hover {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+.feed-end {
+  color: var(--muted);
+  font-size: 12px;
+  letter-spacing: 0.06em;
 }
 
 .empty-block {

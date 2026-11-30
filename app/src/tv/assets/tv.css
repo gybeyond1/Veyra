@@ -812,8 +812,6 @@ body.page-windowed #stage{overflow:hidden}
 }
 .theme-swatch.is-focused{box-shadow:0 0 0 .35rem var(--focus)}
 .theme-swatch.is-active{box-shadow:inset 0 0 0 .15rem var(--accent)}
-.theme-actions{margin-top:2.6rem;text-align:right}
-.theme-actions .btn{margin-right:0;min-width:16rem;text-align:center}
 
 /* 高性能模式：海报背景参数。
    弹层本身是 .94 的黑底，选这套主题时降到 .52，好让整屏海报透出来当背景 ——
@@ -1011,52 +1009,3 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 }
 .season-item.is-focused small{color:var(--accent-ink);opacity:.75}
 
-/* ---------------- 普通模式（默认） ----------------
-   电视盒子那台机器：Mali-G51 + OpenGL ES 2.0，Chromium 62，堆上限 48MB。
-   这里的每一条都是「同一屏观感不变、但少干一件重活」：
-     · 卡片各自 containment —— 换一张卡的焦点不再触发整墙布局重算；
-     · 阴影不做过渡、模糊半径收到 0.9rem —— 原来 2.2rem 的投影每换一次焦点
-       就要重新生成一张带模糊的离屏图，ES2 下全靠软件合成；
-     · 放大 1.06 → 1.045 —— 少 1.5%，边缘重绘面积少一截，仍能看出焦点；
-     · 集数格子不再缩放，只换底色和描边；
-     · 背景图硬切（0.12s）—— 淡入期间每帧都要合成全屏模糊层。
-   高性能模式（body[data-perf="high"]）完全不加这些覆盖，走原来那套。 */
-body[data-perf="lite"] .card{contain:layout}
-body[data-perf="lite"] .card .art{transition:none}
-body[data-perf="lite"] .card .name{transition:none}
-body[data-perf="lite"] .card.is-focused .art{
-  /* 放大比例保持 1.06：transform 走合成层，几乎不要钱；
-     贵的是下面那圈模糊阴影，半径从 2.2rem 收到 1rem，离屏图小一半。 */
-  transform:scale(1.06);
-  box-shadow:0 .4rem 1rem rgba(0,0,0,.55);
-}
-body[data-perf="lite"] .eps button{transition:none}
-body[data-perf="lite"] .eps button.is-focused{transform:none}
-body[data-perf="lite"] .chip{transition:none}
-body[data-perf="lite"] .theme-swatch{transition:none}
-body[data-perf="lite"] #tv-bg img{transition:opacity .12s linear}
-
-/* ---------------- 链路检测 ----------------
-   跟「网络通道」同一套遮罩与盒子：电视上弹层必须是整屏铺满 + 居中，
-   否则遥控器焦点框会跑到黑边里。字号按 rem 走，跟其它面板一致。 */
-#diag{
-  position:absolute;left:0;right:0;top:0;bottom:0;z-index:29;
-  background:rgba(6,8,10,.97);
-  display:flex;align-items:center;justify-content:center;
-  color:#F2F3F5;
-}
-.diag-box{width:108rem;max-width:92vw;max-height:82vh;overflow:auto;padding:3.2rem 3.6rem;background:var(--panel);border-radius:1.4rem}
-.diag-list{margin:0 0 2rem}
-.diag-note{font-size:1.8rem;color:var(--muted);margin:2rem 0}
-.diag-group{margin:0 0 2rem}
-.diag-group h2{font-size:1.85rem;font-weight:700;color:var(--muted);margin:0 0 .6rem;letter-spacing:.04em}
-.diag-row{display:grid;grid-template-columns:auto 1fr auto;grid-template-rows:auto auto;gap:.3rem 1.2rem;padding:1rem 0;border-bottom:1px solid rgba(255,255,255,.08)}
-.diag-row:last-child{border-bottom:0}
-.diag-dot{grid-row:1 / span 2;align-self:center;width:1rem;height:1rem;border-radius:50%;background:var(--muted)}
-.diag-row.is-ok .diag-dot{background:#3ec46a}
-.diag-row.is-fail .diag-dot{background:#ff5d61}
-.diag-name{font-size:1.9rem;font-weight:600}
-.diag-ms{font-size:1.8rem;font-weight:700;color:var(--muted);align-self:center}
-.diag-row.is-fail .diag-ms{color:#ff5d61}
-.diag-detail{grid-column:2 / -1;font-size:1.5rem;color:var(--muted);line-height:1.4;word-break:break-all}
-.diag-verdict{font-size:1.9rem;font-weight:700;margin:1.4rem 0 0;color:#F2F3F5}

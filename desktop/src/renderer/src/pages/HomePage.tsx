@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CategoryPayload, SeriesCard } from '@shared/types';
 import { fixedCategories, type CategoryOption } from '@shared/siteCategories';
 import { call, errorText } from '../api';
@@ -37,7 +37,15 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
   const [items, setItems] = useState<SeriesCard[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
-  const [hasMore, setHasMore] = useState(false);
+  const [hasMore, setHasMore] = useState(true);
+  const [moreLoading, setMoreLoading] = useState(false);
+
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
+  /* 单飞 + 代次：翻页请求只允许一个在跑，切分类/换源时旧请求回来一律丢弃 */
+  const busyRef = useRef(false);
+  const epochRef = useRef(0);
+  /* 已经在墙上的 id：接口偶尔整页都是上一页的尾巴，全靠它判「这一页有没有新东西」 */
+  const idsRef = useRef<Set<string>>(new Set());
 
   const menuRef = useRef<HTMLDivElement | null>(null);
 
@@ -104,32 +112,99 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
     setPage(1);
   }, [keyword, source]);
 
-  // 全部剧集：切形态 / 分类 / 翻页都重新拉
+  /*
+   * 全部剧集：切形态 / 分类 / 换源 → 从头拉第一页，后面靠滚动续页。
+   * 以前是「上一页 / 第 N 页 / 下一页」，一页 20 部、点一次换一整屏 ——
+   * 现在是一面墙往下长，到底了自己去要下一页，接不上就停。
+   */
   useEffect(() => {
     if (searching) return;
     let alive = true;
+    const epoch = ++epochRef.current;
+    busyRef.current = true;
     setListLoading(true);
     setListError('');
-    call<CategoryPayload | null>('catalog.cachedCategory', { type, slug, page, source })
+    setItems([]);
+    setHasMore(true);
+    setPage(1);
+    idsRef.current = new Set();
+
+    call<CategoryPayload | null>('catalog.cachedCategory', { type, slug, page: 1, source })
       .then((cached) => {
-        if (!alive || page !== 1 || !cached?.items?.length) return;
+        if (!alive || !cached?.items?.length) return;
+        idsRef.current = new Set(cached.items.map((item) => item.id));
         setItems(cached.items);
         setHasMore(Boolean(cached.hasMore));
-        setListLoading(false);
       })
       .catch(() => undefined);
-    call<CategoryPayload>('catalog.category', { type, slug, page, source })
+
+    call<CategoryPayload>('catalog.category', { type, slug, page: 1, source })
       .then((result) => {
-        if (!alive) return;
-        setItems(result?.items || []);
-        setHasMore(Boolean(result?.hasMore));
+        if (!alive || epoch !== epochRef.current) return;
+        const list = result?.items || [];
+        idsRef.current = new Set(list.map((item) => item.id));
+        setItems(list);
+        setHasMore(Boolean(result?.hasMore) && list.length > 0);
       })
-      .catch((issue) => alive && setListError(errorText(issue)))
-      .finally(() => alive && setListLoading(false));
+      .catch((issue) => {
+        if (!alive || epoch !== epochRef.current) return;
+        setListError(errorText(issue));
+      })
+      .finally(() => {
+        if (!alive || epoch !== epochRef.current) return;
+        setListLoading(false);
+        setMoreLoading(false);
+        busyRef.current = false;
+      });
+
     return () => {
       alive = false;
     };
-  }, [type, slug, page, source, searching]);
+  }, [type, slug, source, searching]);
+
+  /* 续页：追加到现有列表尾部，按 id 去重（接口偶尔会把上一页最后一条再吐一次） */
+  const loadMore = useCallback(() => {
+    if (searching || busyRef.current || !hasMore) return;
+    busyRef.current = true;
+    const epoch = epochRef.current;
+    const next = page + 1;
+    setMoreLoading(true);
+    call<CategoryPayload>('catalog.category', { type, slug, page: next, source })
+      .then((result) => {
+        if (epoch !== epochRef.current) return;
+        const list = Array.isArray(result?.items) ? result.items : [];
+        const fresh = list.filter((item) => !idsRef.current.has(item.id));
+        fresh.forEach((item) => idsRef.current.add(item.id));
+        if (fresh.length) {
+          setItems((prev) => prev.concat(fresh));
+          setPage(next);
+        }
+        /* 空页、或者整页都是已经在墙上的 → 到此为止。
+           否则一个「hasMore 恒为 true」的接口会让滚动条永远往下撑。 */
+        setHasMore(Boolean(result?.hasMore) && fresh.length > 0);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        if (epoch !== epochRef.current) return;
+        busyRef.current = false;
+        setMoreLoading(false);
+      });
+  }, [hasMore, page, searching, slug, source, type]);
+
+  /* 触底加载：提前 600px 就开始要，滚到底时图已经在路上了 */
+  useEffect(() => {
+    if (searching || listLoading) return;
+    const node = sentinelRef.current;
+    if (!node || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadMore();
+      },
+      { rootMargin: '600px 0px' },
+    );
+    io.observe(node);
+    return () => io.disconnect();
+  }, [loadMore, listLoading, searching, items.length, hasMore]);
 
   // 搜索结果：留在同一页里换掉网格
   useEffect(() => {
@@ -330,14 +405,22 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
               <SeriesTile key={item.id} item={item} onOpen={onOpen} />
             ))}
           </div>
-          <div className="pager">
-            <button type="button" className="ghost" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))}>
-              上一页
-            </button>
-            <span>第 {page} 页</span>
-            <button type="button" className="ghost" disabled={!hasMore} onClick={() => setPage((value) => value + 1)}>
-              下一页
-            </button>
+
+          {/* 触底哨兵：滚到这里就去要下一页；没有下一页时它只是句「到底了」 */}
+          <div className="feed-foot" ref={sentinelRef}>
+            {moreLoading ? (
+              <div className="grid feed-more">
+                {Array.from({ length: 6 }).map((_, index) => (
+                  <div key={index} className="tile-skeleton" />
+                ))}
+              </div>
+            ) : hasMore ? (
+              <button type="button" className="feed-more-btn" onClick={loadMore}>
+                加载更多
+              </button>
+            ) : (
+              <span className="feed-end">没有更多了</span>
+            )}
           </div>
         </>
       )}
