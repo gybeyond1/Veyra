@@ -9,7 +9,14 @@
  * 主域名常年被墙，按镜像列表逐个探活，成功的记住。
  */
 
-const { requestCurl, cached } = require('./util');
+/*
+ * 必须走 requestVia + backendProxy：黄果 AI 是五个私密源里唯一原来用 requestCurl 直连的，
+ * 其余源都走 requestVia（有管理台代理就用代理）。用户出口被这站按 IP 风控时，
+ * 其他源走代理能通、只有黄果 AI 12 秒探活超时，报「黄果线路都不通」——
+ * 表现为「代理模式和后端转发结果相同」「WebUI 就它加载不出来」。
+ * requestVia 在无代理时仍会按 TLS 指纹自动退回 curl，行为不倒退。
+ */
+const { requestVia, cached } = require('./util');
 
 /*
  * 2026-11 换站：老镜像（thu.lbvrhyir.cc / pku.xxbgwypx.cc / *.ediayikma.cc /
@@ -52,7 +59,7 @@ const SITE_UA = 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like
 async function jsonAt(base, path, options) {
   const opt = options || {};
   const method = opt.method || 'GET';
-  const res = await requestCurl(`${base}${path}`, {
+  const res = await requestVia(`${base}${path}`, {
     method,
     headers: {
       'User-Agent': SITE_UA,
@@ -64,6 +71,8 @@ async function jsonAt(base, path, options) {
     body: method === 'POST' ? JSON.stringify(opt.body || {}) : undefined,
     timeout: opt.timeout || 20000,
     maxBytes: 8 << 20,
+    // 让管理台配的后端代理参与探活/取数（仅代理模式下也生效）
+    backendProxy: true,
   });
   if (res.status < 200 || res.status >= 300) throw new Error(`站点返回 ${res.status}`);
   let envelope;

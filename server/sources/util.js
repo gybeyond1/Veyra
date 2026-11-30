@@ -130,7 +130,11 @@ function requestViaProxy(url, options = {}, proxyUrl) {
     requestThroughProxy(
       url,
       proxyUrl,
-      { headers: clean, timeout, maxBytes, redirects: 3 },
+      // method / body 必须透传：黄果 AI 的 playback 取址是 POST + JSON body，
+      // 只把 Content-Length 塞进 header 而不传 body，curl 会按 GET 发出，接口直接报错。
+      // body 传原始字符串（requestThroughProxy 自己按 string/Buffer 序列化），
+      // sent 只用来算字节长度。
+      { headers: clean, timeout, maxBytes, redirects: 3, method, body: body === undefined || body === null ? null : body },
       (error, result) => {
         if (error) return reject(error);
         if (method !== 'GET' && method !== 'POST') {

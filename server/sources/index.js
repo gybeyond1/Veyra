@@ -943,7 +943,14 @@ function mount(app, deps) {
        * 没有代理，取流先直连撞 403 / 超时，三轮重试之后才换代理 —— 播放器早就不等了。
        * 这正是「WebUI 选仅直连，帝果提示已走后端转发却怎么都播不了」的根。
        */
-      const mediaProxy = proxy || (provider.mediaProxy ? safeProxy(deps && deps.getProxy ? deps.getProxy() : '') : '');
+      /*
+       * mediaProxy 源（帝果）的媒体服务器只认管理台那条住宅出口。手机/电视在
+       * 「仅代理」模式把本机代理地址（127.0.0.1:7890 等）当 proxy 传上来，后端去连
+       * 自己的 127.0.0.1 必然失败 —— 表现为「仅代理播不了、后端转发生效」。
+       * 所以这类源一律优先管理台代理，客户端地址只在管理台没配时才顶上。
+       */
+      const managedProxy = deps && deps.getProxy ? safeProxy(deps.getProxy()) : '';
+      const mediaProxy = (provider.mediaProxy && managedProxy) || proxy || '';
       const issueMediaToken = () => issueToken(req.user.id, {
         url: info.url,
         referer: info.referer,

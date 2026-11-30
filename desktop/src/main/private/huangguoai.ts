@@ -1,4 +1,8 @@
-import { cached, requestCurl } from './http';
+// 这个站必须走 curl（按 TLS 指纹风控，Node 握手会被挂到超时）。原来只用 requestCurl
+// 直连、不带代理，导致「仅代理」模式下黄果 AI 仍在直连、卡在 12 秒探活超时。
+// 这里补上当前代理地址（仅代理模式才有值），让 curl 经代理出去；其它模式仍直连。
+// 注意不用 requestVia：它在仅代理模式会先试 Node CONNECT 隧道，必然白等一次超时。
+import { cached, requestCurl, defaultProxy } from './http';
 import type { PrivateCard, PrivateDetail, PrivateHome, PrivateList, PrivateStream, SiteProvider } from './sites';
 
 /**
@@ -31,6 +35,7 @@ const state: { base: string; probing: Promise<string> | null; dead: Set<string> 
 async function jsonAt(base: string, pathname: string, options?: { method?: string; body?: unknown; timeout?: number }): Promise<any> {
   const opt = options || {};
   const method = opt.method || 'GET';
+  const proxy = defaultProxy();
   const res = await requestCurl(`${base}${pathname}`, {
     method,
     headers: {
@@ -43,6 +48,8 @@ async function jsonAt(base: string, pathname: string, options?: { method?: strin
     body: method === 'POST' ? JSON.stringify(opt.body || {}) : undefined,
     timeout: opt.timeout || 20000,
     maxBytes: 8 << 20,
+    // 仅代理模式：curl 走 --proxy；socks5 代理 curl 原生支持
+    proxy: proxy ? (/^[a-z0-9]+:\/\//i.test(proxy) ? proxy : `http://${proxy}`) : undefined,
   });
   if (res.status < 200 || res.status >= 300) throw new Error(`站点返回 ${res.status}`);
   let envelope: any;
