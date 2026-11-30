@@ -914,11 +914,16 @@ function mount(app, deps) {
     const id = String(req.query.id || '');
     const number = Math.max(1, Number(req.query.episode) || 1);
     const { mode: net, proxy, badProxy } = netOf(req, deps);
-    if (net === NET_PROXY && !proxy) {
+    // carry=1 的原生端（手机 / 电视 / 桌面）带得了凭据，也自己带局域网代理直连源站：
+    // 「仅代理」对它们就是下发源站真实地址，媒体流一个字节都不经后端。代理地址是端侧
+    // 局域网端口，后端在公网根本连不上，发给后端只会让取流失败。
+    // 只有 WebUI（不带 carry，浏览器带不了凭据）的「仅代理」才需要后端签发令牌代取。
+    const carry = req.query.carry === '1';
+    if (net === NET_PROXY && !carry && !proxy) {
       return res.status(400).json({
         error: badProxy
           ? '代理地址格式不支持，只接受 http:// 或 socks5://'
-          : '「仅代理」还没填代理地址：设置里填，或让管理员在管理台配好',
+          : '「仅代理」还没给后端配代理地址：让管理员在管理台配好',
       });
     }
     try {
@@ -927,11 +932,6 @@ function mount(app, deps) {
       if (info.referer) headers.Referer = info.referer;
       if (info.cookie) headers.Cookie = info.cookie;
       if (info.userAgent) headers['User-Agent'] = info.userAgent;
-
-      // 客户端带 carry=1 表示它会把这几个头原样贴到播放请求上（手机 / 电视 / 电脑
-      // 的原生播放器都能做到）。浏览器做不到 —— 它改不了 Referer，也拿不到源站 Cookie，
-      // 所以 WebUI 不传这个参数，仍按 provider.noDirect 自动降级。
-      const carry = req.query.carry === '1';
 
       /*
        * 有些源的「页面」和「媒体」是两套风控：帝果的详情页只是让你看，真取分片时
@@ -944,10 +944,10 @@ function mount(app, deps) {
        * 这正是「WebUI 选仅直连，帝果提示已走后端转发却怎么都播不了」的根。
        */
       /*
-       * mediaProxy 源（帝果）的媒体服务器只认管理台那条住宅出口。手机/电视在
-       * 「仅代理」模式把本机代理地址（127.0.0.1:7890 等）当 proxy 传上来，后端去连
-       * 自己的 127.0.0.1 必然失败 —— 表现为「仅代理播不了、后端转发生效」。
-       * 所以这类源一律优先管理台代理，客户端地址只在管理台没配时才顶上。
+       * 令牌代理只服务于「后端代取」的两条路：WebUI 的仅代理（不带 carry，浏览器带不了凭据）
+       * 和后端转发（net=3）。这两种情形代理是配给后端的，用管理台那条住宅出口；
+       * mediaProxy 源（帝果）的媒体服务器也只认它。
+       * 手机/电视/桌面的「仅代理」带 carry=1，上面已改成本机带局域网代理直连，不走令牌。
        */
       const managedProxy = deps && deps.getProxy ? safeProxy(deps.getProxy()) : '';
       const mediaProxy = (provider.mediaProxy && managedProxy) || proxy || '';
@@ -981,7 +981,11 @@ function mount(app, deps) {
         });
       }
 
-      if (net === NET_DIRECT) {
+      // 下发源站真实地址，让端侧自己带凭据取流。两条路都走这里：
+      //   net=1 仅直连（端侧开全局 VPN，走系统栈）；
+      //   net=2 仅代理 + carry=1（原生端带自己的局域网代理直连）。
+      // 媒体流一个字节都不经后端 —— 后端的公网出口连不到端侧的局域网代理端口。
+      if (net === NET_DIRECT || (net === NET_PROXY && carry)) {
         return res.json({
           id,
           episode: number,

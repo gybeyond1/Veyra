@@ -79,24 +79,20 @@ final class BackendSiteRepository {
                 .append("&episode=").append(Math.max(1, number));
         /*
          * 网络模式是私密模式的全局设置，接口型源只有取播放地址这一段受它影响：
-         *   仅直连 → 后端只下发源站真实地址，播放器直连，后端不代取；
-         *   仅代理 → 后端经代理取流（优先用下面这个地址，没填就用管理台配的后端代理）；
-         *   走后端转发 → 后端直连取流（默认）。
+         *   仅直连 → 后端下发源站真实地址，本机网关直连（靠系统 VPN），后端不代取；
+         *   仅代理 → 后端下发源站真实地址，本机网关带下面这个局域网代理直连，后端不代取；
+         *   走后端转发 → 后端签发令牌、由后端代取（默认）。
          * 列表/详情恒由后端解析，不受模式影响。
+         *
+         * 关键点：仅代理用的代理地址是「本机/局域网端口」，只有这台设备连得上。
+         * 绝不能发给后端让它去连 —— 后端在公网，连不到你的局域网端口。以前就是这么
+         * 做的，结果「仅代理播不了、后端转发生效」。现在代理只在本机取流时用。
          */
         int mode = ProxySettings.mode(context);
         path.append("&net=").append(mode);
-        // 原生播放器能把 Referer / Cookie 原样贴到清单、分片、密钥上，
-        // 带这个标记后「仅直连」才会真的下发源站地址，而不是被后端自动降级
+        // 原生播放器能把 Referer / Cookie 原样贴到清单、分片、密钥上。带这个标记后
+        // 「仅直连」和「仅代理」都会下发源站真实地址，而不是被后端自动降级/代取。
         path.append("&carry=1");
-        if (mode == ProxySettings.MODE_PROXY) {
-            String address = ProxySettings.address(context);
-            if (!address.isEmpty()) {
-                // 设置里允许只填 host:port，后端的代理校验要求完整 URL
-                if (!address.matches("(?i)^[a-z0-9]+://.*")) address = "http://" + address;
-                path.append("&proxy=").append(URLEncoder.encode(address, "UTF-8"));
-            }
-        }
         JSONObject data = call(path.toString());
         /*
          * 「仅直连」拿到的是源站真实地址 + 一套凭据。播放器自己贴头只能在
@@ -122,7 +118,11 @@ final class BackendSiteRepository {
                                 if (!key.isEmpty() && !value.isEmpty()) headers.put(key, value);
                             }
                         }
-                        String local = gateway.open(origin, headers);
+                        // 仅代理：把本机/局域网代理交给网关，取流从这台设备经代理出去，
+                        // 后端完全不碰媒体流量。仅直连/后端转发传空（走系统栈或后端）。
+                        String proxyForGateway = mode == ProxySettings.MODE_PROXY
+                                ? ProxySettings.address(context) : "";
+                        String local = gateway.open(origin, headers, null, proxyForGateway);
                         data.put("source", local);
                         data.put("localGateway", true);
                         data.put("origin", origin);

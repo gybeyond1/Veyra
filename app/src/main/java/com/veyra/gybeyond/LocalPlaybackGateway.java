@@ -9,7 +9,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
 import java.net.InetAddress;
+import java.net.Proxy;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URL;
@@ -73,15 +75,43 @@ final class LocalPlaybackGateway {
         final String origin;
         final Map<String, String> headers;
         final byte[] key;
+        final Proxy proxy;              // 仅代理模式：本机/局域网代理，取流经它出去；其余为 null
         volatile long lastUsed = System.currentTimeMillis();
         final Map<String, Asset> assets = new ConcurrentHashMap<>();
 
-        Session(String token, String referer, String origin, Map<String, String> headers, byte[] key) {
+        Session(String token, String referer, String origin, Map<String, String> headers, byte[] key, Proxy proxy) {
             this.token = token == null ? "" : token;
             this.referer = referer == null ? "" : referer;
             this.origin = origin == null ? "" : origin;
             this.headers = headers == null ? new LinkedHashMap<>() : new LinkedHashMap<>(headers);
             this.key = key;
+            this.proxy = proxy;
+        }
+    }
+
+    /** 把设置里的代理地址（host:port 或 http://host:port）解析成 HTTP 代理；空/非法返回 null。 */
+    private static Proxy parseProxy(String address) {
+        if (address == null || address.trim().isEmpty()) return null;
+        String value = address.trim();
+        if (value.matches("(?i)^[a-z0-9]+://.*")) {
+            try {
+                java.net.URI uri = java.net.URI.create(value);
+                String host = uri.getHost();
+                int port = uri.getPort();
+                if (host != null && !host.isEmpty() && port > 0) {
+                    return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(host, port));
+                }
+            } catch (Exception ignored) { }
+            return null;
+        }
+        String[] parts = value.split(":");
+        if (parts.length < 2) return null;
+        String host = parts[0].isEmpty() ? "127.0.0.1" : parts[0];
+        try {
+            int port = Integer.parseInt(parts[1]);
+            return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(host, port));
+        } catch (NumberFormatException error) {
+            return null;
         }
     }
 
@@ -144,7 +174,7 @@ final class LocalPlaybackGateway {
      * @param headers 后端随地址下发的 Referer / Cookie / User-Agent 等
      */
     String open(String url, Map<String, String> headers) throws IOException {
-        return open(url, headers, null);
+        return open(url, headers, null, null);
     }
 
     /**
@@ -152,6 +182,14 @@ final class LocalPlaybackGateway {
      * 由网关在 {@code /key} 请求上直接吐出来。
      */
     String open(String url, Map<String, String> headers, byte[] key) throws IOException {
+        return open(url, headers, key, null);
+    }
+
+    /**
+     * @param proxyAddress 仅代理模式下的本机/局域网代理地址（host:port）。取流由网关经它出去，
+     *                     后端完全不碰媒体流量；空表示直连（系统栈 / 系统 VPN）。
+     */
+    String open(String url, Map<String, String> headers, byte[] key, String proxyAddress) throws IOException {
         prune();
         byte[] random = new byte[16];
         new SecureRandom().nextBytes(random);
@@ -163,7 +201,7 @@ final class LocalPlaybackGateway {
         String contentType = guessType(url, "application/vnd.apple.mpegurl");
         String kind = "application/vnd.apple.mpegurl".equals(contentType) ? "entry_playlist" : "media";
 
-        Session session = new Session(token, referer, hostOf(url), headers, key);
+        Session session = new Session(token, referer, hostOf(url), headers, key, parseProxy(proxyAddress));
         Asset entry = new Asset(kind, url, contentType, null);
         sessions.put(token, session);
         return assetUrl(session, entry);
@@ -275,7 +313,11 @@ final class LocalPlaybackGateway {
 
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(asset.address).openConnection();
+            URL upstream = new URL(asset.address);
+            // 仅代理模式：清单/分片/密钥全部经本机局域网代理出去，后端不碰媒体流。
+            conn = (HttpURLConnection) (session.proxy == null
+                    ? upstream.openConnection()
+                    : upstream.openConnection(session.proxy));
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(true);
