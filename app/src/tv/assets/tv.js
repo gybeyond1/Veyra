@@ -59,6 +59,7 @@ var state = {
   detailLoading: false,
   detailProgress: null, /* 上次看到的集与位置，用来把「立即播放」改成「继续播放」 */
   epGroup: 0,           /* 剧集分组：每 20 集一组 */
+  epGroupManual: false, /* 这一页用户自己选过分组：别再按进度自动对齐 */
   detailExtrasId: '',   /* 制作方 / 相关作品按剧只拉一次 */
   detailProducer: null,
   detailRelated: [],
@@ -303,6 +304,116 @@ function saveCustom() {
   try { localStorage.setItem(CUSTOM_STORE, JSON.stringify(customParams())); } catch (error) { }
 }
 
+/* ---------------- 把调好的背景烘焙成一张图 ----------------
+   实时 filter: blur() 是逐帧合成的，1920 的图叠一层模糊，老 GPU 直接掉帧。
+   点「保存为图片」就把当前参数一次性算进像素里，之后只显示这张静态图：
+   模糊用降采样再放大（老内核没有 ctx.filter，但 bilinear 缩放自带柔和过渡），
+   亮度 / 饱和度走一遍像素循环。存的是一张 1280 宽的 JPEG，两三百 KB。 */
+var BAKED_STORE = 'veyra.tv.custombg.baked';
+var bakedCache = null;
+var BAKED_STYLE = { blur: 0, sat: 100, bri: 100, zoom: 100 };
+
+/* 参数或图变了就失效：签名对不上就退回实时预览 */
+function customSig() {
+  var p = customParams();
+  var src = customSrc || '';
+  return [p.blur, p.bri, p.sat, src.length, src.slice(0, 48), src.slice(-48)].join('|');
+}
+
+function bakedUrl() {
+  if (!customSrc) return '';
+  if (!bakedCache) {
+    try { bakedCache = JSON.parse(localStorage.getItem(BAKED_STORE) || 'null'); } catch (error) { bakedCache = null; }
+  }
+  if (!bakedCache || !bakedCache.url) return '';
+  return bakedCache.sig === customSig() ? bakedCache.url : '';
+}
+
+function applyPixelTune(ctx, w, h, p) {
+  var bri = p.bri / 100, sat = p.sat / 100;
+  if (Math.abs(bri - 1) < 0.01 && Math.abs(sat - 1) < 0.01) return;
+  var data;
+  try { data = ctx.getImageData(0, 0, w, h); } catch (error) { return; }
+  var d = data.data;
+  for (var i = 0; i < d.length; i += 4) {
+    var r = d[i], g = d[i + 1], b = d[i + 2];
+    if (bri !== 1) { r = r * bri; g = g * bri; b = b * bri; }
+    if (sat !== 1) {
+      var gray = 0.299 * r + 0.587 * g + 0.114 * b;
+      r = gray + (r - gray) * sat;
+      g = gray + (g - gray) * sat;
+      b = gray + (b - gray) * sat;
+    }
+    d[i] = r > 255 ? 255 : (r < 0 ? 0 : r);
+    d[i + 1] = g > 255 ? 255 : (g < 0 ? 0 : g);
+    d[i + 2] = b > 255 ? 255 : (b < 0 ? 0 : b);
+  }
+  ctx.putImageData(data, 0, 0);
+}
+
+function paintBakeButton() {
+  var btn = document.getElementById('tune-bake');
+  if (!btn) return;
+  var custom = customThemeOn();
+  btn.hidden = !custom;
+  if (!custom) return;
+  btn.disabled = false;
+  btn.textContent = bakedUrl() ? '已保存为图片' : '保存为图片';
+}
+
+function bakeCustomBg() {
+  if (!customSrc) { toast('先扫码传一张背景图', true); return; }
+  var btn = document.getElementById('tune-bake');
+  if (btn) { btn.disabled = true; btn.textContent = '正在生成…'; }
+  var p = customParams();
+  var img = new Image();
+  img.onload = function () {
+    try {
+      var W = Math.min(1280, img.width || 1280);
+      var H = Math.max(2, Math.round(W * (img.height || 720) / (img.width || 1280)));
+      if (H > 760) { W = Math.round(760 * W / H); H = 760; }
+      var out = document.createElement('canvas');
+      out.width = W; out.height = H;
+      var ctx = out.getContext('2d');
+      /* 模糊：逐级减半再一次性放大。单次 8 倍缩放只铺出 8px 的过渡，
+         看着还是硬边；一层层缩到 1/32 再插值放大，累积出来才是 CSS blur 那种雾面。
+         全程都是 drawImage，比逐像素卷积快两个数量级，老盒子也能当场算完。 */
+      var steps = p.blur > 0 ? Math.min(6, Math.max(1, Math.round(p.blur / 3.5))) : 0;
+      var src = img, sw = img.width || W, sh = img.height || H;
+      for (var i = 0; i < steps; i++) {
+        var next = document.createElement('canvas');
+        next.width = Math.max(2, Math.round(sw / 2));
+        next.height = Math.max(2, Math.round(sh / 2));
+        next.getContext('2d').drawImage(src, 0, 0, sw, sh, 0, 0, next.width, next.height);
+        src = next; sw = next.width; sh = next.height;
+      }
+      ctx.drawImage(src, 0, 0, sw, sh, 0, 0, W, H);
+      applyPixelTune(ctx, W, H, p);
+      var url = out.toDataURL('image/jpeg', 0.86);
+      bakedCache = { sig: customSig(), url: url };
+      var persisted = true;
+      try { localStorage.setItem(BAKED_STORE, JSON.stringify(bakedCache)); } catch (error) { persisted = false; }
+      applyHero();
+      syncTunePreview();
+      if (btn) { btn.disabled = false; }
+      paintBakeButton();
+      toast(persisted
+        ? '已保存为图片：之后只显示这张，不再实时算模糊'
+        : '已生效，但电视存不下这张图，重启后要再保存一次');
+    } catch (error) {
+      if (btn) { btn.disabled = false; }
+      paintBakeButton();
+      toast('保存失败：' + (error.message || error), true);
+    }
+  };
+  img.onerror = function () {
+    if (btn) { btn.disabled = false; }
+    paintBakeButton();
+    toast('背景图读取失败，换一张试试', true);
+  };
+  img.src = customSrc;
+}
+
 /* 取一次图：native 存着压缩后的 JPEG，页面每次启动只需要这一份 data URL */
 function loadCustomBg() {
   if (customSrc || customLoading) return;
@@ -349,7 +460,7 @@ function renderBgQr() {
 
 function syncTunePreview() {
   if (!heroPreviewImg) return;
-  if (customThemeOn() && customSrc) { heroPreviewImg.src = customSrc; return; }
+  if (customThemeOn() && (bakedUrl() || customSrc)) { heroPreviewImg.src = bakedUrl() || customSrc; return; }
   if (customThemeOn()) { heroPreviewImg.removeAttribute('src'); return; }
   if (!heroPreviewImg.getAttribute('src') && backdropSrc) heroPreviewImg.src = backdropSrc;
 }
@@ -418,7 +529,9 @@ function heroFilter(p) {
 /* 把参数落到元素上：过滤器 + 放大（放大是为了让模糊后的边缘不露黑边） */
 function heroStyle(el, p) {
   if (!el) return;
-  var filter = heroFilter(p);
+  /* blur(0px) 也会让元素进合成层：烘焙过的图直接 filter:none，一点 GPU 都不占 */
+  var plain = !p.blur && p.sat === 100 && p.bri === 100;
+  var filter = plain ? 'none' : heroFilter(p);
   var zoom = p.zoom;
   var off = -(zoom - 100) / 2;
   el.style.webkitFilter = filter;
@@ -438,11 +551,14 @@ function applyHero() {
   var onDetail = state && state.route === 'detail';
   var p = tuning ? customParams() : heroParams();
   var bgImg = document.getElementById('tv-bg-img');
+  var baked = custom ? bakedUrl() : '';
   if (custom) {
     /* 自定义图整张铺开：换图只在 data URL 变了的时候动一次 img.src */
-    if (bgImg && bgImg.getAttribute('src') !== customSrc) bgImg.src = customSrc;
+    var src = baked || customSrc;
+    if (bgImg && bgImg.getAttribute('src') !== src) bgImg.src = src;
     if (bgImg) bgImg.classList.remove('is-dim');
-    heroStyle(bgImg, p);
+    /* 烘焙图已经把模糊/亮度/饱和算进像素里了：再套滤镜就是二次处理，还白耗 GPU */
+    heroStyle(bgImg, baked ? BAKED_STYLE : p);
   } else {
     /* 离开自定义场景（最典型的就是进详情页）时必须把那张图撤掉：
        data-backdrop 已经切回 poster 了，但 img 的 src 还是用户的图，
@@ -455,7 +571,7 @@ function applyHero() {
     heroStyle(bgImg, onDetail ? DETAIL_HERO : heroParams());
   }
   /* 预览窗永远显示「你正在调的那套」，否则在详情页调参看不到变化 */
-  heroStyle(heroPreviewImg, p);
+  heroStyle(heroPreviewImg, baked ? BAKED_STYLE : p);
 
   var mainVeil = document.querySelector('#tv-bg .veil');
   if (mainVeil) {
@@ -510,9 +626,12 @@ function syncHeroTune() {
   var title = document.getElementById('tune-title');
   if (title) title.textContent = custom ? '自定义背景' : '海报背景参数';
   var hint = document.getElementById('tune-hint');
-  if (hint) hint.textContent = custom ? '扫码换图，← → 调参数，自动保存' : '选中一行后按 ← → 调节，自动保存';
+  if (hint) hint.textContent = custom
+    ? '扫码换图，← → 调参数；调好按「保存为图片」，之后不再实时算模糊'
+    : '选中一行后按 ← → 调节，自动保存';
   var qr = document.getElementById('bg-qr');
   if (qr) qr.hidden = !custom;
+  paintBakeButton();
   var pvTitle = document.getElementById('preview-title');
   if (pvTitle) pvTitle.textContent = custom ? '背景效果预览' : '剧名效果预览';
   if (themeSub) {
@@ -540,6 +659,7 @@ function adjustTune(key, dir) {
   if (customThemeOn()) saveCustom(); else saveHero();
   paintTuneRow(key);
   applyHero();
+  if (customThemeOn()) paintBakeButton();
 }
 function resetHero() {
   var p = tuneParams();
@@ -812,7 +932,13 @@ function activeOverlay() {
 }
 
 function focusables() {
-  var scope = activeOverlay() || document;
+  var overlay = activeOverlay();
+  var scope = overlay || document;
+  /* 分组下拉开着：焦点只在那一列里转，别落到背后的集数格上 */
+  if (overlay) {
+    var drop = overlay.querySelector('[data-epgroup-panel]');
+    if (drop && !drop.hidden) scope = drop;
+  }
   var nodes = scope.querySelectorAll('[data-focusable]');
   var out = [];
   for (var i = 0; i < nodes.length; i++) {
@@ -1033,6 +1159,14 @@ function exitToTopbar(current) {
 function scrollInOverlay(el) {
   var overlay = activeOverlay();
   if (!overlay || !overlay.contains(el)) return;
+  var drop = overlay.querySelector('[data-epgroup-panel]');
+  if (drop && !drop.hidden && drop.contains(el)) {
+    var dr = drop.getBoundingClientRect();
+    var db = el.getBoundingClientRect();
+    if (db.top < dr.top) drop.scrollTop -= (dr.top - db.top);
+    else if (db.bottom > dr.bottom) drop.scrollTop += (db.bottom - dr.bottom);
+    return;
+  }
   var box = overlay.querySelector('.ep-pop, .producer-panel, .season-pop');
   if (!box) return;
   var eb = el.getBoundingClientRect();
@@ -1184,7 +1318,7 @@ function restoreFocus() {
   /* 记录丢了（例如刚重画的集数块）时的兜底：详情页先回播放按钮，
      不能落到 .card —— 详情页的 .card 全是「相关作品」，一落上去整页就滚到底。 */
   if (!target && state.route === 'detail') {
-    target = view.querySelector('.detail-actions [data-focusable]')
+    target = view.querySelector('.detail-actions [data-focusable]:not([disabled])')
       || view.querySelector('[data-ep-menu]')
       || view.querySelector('.detail-eps [data-focusable]');
   }
@@ -1359,7 +1493,7 @@ function move(direction) {
     /* 浮层开着的时候，兜底绝不能去翻背后详情页的按钮：
        焦点一旦跳出去，浮层里的卡片就再也选不到，按确定还是「继续播放」。 */
     if (!current && !activeOverlay() && state.route === 'detail') {
-      current = view.querySelector('.detail-actions [data-focusable]')
+      current = view.querySelector('.detail-actions [data-focusable]:not([disabled])')
         || view.querySelector('[data-ep-menu]')
         || view.querySelector('.detail-eps [data-focusable]');
     }
@@ -1378,6 +1512,13 @@ function move(direction) {
      「滚一屏」或「跳到第一排海报」—— 焦点没地方去、页面却被推走一截，
      手感上就是「按上没反应」。直接停住。 */
   if (direction === 'up' && current.closest && current.closest('#topbar')) return;
+
+  /* 详情页一集都没有：按钮行按下就是相关作品，别先停在旁边的「收藏」上 */
+  if (direction === 'down' && current.closest && current.closest('.detail-actions')
+      && state.route === 'detail' && state.detail && !list(state.detail.episodes).length) {
+    var firstRelated = view.querySelector('.detail-related .grid [data-focusable]');
+    if (firstRelated) { focusElement(firstRelated, true, 'down'); return; }
+  }
 
   var from = current.getBoundingClientRect();
   /* 海报窗口模式：上下按「整行」跳，不用几何最近。
@@ -2404,12 +2545,33 @@ function renderDetail() {
     + relatedHtml
     + '</div>';
   paintCovers(view);
+  /* 一集都没有时别把焦点停在按不动的播放按钮上：挪到「收藏」，
+     按下键再由 move() 直接送进相关作品。 */
+  if (!list(data.episodes).length && state.focusKey === 'play') state.focusKey = 'bookmark';
+  syncEpGroupFromProgress();
   restoreFocus();
   syncBackdropFromFocus();
 }
 
 /* ---------------- 选集分组（选择器） ---------------- */
 /* 集数分组的当前区间。几个渲染函数都要用，统一在这儿算，顺便把 state.epGroup 收进合法范围。 */
+/* 默认落在「上次看到的那一集」所在组。进度通常比详情接口先回来，
+   两边都可能先到，所以渲染完和进度回来时各对一次；用户手动选过就不动。 */
+function syncEpGroupFromProgress() {
+  if (state.epGroupManual) return;
+  var progress = state.detailProgress;
+  var episode = progress && Number(progress.episode);
+  if (!episode) return;
+  var r = epRange();
+  if (!r.total) return;
+  var g = Math.floor((episode - 1) / EP_PAGE);
+  if (g < 0) g = 0;
+  if (g > r.groups - 1) g = r.groups - 1;
+  if (g === r.group) return;
+  state.epGroup = g;
+  paintEpisodeBlock(false);
+}
+
 function epRange() {
   var episodes = list(state.detail && state.detail.episodes);
   var total = episodes.length;
@@ -2446,38 +2608,142 @@ function epTriggerHtml() {
   var r = epRange();
   if (r.groups <= 1) return '';
   return '<button type="button" class="btn ep-select" data-focusable data-key="ep-select" data-ep-menu="1" aria-haspopup="true" aria-expanded="false">'
-    + '<span data-ep-label>' + (r.start + 1) + '-' + r.end + ' 集</span>'
+    + '<span data-ep-label>' + epGroupLabel(r.group, r.total) + '</span>'
     + '<span class="ep-caret" aria-hidden="true"></span></button>';
+}
+
+/* 弹窗里的分组下拉：触发器写着当前区间，点开贴着它往下铺一列，
+   选中即收回，下面那块集数网格同时换成新的一组。 */
+function epGroupLabel(gi, total) {
+  var from = gi * EP_PAGE + 1;
+  var to = Math.min(total, (gi + 1) * EP_PAGE);
+  return '第 ' + from + '-' + to + ' 集';
+}
+
+function epModalGridHtml(r) {
+  var html = '';
+  for (var i = r.start; i < r.end; i++) {
+    var number = r.episodes[i].number || (i + 1);
+    html += '<button type="button" class="season-item ep-pick" data-focusable data-key="epm:' + number + '" data-episode="' + number + '">'
+      + '<strong>' + number + '</strong></button>';
+  }
+  return html;
+}
+
+function epModalOptionsHtml(r) {
+  var html = '';
+  for (var g = 0; g < r.groups; g++) {
+    html += '<button type="button" class="ep-drop-item' + (g === r.group ? ' is-active' : '') + '"'
+      + ' data-focusable data-key="epg:' + g + '" data-epgroup="' + g + '">'
+      + epGroupLabel(g, r.total) + '</button>';
+  }
+  return html;
+}
+
+function epModalHtml() {
+  var r = epRange();
+  return '<h2>选集<span>共 ' + r.total + ' 集</span></h2>'
+    + '<div class="ep-drop">'
+    + '<button type="button" class="ep-drop-trigger" data-focusable data-key="epg-trigger"'
+    + ' data-epgroup-toggle="1" aria-haspopup="true" aria-expanded="false">'
+    + '<span data-epgroup-label>' + epGroupLabel(r.group, r.total) + '</span><i class="ep-caret" aria-hidden="true"></i></button>'
+    + '<div class="ep-drop-panel" data-epgroup-panel hidden>' + epModalOptionsHtml(r) + '</div>'
+    + '</div>'
+    + '<div class="season-grid ep-card-grid" data-ep-grid>' + epModalGridHtml(r) + '</div>';
 }
 
 function openEpMenu() {
   var r = epRange();
   if (r.groups <= 1) return;
-  closeEpMenu();
-  /* 电视上不要贴边下拉：遥控器往下走几格，列表就顶出屏幕，人也看不见焦点框了。
-     统一做成居中卡片（跟季列表同一套外观），一组一个格子，一屏能看全。 */
+  closeEpMenu(true);
   var keepScroll = stage.scrollTop;
   var trigger = view.querySelector('[data-ep-menu]');
-  var items = '';
-  for (var g = 0; g < r.groups; g++) {
-    var from = g * EP_PAGE + 1;
-    var to = Math.min(r.total, (g + 1) * EP_PAGE);
-    items += '<button type="button" class="season-item ep-option' + (g === r.group ? ' is-active' : '')
-      + '" data-focusable data-key="epg:' + g + '" data-epgroup="' + g + '">'
-      + '<strong>' + from + '-' + to + ' 集</strong></button>';
-  }
   var layer = document.createElement('div');
   layer.id = 'ep-menu';
   layer.className = 'season-layer';
-  layer.innerHTML = '<section class="season-pop ep-card" role="dialog" aria-modal="true">'
-    + '<h2>选集<span>共 ' + r.total + ' 集</span></h2>'
-    + '<div class="season-grid ep-card-grid">' + items + '</div></section>';
+  layer.innerHTML = '<section class="season-pop ep-card" role="dialog" aria-modal="true">' + epModalHtml() + '</section>';
   document.body.appendChild(layer);
   epMenu = layer;
   if (trigger) trigger.setAttribute('aria-expanded', 'true');
-  var active = layer.querySelector('.ep-option.is-active') || layer.querySelector('[data-focusable]');
-  if (active) { state.focusKey = active.dataset.key; focusElement(active, false); }
+  /* 焦点先给下拉按钮本身：遥控器按一下才展开，不展开时不会挡住下面的集数 */
+  var btn = layer.querySelector('[data-epgroup-toggle]');
+  if (btn) { state.focusKey = 'epg-trigger'; focusElement(btn, false); }
   if (stage.scrollTop !== keepScroll) stage.scrollTop = keepScroll;
+}
+
+/* 面板贴着触发器往下铺；高度按卡片剩余空间算，列表自己滚，
+   卡片不被撑高，也不会被 .season-pop 的 overflow 裁掉下半截。 */
+function openEpDrop() {
+  if (!epMenu) return;
+  var panel = epMenu.querySelector('[data-epgroup-panel]');
+  var btn = epMenu.querySelector('[data-epgroup-toggle]');
+  var card = epMenu.querySelector('.ep-card');
+  if (!panel || !btn) return;
+  panel.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+  if (card) {
+    var room = card.getBoundingClientRect().bottom - btn.getBoundingClientRect().bottom - 16;
+    panel.style.maxHeight = Math.max(120, room) + 'px';
+  }
+  var active = panel.querySelector('.is-active') || panel.querySelector('[data-epgroup]');
+  if (active) {
+    /* 先把它滚到列表中间再落焦点：贴着底边开始，上面那几组看起来像不存在 */
+    var ar = active.getBoundingClientRect();
+    var pr = panel.getBoundingClientRect();
+    panel.scrollTop += (ar.top - pr.top) - (pr.height - ar.height) / 2;
+    state.focusKey = active.dataset.key;
+    focusElement(active, false);
+  }
+}
+
+function closeEpDrop(refocus) {
+  if (!epMenu) return false;
+  var panel = epMenu.querySelector('[data-epgroup-panel]');
+  if (!panel || panel.hidden) return false;
+  panel.hidden = true;
+  var btn = epMenu.querySelector('[data-epgroup-toggle]');
+  if (btn) {
+    btn.setAttribute('aria-expanded', 'false');
+    if (refocus !== false) { state.focusKey = 'epg-trigger'; focusElement(btn, false); }
+  }
+  return true;
+}
+
+function toggleEpDrop() {
+  if (!epMenu) return;
+  var panel = epMenu.querySelector('[data-epgroup-panel]');
+  if (!panel) return;
+  if (panel.hidden) openEpDrop();
+  else closeEpDrop();
+}
+
+/* 换一组：下拉收回、弹窗里的集数就地换掉、详情页右栏跟着换，焦点回到下拉按钮 */
+function pickEpGroup(gi) {
+  if (!epMenu) return;
+  var r = epRange();
+  var next = Math.max(0, Math.min(r.groups - 1, Number(gi) || 0));
+  state.epGroup = next;
+  state.epGroupManual = true;
+  closeEpDrop(false);
+  paintEpModal();
+  paintEpisodeBlock(false);
+  var btn = epMenu.querySelector('[data-epgroup-toggle]');
+  if (btn) { state.focusKey = 'epg-trigger'; focusElement(btn, false); }
+}
+
+function paintEpModal() {
+  if (!epMenu) return;
+  var r = epRange();
+  var label = epMenu.querySelector('[data-epgroup-label]');
+  if (label) label.textContent = epGroupLabel(r.group, r.total);
+  var opts = epMenu.querySelectorAll('[data-epgroup]');
+  for (var i = 0; i < opts.length; i++) {
+    var gi = Number(opts[i].dataset.epgroup) || 0;
+    if (gi === r.group) opts[i].classList.add('is-active');
+    else opts[i].classList.remove('is-active');
+  }
+  var grid = epMenu.querySelector('[data-ep-grid]');
+  if (grid) grid.innerHTML = epModalGridHtml(r);
 }
 
 function closeEpMenu(keepFocus) {
@@ -2538,7 +2804,7 @@ function paintEpisodeBlock(focusFirst) {
     if (i === 0) first = btn;
   }
   var label = view.querySelector('[data-ep-label]');
-  if (label) label.textContent = (r.start + 1) + '-' + r.end + ' 集';
+  if (label) label.textContent = epGroupLabel(r.group, r.total);
   if (!focusFirst || !first) return;
   /* 节点有布局、坐标是现成的，直接落焦点，不用等下一帧 */
   state.focusKey = first.dataset.key;
@@ -3168,6 +3434,7 @@ function openDetail(id) {
   state.detailProgress = null;
   state.detailLoading = true;
   state.epGroup = 0;
+  state.epGroupManual = false;
   state.detailExtrasId = '';
   state.detailProducer = null;
   state.detailRelated = [];
@@ -3212,7 +3479,10 @@ function openDetail(id) {
   api('latest-progress', { id: wanted }).then(function (progress) {
     if (ticket !== detailTicket || state.route !== 'detail') return;
     state.detailProgress = progress || null;
-    if (state.detail && String(state.detail.id) === wanted) paintDetailStatus();
+    if (state.detail && String(state.detail.id) === wanted) {
+      syncEpGroupFromProgress();
+      paintDetailStatus();
+    }
   }).catch(function () { });
 }
 
@@ -3254,6 +3524,7 @@ window.hgTvCast = function (cmd) {
   state.detail = null;
   state.detailProgress = null;
   state.epGroup = Math.floor((episode - 1) / EP_PAGE);
+  state.epGroupManual = true;
   state.focusKey = 'play';
   stage.scrollTop = 0;
   clearTopline();
@@ -3377,7 +3648,7 @@ window.veyraTvKey = function (code) {
 };
 
 window.hgBack = function () {
-  if (epMenu) { closeEpMenu(); return true; }
+  if (epMenu) { if (closeEpDrop()) return true; closeEpMenu(); return true; }
   if (seasonPanel) { closeSeasonMenu(); restoreFocus(); return true; }
   /* 系列组是叠在制作方面板上面的一层：必须先收它。
      原来先判制作方面板，按一次返回就把底下那层拆了、上面这层还挂在屏幕上，
@@ -3470,13 +3741,10 @@ document.addEventListener('click', function (event) {
   var chip = target.closest('[data-chip]');
   if (chip) { loadFeed(chip.dataset.chip, true); return; }
 
+  if (target.closest('[data-epgroup-toggle]')) { toggleEpDrop(); return; }
+
   var epGroup = target.closest('[data-epgroup]');
-  if (epGroup) {
-    state.epGroup = Number(epGroup.dataset.epgroup) || 0;
-    closeEpMenu(true);
-    paintEpisodeBlock(true);
-    return;
-  }
+  if (epGroup) { pickEpGroup(epGroup.dataset.epgroup); return; }
 
   var filter = target.closest('[data-filter]');
   if (filter) {
@@ -3519,13 +3787,18 @@ document.addEventListener('click', function (event) {
   if (bookmark) { toggleBookmark(); return; }
 
   var episode = target.closest('[data-episode]');
-  if (episode) { play(state.detail, Number(episode.dataset.episode)); return; }
+  if (episode) {
+    if (epMenu) closeEpMenu();
+    play(state.detail, Number(episode.dataset.episode));
+    return;
+  }
 
   if (target.closest('[data-account]')) { openAccount(); return; }
   if (target.closest('#account-theme')) { openTheme(); return; }
   if (target.closest('#account-perf')) { togglePerf(); return; }
   if (target.closest('#account-decode')) { toggleDecode(); return; }
   if (target.closest('#theme-close')) { closeTheme(); return; }
+  if (target.closest('[data-tune-bake]')) { bakeCustomBg(); return; }
   if (target.closest('[data-tune-reset]')) { resetHero(); return; }
   var swatch = target.closest('[data-theme-key]');
   if (swatch) {

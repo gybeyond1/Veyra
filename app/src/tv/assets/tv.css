@@ -874,8 +874,8 @@ body.page-windowed #stage{overflow:hidden}
 .hero-preview .hero-preview-cap{
   display:block;margin-top:.8rem;font-size:1.5rem;color:rgba(255,255,255,.5);text-align:center;
 }
-.hero-tune-actions{margin-top:1.4rem}
-.hero-tune-actions .btn{min-width:14rem;text-align:center}
+.hero-tune-actions{margin-top:1.4rem;display:flex;flex-wrap:wrap}
+.hero-tune-actions .btn{min-width:14rem;text-align:center;margin:0 1.2rem 1rem 0}
 
 /* 自定义主题：右边这块二维码就是上传入口，手机扫完选图即可。
    二维码底下不放任何说明文字 —— 电视上字号小，反而看不清。 */
@@ -919,6 +919,42 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .ep-layer{position:fixed;left:0;right:0;top:0;bottom:0;z-index:60}
 /* 选集分组卡片：跟季列表同一套外观，一组一格，5 列铺开 */
 .ep-card{width:82rem}
+/* 弹窗顶部的分组下拉：触发器写当前区间，点开贴着它往下铺一列，列表自己滚 */
+/* 一集都没有时播放按钮是禁用的：别再用主色黄，看着像还能点 */
+.detail-actions .btn[disabled]{background:var(--chip-bg);color:var(--muted);opacity:.85}
+.ep-drop{position:relative;margin:0 0 1.8rem}
+.ep-drop-trigger{
+  display:inline-flex;align-items:center;height:6.4rem;padding:0 2.2rem;
+  border-radius:1rem;background:var(--chip-bg);color:var(--text);
+  font-size:2rem;font-weight:700;
+}
+.ep-drop-trigger .ep-caret{
+  margin-left:1.2rem;width:0;height:0;
+  border-left:.8rem solid transparent;border-right:.8rem solid transparent;
+  border-top:.9rem solid currentColor;opacity:.75;
+}
+.ep-drop-trigger.is-focused{
+  background:var(--accent);color:var(--accent-ink);
+  box-shadow:0 0 0 .4rem var(--halo),0 0 0 .8rem var(--focus);
+}
+.ep-drop-panel{
+  position:absolute;left:0;top:100%;margin-top:.8rem;z-index:3;
+  width:30rem;max-height:34rem;overflow:auto;padding:.6rem;
+  border-radius:1.2rem;background:var(--panel-strong,#15171a);
+  box-shadow:0 2rem 5rem rgba(0,0,0,.55);
+}
+.ep-drop-item{
+  display:block;width:100%;height:6rem;line-height:6rem;padding:0 1.6rem;
+  border-radius:.8rem;background:transparent;color:var(--text);
+  font-size:1.9rem;text-align:left;white-space:nowrap;
+}
+.ep-drop-item.is-active{background:var(--accent);color:var(--accent-ink);font-weight:700}
+.ep-drop-item.is-focused{
+  background:var(--accent);color:var(--accent-ink);
+  box-shadow:0 0 0 .3rem var(--halo),0 0 0 .6rem var(--focus);
+}
+.ep-card .ep-pick{height:6.4rem}
+
 .season-grid.ep-card-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
 .season-grid .ep-option{align-items:center;justify-content:center;height:6.4rem;padding:0 1rem}
 .ep-option strong{font-size:1.9rem;font-weight:700;white-space:nowrap}
