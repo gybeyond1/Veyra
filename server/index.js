@@ -1288,10 +1288,12 @@ app.post('/api/download/retry-failed', requireDownloadAuth, (req, res) => {
 
 /* ---------------- 下载目标：本机 / NAS / 在线设备 / 远程存储 ---------------- */
 
-/** 线上设备里挑一台（同账号）。 */
-function pickDevice(userId, deviceId) {
+/** 下载目标里挑一台（同账号）。电视端没有下载器，一律挡在这里。 */
+function pickDownloadDevice(userId, deviceId) {
   const device = deviceHub.list(userId).find(item => item.id === deviceId);
   if (!device) throw new Error('设备不在这个账号下，重新登录一下');
+  // TV 版不承担下载：指令推过去只会一直躺在队列里等一个永远不会来的执行者
+  if (device.platform === 'tv') throw new Error('电视端不承担下载，请选择手机、电脑或服务器');
   return device;
 }
 
@@ -1337,7 +1339,7 @@ function dispatchDownload(actor, body) {
 
   if (target.kind === 'device') {
     const deviceId = String(target.deviceId || '');
-    const device = pickDevice(userId, deviceId);
+    const device = pickDownloadDevice(userId, deviceId);
     const command = deviceHub.createCommand(deviceId, payload, 'download');
     return {
       ok: true, mode: 'device', commandId: command.id,
@@ -1358,7 +1360,7 @@ function dispatchDownload(actor, body) {
     }
     // SMB / FTP：后端多半够不着，交给添加它的设备（在同一个局域网）中转
     if (!storage.deviceId) throw new Error(`${storage.type.toUpperCase()} 需要由一台在线设备中转：请在手机或电脑上添加这条存储`);
-    const device = pickDevice(userId, storage.deviceId);
+    const device = pickDownloadDevice(userId, storage.deviceId);
     const command = deviceHub.createCommand(storage.deviceId, {
       ...payload,
       remote: remotePayload(storage),

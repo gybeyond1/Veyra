@@ -1401,7 +1401,7 @@ function closeDetail(){
 
 // ---- 下载：可选下载到 NAS，或推送到手机（账号 → 设备 → 手机本地下载） ----
 let _dlSelected=new Set();
-let dlEps=[], dlTarget='nas', dlAccounts=null, dlDevices=[], dlStorages=[], dlAccountId='', dlDeviceId='';
+let dlEps=[], dlTarget='nas', dlAccounts=null, dlDevices=[], dlPickDevices=[], dlStorages=[], dlAccountId='', dlDeviceId='';
 document.getElementById('btn-download').onclick=()=>{
   const st=document.getElementById('dl-status');
   st.textContent='';
@@ -1413,7 +1413,7 @@ document.getElementById('btn-download').onclick=()=>{
 };
 
 function openDownloadLayer(eps){
-  dlEps=eps.slice();dlTarget='nas';dlDevices=[];dlDeviceId='';
+  dlEps=eps.slice();dlTarget='nas';dlDevices=[];dlPickDevices=[];dlDeviceId='';
   document.getElementById('dl-title').textContent=_detail.title+'（共 '+eps.length+' 集）';
   const list=document.getElementById('dl-ep-list');
   const bar=document.getElementById('dl-toolbar');
@@ -1518,22 +1518,27 @@ async function loadDlDevices(userId){
     const d=await devRes.json().catch(()=>({}));
     if(!devRes.ok)throw new Error(d.error||('HTTP '+devRes.status));
     dlDevices=d.devices||[];
+    // 电视端没有下载器：不进下拉，避免选到一个永远完不成的目标
+    dlPickDevices=dlDevices.filter(v=>v.platform!=='tv');
     const sd=await stRes.json().catch(()=>({}));
     dlStorages=sd.storages||[];
-  }catch(e){dlDevices=[];dlStorages=[];hint.textContent='设备列表加载失败：'+e.message;hint.classList.add('warn');sel.innerHTML='<option value="">选择设备…</option>';return}
-  if(!dlDevices.length&&!dlStorages.length){
-    sel.innerHTML='<option value="">该账号暂无设备</option>';
-    hint.textContent='让这个账号在任意一台设备（手机 / 电视 / 电脑）上登录 Veyra，设备会自动上报；之后就能在这里选目标。';
+  }catch(e){dlDevices=[];dlPickDevices=[];dlStorages=[];hint.textContent='设备列表加载失败：'+e.message;hint.classList.add('warn');sel.innerHTML='<option value="">选择设备…</option>';return}
+  if(!pickDevices.length&&!dlStorages.length){
+    sel.innerHTML='<option value="">该账号暂无可用下载目标</option>';
+    hint.textContent='让这个账号在手机或电脑上登录 Veyra，设备会自动上报；电视端不承担下载，不会出现在这里。';
     hint.classList.add('warn');return;
   }
-  const plat=d=>d.platform==='desktop'?'电脑':d.platform==='tv'?'电视':'手机';
-  const devHtml=dlDevices.length
-    ? '<optgroup label="设备">'+dlDevices.map(v=>'<option value="device:'+v.id+'">'+escapeHtml(plat(v)+' · '+v.name)+(v.online?' · 在线':' · 离线')+'</option>').join('')+'</optgroup>'
+  const plat=d=>d.platform==='desktop'?'电脑':'手机';
+  const devHtml=pickDevices.length
+    ? '<optgroup label="设备">'+pickDevices.map(v=>'<option value="device:'+v.id+'">'+escapeHtml(plat(v)+' · '+v.name)+(v.online?' · 在线':' · 离线')+'</option>').join('')+'</optgroup>'
     : '';
   const stHtml=dlStorages.length
     ? '<optgroup label="远程存储">'+dlStorages.map(v=>{
-        const tag=v.type==='webdav'?'直传':(v.deviceName?('由 '+v.deviceName+' 中转'):'缺少中转设备');
-        return '<option value="storage:'+v.id+'"'+(v.direct||v.deviceId?'':' disabled')+'>'+escapeHtml(v.typeName+' · '+v.name+' · '+tag)+'</option>';
+        const relay=v.deviceId?dlDevices.find(d=>d.id===v.deviceId):null;
+        const onTv=!!(relay&&relay.platform==='tv');
+        const tag=v.direct?'直传':onTv?'电视不下载':(v.deviceName?('由 '+v.deviceName+' 中转'):'缺少中转设备');
+        const usable=v.direct||(v.deviceId&&!onTv);
+        return '<option value="storage:'+v.id+'"'+(usable?'':' disabled')+'>'+escapeHtml(v.typeName+' · '+v.name+' · '+tag)+'</option>';
       }).join('')+'</optgroup>'
     : '';
   sel.innerHTML=devHtml+stHtml;

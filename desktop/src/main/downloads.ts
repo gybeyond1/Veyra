@@ -63,10 +63,21 @@ export async function targets(): Promise<DownloadTarget[]> {
   ]);
 
   const self = deviceId();
+  /*
+   * 电视端不参与下载：TV 版没有下载器，指令推过去只会一直躺在队列里，
+   * 下拉里那条「电视 · xxx」就是个永远完不成的目标。
+   * 能落地的只有本机 / 手机 / 电脑 / 服务器 / 远程存储。
+   */
+  const tvIds = new Set<string>();
   for (const device of Array.isArray(devices?.devices) ? devices.devices : []) {
     const id = String(device.id || '');
     if (!id || id === self) continue;
     const platform = String(device.platform || 'android');
+    if (platform === 'tv') {
+      // 记下来：下面 SMB / FTP 存储如果靠这台电视中转，同样不可用
+      tvIds.add(id);
+      continue;
+    }
     list.push({
       key: `device:${id}`,
       kind: 'device',
@@ -82,12 +93,16 @@ export async function targets(): Promise<DownloadTarget[]> {
     const type = String(raw.type || '');
     const direct = Boolean(raw.direct);
     const owner = String(raw.deviceName || '');
-    const available = direct || Boolean(raw.deviceId);
+    const relayId = String(raw.deviceId || '');
+    const relayOnTv = Boolean(relayId) && tvIds.has(relayId);
+    const available = direct || (Boolean(relayId) && !relayOnTv);
     const hint = direct
       ? '下载完成后由服务器直接上传'
-      : owner
-        ? `由 ${owner} 中转上传`
-        : '缺少中转设备（在这台设备上重新添加一次）';
+      : relayOnTv
+        ? '中转设备是电视，电视端不下载：换手机或电脑重新添加'
+        : owner
+          ? `由 ${owner} 中转上传`
+          : '缺少中转设备（在这台设备上重新添加一次）';
     list.push({
       key: `storage:${String(raw.id || '')}`,
       kind: 'storage',
