@@ -8,8 +8,9 @@ import type { DownloadTask } from '../shared/types';
 import { ffmpegAvailable, lanAddress, userDataDir } from './paths';
 import { fetchBinary, fetchBinaryFast, requestJson } from './http';
 import { serverModules } from './server-modules';
-import { playSource } from './huangguo';
 import * as remoteSite from './remote-site';
+import { providerOf } from './private/registry';
+import { loadCover } from './private/cover';
 import { session } from './session';
 import { readSettings } from './store';
 import { list as listTasks } from './downloads';
@@ -39,9 +40,6 @@ const HLSTIMEOUT = 15000;
  */
 const resolvedCache = new Map<string, { value: PlayTarget; at: number }>();
 const RESOLVE_TTL = 10 * 60 * 1000;
-
-/** 私密源播放地址缓存：prepare 预热过一次，/hg/ 首请求就不用再等源站 */
-const hgCache = new Map<string, { url: string; referer: string; at: number }>();
 
 function cachedResolve(key: string): PlayTarget | null {
   const hit = resolvedCache.get(key);
@@ -296,20 +294,16 @@ function rewritePlaylist(text: string, base: string, referer: string): string {
 }
 
 /** 拉源站媒体：通道按用户选择走（直连 / 代理 / 后端转发），不自动兜底。 */
-async function fetchMedia(url: string, referer: string): Promise<Buffer> {
-  const headers = { Referer: referer, 'User-Agent': 'Mozilla/5.0 (Linux; Android 13) Chrome/130 Mobile Safari/537.36' };
-  const mode = Number(readSettings().proxyMode) || 3;
-  if (mode !== 3) return fetchBinary(url, HLSTIMEOUT, headers);
-
-  const current = session();
-  if (!current?.server) throw new Error('走后端转发需要先登录服务器');
-  /* 走 Node 长连接而不是 curl：播放时每 4 秒就有一个分片请求，
-     起进程 + 重新握手会让「解析到了但流加载失败」变成常态。 */
-  return fetchBinaryFast(
-    `${current.server}/api/huangguo-proxy?url=${encodeURIComponent(url)}`,
-    30000,
-    headers,
-  );
+/**
+ * 抓清单：先用 Node 长连接（快），被 TLS 指纹拦（黄果 AI / 帝果的媒体域会这么干）
+ * 再退回 curl —— 换客户端就能过，比直接报错有用。
+ */
+async function fetchWithHeaders(url: string, headers: Record<string, string>): Promise<Buffer> {
+  try {
+    return await fetchBinaryFast(url, HLSTIMEOUT, headers);
+  } catch {
+    return fetchBinary(url, HLSTIMEOUT, headers);
+  }
 }
 
 /**
@@ -366,7 +360,7 @@ async function proxySegmentSession(url: string, sid: string): Promise<{ body: Bu
 }
 
 async function proxySegment(url: string, referer: string): Promise<{ body: Buffer; type: string }> {
-  const body = await fetchMedia(url, referer);
+  const body = await fetchWithHeaders(url, referer ? { Referer: referer } : {});
   const head = body.subarray(0, 16).toString('utf8');
   if (head.startsWith('#EXTM3U')) {
     return { body: Buffer.from(rewritePlaylist(body.toString('utf8'), url, referer), 'utf8'), type: 'application/vnd.apple.mpegurl' };
@@ -764,10 +758,9 @@ export async function prepare(
   h264: boolean,
 ): Promise<{ kind: 'hls' | 'file' | 'stream'; enc?: { url: string; key: string } }> {
   if (source === 'huangguo') {
-    // 私密源要换一次播放地址（带 Referer）/ 可能走后端代理，先热一遍，播放器就不用等
-    const found = await playSource(seriesId, episode);
-    hgCache.set(`hg-${seriesId}-${episode}`, { ...found, at: Date.now() });
-    return { kind: /\.m3u8(\?|$)/i.test(found.url) ? 'hls' : 'file' };
+    // 私密源的播放地址解析已经收口到 private/index.ts（后端优先、端侧兜底），
+    // 这里再解析一遍会和那条链路分叉，所以直接拒绝。
+    throw new Error('私密源播放请走 private.play');
   }
   const target = await hongguoStream(seriesId, episode);
   if (target.enc) {
@@ -1050,21 +1043,53 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     return;
   }
 
-  if (url.pathname.startsWith('/hg/')) {
-    const [, , seriesId, episode] = url.pathname.split('/');
+  if (url.pathname.startsWith('/ls/')) {
+    // 端侧源（剧果 / 禁果 / 黄果旧版 / 黄果 AI / 帝果）的本机取流：
+    // 解析在 private/ 里跑，凭据（Referer / CloudFront 签名 Cookie）按 sid 挂在会话上，
+    // 清单、子清单、分片、密钥四条请求都由本机补头。
+    const [, , siteRaw, seriesRaw, episodeRaw] = url.pathname.split('/');
+    const siteId = decodeURIComponent(siteRaw || '');
+    const provider = providerOf(siteId);
+    if (!provider) return json(res, 404, { error: '这个源没有本机实现' });
     try {
-      const warm = hgCache.get(`hg-${seriesId}-${Number(episode) || 1}`);
-      const source = warm && Date.now() - warm.at < RESOLVE_TTL ? warm : await playSource(seriesId, Number(episode) || 1);
-      const body = await fetchMedia(source.url, source.referer);
+      const info = await provider.episode(decodeURIComponent(seriesRaw || ''), Number(episodeRaw) || 1);
+      const headers: Record<string, string> = {};
+      if (info.referer) headers.Referer = info.referer;
+      if (info.cookie) headers.Cookie = info.cookie;
+      if (info.userAgent) headers['User-Agent'] = info.userAgent;
+      const sid = createMediaSession(headers);
+      const body = await fetchWithHeaders(info.url, headers);
       if (body.subarray(0, 8).toString('utf8').startsWith('#EXTM3U')) {
-        const playlist = rewritePlaylist(body.toString('utf8'), source.url, source.referer);
+        const playlist = rewritePlaylistSession(body.toString('utf8'), info.url, sid);
         res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Access-Control-Allow-Origin': '*' });
         res.end(playlist);
         return;
       }
-      // 直接是 mp4：转发原地址，由 /seg 负责 Range
-      res.writeHead(302, { Location: mediaUrl(`/seg?u=${encode(source.url)}&r=${encode(source.referer)}`) });
+      // 直接是 mp4：转发原地址，由 /seg 带着会话凭据负责 Range
+      res.writeHead(302, { Location: mediaUrl(`/seg?u=${encode(info.url)}&sid=${sid}`) });
       res.end();
+    } catch (error) {
+      json(res, 502, { error: (error as Error).message });
+    }
+    return;
+  }
+
+  if (url.pathname.startsWith('/cover/')) {
+    // 私密封面：解密 / 缓存 / 熔断都在 private/cover.ts，这里只负责发字节。
+    // 渲染层 <img src> 直接指过来（懒加载、浏览器缓存照常生效），
+    // 不用把几百 KB 的 base64 塞进首页 IPC。
+    const [, , siteRaw] = url.pathname.split('/');
+    const target = url.searchParams.get('url') || '';
+    try {
+      const entry = await loadCover(decodeURIComponent(siteRaw || ''), target);
+      if (!entry) return json(res, 404, { error: '封面取不到' });
+      res.writeHead(200, {
+        'Content-Type': entry.type,
+        'Content-Length': entry.body.length,
+        'Cache-Control': 'private, max-age=600',
+        'Access-Control-Allow-Origin': '*',
+      });
+      res.end(entry.body);
     } catch (error) {
       json(res, 502, { error: (error as Error).message });
     }
@@ -1149,13 +1174,13 @@ export function info(): { port: number; token: string; lan: string } {
 }
 
 export function playUrl(source: 'hongguo' | 'huangguo', seriesId: string, episode: number, h264 = false, stream = false): string {
-  const kind = source === 'huangguo' ? 'hg' : 'rg';
+  // 私密源已经不走这条（见 private/index.ts 的 play），只剩红果
   const query = new URLSearchParams();
   if (h264) query.set('h264', '1');
   // stream=1：这集是 CENC 加密的，别等整集落盘，边下边解直接出流
   if (stream) query.set('stream', '1');
   const qs = query.toString();
-  return mediaUrl(`/${kind}/${encodeURIComponent(seriesId)}/${episode}${qs ? `?${qs}` : ''}`);
+  return mediaUrl(`/rg/${encodeURIComponent(seriesId)}/${episode}${qs ? `?${qs}` : ''}`);
 }
 
 /** 接口型源：三档网络模式都在本机媒体服务里收口，渲染层拿到的永远是 127.0.0.1 */
@@ -1163,8 +1188,22 @@ export function remoteSitePlayUrl(site: string, seriesId: string, episode: numbe
   return mediaUrl(`/rs/${encodeURIComponent(site)}/${encodeURIComponent(seriesId)}/${Math.max(1, Number(episode) || 1)}`);
 }
 
+/** 端侧源的本机取流地址（后端不可达时的兜底链路） */
+export function localSitePlayUrl(site: string, seriesId: string, episode: number): string {
+  return mediaUrl(`/ls/${encodeURIComponent(site)}/${encodeURIComponent(seriesId)}/${Math.max(1, Number(episode) || 1)}`);
+}
+
+/** 封面的本机地址：渲染层 <img> 直接加载，解密/缓存/熔断都在主进程里 */
+export function coverProxyUrl(site: string, url: string): string {
+  const target = String(url || '');
+  if (!/^https?:\/\//i.test(target)) return target;
+  // 媒体服务还没起来（极早期渲染）时先给原地址，至少不会整片空白
+  if (!port) return target;
+  return mediaUrl(`/cover/${encodeURIComponent(site || '')}?url=${encodeURIComponent(target)}`);
+}
+
 /**
- * 播放前先判流类型：红果/黄果都可能给 mp4 也可能给 m3u8，
+ * 播放前先判流类型：红果可能给 mp4 也可能给 m3u8，
  * 渲染层拿错的播放器就会一直转圈（video 元素放不了 m3u8）。
  */
 const kindCache = new Map<string, { kind: 'hls' | 'file'; at: number }>();
@@ -1174,11 +1213,11 @@ export async function resolveKind(source: 'hongguo' | 'huangguo', seriesId: stri
   const hit = kindCache.get(cacheKey);
   if (hit && Date.now() - hit.at < 120000) return hit.kind;
 
+  // 私密源统一按 HLS 处理：后端签发的 stream 地址与端侧清单都是 m3u8
   let kind: 'hls' | 'file' = source === 'huangguo' ? 'hls' : 'file';
   try {
     if (source === 'huangguo') {
-      const found = await playSource(seriesId, episode);
-      kind = /\.m3u8(\?|$)/i.test(found.url) ? 'hls' : 'file';
+      kind = 'hls';
     } else {
       /* 红果：问后端。以前在本机调 videoDetail/videoModel，两条都依赖
          127.0.0.1:18098 的 hongguo-fetch，桌面端没带这个服务，必然失败。 */

@@ -3,10 +3,9 @@ import path from 'node:path';
 import type { CategoryPayload, HomePayload, SeriesDetail, SeriesCard } from '../shared/types';
 import { serverModules } from './server-modules';
 import { fetchText, requestJson } from './http';
-import * as huangguo from './huangguo';
-import * as remoteSite from './remote-site';
+import * as privateSource from './private/index';
 import type { ContentSource } from './source';
-import { playUrl, prepare, remoteSitePlayUrl } from './media';
+import { playUrl, prepare } from './media';
 import { session } from './session';
 import { userDataDir } from './paths';
 
@@ -61,25 +60,29 @@ function readCache<T>(key: string): T | null {
   }
 }
 
+/** 缓存按「公开/私密 + 具体私密源」分区：换源后不能还显示上一个源的片单 */
+function scope(source: ContentSource): string {
+  return source === 'huangguo' ? `huangguo:${privateSource.currentSite()}` : source;
+}
+
 export function cachedHome(source: ContentSource): HomePayload | null {
-  return readCache<HomePayload>(`home:${source}`);
+  return readCache<HomePayload>(`home:${scope(source)}`);
 }
 
 export function cachedCategory(source: ContentSource, params: { type?: string; slug?: string; page?: number }): CategoryPayload | null {
   const page = Math.min(100, Math.max(1, Number(params.page) || 1));
-  return readCache<CategoryPayload>(`cat:${source}:${params.type || 'short'}:${params.slug || ''}:${page}`);
+  return readCache<CategoryPayload>(`cat:${scope(source)}:${params.type || 'short'}:${params.slug || ''}:${page}`);
 }
 
 export function cachedDetail(source: ContentSource, id: string): SeriesDetail | null {
-  return readCache<SeriesDetail>(`detail:${source}:${id}`);
+  return readCache<SeriesDetail>(`detail:${scope(source)}:${id}`);
 }
 
 export async function home(source: ContentSource): Promise<HomePayload> {
-  // 私密模式选了接口型源（剧果/野果/帝果…）：后端网关直接给 Veyra 结构，不用本地解析
-  if (source === 'huangguo' && remoteSite.active()) return remoteSite.home();
+  // 私密模式：端侧优先、后端兜底，具体源由设置里的 privateSite 决定
   if (source === 'huangguo') {
-    const payload = await huangguo.home();
-    writeCache(`home:${source}`, payload);
+    const payload = await privateSource.home();
+    writeCache(`home:${scope(source)}`, payload);
     return payload;
   }
   const data = await serverModules().content.home();
@@ -88,7 +91,7 @@ export async function home(source: ContentSource): Promise<HomePayload> {
     homepageRecommend: toCards(data?.homepageRecommend || data?.recommend?.items),
     homepageNewest: toCards(data?.homepageNewest || data?.newest?.items),
   };
-  writeCache(`home:${source}`, payload);
+  writeCache(`home:${scope(source)}`, payload);
   return payload;
 }
 
@@ -97,11 +100,9 @@ export async function category(
   params: { type?: string; slug?: string; page?: number },
 ): Promise<CategoryPayload> {
   const page = Math.min(100, Math.max(1, Number(params.page) || 1));
-  const cacheKey = `cat:${source}:${params.type || 'short'}:${params.slug || ''}:${page}`;
-  if (source === 'huangguo' && remoteSite.active()) return remoteSite.category(params.slug || '', page);
+  const cacheKey = `cat:${scope(source)}:${params.type || 'short'}:${params.slug || ''}:${page}`;
   if (source === 'huangguo') {
-    const result = await huangguo.category(params.slug || '', page);
-    const payload = { items: result.items, title: result.title, page, hasMore: result.hasMore, total: result.items.length };
+    const payload = await privateSource.category(params.slug || '', page);
     writeCache(cacheKey, payload);
     return payload;
   }
@@ -120,17 +121,8 @@ export async function category(
 }
 
 export async function tags(source: ContentSource): Promise<{ items: { name: string; slug: string; type: string }[] }> {
-  if (source === 'huangguo') {
-    // 私密站没有标签页接口，用固定分类（与 APK 的 four 个分类一致）
-    return {
-      items: [
-        { name: 'AI 短剧', slug: 'ai-duanju', type: 'short' },
-        { name: 'AI 漫剧', slug: 'ai-manju', type: 'short' },
-        { name: 'AI 换脸', slug: 'ai-huanlian', type: 'short' },
-        { name: 'AI 魔改', slug: 'ai-mogai', type: 'short' },
-      ],
-    };
-  }
+  // 私密模式的分类树由源自己给（黄果旧版是 tab、帝果是 /vod/type、接口型源是 categories）
+  if (source === 'huangguo') return privateSource.tags();
   const data = await serverModules().content.tags();
   const items = (Array.isArray(data?.items) ? data.items : [])
     .map((item: any) => ({
@@ -145,8 +137,7 @@ export async function tags(source: ContentSource): Promise<{ items: { name: stri
 export async function search(source: ContentSource, q: string): Promise<{ items: SeriesCard[] }> {
   const keyword = String(q || '').trim();
   if (!keyword) return { items: [] };
-  if (source === 'huangguo' && remoteSite.active()) return { items: await remoteSite.search(keyword) };
-  if (source === 'huangguo') return { items: await huangguo.search(keyword) };
+  if (source === 'huangguo') return privateSource.search(keyword);
   const data = await serverModules().content.search(keyword);
   return { items: toCards(data?.items) };
 }
@@ -154,10 +145,9 @@ export async function search(source: ContentSource, q: string): Promise<{ items:
 export async function detail(source: ContentSource, id: string): Promise<SeriesDetail> {
   const seriesId = String(id || '').trim();
   if (!seriesId) throw new Error('缺少剧集 id');
-  if (source === 'huangguo' && remoteSite.active()) return remoteSite.detail(seriesId);
   if (source === 'huangguo') {
-    const payload = await huangguo.detail(seriesId);
-    writeCache(`detail:${source}:${id}`, payload);
+    const payload = await privateSource.detail(seriesId);
+    writeCache(`detail:${scope(source)}:${id}`, payload);
     return payload;
   }
 
@@ -237,12 +227,8 @@ export async function play(
 ): Promise<{ url: string; kind: 'hls' | 'file' | 'stream'; decrypt?: { url: string; key: string } }> {
   if (!id) throw new Error('缺少剧集 id');
   const number = Math.max(1, Number(episode) || 1);
-  // 接口型源：三档网络模式都交给本机媒体服务。
-  // 直连时由它带源站 Referer / 签名 Cookie 去取流（后端不参与），
-  // 代理 / 转发时由它转发后端签发的地址 —— 对本机播放器来说都是同一条 127.0.0.1。
-  if (source === 'huangguo' && remoteSite.active()) {
-    return { url: remoteSitePlayUrl(remoteSite.site(), id, number), kind: 'hls' };
-  }
+  // 私密模式：后端优先、端侧兜底，两种结果都收口到本机媒体服务（127.0.0.1）
+  if (source === 'huangguo') return privateSource.play(id, number);
   const needH264 = !hevcOk;
   const prepared = await prepare(source, id, number, needH264);
   const url = playUrl(source, id, number, needH264, prepared.kind === 'stream');

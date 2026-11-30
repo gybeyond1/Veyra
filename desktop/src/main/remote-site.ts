@@ -1,24 +1,24 @@
+import { request } from './private/http';
 import { requestJson } from './http';
 import { session } from './session';
 import { readSettings } from './store';
+import { normalizeSite } from './private/sites';
 import type { CategoryPayload, HomePayload, SeriesCard, SeriesDetail } from '../shared/types';
 
 /**
- * 私密模式「接口型源」的桌面端客户端。
+ * 私密模式「接口型源」的后端客户端 —— 与手机端 BackendSiteRepository 同一条链路。
  *
- * 剧果、野果、帝果这些源的解析全在后端 /api/sources/{site}/*：
- * 一份代码手机 / 电视 / 电脑 / WebUI 共用，改一处四端都好。
- * 黄果不走这里，仍然是主进程 huangguo.ts 那套网页解析（三通道不变）。
+ * 解析全在后端 /api/sources/{site}/*：一份代码手机 / 电视 / 电脑 / WebUI 共用。
+ * 桌面端只负责拼请求、把结构补齐，以及在本机解析失败时兜底（见 private/index.ts）。
  */
 
 export function site(): string {
-  const id = String(readSettings().privateSite || '').trim();
-  return id || 'huangguo';
+  return normalizeSite(readSettings().privateSite);
 }
 
-/** 当前是否用的是接口型源（黄果 = 内置解析，返回 false） */
+/** 兼容旧调用点：现在私密模式恒指具体源，不再有「内置解析」特例 */
 export function active(): boolean {
-  return site() !== 'huangguo';
+  return true;
 }
 
 function auth(): { server: string; token: string } {
@@ -79,6 +79,15 @@ export async function search(keyword: string): Promise<SeriesCard[]> {
   return cards(data?.items);
 }
 
+/** 分类树：接口型源没有黄果那种标签树，这一层就是它的「全部类型」 */
+export async function categories(): Promise<{ id: string; name: string }[]> {
+  const data = await get<any>('categories');
+  const rows = Array.isArray(data?.items) ? data.items : [];
+  return rows
+    .map((row: any) => ({ id: String(row?.id || ''), name: String(row?.name || '') }))
+    .filter((row: { id: string }) => row.id);
+}
+
 export async function detail(id: string): Promise<SeriesDetail> {
   const data = await get<any>(`detail?id=${encodeURIComponent(id)}`);
   const episodes = (Array.isArray(data?.episodes) ? data.episodes : [])
@@ -106,7 +115,7 @@ export async function detail(id: string): Promise<SeriesDetail> {
 function netQuery(): string {
   const settings = readSettings();
   const mode = settings.proxyMode === 1 || settings.proxyMode === 2 ? settings.proxyMode : 3;
-  // carry=1：主进程的本机媒体服务会把 Referer / 签名 Cookie 贴到清单、分片、密钥上，
+  // carry=1：本机媒体服务会把 Referer / 签名 Cookie 贴到清单、分片、密钥上，
   // 所以「仅直连」可以拿到源站真实地址而不是被后端自动降级
   let query = `&net=${mode}&carry=1`;
   if (mode === 2) {
@@ -140,6 +149,43 @@ export async function play(id: string, episode: number): Promise<PlayResult> {
     }
   }
   return { url, kind: /\.mp4(\?|$)/i.test(url) ? 'file' : 'hls', direct: Boolean(data?.direct), headers };
+}
+
+/** 封面的后端通道：服务端负责解密 + 补头，本机拿原始字节只会是灰块 */
+function buffer(pathname: string): Promise<Buffer> {
+  const current = auth();
+  const base = current.server.endsWith('/') ? current.server : `${current.server}/`;
+  return request(new URL(pathname, base).toString(), {
+    headers: { Authorization: `Bearer ${current.token}`, Accept: 'image/*,*/*' },
+    timeout: 25000,
+    maxBytes: 8 << 20,
+    insecure: true,
+  }).then((res) => {
+    if (res.status >= 400) {
+      const error = new Error(`HTTP ${res.status}`) as Error & { status?: number };
+      error.status = res.status;
+      throw error;
+    }
+    return res.body;
+  });
+}
+
+/**
+ * 取封面：
+ *   1. 先让后端取（它会解密，WebUI 一直走这条所以那边永远正常）；
+ *   2. 非 503 的失败再带 redirect=1 试一次 —— 那是让后端 302 回源站，由本机网络去取。
+ * 503 = 后端判定图床整站不通（熔断期），本机出口一样不通，直接把状态码抛给上层。
+ */
+export async function backendCover(siteId: string, target: string): Promise<Buffer> {
+  const id = encodeURIComponent(siteId || site());
+  const encoded = encodeURIComponent(target);
+  try {
+    return await buffer(`/api/sources/${id}/cover?url=${encoded}`);
+  } catch (error) {
+    const status = Number((error as { status?: number }).status || 0);
+    if (status === 503) throw error;
+    return buffer(`/api/sources/${id}/cover?redirect=1&url=${encoded}`);
+  }
 }
 
 export async function sources(): Promise<{ id: string; name: string; description?: string }[]> {

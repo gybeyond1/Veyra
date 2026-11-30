@@ -14,7 +14,8 @@ export const defaultSettings: AppSettings = {
   theme: 'dark',
   proxy: '',
   proxyMode: 3,
-  privateSite: 'huangguo',
+  // 与手机端 / WebUI 一致：私密模式默认落在「黄果 AI」
+  privateSite: 'huangguoai',
   autoMerge: true,
   keepEpisodes: false,
   lastAccount: '',

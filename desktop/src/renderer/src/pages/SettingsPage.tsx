@@ -272,7 +272,7 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, sourc
             <div className="mode-group">
               {[
                 { value: 1 as const, title: '仅直连', desc: '用本机网络，失败直接报错' },
-                { value: 2 as const, title: '仅代理', desc: '黄果用下面地址，其它源由服务器走同一地址' },
+                { value: 2 as const, title: '仅代理', desc: '本机取数与服务器代取都走下面地址' },
                 { value: 3 as const, title: '走后端转发', desc: '由服务器代取，服务器可配代理' },
               ].map((item) => (
                 <button
@@ -538,17 +538,18 @@ interface SiteRow {
 }
 
 /**
- * 私密内容源：黄果是内置解析（直连/代理/走后端），其余源由后端网关统一解析。
+ * 私密内容源：清单由主进程给（本机清单为骨架，后端下发的同名源以后端为准），
+ * 五个源都在本机解析，解析不通时自动改走后端，断网也能用。
  * 切换后整页重载：首页/分类/详情的缓存都按源存，混着显示比刷新一次更难受。
  */
 function PrivateSitePanel({ notify }: { notify: (text: string, tone?: 'info' | 'error') => void }) {
   const [sites, setSites] = useState<SiteRow[]>([]);
-  const [current, setCurrent] = useState('huangguo');
+  const [current, setCurrent] = useState('huangguoai');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     call<AppSettings>('app.settings')
-      .then((data) => setCurrent(String(data?.privateSite || 'huangguo')))
+      .then((data) => setCurrent(String(data?.privateSite || 'huangguoai')))
       .catch(() => undefined);
     call<SiteRow[]>('privateSite.sources')
       .then((rows) => setSites(Array.isArray(rows) ? rows : []))
@@ -569,15 +570,12 @@ function PrivateSitePanel({ notify }: { notify: (text: string, tone?: 'info' | '
     }
   }
 
-  const rows: SiteRow[] = [
-    { id: 'huangguo', name: '黄果', description: '视频 · AI · 旧版（直连 / 代理 / 后端）' },
-    ...sites.filter((row) => row.id && row.id !== 'huangguo'),
-  ];
+  const rows: SiteRow[] = sites.filter((row) => row.id);
 
   return (
     <section className="panel">
       <h2>私密内容源</h2>
-      <p className="hint">黄果在本机解析（直连/代理/走后端）；其它源由服务器解析，需要登录同一个账号。</p>
+      <p className="hint">五个源都在本机解析（与手机端同一套协议），解析不通时自动改走服务器，没网也能用。</p>
       <div className="site-picker">
         {rows.map((row) => (
           <button
