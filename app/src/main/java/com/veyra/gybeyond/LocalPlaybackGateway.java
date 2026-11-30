@@ -121,7 +121,10 @@ final class LocalPlaybackGateway {
         acceptor.start();
     }
 
+    private static volatile Context appContext;
+
     static LocalPlaybackGateway get(Context context) {
+        if (context != null) appContext = context.getApplicationContext();
         LocalPlaybackGateway local = instance;
         if (local != null) return local;
         synchronized (LocalPlaybackGateway.class) {
@@ -194,6 +197,17 @@ final class LocalPlaybackGateway {
             }
             if (oldest == null) break;
             sessions.remove(oldest);
+        }
+    }
+
+    /** 「仅代理」时上游请求走的代理；其它模式返回 null（系统网络栈）。每次请求实时读，切换模式立即生效。 */
+    private static java.net.Proxy upstreamProxy() {
+        Context context = appContext;
+        if (context == null) return null;
+        try {
+            return ProxySettings.mode(context) == ProxySettings.MODE_PROXY ? ProxySettings.proxy(context) : null;
+        } catch (Exception error) {
+            return null;
         }
     }
 
@@ -275,7 +289,16 @@ final class LocalPlaybackGateway {
 
         HttpURLConnection conn = null;
         try {
-            conn = (HttpURLConnection) new URL(asset.address).openConnection();
+            /*
+             * 「仅代理」：清单 / 子清单 / 分片 / 密钥全部从设置里的代理出去（https 目标由
+             * HttpURLConnection 自己走 CONNECT）。以前网关只认系统网络栈，这一档下清单能取到、
+             * 分片却从手机直连源站被拦，整集就是「能进详情、点播放黑屏」。
+             * 仅直连 / 后端转发保持系统网络栈（VPN、系统代理照常生效）。
+             */
+            java.net.Proxy upstream = upstreamProxy();
+            conn = upstream == null
+                    ? (HttpURLConnection) new URL(asset.address).openConnection()
+                    : (HttpURLConnection) new URL(asset.address).openConnection(upstream);
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(true);

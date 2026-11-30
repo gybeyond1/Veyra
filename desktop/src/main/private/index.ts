@@ -1,5 +1,5 @@
 import type { CategoryPayload, HomePayload, SeriesCard, SeriesDetail } from '../../shared/types';
-import { coverProxyUrl, localSitePlayUrl, remoteSitePlayUrl } from '../media';
+import { localSitePlayUrl, remoteSitePlayUrl, coverProxyUrl, stageStream } from '../media';
 import * as remoteSite from '../remote-site';
 import { readSettings, writeSettings } from '../store';
 import { warmCovers } from './cover';
@@ -9,15 +9,33 @@ import { PRIVATE_SITES, normalizeSite, siteName, type PrivateCard } from './site
 /**
  * 私密模式的统一入口 —— 对应手机端 DualContentRepository。
  *
- * 两条路，各有各的优先方向，理由见下：
- *   · 列表/详情/搜索/分类/标签：端侧优先。本机直连源站更快，结构也和后端同构；
- *     端侧失败（站点改版 / 出口被拦）立刻改走后端，不让人对着一片空白等。
- *   · 播放：后端优先。播放是最容易坏的环节，只留一份实现 —— 和手机端、WebUI
- *     走同一条链路（同一个解析、同一个令牌流、同一个代理出口）。后端不可达时才退回端侧。
+ * 网络模式是用户在设置里明确选的，这里严格按它走，不再「先试本机、不行再走后端」地自动兜底：
+ *   · 仅直连（1）：列表/详情/搜索/分类/封面/播放全部本机直连源站；
+ *   · 仅代理（2）：同上，全部本机经设置里的代理出去，服务器一个字节都不参与；
+ *   · 后端转发（3）：全部由服务器代取，本机不再先去源站撞一次。
  *
- * 两条路最后都归一成 shared/types 里的对外结构，封面一律换成 /cover/{site}?url=：
- * 渲染层只认 127.0.0.1，拿不到加密图、也不会绕过磁盘缓存。
+ * 以前不分模式一律「列表本机优先、失败再后端」，于是：
+ *   · 选「后端转发」时帝果每个请求都先在本机直连撞 3~9 秒（这站拦家庭/机房出口），
+ *     再去后端 —— 标题、封面、详情全都「半天才出来」；
+ *   · 选「仅代理」时封面和播放却偷偷去后端，封面对不上模式、播放经服务器代理（局域网
+ *     代理地址服务器根本连不上）整集失败。两条路都和用户选的不一致，现在收口。
  */
+
+export type NetMode = 1 | 2 | 3;
+
+export function netMode(): NetMode {
+  const mode = Number(readSettings().proxyMode);
+  return mode === 1 || mode === 2 ? mode : 3;
+}
+
+const MODE_LABEL: Record<NetMode, string> = { 1: '仅直连', 2: '仅代理', 3: '后端转发' };
+
+/** 「仅代理」没填地址：没有第二条路，直接说清楚 */
+function requireProxy(): string {
+  const proxy = String(readSettings().proxy || '').trim();
+  if (!proxy) throw new Error('仅代理模式需要先在「设置 → 网络」里填写代理地址');
+  return proxy;
+}
 
 export function currentSite(): string {
   const settings = readSettings();
@@ -79,13 +97,21 @@ function remoteCard(site: string, row: SeriesCard): SeriesCard {
   };
 }
 
-/** 列表类：端侧优先，端侧失败再走后端 */
-async function preferLocal<T>(site: string, local: (() => Promise<T>) | null, remote: () => Promise<T>): Promise<T> {
+/**
+ * 列表类：按模式选路，不自动兜底。
+ * 仅直连 / 仅代理 → 本机（没有本机实现的源才去后端解析）；本机失败就把原因报出来。
+ * 后端转发 → 后端，后端失败同样把后端的原话报出来。
+ */
+async function byMode<T>(site: string, local: (() => Promise<T>) | null, remote: () => Promise<T>): Promise<T> {
+  const mode = netMode();
+  if (mode === 3) return remote();
+  if (mode === 2) requireProxy();
   if (local) {
     try {
       return await local();
     } catch (error) {
-      console.warn(`[private:${site}] 端侧解析失败，改走后端：`, (error as Error).message);
+      const reason = (error as Error).message || String(error);
+      throw new Error(`${MODE_LABEL[mode]}：本机${mode === 2 ? '经代理' : ''}连不上${siteName(site) || site}（${reason}）`);
     }
   }
   return remote();
@@ -94,7 +120,7 @@ async function preferLocal<T>(site: string, local: (() => Promise<T>) | null, re
 export async function home(): Promise<HomePayload> {
   const site = currentSite();
   const provider = providerOf(site);
-  const payload = await preferLocal<HomePayload>(
+  const payload = await byMode<HomePayload>(
     site,
     provider
       ? async () => {
@@ -124,7 +150,7 @@ export async function category(slug: string, page: number): Promise<CategoryPayl
   const site = currentSite();
   const provider = providerOf(site);
   const number = Math.min(100, Math.max(1, Number(page) || 1));
-  const data = await preferLocal<CategoryPayload>(
+  const data = await byMode<CategoryPayload>(
     site,
     provider
       ? async () => {
@@ -154,7 +180,7 @@ export async function search(keyword: string): Promise<{ items: SeriesCard[] }> 
   const provider = providerOf(site);
   const word = String(keyword || '').trim();
   if (!word) return { items: [] };
-  const items = await preferLocal<SeriesCard[]>(
+  const items = await byMode<SeriesCard[]>(
     site,
     provider ? async () => (await provider.search(word, 1)).items.map((row) => localCard(site, row)) : null,
     async () => (await remoteSite.search(word)).map((row) => remoteCard(site, row)),
@@ -167,7 +193,7 @@ export async function tags(): Promise<{ items: { name: string; slug: string; typ
   const site = currentSite();
   const provider = providerOf(site);
   // 分类页直接当「全部类型」用：接口型源没有黄果那种标签树
-  const rows = await preferLocal<{ id: string; name: string }[]>(
+  const rows = await byMode<{ id: string; name: string }[]>(
     site,
     provider ? () => provider.categories() : null,
     () => remoteSite.categories(),
@@ -184,7 +210,7 @@ export async function detail(id: string): Promise<SeriesDetail> {
   const provider = providerOf(site);
   const seriesId = String(id || '').trim();
   if (!seriesId) throw new Error('缺少剧集 id');
-  const data = await preferLocal<SeriesDetail>(
+  const data = await byMode<SeriesDetail>(
     site,
     provider
       ? async () => {
@@ -224,19 +250,42 @@ export async function detail(id: string): Promise<SeriesDetail> {
 }
 
 /**
- * 播放地址：后端优先（与手机端 / WebUI 同一条链路），后端不可达才退回端侧。
- * 两种结果都交给本机媒体服务，渲染层只看得到 127.0.0.1。
+ * 播放地址：按模式选路，和列表一个口径。
+ *   后端转发 → 后端签发的 stream 地址，本机媒体服务只转发；
+ *   仅直连 / 仅代理 → 本机解析（没有本机实现的源才让后端解析、本机取流）。
+ * 两条路都在这里把地址解析完，存进本机媒体服务的会话，再把会话号交给渲染层：
+ * 渲染层拿到 127.0.0.1 的地址后，媒体路由只按会话取流，不再二次解析。
+ * 以前 /rs/ 路由里会再调一次后端解析（帝果 = 两次出境抓页 + 一次签名），播放器等清单
+ * 只等 10 秒，第二次解析还没回就报「流解析失败」—— 这就是「详情都进去了，点播放播不了」。
+ * 解析阶段的错误也在这里就抛给渲染层（原话），不会被 hls.js 吞成一句「流解析失败」。
  */
 export async function play(id: string, episode: number): Promise<{ url: string; kind: 'hls' | 'file' | 'stream' }> {
   const site = currentSite();
   const number = Math.max(1, Number(episode) || 1);
-  try {
-    await remoteSite.play(id, number);
-    return { url: remoteSitePlayUrl(site, id, number), kind: 'hls' };
-  } catch (error) {
-    console.warn(`[private:${site}] 后端播放地址失败，改走本机直连：`, (error as Error).message);
+  const mode = netMode();
+  const provider = providerOf(site);
+
+  if (mode === 3 || !provider) {
+    if (mode === 2) requireProxy();
+    let found: remoteSite.PlayResult;
+    try {
+      found = await remoteSite.play(id, number);
+    } catch (error) {
+      // 后端拒绝时把后端的原话带出来（「源站按出口 IP 拦截」「没解析到播放地址」都在里面）
+      throw new Error(`后端转发：服务器没能解析出这一集（${(error as Error).message || error}）`);
+    }
+    const sid = stageStream(found.url, found.headers);
+    return { url: remoteSitePlayUrl(site, id, number, sid), kind: found.kind };
   }
-  return { url: localSitePlayUrl(site, id, number), kind: 'hls' };
+
+  if (mode === 2) requireProxy();
+  const info = await provider.episode(id, number);
+  const headers: Record<string, string> = {};
+  if (info.referer) headers.Referer = info.referer;
+  if (info.cookie) headers.Cookie = info.cookie;
+  if (info.userAgent) headers['User-Agent'] = info.userAgent;
+  const sid = stageStream(info.url, headers);
+  return { url: localSitePlayUrl(site, id, number, sid), kind: 'hls' };
 }
 
 /** 给设置页用的当前源信息 */

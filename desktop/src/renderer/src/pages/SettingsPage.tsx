@@ -252,9 +252,9 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
             <p className="hint">只影响私密模式，对所选内容源全部有效；公开内容永远直连。切换立即生效。</p>
             <div className="mode-group">
               {[
-                { value: 1 as const, title: '仅直连', desc: '用本机网络，失败直接报错' },
-                { value: 2 as const, title: '仅代理', desc: '本机取数与服务器代取都走下面地址' },
-                { value: 3 as const, title: '走后端转发', desc: '由服务器代取，服务器可配代理' },
+                { value: 1 as const, title: '仅直连', desc: '列表、封面、播放全用本机网络，失败直接报错' },
+                { value: 2 as const, title: '仅代理', desc: '列表、封面、播放全走下面的代理，不经服务器' },
+                { value: 3 as const, title: '走后端转发', desc: '全部由服务器代取，服务器可配代理' },
               ].map((item) => (
                 <button
                   key={item.value}
@@ -270,7 +270,7 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
             <div className="row">
               <div>
                 <strong>代理地址</strong>
-                <p>形如 192.168.31.108:7893 或 http://127.0.0.1:7890，仅「仅代理」时使用；会一并交给服务器代取。</p>
+                <p>形如 192.168.31.108:7893 或 http://127.0.0.1:7890，仅「仅代理」时在本机使用，不会交给服务器。</p>
               </div>
               <input
                 className="text"

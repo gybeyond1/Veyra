@@ -144,7 +144,9 @@ export default function PlayerPage({ source, id, episode, title, position, local
     if (kind === 'hls' && Hls.isSupported()) {
       // 关掉 worker：打包后的页面是 file:// 源，CSP/Blob worker 在个别机器上会被拦，
       // 拦了以后 hls.js 没有任何提示地停住。多线程解码这点收益不值得冒这个风险。
-      hls = new Hls({ enableWorker: false, lowLatencyMode: false, maxBufferLength: 30 });
+      // 清单给 30 秒：后端转发时第一张清单要经服务器代理去源站取（帝果直连会先撞一次），
+      // 默认 10 秒不够；解析阶段的错误已经在 catalog.play 里抛出来了，这里只会是取流慢
+      hls = new Hls({ enableWorker: false, lowLatencyMode: false, maxBufferLength: 30, manifestLoadingTimeOut: 30000, manifestLoadingMaxRetry: 2 });
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
         hls?.destroy();

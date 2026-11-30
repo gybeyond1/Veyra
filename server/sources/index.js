@@ -403,13 +403,16 @@ async function stream(req, res, deps) {
    * 清单/分片取一次就 502 太脆：源站前面挂着好几层 CDN，偶发 5xx 和连接重置
    * 都出现过（用户那边点一下就红，回头再点又好了）。这里对 5xx 与连接错误
    * 重试两轮，4xx 不重试 —— 403/404 重试多少次都一样，只会让用户多等。
+   *
+   * 但有代理可换时第一轮失败就直接换路：直连对帝果这类源是「挂到超时」，
+   * 三轮 × 25 秒 = 75 秒，播放器十秒就不等了，代理再通也没人看到。
    */
-  const fetchMedia = async (via) => {
+  const fetchMedia = async (via, rounds = 3, timeoutMs = 25000) => {
     let last = null;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
+    for (let attempt = 0; attempt < rounds; attempt += 1) {
       if (attempt) await new Promise((resolve) => setTimeout(resolve, 400));
       try {
-        const response = await requestVia(target.toString(), { headers, timeout: 25000, maxBytes: MEDIA_MAX }, via);
+        const response = await requestVia(target.toString(), { headers, timeout: timeoutMs, maxBytes: MEDIA_MAX }, via);
         if (response.status < 500) return response;
         last = response;
       } catch (error) {
@@ -438,14 +441,15 @@ async function stream(req, res, deps) {
   let upstream;
   let tried = '';
   try {
+    const spare = relayProxy();
     try {
-      upstream = await fetchMedia(proxy);
+      // 有代理备选时直连只给一轮、12 秒：帝果直连是「挂到超时」，等满 25 秒播放器早就不等了
+      upstream = await fetchMedia(proxy, spare ? 1 : 3, spare ? 12000 : 25000);
       tried = proxy ? '代理' : '直连';
     } catch (error) {
-      const fallback = relayProxy();
-      if (!fallback) throw error;
+      if (!spare) throw error;
       tried = (proxy ? '代理' : '直连') + '失败，改走代理';
-      upstream = await fetchMedia(fallback);
+      upstream = await fetchMedia(spare);
     }
     /*
      * 403/401 和 5xx 一样要换通道再试：帝果的媒体服务器对机房出口回的是 403
@@ -929,20 +933,34 @@ function mount(app, deps) {
       // 所以 WebUI 不传这个参数，仍按 provider.noDirect 自动降级。
       const carry = req.query.carry === '1';
 
+      /*
+       * 有些源的「页面」和「媒体」是两套风控：帝果的详情页只是让你看，真取分片时
+       * 机房出口一律 403/超时。这类源声明 mediaProxy，令牌里直接预置管理台代理 ——
+       * 与其让播放器先吃一次 403 再回退（用户看到的是黑屏闪一下），不如一开始就走对的路。
+       * 没配代理时仍走直连，下面的取流兜底还会再试一次。
+       *
+       * 「仅直连」被自动降级成后端转发时也必须带这个代理：以前那条分支签出来的令牌
+       * 没有代理，取流先直连撞 403 / 超时，三轮重试之后才换代理 —— 播放器早就不等了。
+       * 这正是「WebUI 选仅直连，帝果提示已走后端转发却怎么都播不了」的根。
+       */
+      const mediaProxy = proxy || (provider.mediaProxy ? safeProxy(deps && deps.getProxy ? deps.getProxy() : '') : '');
+      const issueMediaToken = () => issueToken(req.user.id, {
+        url: info.url,
+        referer: info.referer,
+        cookie: info.cookie,
+        userAgent: info.userAgent,
+        source: provider.id,
+        id,
+        episode: number,
+        proxy: mediaProxy || undefined,
+      });
+
       if (net === NET_DIRECT && provider.noDirect && !carry) {
         // 这个源只能后端代取（比如剧果的 CloudFront 签名 Cookie 浏览器带不上），
         // 与其让用户看到莫名 403，不如自动降级并说明原因
         const notice = provider.noDirectReason
           || `${provider.name}的播放要签名 Cookie，当前环境带不上，已自动走后端转发`;
-        const token = issueToken(req.user.id, {
-          url: info.url,
-          referer: info.referer,
-          cookie: info.cookie,
-          userAgent: info.userAgent,
-          source: provider.id,
-          id,
-          episode: number,
-        });
+        const token = issueMediaToken();
         return res.json({
           id,
           episode: number,
@@ -974,24 +992,7 @@ function mount(app, deps) {
         });
       }
 
-      /*
-       * 有些源的「页面」和「媒体」是两套风控：帝果的详情页只是让你看，真取分片时
-       * 机房出口一律 403/超时。这类源声明 mediaProxy，令牌里直接预置管理台代理 ——
-       * 与其让播放器先吃一次 403 再回退（用户看到的是黑屏闪一下），不如一开始就走对的路。
-       * 没配代理时仍走直连，下面的取流兜底还会再试一次。
-       */
-      const mediaProxy = proxy || (provider.mediaProxy ? safeProxy(deps && deps.getProxy ? deps.getProxy() : '') : '');
-      const token = issueToken(req.user.id, {
-        url: info.url,
-        referer: info.referer,
-        cookie: info.cookie,
-        userAgent: info.userAgent,
-        source: provider.id,
-        // 供 provider.refresh 重新签发（野果的播放地址只有十几秒有效）
-        id,
-        episode: number,
-        proxy: mediaProxy || undefined,
-      });
+      const token = issueMediaToken();
       res.json({
         id,
         episode: number,

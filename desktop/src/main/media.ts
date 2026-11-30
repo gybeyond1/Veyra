@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import type { DownloadTask } from '../shared/types';
 import { ffmpegAvailable, lanAddress, userDataDir } from './paths';
-import { fetchBinary, fetchBinaryFast, requestJson } from './http';
+import { fetchBinary, fetchMediaFast, requestJson } from './http';
 import { serverModules } from './server-modules';
 import * as remoteSite from './remote-site';
 import { providerOf } from './private/registry';
@@ -299,8 +299,9 @@ function rewritePlaylist(text: string, base: string, referer: string): string {
  * 再退回 curl —— 换客户端就能过，比直接报错有用。
  */
 async function fetchWithHeaders(url: string, headers: Record<string, string>): Promise<Buffer> {
+  // 仅代理：隧道优先，被 TLS 指纹拦再 curl 经同一个代理；其它模式 Node 直连 → curl 兜底
   try {
-    return await fetchBinaryFast(url, HLSTIMEOUT, headers);
+    return await fetchMediaFast(url, HLSTIMEOUT, headers);
   } catch {
     return fetchBinary(url, HLSTIMEOUT, headers);
   }
@@ -310,24 +311,38 @@ async function fetchWithHeaders(url: string, headers: Record<string, string>): P
  * 直连会话：源站凭据（Referer / CloudFront 签名 Cookie）动辄六百多字节，
  * 不能塞进每个分片的 URL，按 sid 存内存，两小时不用就清掉。
  */
-const mediaSessions = new Map<string, { headers: Record<string, string>; at: number }>();
+type MediaSession = { headers: Record<string, string>; url?: string; at: number };
+const mediaSessions = new Map<string, MediaSession>();
 const MEDIA_SESSION_TTL = 2 * 60 * 60 * 1000;
 
-function createMediaSession(headers: Record<string, string>): string {
+function createMediaSession(headers: Record<string, string>, url?: string): string {
   const id = crypto.randomBytes(9).toString('hex');
   const now = Date.now();
   for (const [key, value] of mediaSessions) {
     if (now - value.at > MEDIA_SESSION_TTL) mediaSessions.delete(key);
   }
-  mediaSessions.set(id, { headers, at: now });
+  mediaSessions.set(id, { headers, url, at: now });
   return id;
 }
 
-function mediaSessionHeaders(sid: string): Record<string, string> {
+/**
+ * 播放地址在 private.play() 里已经解析好了（后端令牌 / 本机解析），存进会话再把会话号
+ * 交给渲染层：媒体路由只按会话取流，不再二次解析。以前 /rs/ 里再解析一次，帝果
+ * 要多等两次出境抓页，播放器等清单只等 10 秒 —— 第二次还没回就「流解析失败」。
+ */
+export function stageStream(url: string, headers: Record<string, string>): string {
+  return createMediaSession(headers, url);
+}
+
+function mediaSession(sid: string): MediaSession | null {
   const hit = mediaSessions.get(sid);
-  if (!hit) return {};
+  if (!hit) return null;
   hit.at = Date.now();
-  return hit.headers;
+  return hit;
+}
+
+function mediaSessionHeaders(sid: string): Record<string, string> {
+  return mediaSession(sid)?.headers || {};
 }
 
 /** 同 rewritePlaylist，但分片地址只带 sid，凭据由 /seg 从会话里取。 */
@@ -351,7 +366,8 @@ function rewritePlaylistSession(text: string, base: string, sid: string): string
 
 async function proxySegmentSession(url: string, sid: string): Promise<{ body: Buffer; type: string }> {
   const headers = mediaSessionHeaders(sid);
-  const body = await fetchBinaryFast(url, 30000, headers);
+  /* 按当前网络模式选通道：仅代理时走 CONNECT 隧道（以前分片永远直连） */
+  const body = await fetchMediaFast(url, 30000, headers);
   const head = body.subarray(0, 16).toString('utf8');
   if (head.startsWith('#EXTM3U')) {
     return { body: Buffer.from(rewritePlaylistSession(body.toString('utf8'), url, sid), 'utf8'), type: 'application/vnd.apple.mpegurl' };
@@ -1019,57 +1035,30 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     return serveHlsFile(req, res, key || '', name || '');
   }
 
-  if (url.pathname.startsWith('/rs/')) {
-    // 接口型源（剧果 / 野果 / 禁果短剧 / 黄果 AI / 黄果旧版）统一走本机媒体服务：
-    // 直连时由这里带上源站凭据去取，代理 / 转发时这里转发后端签发的 stream 地址。
-    // 渲染层只看得到 127.0.0.1，所以三种模式对播放器是同一件事。
-    const [, , site, seriesId, episode] = url.pathname.split('/');
-    if (!site || !seriesId) return json(res, 400, { error: '地址无效' });
+  if (url.pathname.startsWith('/rs/') || url.pathname.startsWith('/ls/')) {
+    /*
+     * 私密源取流统一入口（/rs/ 后端令牌、/ls/ 本机解析，现在都是同一个会话）：
+     * 地址与凭据由 private.play() 解析后存进会话，这里只负责：取清单 → 把里面的地址
+     * 改写成本机 /seg（分片、子清单、密钥都带会话号）→ mp4 就 302 给 /seg。
+     * 渲染层只看得到 127.0.0.1，三种网络模式对播放器是同一件事。
+     */
+    const sid = url.searchParams.get('sid') || '';
+    const session = sid ? mediaSession(sid) : null;
+    if (!session || !session.url) return json(res, 404, { error: '播放会话已失效，请重新点一次播放' });
     try {
-      const found = await remoteSite.play(decodeURIComponent(seriesId), Number(episode) || 1);
-      const sid = createMediaSession(found.headers);
-      const body = await fetchBinaryFast(found.url, 30000, found.headers);
+      const body = await fetchMediaFast(session.url, 30000, session.headers);
       if (body.subarray(0, 8).toString('utf8').startsWith('#EXTM3U')) {
-        const playlist = rewritePlaylistSession(body.toString('utf8'), found.url, sid);
+        const playlist = rewritePlaylistSession(body.toString('utf8'), session.url, sid);
         res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Access-Control-Allow-Origin': '*' });
         res.end(playlist);
         return;
       }
-      res.writeHead(302, { Location: mediaUrl(`/seg?u=${encode(found.url)}&sid=${sid}`) });
+      res.writeHead(302, { Location: mediaUrl(`/seg?u=${encode(session.url)}&sid=${sid}`) });
       res.end();
     } catch (error) {
-      json(res, 502, { error: (error as Error).message });
-    }
-    return;
-  }
-
-  if (url.pathname.startsWith('/ls/')) {
-    // 端侧源（剧果 / 禁果 / 黄果旧版 / 黄果 AI / 帝果）的本机取流：
-    // 解析在 private/ 里跑，凭据（Referer / CloudFront 签名 Cookie）按 sid 挂在会话上，
-    // 清单、子清单、分片、密钥四条请求都由本机补头。
-    const [, , siteRaw, seriesRaw, episodeRaw] = url.pathname.split('/');
-    const siteId = decodeURIComponent(siteRaw || '');
-    const provider = providerOf(siteId);
-    if (!provider) return json(res, 404, { error: '这个源没有本机实现' });
-    try {
-      const info = await provider.episode(decodeURIComponent(seriesRaw || ''), Number(episodeRaw) || 1);
-      const headers: Record<string, string> = {};
-      if (info.referer) headers.Referer = info.referer;
-      if (info.cookie) headers.Cookie = info.cookie;
-      if (info.userAgent) headers['User-Agent'] = info.userAgent;
-      const sid = createMediaSession(headers);
-      const body = await fetchWithHeaders(info.url, headers);
-      if (body.subarray(0, 8).toString('utf8').startsWith('#EXTM3U')) {
-        const playlist = rewritePlaylistSession(body.toString('utf8'), info.url, sid);
-        res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Access-Control-Allow-Origin': '*' });
-        res.end(playlist);
-        return;
-      }
-      // 直接是 mp4：转发原地址，由 /seg 带着会话凭据负责 Range
-      res.writeHead(302, { Location: mediaUrl(`/seg?u=${encode(info.url)}&sid=${sid}`) });
-      res.end();
-    } catch (error) {
-      json(res, 502, { error: (error as Error).message });
+      const message = (error as Error).message || String(error);
+      res.setHeader('X-Veyra-Error', encodeURIComponent(message.slice(0, 180)));
+      json(res, 502, { error: message });
     }
     return;
   }
@@ -1103,21 +1092,32 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
        */
       const entry = await loadCover(site, target, 5500);
       if (!entry) {
-        /* 三级都没拿到：帝果这类还有最后一条路 —— 交回浏览器，
-           它至少带着自己的出口和 cookie，比一张 503 强。 */
-        if (coverHandsOver(site) && /^https?:\/\//i.test(target)) {
-          res.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
-          res.end();
-          return;
-        }
         if (coverHostBroken(target)) {
-          // 整站熔断期：浏览器去也一样不通，别让一屏 24 张图各等一遍超时
+          // 整站熔断期：谁去都不通，别让一屏 24 张图各等一遍超时
           return json(res, 503, { error: '封面图床暂时不可达' });
         }
         if (/^https?:\/\//i.test(target)) {
-          res.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
-          res.end();
-          return;
+          const settings = readSettings();
+          const viaBackend = settings.proxyMode !== 1 && settings.proxyMode !== 2;
+          const current = session();
+          /*
+           * 后端转发：后端 8 秒内没出图就把 <img> 直接交给后端自己等（封面接口匿名可取），
+           * 不在本机白等、也不灰掉 —— 以前这里 302 到源站原图，<img> 没 Referer 过不了防盗链，拿回来的是 403 页。
+           */
+          if (viaBackend && current) {
+            const base = current.server.endsWith('/') ? current.server : `${current.server}/`;
+            const backend = new URL(`/api/sources/${encodeURIComponent(site)}/cover?url=${encodeURIComponent(target)}`, base);
+            res.writeHead(302, { Location: backend.toString(), 'Cache-Control': 'no-store' });
+            res.end();
+            return;
+          }
+          /* 仅直连 / 仅代理：帝果这类纯图源还有最后一条路 —— 交回浏览器，它至少带着自己的出口和 cookie */
+          if (coverHandsOver(site)) {
+            res.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
+            res.end();
+            return;
+          }
+          return json(res, 404, { error: '仅直连 / 仅代理：本机取不到这张封面' });
         }
         return json(res, 404, { error: '封面取不到' });
       }
@@ -1221,14 +1221,14 @@ export function playUrl(source: 'hongguo' | 'huangguo', seriesId: string, episod
   return mediaUrl(`/rg/${encodeURIComponent(seriesId)}/${episode}${qs ? `?${qs}` : ''}`);
 }
 
-/** 接口型源：三档网络模式都在本机媒体服务里收口，渲染层拿到的永远是 127.0.0.1 */
-export function remoteSitePlayUrl(site: string, seriesId: string, episode: number): string {
-  return mediaUrl(`/rs/${encodeURIComponent(site)}/${encodeURIComponent(seriesId)}/${Math.max(1, Number(episode) || 1)}`);
+/** 接口型源（后端转发）：三档网络模式都在本机媒体服务里收口，渲染层拿到的永远是 127.0.0.1 */
+export function remoteSitePlayUrl(site: string, seriesId: string, episode: number, sid: string): string {
+  return mediaUrl(`/rs/${encodeURIComponent(site)}/${encodeURIComponent(seriesId)}/${Math.max(1, Number(episode) || 1)}&sid=${encodeURIComponent(sid)}`);
 }
 
-/** 端侧源的本机取流地址（后端不可达时的兜底链路） */
-export function localSitePlayUrl(site: string, seriesId: string, episode: number): string {
-  return mediaUrl(`/ls/${encodeURIComponent(site)}/${encodeURIComponent(seriesId)}/${Math.max(1, Number(episode) || 1)}`);
+/** 端侧源（仅直连 / 仅代理）的本机取流地址 */
+export function localSitePlayUrl(site: string, seriesId: string, episode: number, sid: string): string {
+  return mediaUrl(`/ls/${encodeURIComponent(site)}/${encodeURIComponent(seriesId)}/${Math.max(1, Number(episode) || 1)}&sid=${encodeURIComponent(sid)}`);
 }
 
 /** 封面的本机地址：渲染层 <img> 直接加载，解密/缓存/熔断都在主进程里 */

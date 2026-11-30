@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process';
 import { URL } from 'node:url';
 import zlib from 'node:zlib';
 import { readSettings } from './store';
+import { activeTunnel, proxyForCurl } from './private/http';
 
 export interface JsonOptions {
   method?: string;
@@ -136,7 +137,13 @@ const agents = {
   https: new https.Agent({ keepAlive: true, maxSockets: 8 }),
 };
 
-function nodeGet(url: string, timeoutMs: number, headers?: Record<string, string>, binary = false): Promise<any> {
+function nodeGet(
+  url: string,
+  timeoutMs: number,
+  headers?: Record<string, string>,
+  binary = false,
+  agent?: http.Agent,
+): Promise<any> {
   return new Promise((resolve, reject) => {
     let parsed: URL;
     try {
@@ -154,7 +161,7 @@ function nodeGet(url: string, timeoutMs: number, headers?: Record<string, string
         path: `${parsed.pathname}${parsed.search}`,
         method: 'GET',
         headers: { 'User-Agent': MOBILE_UA, ...(headers || {}) },
-        agent: agents[isHttps ? 'https' : 'http'],
+        agent: agent || agents[isHttps ? 'https' : 'http'],
         timeout: timeoutMs,
         rejectUnauthorized: false,
       },
@@ -188,9 +195,30 @@ export function fetchTextFast(url: string, timeoutMs = 10000, headers?: Record<s
   return nodeGet(url, timeoutMs, headers, false);
 }
 
-/** 抓二进制（走 Node 长连接，用于自家后端通道）。 */
-export function fetchBinaryFast(url: string, timeoutMs = 10000, headers?: Record<string, string>): Promise<Buffer> {
+/**
+ * 私密源的清单 / 分片 / 密钥：按当前网络模式选通道。
+ *   · 后端转发 / 仅直连：Node 长连接（地址是自家后端或源站直连）；
+ *   · 仅代理：走设置里的代理 —— http(s) 代理用 CONNECT 隧道（长连接，分片一条连接复用到底），
+ *     socks5 代理交给 curl（-x）。以前这里无视模式一律直连，「仅代理」下清单取到了、分片全 403。
+ * 红果（公开源）不走这条，继续用 fetchBinaryFast 直连：网络模式是「私密内容」的设置。
+ */
+export function fetchMediaFast(url: string, timeoutMs = 10000, headers?: Record<string, string>): Promise<Buffer> {
+  if (isProxyMode()) {
+    const tunnel = activeTunnel();
+    if (tunnel) return nodeGet(url, timeoutMs, headers, true, tunnel);
+    const proxy = proxyForCurl();
+    if (proxy) return fetchBinary(url, timeoutMs, headers);
+  }
   return nodeGet(url, timeoutMs, headers, true);
+}
+
+/** 当前是不是「仅代理」模式（设置里实时读，切换立即生效） */
+export function isProxyMode(): boolean {
+  try {
+    return readSettings().proxyMode === 2;
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -404,6 +404,20 @@ final class AccountService {
 
     /** 后端 HTTP 调用。非 2xx 抛 AccountApiException（带服务端 error 文案）；网络异常原样抛出。 */
     private JSONObject call(String method, String path, JSONObject body, boolean auth) throws Exception {
+        return call(method, path, body, auth, 0);
+    }
+
+    /**
+     * 读超时单独放宽的版本：解析一集播放地址（帝果 = 播放页 + vplayer 签名两次出境，经后端代理时
+     * 每跳都可能好几秒）用常规 20 秒会在半路掐断，手机就以为「后端不可达」而改走本机直连。
+     * 这里的 60 秒是「相邻两次读到数据」的上限，不是总时长。
+     */
+    JSONObject getJsonLong(String path, long readTimeoutMs) throws Exception {
+        if (!isLoggedIn()) throw new IllegalStateException("请先登录");
+        return call("GET", path, null, true, readTimeoutMs);
+    }
+
+    private JSONObject call(String method, String path, JSONObject body, boolean auth, long readTimeoutMs) throws Exception {
         if (baseUrl == null || baseUrl.trim().isEmpty()) {
             throw new IllegalStateException("服务器地址未设置：请到登录页重新填写服务器地址并登录，再使用下载到 NAS");
         }
@@ -411,7 +425,10 @@ final class AccountService {
         if (body != null) builder.method(method, RequestBody.create(JSON, body.toString()));
         else builder.method(method, null);
         if (auth) builder.header("Authorization", "Bearer " + prefs.getString("token", ""));
-        try (Response response = client.newCall(builder.build()).execute()) {
+        OkHttpClient io = readTimeoutMs > 0
+                ? client.newBuilder().readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS).build()
+                : client;
+        try (Response response = io.newCall(builder.build()).execute()) {
             String text = response.body() == null ? "" : response.body().string();
             JSONObject json = null;
             try { if (!text.isEmpty()) json = new JSONObject(text); } catch (Exception ignored) { }

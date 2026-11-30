@@ -868,11 +868,23 @@ async function detail(id) {
   });
 }
 
+/*
+ * 解析结果按「剧 + 集」缓存一分钟，并在同一时刻并发去重。
+ * 一次解析 = 播放页 + vplayer 签名两次出境请求（经后端代理时每跳都可能好几秒），
+ * 客户端拿地址与播放器拉清单往往前后各要一次（桌面端 /rs/ 以前就是二次解析），
+ * 不缓存的话第二次照样要把源站再走一遍，播放器等不到清单就报「流解析失败」。
+ */
 async function episode(id, number) {
   const key = digits(id);
   if (!key) throw new Error('无效剧集');
+  const wanted = Math.max(1, Number(number) || 1);
+  return cached(`dsd:episode:${key}:${wanted}`, 60 * 1000, () => resolveEpisode(key, wanted));
+}
+
+async function resolveEpisode(key, wanted) {
+  const id = key;
+  const number = wanted;
   const info = await detail(id);
-  const wanted = Number(number) || 1;
   const hit = (info._episodes || []).find((item) => item.number === wanted) || (info._episodes || [])[0];
   if (!hit) throw new Error('这一集不存在');
   const pageUrl = playPath(key, hit.sid, hit.number);

@@ -10,12 +10,11 @@ import { backendCover } from '../remote-site';
 /**
  * 私密封面的取图链路 —— 与手机端 DualContentRepository.coverData 同一套判定。
  *
- * 顺序：
- *   · 帝果（coverDirect）：图床只认住宅出口，手机/本机能直连就先直连，省掉后端中转；
- *   · 其余源：后端 /api/sources/{site}/cover 优先 —— 黄果旧版/黄果 AI 的封面是密文，
- *     服务端有解密 + 补头逻辑，本机拿原始字节只会得到灰块；
- *   · 后端取不到（非 503）时用 redirect=1 走本机直连：同一张图，出口换成用户自己的网络就拿到了；
- *   · 503 = 后端判定这个图床整站不通（已经在熔断期），本机出口一样不通，立刻放弃。
+ * 按网络模式选路（见 loadCover）：
+ *   · 后端转发：后端 /api/sources/{site}/cover —— 黄果旧版/黄果 AI 的封面是密文，
+ *     服务端有解密 + 补头逻辑，本机拿原始字节只会得到灰块；后端慢就把 <img> 302 给后端等；
+ *   · 仅直连 / 仅代理：本机取（仅代理经 CONNECT 隧道），帝果（coverDirect）这类纯图源
+ *     直连比「后端中转」少一整圈；密文封面本机同样能解（decryptHuangguoCover）。
  *
  * 结果落盘缓存（150MB 上限），下次滚动/重启都不再走网络。
  */
@@ -204,7 +203,16 @@ async function probeDirect(
 /**
  * 取一张封面，返回可直接写进响应的字节与类型。
  * budgetMs 是给 <img> 这类同步等待用的：12 秒的默认预算放在请求链路里就是「灰块挂 12 秒」，
- * 路由层会传一个更短的数，超了就先 302 交渲染层。
+ * 路由层会传一个更短的数，超了就先交给渲染层。
+ *
+ * 按网络模式选路，和列表 / 播放一个口径：
+ *   · 后端转发 → 只让后端取（它会解密、补头，WebUI 一直走这条所以那边永远正常）。
+ *     以前不分模式都「本机先探 2 秒再后端」：选后端转发时帝果每张图都先在本机撞一次，
+ *     一屏 24 张就是几十秒的灰块 —— 「封面半天出不来」就是这么来的；
+ *     后端慢时不再在本机白等，路由层把浏览器的 <img> 直接 302 到后端，让它等到底。
+ *   · 仅直连 / 仅代理 → 只在本机取（仅代理经 CONNECT 隧道），后端一个字节都不参与。
+ *     以前「仅代理」封面却先去后端：剧果 / 禁果的图床从机房出口取本来就慢，
+ *     跟代理通不通毫无关系，所以怎么切都慢。
  */
 export async function loadCover(site: string, rawUrl: string, budgetMs?: number): Promise<Entry | null> {
   const cached = peekCover(site, rawUrl);
@@ -234,20 +242,40 @@ export async function loadCover(site: string, rawUrl: string, budgetMs?: number)
     return entry;
   };
 
+  const settings = Number(readSettings().proxyMode);
+  const viaBackend = settings !== 1 && settings !== 2;
+
+  if (viaBackend) {
+    try {
+      const body = await backendCover(site, target.toString(), Math.max(3000, Math.min(totalBudget, 8000)));
+      const decoded = decryptHuangguoCover(body);
+      const type = imageType(decoded);
+      if (type) {
+        /* 后端能出图说明这条路是通的：把以前记下的失败清掉，别让熔断挡住下一次 */
+        breakers.delete(target.host);
+        return remember(decoded, type);
+      }
+    } catch (error) {
+      const status = Number((error as { status?: number }).status || 0);
+      /* 503：后端明确说这个图床整站取不到（熔断期），别再占线程 */
+      if (status === 503) {
+        markFail(target.host);
+        return null;
+      }
+      /* 其它失败（多半是后端慢、预算到了）：交给路由层 302 给渲染层去等 */
+      return null;
+    }
+    return null;
+  }
+
   /*
-   * 帝果这类纯图源：图床（Cloudflare 前置）只认住宅 / 浏览器出口，机房 IP 直接 reset，
-   * Node 的 TLS 指纹也常常过不去。给一个很短的探测窗口，能过就省掉中转。
-   *
-   * 注意这里【不再 return】。以前探测失败直接撂挑子，只剩「302 交渲染层」这一条路 ——
-   * 而 <img> 直接取原图没有 Referer、也躲不开防盗链，多数时候拿回来的是 403 的 HTML。
-   * WebUI 和手机端一直好好的，就是因为他们走的是后端 /api/sources/{site}/cover。
-   * 所以探测失败继续往下：后端转发 → 本机 curl → 最后才 302。
+   * 仅直连 / 仅代理：全在本机取。帝果这类纯图源的图床（Cloudflare 前置）只认住宅 / 浏览器出口，
+   * 先给它一个短探测窗口，能过就省掉后续；同一时刻只允许一条探测。
    */
   if (provider && provider.coverDirect && !broken(target.host) && !probing.has(target.host)) {
     probing.add(target.host);
     try {
-      /* 探测只占四成预算：剩下的留给后端转发，别一张图把整段预算耗在本机出口上 */
-      const probeBudget = Math.max(1200, Math.min(PROBE_BUDGET, Math.round(totalBudget * 0.4)));
+      const probeBudget = Math.max(1200, Math.min(PROBE_BUDGET, Math.round(totalBudget * 0.6)));
       const hit = await probeDirect(target, provider.referer || '', probeBudget);
       if (hit) {
         breakers.delete(target.host);
@@ -258,30 +286,6 @@ export async function loadCover(site: string, rawUrl: string, budgetMs?: number)
     }
   }
 
-  try {
-    const body = await backendCover(site, target.toString());
-    const decoded = decryptHuangguoCover(body);
-    const type = imageType(decoded);
-    if (type) {
-      /* 后端能出图说明这条路是通的：把探测期记下的失败清掉，别让熔断挡住下一次 */
-      breakers.delete(target.host);
-      return remember(decoded, type);
-    }
-  } catch (error) {
-    const status = Number((error as { status?: number }).status || 0);
-    /* 503：后端明确说这个图床整站取不到（熔断期），本机出口也一样不通，别再占线程 */
-    if (status === 503) {
-      markFail(target.host);
-      return null;
-    }
-  }
-
-  /*
-   * 后端拿不到：让本机自己取，同一张图换个出口往往就有了。
-   * 预算可能已经被前面的直连探测吃掉（帝果的 Node 通道必然先超时一次），
-   * 所以第一个候选（原图）不再看 deadline —— 至少给它一次机会，
-   * 否则表现就是「后端 302 了、本机也没试，一张图永远灰着」。
-   */
   const variants = coverVariants(target);
   for (let index = 0; index < variants.length; index += 1) {
     const candidate = variants[index];

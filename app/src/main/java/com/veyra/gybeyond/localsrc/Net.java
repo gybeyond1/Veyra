@@ -62,7 +62,28 @@ public final class Net {
     private static volatile OkHttpClient plain;
     private static volatile OkHttpClient relaxed;
 
+    /**
+     * 「仅代理」时本机取数走的代理，由上层（LocalSiteRepository）按设置实时供给，切换模式立即生效。
+     * 返回 null = 直连（系统网络栈，VPN / 系统代理照常生效）。
+     * 以前 Net 完全不认这个设置：「仅代理」下页面照样从手机直连源站，等于这一档从来没生效过。
+     */
+    private static volatile java.util.concurrent.Callable<java.net.Proxy> proxySupplier;
+
     private Net() { }
+
+    public static void setProxySupplier(java.util.concurrent.Callable<java.net.Proxy> supplier) {
+        proxySupplier = supplier;
+    }
+
+    private static java.net.Proxy currentProxy() {
+        java.util.concurrent.Callable<java.net.Proxy> supplier = proxySupplier;
+        if (supplier == null) return null;
+        try {
+            return supplier.call();
+        } catch (Exception error) {
+            return null;
+        }
+    }
 
     /** 常规客户端：校验证书。 */
     public static OkHttpClient client() {
@@ -161,12 +182,15 @@ public final class Net {
 
     private static Res execute(Request request, int timeoutMs, long maxBytes, boolean insecure) throws IOException {
         OkHttpClient base = insecure ? relaxed() : client();
-        OkHttpClient client = base.newBuilder()
+        OkHttpClient.Builder builder = base.newBuilder()
                 .connectTimeout(timeoutMs > 0 ? timeoutMs : 12000, java.util.concurrent.TimeUnit.MILLISECONDS)
                 .readTimeout(timeoutMs > 0 ? timeoutMs : 20000, java.util.concurrent.TimeUnit.MILLISECONDS)
                 .callTimeout(timeoutMs > 0 ? timeoutMs : 20000, java.util.concurrent.TimeUnit.MILLISECONDS)
-                .followRedirects(true)
-                .build();
+                .followRedirects(true);
+        // 「仅代理」：页 / 封面 / 签名全从代理出去；https 目标 OkHttp 自己走 CONNECT 隧道
+        java.net.Proxy proxy = currentProxy();
+        if (proxy != null) builder.proxy(proxy);
+        OkHttpClient client = builder.build();
         try (okhttp3.Response response = client.newCall(request).execute()) {
             ResponseBody body = response.body();
             byte[] bytes = new byte[0];

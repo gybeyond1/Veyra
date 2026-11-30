@@ -6,6 +6,7 @@ import android.util.Base64;
 
 import com.veyra.gybeyond.localsrc.LocalSource;
 import com.veyra.gybeyond.localsrc.LocalSources;
+import com.veyra.gybeyond.localsrc.Net;
 import com.veyra.gybeyond.localsrc.LegacyCore;
 
 import org.json.JSONArray;
@@ -37,6 +38,9 @@ final class LocalSiteRepository {
 
     LocalSiteRepository(Context context, String siteId) {
         this.context = context.getApplicationContext();
+        // 「仅代理」时 Net 的每个请求都从设置里的代理出去（每次请求实时读，切换模式立即生效）
+        final Context app = this.context;
+        Net.setProxySupplier(() -> ProxySettings.mode(app) == ProxySettings.MODE_PROXY ? ProxySettings.proxy(app) : null);
         this.site = LocalSources.create(siteId, new Store(this.context));
         if (site == null) throw new IllegalArgumentException("没有端侧实现：" + siteId);
         File dir = new File(this.context.getCacheDir(), "covers");

@@ -1,5 +1,8 @@
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
+import tls from 'node:tls';
+import type { Duplex } from 'node:stream';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -43,6 +46,8 @@ export interface ReqOptions {
   proxy?: string;
   /** Node 被风控时再用 curl 打一次 */
   fallbackCurl?: boolean;
+  /** 指定连接池（仅代理模式的 CONNECT 隧道用） */
+  agent?: http.Agent;
 }
 
 export const UA =
@@ -81,6 +86,7 @@ export function request(url: string, options: ReqOptions = {}): Promise<Res> {
     redirects = 3,
     body,
     insecure = false,
+    agent,
   } = options;
 
   return new Promise((resolve, reject) => {
@@ -102,7 +108,7 @@ export function request(url: string, options: ReqOptions = {}): Promise<Res> {
       {
         method,
         headers: { 'User-Agent': UA, 'Accept-Encoding': 'gzip, deflate, br', ...headers },
-        agent: (insecure ? looseAgents : agents)[target.protocol as 'http:' | 'https:'],
+        agent: agent || (insecure ? looseAgents : agents)[target.protocol as 'http:' | 'https:'],
         timeout,
       },
       (res) => {
@@ -282,13 +288,137 @@ const channelMemo = new Map<string, { via: 'curl' | 'node'; at: number }>();
 const CHANNEL_TTL = 10 * 60 * 1000;
 const PROBE_TIMEOUT = 3000;
 
-/** 「仅代理」时所有私密请求都走同一条出口，和手机端一致（默认走后端转发，不读代理） */
-function defaultProxy(): string {
+/** 「仅代理」时所有私密请求都走同一条出口；其它模式本机直连，不读代理 */
+export function defaultProxy(): string {
   try {
     const settings = readSettings();
     return settings.proxyMode === 2 ? String(settings.proxy || '').trim() : '';
   } catch {
     return '';
+  }
+}
+
+/* ---------------- 代理通道：CONNECT 隧道（长连接） ----------------
+   以前「仅代理」= 每个请求起一个 curl 子进程（--proxy），一个进程就是一次
+   TCP + TLS + 代理握手：帝果首页要抓两页、播放要再抓两页，一屏封面再起几十个进程，
+   光进程创建和握手就把时间吃光了 —— 这就是「切到仅代理后所有东西都变慢」的主因。
+   这里换成 Node 自己的连接池：对 http(s) 代理先 CONNECT 建隧道，再在隧道里做 TLS，
+   keep-alive 复用，第二个请求起就是现成的连接。
+   socks5 代理 Node 原生不支持，仍交给 curl（同样带 --proxy）。 */
+class TunnelAgent extends https.Agent {
+  private readonly proxy: URL;
+
+  constructor(proxy: URL) {
+    super({ keepAlive: true, keepAliveMsecs: 4000, maxSockets: 24, scheduling: 'lifo' });
+    this.proxy = proxy;
+  }
+
+  createConnection(
+    options: http.ClientRequestArgs,
+    callback?: (error: Error | null, stream: Duplex) => void,
+  ): Duplex | null {
+    const done: (error: Error | null, stream?: Duplex) => void = callback as (error: Error | null, stream?: Duplex) => void;
+    const host = String(options.host || options.hostname || 'localhost');
+    const port = Number(options.port) || 443;
+    const proxy = this.proxy;
+    const proxyPort = Number(proxy.port) || (proxy.protocol === 'https:' ? 443 : 80);
+    const socket = net.connect({ host: proxy.hostname, port: proxyPort });
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      socket.destroy();
+      done(error);
+    };
+    socket.setTimeout(15000, () => fail(new Error(`代理 ${proxy.hostname}:${proxyPort} 连接超时`)));
+    socket.once('error', (error) => fail(new Error(`代理 ${proxy.hostname}:${proxyPort} 连不上：${error.message}`)));
+    let buffer = '';
+    const onData = (chunk: Buffer) => {
+      buffer += chunk.toString('latin1');
+      if (!/\r\n\r\n/.test(buffer)) return;
+      socket.removeListener('data', onData);
+      socket.setTimeout(0);
+      const status = Number((/^HTTP\/[\d.]+\s+(\d{3})/.exec(buffer) || [])[1] || 0);
+      if (status !== 200) {
+        fail(new Error(`代理拒绝了 CONNECT（${status || '无响应'}${status === 407 ? '，代理要求账号密码' : ''}）`));
+        return;
+      }
+      settled = true;
+      const secure = tls.connect({
+        socket,
+        servername: net.isIP(host) ? undefined : host,
+        rejectUnauthorized: false,
+      });
+      done(null, secure);
+    };
+    socket.on('data', onData);
+    const auth = proxy.username || proxy.password ? `Proxy-Authorization: Basic ${Buffer.from(`${decodeURIComponent(proxy.username)}:${decodeURIComponent(proxy.password)}`).toString('base64')}\r\n` : '';
+    socket.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n${auth}\r\n`);
+    return null;
+  }
+}
+
+const tunnelAgents = new Map<string, TunnelAgent>();
+
+/** 代理地址 → 连接池。只认 http:// / https://（settings 里允许只填 host:port）；socks5 返回 null（交给 curl） */
+export function tunnelFor(proxy: string): TunnelAgent | null {
+  const raw = String(proxy || '').trim();
+  if (!raw) return null;
+  let url: URL;
+  try {
+    url = new URL(/^[a-z0-9]+:\/\//i.test(raw) ? raw : `http://${raw}`);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
+  const key = url.toString();
+  let agent = tunnelAgents.get(key);
+  if (!agent) {
+    agent = new TunnelAgent(url);
+    tunnelAgents.set(key, agent);
+  }
+  return agent;
+}
+
+export function describeProxy(proxy: string): string {
+  return String(proxy || '').replace(/^[a-z0-9]+:\/\/[^@]*@/i, '').trim() || '代理';
+}
+
+/** 当前「仅代理」用的连接池；非仅代理模式 / socks5 代理返回 null */
+export function activeTunnel(): TunnelAgent | null {
+  const proxy = defaultProxy();
+  return proxy ? tunnelFor(proxy) : null;
+}
+
+/** 当前「仅代理」填的代理地址（供 curl 通道用）；非仅代理模式返回空 */
+export function proxyForCurl(): string {
+  const proxy = defaultProxy();
+  return proxy && !tunnelFor(proxy) ? (/^[a-z0-9]+:\/\//i.test(proxy) ? proxy : `http://${proxy}`) : '';
+}
+
+/**
+ * 走代理发一个请求：http(s) 代理先走隧道；被源站按 TLS 指纹拦（黄果系会这么干）
+ * 再用 curl 经同一个代理试一次；socks5 代理只有 curl 一条路。
+ * 两条都不通就报清楚是哪一段不通 —— 这是用户选的通道，不再悄悄换别的路。
+ */
+async function viaProxy(url: string, rest: ReqOptions, proxy: string, fallbackCurl: boolean): Promise<Res> {
+  const label = describeProxy(proxy);
+  const agent = tunnelFor(proxy);
+  if (agent) {
+    try {
+      return await request(url, { ...rest, agent });
+    } catch (error) {
+      const message = (error as Error).message || String(error);
+      if (!fallbackCurl) throw new Error(`仅代理（${label}）：${message}`);
+      // 隧道建好了但源站拒绝了（典型是 TLS 指纹风控）：curl 经同一个代理再来一次
+      if (/代理/.test(message)) throw new Error(`仅代理（${label}）：${message}`);
+    }
+  }
+  try {
+    const address = /^[a-z0-9]+:\/\//i.test(proxy) ? proxy : `http://${proxy}`;
+    return await requestCurl(url, { ...rest, proxy: address });
+  } catch (error) {
+    throw new Error(`仅代理（${label}）：${(error as Error).message || error}`);
   }
 }
 
@@ -303,12 +433,12 @@ function channelOf(host: string): string {
 }
 
 /**
- * 有代理走 curl（socks5 只有 curl 支持），没代理走 Node 直连；
+ * 有代理走代理（见 viaProxy），没代理走 Node 直连；
  * 被风控/重置时自动再用 curl 打一次。
  */
 export async function requestVia(url: string, options: ReqOptions = {}): Promise<Res> {
   const { fallbackCurl = true, proxy = defaultProxy(), ...rest } = options;
-  if (proxy) return requestCurl(url, rest);
+  if (proxy) return viaProxy(url, rest, proxy, fallbackCurl);
 
   let host = '';
   try {

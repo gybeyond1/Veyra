@@ -27,11 +27,11 @@ function auth(): { server: string; token: string } {
   return { server: current.server, token: current.token };
 }
 
-async function get<T>(path: string): Promise<T> {
+async function get<T>(path: string, timeoutMs = 25000): Promise<T> {
   const { server, token } = auth();
   return requestJson<T>(server, `/api/sources/${encodeURIComponent(site())}/${path}`, {
     token,
-    timeoutMs: 25000,
+    timeoutMs,
   });
 }
 
@@ -109,24 +109,20 @@ export async function detail(id: string): Promise<SeriesDetail> {
 
 /**
  * 网络模式是私密模式的全局设置（1 仅直连 / 2 仅代理 / 3 走后端转发）。
- * 接口型源的列表/详情恒由后端解析，只有取播放地址这一段受它影响：
- *   仅直连 → 后端只发源站真实地址，播放器直连；仅代理 → 后端经代理取流；转发 → 后端直连取流。
+ * 接口型源的列表/详情在后端解析时不受它影响，只有取播放地址这一段按它走：
+ *   仅直连 / 仅代理 → 后端只发源站真实地址 + 凭据（net=1&carry=1），清单、分片、密钥
+ *     全部由本机按自己的通道去取（仅代理走 CONNECT 隧道，见 private/http.ts）；
+ *   转发 → 后端签发 stream 令牌地址，后端直连取流。
+ * 以前「仅代理」把代理地址一并交给服务器代取：设置里填的多半是局域网地址
+ * （192.168.x.x / 127.0.0.1），服务器根本连不上，后端解析直接失败，再退回本机时
+ * 分片又不走代理 —— 整集播不了。代理地址现在只在本机用，不再发给服务器。
  */
 function netQuery(): string {
   const settings = readSettings();
   const mode = settings.proxyMode === 1 || settings.proxyMode === 2 ? settings.proxyMode : 3;
   // carry=1：本机媒体服务会把 Referer / 签名 Cookie 贴到清单、分片、密钥上，
-  // 所以「仅直连」可以拿到源站真实地址而不是被后端自动降级
-  let query = `&net=${mode}&carry=1`;
-  if (mode === 2) {
-    const raw = String(settings.proxy || '').trim();
-    if (raw) {
-      // 设置里允许只填 host:port，后端要完整 URL 才认
-      const address = /^[a-z0-9]+:\/\//i.test(raw) ? raw : `http://${raw}`;
-      query += `&proxy=${encodeURIComponent(address)}`;
-    }
-  }
-  return query;
+  // 所以「仅直连 / 仅代理」拿到的是源站真实地址而不是被后端自动降级
+  return `&net=${mode}&carry=1`;
 }
 
 export type PlayResult = {
@@ -138,7 +134,9 @@ export type PlayResult = {
 
 /** 播放地址：net=3/2 时是后端签发的一次性 stream 地址；net=1 时是源站真实地址 + 凭据 */
 export async function play(id: string, episode: number): Promise<PlayResult> {
-  const data = await get<any>(`episode?id=${encodeURIComponent(id)}&episode=${Math.max(1, episode)}${netQuery()}`);
+  // 帝果一次解析 = 播放页 + vplayer 签名两次出境（经后端代理时哪一跳都可能好几秒），
+  // 25 秒会把本来能解析出来的集掐断在半路；给到 45 秒，等不到也要等后端把原因说回来
+  const data = await get<any>(`episode?id=${encodeURIComponent(id)}&episode=${Math.max(1, episode)}${netQuery()}`, 45000);
   const url = String(data?.source || '');
   if (!/^https?:\/\//i.test(url)) throw new Error('后端没有返回可播放地址');
   const headers: Record<string, string> = {};
@@ -152,12 +150,12 @@ export async function play(id: string, episode: number): Promise<PlayResult> {
 }
 
 /** 封面的后端通道：服务端负责解密 + 补头，本机拿原始字节只会是灰块 */
-function buffer(pathname: string): Promise<Buffer> {
+function buffer(pathname: string, timeoutMs = 25000): Promise<Buffer> {
   const current = auth();
   const base = current.server.endsWith('/') ? current.server : `${current.server}/`;
   return request(new URL(pathname, base).toString(), {
     headers: { Authorization: `Bearer ${current.token}`, Accept: 'image/*,*/*' },
-    timeout: 25000,
+    timeout: timeoutMs,
     maxBytes: 8 << 20,
     insecure: true,
   }).then((res) => {
@@ -175,16 +173,17 @@ function buffer(pathname: string): Promise<Buffer> {
  *   1. 先让后端取（它会解密，WebUI 一直走这条所以那边永远正常）；
  *   2. 非 503 的失败再带 redirect=1 试一次 —— 那是让后端 302 回源站，由本机网络去取。
  * 503 = 后端判定图床整站不通（熔断期），本机出口一样不通，直接把状态码抛给上层。
+ * timeoutMs：一张图的总预算，<img> 是同步等的，不能让它在后端那 25 秒的慢通道上挂着。
  */
-export async function backendCover(siteId: string, target: string): Promise<Buffer> {
+export async function backendCover(siteId: string, target: string, timeoutMs = 25000): Promise<Buffer> {
   const id = encodeURIComponent(siteId || site());
   const encoded = encodeURIComponent(target);
   try {
-    return await buffer(`/api/sources/${id}/cover?url=${encoded}`);
+    return await buffer(`/api/sources/${id}/cover?url=${encoded}`, timeoutMs);
   } catch (error) {
     const status = Number((error as { status?: number }).status || 0);
     if (status === 503) throw error;
-    return buffer(`/api/sources/${id}/cover?redirect=1&url=${encoded}`);
+    return buffer(`/api/sources/${id}/cover?redirect=1&url=${encoded}`, timeoutMs);
   }
 }
 
