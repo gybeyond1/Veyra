@@ -207,6 +207,40 @@ function togglePerf() {
   toast(perfOn ? '高性能模式已开：原图 + 全部动效' : '高性能模式已关：封面缩小、动效收敛，更跟手');
 }
 
+/* ---------------- 解码方式 ----------------
+   硬解优先 / 兼容（软解）。有些片源（HEVC Main 6.2、10bit、4:2:2）盒子硬解
+   「初始化成功、画面全绿」，这种错系统不抛异常，程序无从判断，只能手动切一档。
+   入口放在设置里，不依赖遥控器菜单键 —— 很多遥控器根本没有那颗键。
+   值存在原生 SharedPreferences 里，播放页开场就按这个档位建播放器。 */
+var DECODE_LABEL = { 0: '硬解优先', 1: '兼容（软解）' };
+
+function decodeLabel(mode) {
+  return '解码方式 · ' + (Number(mode) === 1 ? DECODE_LABEL[1] : DECODE_LABEL[0]);
+}
+
+function paintDecodeButton() {
+  var btn = document.getElementById('account-decode');
+  if (!btn) return;
+  api('get-decode-mode').then(function (value) {
+    btn.textContent = decodeLabel(value);
+  }).catch(function () { });
+}
+
+function toggleDecode() {
+  api('get-decode-mode').then(function (value) {
+    var next = Number(value) === 1 ? 0 : 1;
+    return api('set-decode-mode', { value: next }).then(function () {
+      var btn = document.getElementById('account-decode');
+      if (btn) btn.textContent = decodeLabel(next);
+      toast(next === 1
+        ? '已切到兼容（软解）：下次播放生效，绿屏、花屏的片源用这一档'
+        : '已切回硬解优先：下次播放生效，更省电');
+    });
+  }).catch(function (error) {
+    toast('切换失败：' + (error && error.message ? error.message : error), true);
+  });
+}
+
 function themeExists(key) {
   for (var i = 0; i < THEMES.length; i++) if (THEMES[i].key === key) return true;
   return false;
@@ -3490,6 +3524,7 @@ document.addEventListener('click', function (event) {
   if (target.closest('[data-account]')) { openAccount(); return; }
   if (target.closest('#account-theme')) { openTheme(); return; }
   if (target.closest('#account-perf')) { togglePerf(); return; }
+  if (target.closest('#account-decode')) { toggleDecode(); return; }
   if (target.closest('#theme-close')) { closeTheme(); return; }
   if (target.closest('[data-tune-reset]')) { resetHero(); return; }
   var swatch = target.closest('[data-theme-key]');
@@ -3950,6 +3985,7 @@ function openAccount() {
   var versionEl = document.getElementById('account-version');
   if (versionEl) versionEl.textContent = state.version ? ('版本 v' + state.version) : '版本 —';
   paintPerfButton();
+  paintDecodeButton();
   showAccountPage('main');
   accountPanel.hidden = false;
   state.focusKey = 'acct:theme';

@@ -607,6 +607,8 @@ body.page-windowed #stage{overflow:hidden}
 }
 .account-actions .btn{display:block;margin:0;width:100%;text-align:center}
 .account-actions #account-logout,.account-actions .btn.ghost{grid-column:1 / -1}
+/* 解码方式的文案最长（“兼容（软解）”），字号降一档，别把格子撑破 */
+.account-actions #account-decode{font-size:1.8rem}
 /* 版本号单独一行，字小一点，别把按钮挤下去 */
 .account-box .account-version{
   font-size:1.8rem;color:#6f7883;
