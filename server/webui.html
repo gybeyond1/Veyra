@@ -1523,14 +1523,14 @@ async function loadDlDevices(userId){
     const sd=await stRes.json().catch(()=>({}));
     dlStorages=sd.storages||[];
   }catch(e){dlDevices=[];dlPickDevices=[];dlStorages=[];hint.textContent='设备列表加载失败：'+e.message;hint.classList.add('warn');sel.innerHTML='<option value="">选择设备…</option>';return}
-  if(!pickDevices.length&&!dlStorages.length){
+  if(!dlPickDevices.length&&!dlStorages.length){
     sel.innerHTML='<option value="">该账号暂无可用下载目标</option>';
     hint.textContent='让这个账号在手机或电脑上登录 Veyra，设备会自动上报；电视端不承担下载，不会出现在这里。';
     hint.classList.add('warn');return;
   }
   const plat=d=>d.platform==='desktop'?'电脑':'手机';
-  const devHtml=pickDevices.length
-    ? '<optgroup label="设备">'+pickDevices.map(v=>'<option value="device:'+v.id+'">'+escapeHtml(plat(v)+' · '+v.name)+(v.online?' · 在线':' · 离线')+'</option>').join('')+'</optgroup>'
+  const devHtml=dlPickDevices.length
+    ? '<optgroup label="设备">'+dlPickDevices.map(v=>'<option value="device:'+v.id+'">'+escapeHtml(plat(v)+' · '+v.name)+(v.online?' · 在线':' · 离线')+'</option>').join('')+'</optgroup>'
     : '';
   const stHtml=dlStorages.length
     ? '<optgroup label="远程存储">'+dlStorages.map(v=>{
