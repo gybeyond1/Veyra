@@ -206,10 +206,14 @@ public final class PlayerActivity extends Activity {
     private final java.util.List<TextView> tvBarItems = new java.util.ArrayList<>();
     private int tvBarIndex;
     private boolean tvBarShown;
-    private LinearLayout tvEpPanel;
-    private final java.util.List<TextView> tvEpGroups = new java.util.ArrayList<>();
+    private FrameLayout tvEpPanel;
+    private final java.util.List<TextView> tvEpGroups = new java.util.ArrayList<>();   /* 下拉里的分组项 */
     private final java.util.List<TextView> tvEpCells = new java.util.ArrayList<>();
-    private int tvEpFocusArea;   /* 0 = 分组条，1 = 集数网格 */
+    private TextView tvEpTrigger;      /* 「1-20 ▾」当前分组按钮 */
+    private ScrollView tvEpDrop;       /* 分组下拉（展开时才可见） */
+    private boolean tvEpDropOpen;
+    private int tvEpDropIndex;
+    private int tvEpFocusArea;   /* 0 = 分组按钮，1 = 集数网格（下拉展开时另算） */
     private int tvEpIndex;
     private int tvEpGroup;
     private int tvEpPageCount;      /* 当前分组实际有几集（最后一组可能不满 20） */
@@ -3035,15 +3039,21 @@ public final class PlayerActivity extends Activity {
     private void openTvEpPanel() {
         tvEpGroups.clear();
         tvEpCells.clear();
+        tvEpDropOpen = false;
+
+        FrameLayout shell = new FrameLayout(this);
+        shell.setElevation(dp(24));
+        /* 分组下拉会稍稍溢出面板底边：不关裁剪会被切成半截 */
+        shell.setClipChildren(false);
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(22), dp(20), dp(22), dp(20));
+        panel.setPadding(dp(22), dp(18), dp(22), dp(18));
         GradientDrawable bg = background(0xF216181B, 20);
         bg.setStroke(dp(1), 0x33FFFFFF);
         panel.setBackground(bg);
-        panel.setElevation(dp(24));
         panel.setClickable(true);
+        shell.addView(panel, new FrameLayout.LayoutParams(-2, -2));
 
         int total = episodes.length();
         int groups = (total + TV_EP_PAGE - 1) / TV_EP_PAGE;
@@ -3054,33 +3064,60 @@ public final class PlayerActivity extends Activity {
         headRow.setGravity(Gravity.CENTER_VERTICAL);
         headRow.addView(head, new LinearLayout.LayoutParams(-2, -2));
         tvEpSub = label("", 14, 0xFFC9C4B8);
-        headRow.addView(tvEpSub, new LinearLayout.LayoutParams(-2, -2));
-        panel.addView(headRow, new LinearLayout.LayoutParams(-1, dp(40)));
+        LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(-2, -2);
+        subParams.leftMargin = dp(10);
+        headRow.addView(tvEpSub, subParams);
+        panel.addView(headRow, new LinearLayout.LayoutParams(-1, dp(38)));
 
+        tvEpTrigger = null;
+        tvEpDrop = null;
         if (groups > 1) {
-            LinearLayout groupRow = new LinearLayout(this);
-            groupRow.setGravity(Gravity.CENTER_VERTICAL);
+            /* 分组不再排成一长排：几十组横着摆，遥控器按到后面几组焦点就跑出屏了。
+               改成「当前区间 ▾」一颗按钮，按一下才把全部分组竖着弹出来，上下选中即收回。 */
+            LinearLayout triggerRow = new LinearLayout(this);
+            triggerRow.setGravity(Gravity.CENTER_VERTICAL);
+            tvEpTrigger = label("", 15, Color.WHITE);
+            tvEpTrigger.setGravity(Gravity.CENTER);
+            tvEpTrigger.setClickable(true);
+            tvEpTrigger.setOnClickListener(v -> {
+                if (tvEpDropOpen) closeTvDrop(); else openTvDrop();
+            });
+            triggerRow.addView(tvEpTrigger, new LinearLayout.LayoutParams(dp(150), dp(42)));
+            panel.addView(triggerRow, new LinearLayout.LayoutParams(-1, dp(50)));
+
+            LinearLayout dropList = new LinearLayout(this);
+            dropList.setOrientation(LinearLayout.VERTICAL);
+            dropList.setPadding(dp(5), dp(5), dp(5), dp(5));
             for (int g = 0; g < groups; g++) {
                 final int target = g;
-                int from = g * TV_EP_PAGE + 1;
-                int to = Math.min(total, (g + 1) * TV_EP_PAGE);
-                TextView chip = label(from + "-" + to, 13, Color.WHITE);
-                chip.setGravity(Gravity.CENTER);
-                chip.setClickable(true);
-                chip.setOnClickListener(v -> {
-                    if (tvEpGroup == target) { tvEpFocusArea = 1; paintTvEp(); return; }
-                    tvEpGroup = target;
-                    tvEpFocusArea = 1;
-                    fillTvEpPage();
-                });
-                LinearLayout.LayoutParams chipParams = new LinearLayout.LayoutParams(dp(88), dp(44));
-                chipParams.setMargins(dp(4), dp(4), dp(4), dp(4));
-                groupRow.addView(chip, chipParams);
-                tvEpGroups.add(chip);
+                TextView item = label(epRangeLabel(g, total), 15, Color.WHITE);
+                item.setGravity(Gravity.CENTER);
+                item.setClickable(true);
+                item.setOnClickListener(v -> { tvEpDropIndex = target; applyTvDrop(); });
+                LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(-1, dp(40));
+                itemParams.setMargins(dp(2), dp(2), dp(2), dp(2));
+                dropList.addView(item, itemParams);
+                tvEpGroups.add(item);
             }
-            panel.addView(groupRow, new LinearLayout.LayoutParams(-1, dp(58)));
+            ScrollView scroll = new ScrollView(this);
+            scroll.setVerticalScrollBarEnabled(false);
+            scroll.setFillViewport(false);
+            GradientDrawable dropBg = background(0xFF1B2028, 14);
+            dropBg.setStroke(dp(1), 0x55FFFFFF);
+            scroll.setBackground(dropBg);
+            scroll.addView(dropList, new ScrollView.LayoutParams(-1, -2));
+            scroll.setVisibility(View.GONE);
+            /* 从触发按钮正下方展开、盖住集数网格：跟下拉菜单一个观感，不长高面板 */
+            int rows = Math.min(groups, 5);
+            FrameLayout.LayoutParams dropParams =
+                    new FrameLayout.LayoutParams(dp(190), rows * dp(44) + dp(14));
+            dropParams.gravity = Gravity.TOP | Gravity.LEFT;
+            dropParams.leftMargin = dp(22);
+            dropParams.topMargin = dp(18) + dp(38) + dp(50) - dp(6);
+            shell.addView(scroll, dropParams);
+            tvEpDrop = scroll;
         } else {
-            panel.addView(new View(this), new LinearLayout.LayoutParams(-1, dp(10)));
+            panel.addView(new View(this), new LinearLayout.LayoutParams(-1, dp(8)));
         }
 
         tvEpGrid = new android.widget.GridLayout(this);
@@ -3102,26 +3139,25 @@ public final class PlayerActivity extends Activity {
         panel.addView(tvEpGrid, new LinearLayout.LayoutParams(-2, -2));
 
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
-        root.addView(panel, params);
-        tvEpPanel = panel;
+        root.addView(shell, params);
+        tvEpPanel = shell;
 
         fillTvEpPage();
-        panel.setAlpha(0f);
-        panel.setScaleX(.94f);
-        panel.setScaleY(.94f);
-        panel.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start();
+        shell.setAlpha(0f);
+        shell.setScaleX(.94f);
+        shell.setScaleY(.94f);
+        shell.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start();
     }
 
-    /** 只换内容：副标题、芯片选中态、20 个格子的集号，面板本身和它的位置都不动。 */
+    /** 只换内容：副标题、触发按钮文字、20 个格子的集号，面板本身和它的位置都不动。 */
     private void fillTvEpPage() {
         if (episodes == null) return;
         int total = episodes.length();
         int start = tvEpGroup * TV_EP_PAGE;
         int end = Math.min(total, start + TV_EP_PAGE);
         tvEpPageCount = Math.max(0, end - start);
-        if (tvEpSub != null) {
-            tvEpSub.setText("　第 " + (start + 1) + "-" + end + " 集 / 共 " + total + " 集");
-        }
+        if (tvEpSub != null) tvEpSub.setText("　共 " + total + " 集");
+        if (tvEpTrigger != null) tvEpTrigger.setText(epRangeLabel(tvEpGroup, total) + "  ▾");
         for (int i = 0; i < tvEpCells.size(); i++) {
             TextView cell = tvEpCells.get(i);
             int index = start + i;
@@ -3142,13 +3178,24 @@ public final class PlayerActivity extends Activity {
         paintTvEp();
     }
 
+    private String epRangeLabel(int group, int total) {
+        int from = group * TV_EP_PAGE + 1;
+        int to = Math.min(total, (group + 1) * TV_EP_PAGE);
+        return from + "-" + to;
+    }
+
     private void paintTvEp() {
+        if (tvEpTrigger != null) {
+            boolean focused = tvEpFocusArea == 0 && !tvEpDropOpen;
+            tvEpTrigger.setBackground(background(focused ? 0xFFFFFFFF : 0xFFC89B3C, 10));
+            tvEpTrigger.setTextColor(focused ? 0xFF14181D : 0xFF231A06);
+        }
         for (int g = 0; g < tvEpGroups.size(); g++) {
-            TextView chip = tvEpGroups.get(g);
+            TextView item = tvEpGroups.get(g);
             boolean on = g == tvEpGroup;
-            boolean focused = on && tvEpFocusArea == 0;
-            chip.setBackground(background(focused ? 0xFFFFFFFF : (on ? 0xFFC89B3C : 0x22FFFFFF), 10));
-            chip.setTextColor(focused ? 0xFF14181D : (on ? 0xFF231A06 : 0xFFFFFFFF));
+            boolean focused = tvEpDropOpen && g == tvEpDropIndex;
+            item.setBackground(background(focused ? 0xFFFFFFFF : (on ? 0x33C89B3C : 0x00000000), 8));
+            item.setTextColor(focused ? 0xFF14181D : (on ? 0xFFF3C669 : 0xFFE6E1D6));
         }
         for (int i = 0; i < tvEpCells.size(); i++) {
             TextView cell = tvEpCells.get(i);
@@ -3164,6 +3211,64 @@ public final class PlayerActivity extends Activity {
             cell.setScaleX(focused ? 1.08f : 1f);
             cell.setScaleY(focused ? 1.08f : 1f);
         }
+    }
+
+    /* ---- 分组下拉：展开时只认上下 + 确定，左右键吃掉，别漏到快进/切集 ---- */
+
+    private void openTvDrop() {
+        if (tvEpDrop == null || tvEpGroups.isEmpty()) return;
+        tvEpDropOpen = true;
+        tvEpDropIndex = Math.max(0, Math.min(tvEpGroup, tvEpGroups.size() - 1));
+        tvEpDrop.setAlpha(0f);
+        tvEpDrop.setVisibility(View.VISIBLE);
+        tvEpDrop.animate().alpha(1f).setDuration(120).start();
+        scrollTvDropTo(tvEpDropIndex, false);
+        paintTvEp();
+    }
+
+    private void closeTvDrop() {
+        if (tvEpDrop != null) {
+            tvEpDrop.setVisibility(View.GONE);
+            tvEpDrop.animate().cancel();
+            tvEpDrop.setAlpha(1f);
+        }
+        tvEpDropOpen = false;
+        paintTvEp();
+    }
+
+    private void moveTvDrop(int step) {
+        int next = tvEpDropIndex + step;
+        if (next < 0 || next >= tvEpGroups.size()) return;
+        tvEpDropIndex = next;
+        paintTvEp();
+        scrollTvDropTo(next, true);
+    }
+
+    /** 让光标项留在下拉窗口里：自己画的焦点，ScrollView 不会替我们滚 */
+    private void scrollTvDropTo(int index, boolean smooth) {
+        if (tvEpDrop == null || index < 0 || index >= tvEpGroups.size()) return;
+        final View item = tvEpGroups.get(index);
+        tvEpDrop.post(() -> {
+            int top = item.getTop();
+            int bottom = item.getBottom();
+            int viewTop = tvEpDrop.getScrollY();
+            int viewBottom = viewTop + tvEpDrop.getHeight();
+            if (top < viewTop) {
+                if (smooth) tvEpDrop.smoothScrollTo(0, top); else tvEpDrop.scrollTo(0, top);
+            } else if (bottom > viewBottom) {
+                int target = bottom - tvEpDrop.getHeight();
+                if (smooth) tvEpDrop.smoothScrollTo(0, target); else tvEpDrop.scrollTo(0, target);
+            }
+        });
+    }
+
+    /** 选中分组：收回下拉、就地换网格，焦点落回触发按钮 */
+    private void applyTvDrop() {
+        if (tvEpGroups.isEmpty()) return;
+        tvEpGroup = Math.max(0, Math.min(tvEpDropIndex, tvEpGroups.size() - 1));
+        closeTvDrop();
+        tvEpFocusArea = 0;
+        fillTvEpPage();
     }
 
     private void playTvEpisode(int number) {
@@ -3182,43 +3287,47 @@ public final class PlayerActivity extends Activity {
         tvEpCells.clear();
         tvEpSub = null;
         tvEpGrid = null;
+        tvEpTrigger = null;
+        tvEpDrop = null;
+        tvEpDropOpen = false;
         tvEpPageCount = 0;
         tvEpFocusArea = 0;
     }
 
     private boolean tvEpKey(int code) {
         int columns = 8;
+        boolean center = code == android.view.KeyEvent.KEYCODE_DPAD_CENTER
+                || code == android.view.KeyEvent.KEYCODE_ENTER
+                || code == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER;
+
+        /* 下拉展开：上下选分组，确定应用并收回。左右键也吃掉 —— 漏下去就变成快进/切集 */
+        if (tvEpDropOpen) {
+            if (code == android.view.KeyEvent.KEYCODE_DPAD_UP) { moveTvDrop(-1); return true; }
+            if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN) { moveTvDrop(1); return true; }
+            if (center) { applyTvDrop(); return true; }
+            return true;
+        }
+
+        /* 焦点在触发按钮上：确定 = 弹下拉，下 = 进集数网格 */
         if (tvEpFocusArea == 0) {
-            if (code == android.view.KeyEvent.KEYCODE_DPAD_LEFT && tvEpGroup > 0) {
-                tvEpGroup--;
-                tvEpFocusArea = 0;
-                fillTvEpPage();
-            } else if (code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT
-                    && tvEpGroup < (episodes.length() + TV_EP_PAGE - 1) / TV_EP_PAGE - 1) {
-                tvEpGroup++;
-                tvEpFocusArea = 0;
-                fillTvEpPage();
-            } else if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN
-                    || code == android.view.KeyEvent.KEYCODE_DPAD_CENTER
-                    || code == android.view.KeyEvent.KEYCODE_ENTER) {
+            if (center) { openTvDrop(); return true; }
+            if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
                 tvEpFocusArea = 1;
-                tvEpIndex = 0;
                 paintTvEp();
             }
             return true;
         }
+
         if (code == android.view.KeyEvent.KEYCODE_DPAD_LEFT) {
             if (tvEpIndex > 0) tvEpIndex--;
         } else if (code == android.view.KeyEvent.KEYCODE_DPAD_RIGHT) {
             if (tvEpIndex < tvEpPageCount - 1) tvEpIndex++;
         } else if (code == android.view.KeyEvent.KEYCODE_DPAD_UP) {
             if (tvEpIndex >= columns) tvEpIndex -= columns;
-            else if (!tvEpGroups.isEmpty()) { tvEpFocusArea = 0; }
+            else if (tvEpTrigger != null) tvEpFocusArea = 0;
         } else if (code == android.view.KeyEvent.KEYCODE_DPAD_DOWN) {
             if (tvEpIndex + columns < tvEpPageCount) tvEpIndex += columns;
-        } else if (code == android.view.KeyEvent.KEYCODE_DPAD_CENTER
-                || code == android.view.KeyEvent.KEYCODE_ENTER
-                || code == android.view.KeyEvent.KEYCODE_NUMPAD_ENTER) {
+        } else if (center) {
             if (tvEpIndex >= 0 && tvEpIndex < tvEpPageCount) {
                 Object tag = tvEpCells.get(tvEpIndex).getTag();
                 if (tag instanceof Integer) playTvEpisode((Integer) tag);
@@ -3306,6 +3415,7 @@ public final class PlayerActivity extends Activity {
                     || code == android.view.KeyEvent.KEYCODE_ESCAPE) {
                 if (danmakuPanel != null) { closeDanmakuPanel(); showTvBar(); return true; }
                 if (commentPanel != null) { closeComments(); showTvBar(); return true; }
+                if (tvEpDropOpen) { closeTvDrop(); return true; }
                 if (tvEpPanel != null) { closeTvEpisodes(); showTvBar(); return true; }
                 if (tvBarShown) { hideTvBar(); return true; }
                 return super.dispatchKeyEvent(event);

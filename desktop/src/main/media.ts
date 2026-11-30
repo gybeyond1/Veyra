@@ -1095,19 +1095,21 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
         return;
       }
       /*
-       * 帝果这类图床只认浏览器 / 住宅出口（Cloudflare 掐机房 IP、也掐 Node 的 TLS
-       * 指纹），本机取不到不等于用户取不到。直接 302 让 <img> 用 Chromium 的网络栈
-       * 去取，同时在后台补一次缓存 —— 能取到就落盘，下次进来直接发字节。
-       * 302 必须抢在熔断判断前面，否则「本机试过一次失败」会把唯一能出图的路堵死。
+       * 真正取图：本机探测 → 后端转发 → 本机 curl，三级都走完才认输。
+       * 帝果以前在这里「直接 302 交渲染层」，可 <img> 取原图既没有 Referer，
+       * 也过不了图床的防盗链，多数时候拿回来的是 403 的 HTML —— 桌面端永远灰着，
+       * 而 WebUI / 手机端一直靠后端 /api/sources/{site}/cover 取，所以它们都好。
+       * 预算压到 5.5s：<img> 是同步等的，等太久用户只看到一片灰。
        */
-      if (coverHandsOver(site) && /^https?:\/\//i.test(target)) {
-        void loadCover(site, target).catch(() => undefined);
-        res.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
-        res.end();
-        return;
-      }
-      const entry = await loadCover(site, target);
+      const entry = await loadCover(site, target, 5500);
       if (!entry) {
+        /* 三级都没拿到：帝果这类还有最后一条路 —— 交回浏览器，
+           它至少带着自己的出口和 cookie，比一张 503 强。 */
+        if (coverHandsOver(site) && /^https?:\/\//i.test(target)) {
+          res.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
+          res.end();
+          return;
+        }
         if (coverHostBroken(target)) {
           // 整站熔断期：浏览器去也一样不通，别让一屏 24 张图各等一遍超时
           return json(res, 503, { error: '封面图床暂时不可达' });

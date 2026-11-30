@@ -166,47 +166,12 @@ var THEMES = [
 ];
 var THEME_STORE = 'veyra.tv.theme';
 
-/* ---------------- 高性能模式 ----------------
-   默认关。关着的时候按「省内存 + 少重绘」跑：封面向原生要缩小图、背景降到 960 宽、
-   每帧只填 4 张、卡片不加阴影过渡。开着就是这台机器原来那套完整效果（原图、
-   12 张一帧、放大 1.06 + 投影）。
-   为什么要有这个开关：同一份网页要给电视盒子和平板用，盒子内存和 GPU 都很紧，
-   平板不缺这点性能，用户想两边的观感都保住。 */
-var PERF_STORE = 'veyra.tv.perf';
-var perfOn = false;
-
-function loadPerf() {
-  try { perfOn = localStorage.getItem(PERF_STORE) === '1'; } catch (error) { perfOn = false; }
-}
-
-/* persist=false 用于启动时按存档恢复，不要反过来覆盖存档 */
-function applyPerf(high, persist) {
-  perfOn = !!high;
-  if (persist) {
-    try { localStorage.setItem(PERF_STORE, perfOn ? '1' : '0'); } catch (error) { }
-  }
-  if (document.body) document.body.setAttribute('data-perf', perfOn ? 'high' : 'lite');
-  paintPerfButton();
-}
-
-function paintPerfButton() {
-  var btn = document.getElementById('account-perf');
-  if (btn) btn.textContent = perfOn ? '高性能模式 · 开' : '高性能模式 · 关';
-}
-
-/* 切换后缓存里全是对面那套尺寸的图，必须整套丢掉重取，否则开/关了看不出变化 */
-function togglePerf() {
-  applyPerf(!perfOn, true);
-  coverCache.clear();
-  coverQueue.length = 0;
-  var imgs = view.querySelectorAll('img[data-cover]');
-  for (var i = 0; i < imgs.length; i++) imgs[i].removeAttribute('src');
-  backdropSrc = '';
-  backdropKey = '';
-  paintCovers(view);
-  if (heroBackdropOn()) syncBackdropFromFocus();
-  toast(perfOn ? '高性能模式已开：原图 + 全部动效' : '高性能模式已关：封面缩小、动效收敛，更跟手');
-}
+/* ---------------- 性能档位：固定完整效果 ----------------
+   以前这里有个「高性能模式」开关，关掉会削封面尺寸、减少一帧填充数、收敛动效。
+   那是当时在猜卡顿来源；实测卡顿只来自主题背景的实时 filter: blur()，
+   现在背景改成「调好一次、烘焙成静态图」，实时滤镜只剩设置面板里那块小预览，
+   开关就没有存在意义了 —— 直接固定在原来「高性能」那一档。 */
+var perfOn = true;
 
 /* ---------------- 解码方式 ----------------
    硬解优先 / 兼容（软解）。有些片源（HEVC Main 6.2、10bit、4:2:2）盒子硬解
@@ -1025,7 +990,6 @@ function activeOverlay() {
   if (otpPanel && !otpPanel.hidden && alive(otpPanel)) return otpPanel;
   if (sourcePanel && !sourcePanel.hidden && alive(sourcePanel)) return sourcePanel;
   if (proxyPanel && !proxyPanel.hidden && alive(proxyPanel)) return proxyPanel;
-  if (diagPanel && !diagPanel.hidden && alive(diagPanel)) return diagPanel;
   if (themePanel && !themePanel.hidden && alive(themePanel)) return themePanel;
   if (updateLayer && !updateLayer.hidden && alive(updateLayer)) return updateLayer;
   if (loginLayer && !loginLayer.hidden && alive(loginLayer)) return loginLayer;
@@ -3764,7 +3728,6 @@ window.hgBack = function () {
   }
   if (sourcePanel && !sourcePanel.hidden) { closeSourcePanel(); return true; }
   if (proxyPanel && !proxyPanel.hidden) { closeProxy(); return true; }
-  if (diagPanel && !diagPanel.hidden) { closeDiag(); return true; }
   if (themePanel && !themePanel.hidden) { closeTheme(); return true; }
   if (updateLayer && !updateLayer.hidden) { closeUpdatePanel(); return true; }
   /* 没登录就停在登录页：返回直接交给原生弹退出确认，不能靠返回键绕过去 */
@@ -3830,7 +3793,6 @@ document.addEventListener('click', function (event) {
   if (themePanel && !themePanel.hidden && target.id === 'theme') { closeTheme(); return; }
   if (sourcePanel && !sourcePanel.hidden && target.id === 'source') { closeSourcePanel(); return; }
   if (proxyPanel && !proxyPanel.hidden && target.id === 'proxy') { closeProxy(); return; }
-  if (diagPanel && !diagPanel.hidden && target.id === 'diag') { closeDiag(); return; }
 
   /* 右上角「设置」：原来点左下角头像开的那个账号面板（主题 / 私密 / 更新 / 退出）。
      搜索、最近两颗按钮带 data-nav，走下面的 go() 路由，跟原来侧栏里
@@ -3897,7 +3859,6 @@ document.addEventListener('click', function (event) {
 
   if (target.closest('[data-account]')) { openAccount(); return; }
   if (target.closest('#account-theme')) { openTheme(); return; }
-  if (target.closest('#account-perf')) { togglePerf(); return; }
   if (target.closest('#account-decode')) { toggleDecode(); return; }
   if (target.closest('#theme-close')) { closeTheme(); return; }
   if (target.closest('[data-tune-bake]')) { bakeCustomBg(); return; }
@@ -3918,9 +3879,6 @@ document.addEventListener('click', function (event) {
   if (target.closest('#account-mode')) { switchMode(); return; }
   if (target.closest('#account-source')) { openSourcePanel(); return; }
   if (target.closest('#account-proxy')) { openProxy(); return; }
-  if (target.closest('#account-diag')) { openDiag(); return; }
-  if (target.closest('#diag-run')) { runDiag(); return; }
-  if (target.closest('#diag-close')) { closeDiag(); return; }
   if (target.closest('#source-close')) { closeSourcePanel(); return; }
   var sitePick = target.closest('[data-site-pick]');
   if (sitePick) { pickSite(sitePick.getAttribute('data-site-pick'), sitePick.getAttribute('data-site-name')); return; }
@@ -4058,99 +4016,6 @@ var proxyMode = 3;
 var proxyAddress = '';
 var proxyQrCache = { url: '', html: '' };
 var PROXY_MODE_NAMES = { 1: '仅直连', 2: '仅代理', 3: '走后端转发' };
-
-/* ---------------- 链路检测 ----------------
-   跟手机端设置里那颗按钮走同一个原生接口（link-diagnose）。
-   取流失败在电视上长得一模一样：点进去转圈、然后报错。
-   但成因可能是本地签名被拒、NAS 地址不对、NAS 挂了、CDN 打不开，
-   逐条打一遍才知道卡在哪一段。 */
-var diagPanel = document.getElementById('diag');
-var diagListEl = document.getElementById('diag-list');
-var diagSubEl = document.getElementById('diag-sub');
-var diagRunning = false;
-var DIAG_SUB_DEFAULT = '点「开始检测」，分别测试本地取址、NAS 后端、视频流三条链路，逐行给出通断与耗时。';
-
-function diagGroupTitle(key) {
-  if (key === 'local') return '本地取址（电视自己签名）';
-  if (key === 'backend') return 'NAS 后端';
-  if (key === 'stream') return '视频流（CDN 直连）';
-  return key;
-}
-
-function renderDiagList(data) {
-  if (!diagListEl) return;
-  if (diagRunning) { diagListEl.innerHTML = '<p class="diag-note">正在逐条检测，最多十几秒…</p>'; return; }
-  if (!data) { diagListEl.innerHTML = '<p class="diag-note">还没测。点下面「开始检测」。</p>'; return; }
-  var items = data.items || [];
-  if (!items.length) { diagListEl.innerHTML = '<p class="diag-note">没有拿到检测结果。</p>'; return; }
-  var groups = ['local', 'backend', 'stream'];
-  var html = '';
-  for (var g = 0; g < groups.length; g++) {
-    var rows = items.filter(function (item) { return item.group === groups[g]; });
-    if (!rows.length) continue;
-    html += '<div class="diag-group"><h2>' + esc(diagGroupTitle(groups[g])) + '</h2>';
-    for (var i = 0; i < rows.length; i++) {
-      var item = rows[i];
-      html += '<div class="diag-row ' + (item.ok ? 'is-ok' : 'is-fail') + '">'
-        + '<span class="diag-dot"></span>'
-        + '<span class="diag-name">' + esc(item.name || '检测项') + '</span>'
-        + '<span class="diag-ms">' + (item.ms > 0 ? item.ms + 'ms' : '—') + '</span>'
-        + '<small class="diag-detail">' + esc(item.detail || '') + '</small></div>';
-    }
-    html += '</div>';
-  }
-  /* 结论先行：哪条能用、最快多少毫秒；都不通就点明「看第一条失败原因」 */
-  var usable = items.filter(function (item) { return item.ok && item.group !== 'stream'; })
-    .sort(function (a, b) { return a.ms - b.ms; });
-  var verdict;
-  if (usable.length) {
-    verdict = '可用：' + usable.map(function (item) { return item.name + ' ' + item.ms + 'ms'; }).join('，') + '。';
-    var stream = items.filter(function (item) { return item.group === 'stream'; })[0];
-    if (stream && !stream.ok) verdict += ' 但视频流拉不动，播不了。';
-  } else {
-    verdict = '没有一条取址链路成功，先看第一条失败的原因。';
-  }
-  html += '<p class="diag-verdict">' + esc(verdict) + '</p>';
-  diagListEl.innerHTML = html;
-}
-
-function runDiag() {
-  if (diagRunning) return;
-  diagRunning = true;
-  renderDiagList(null);
-  if (diagSubEl) diagSubEl.textContent = '检测中…';
-  api('link-diagnose', {}).then(function (data) {
-    diagRunning = false;
-    renderDiagList(data);
-    if (diagSubEl) {
-      diagSubEl.textContent = data && data.vid
-        ? ('测试分集 ' + data.vid + (data.base ? '　后端 ' + data.base : ''))
-        : '检测完成';
-    }
-  }).catch(function (error) {
-    diagRunning = false;
-    renderDiagList({ items: [{ group: 'local', name: '检测请求失败', ok: false, ms: 0, detail: (error && error.message) || '未知错误' }] });
-    if (diagSubEl) diagSubEl.textContent = '检测失败';
-  });
-}
-
-function openDiag() {
-  if (accountPanel) accountPanel.hidden = true;
-  diagRunning = false;
-  if (diagSubEl) diagSubEl.textContent = DIAG_SUB_DEFAULT;
-  renderDiagList(null);
-  if (diagPanel) diagPanel.hidden = false;
-  state.focusKey = 'diag:run';
-  restoreFocus();
-}
-
-function closeDiag() {
-  if (diagPanel) diagPanel.hidden = true;
-  diagRunning = false;
-  if (accountPanel) accountPanel.hidden = false;
-  state.focusKey = 'acct:diag';
-  restoreFocus();
-}
 
 /* 走后端转发只有管理员/特权组能用；普通用户点上去给一句人话，而不是静默失败 */
 function roleCanUseBackend() {
@@ -4359,7 +4224,6 @@ function openAccount() {
   if (logoutBtn) logoutBtn.hidden = !logged;
   var versionEl = document.getElementById('account-version');
   if (versionEl) versionEl.textContent = state.version ? ('版本 v' + state.version) : '版本 —';
-  paintPerfButton();
   paintDecodeButton();
   showAccountPage('main');
   accountPanel.hidden = false;
@@ -4705,8 +4569,7 @@ function boot() {
   /* 主题必须在首屏渲染前定下来，否则会先闪一下默认配色 */
   applyTheme(currentTheme());
   /* 性能档位同理：晚一步设，第一屏就会先按原图把几十张海报全解一遍 */
-  loadPerf();
-  applyPerf(perfOn, false);
+  if (document.body) document.body.setAttribute('data-perf', 'high');
   applyBackdropMode();
   try { window.AndroidHost.setTvCapture(true); } catch (error) { }
   if (window.__tvApplyScale) window.__tvApplyScale();

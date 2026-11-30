@@ -505,12 +505,12 @@ input::placeholder {
 .avatar-dock {
   position: fixed;
   left: 24px;
-  bottom: 22px;
+  bottom: 26px;
   z-index: 45;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 14px;
   padding: 0;
   border: 0;
   background: none;
@@ -536,18 +536,27 @@ input::placeholder {
   opacity: 1;
   transform: none;
 }
-/* 用户组角标：贴在头像下面，金色=管理员，淡金=特权组，灰色=普通 */
+/* 头像 + 压在底部的用户组角标：角标半悬在圆外，像徽章别在头像下沿 */
+.avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  isolation: isolate;
+}
+/* 角标：金色=管理员，淡金=特权组，灰色=普通。描边取页面底色，把角标从头像上「抬」起来 */
 .role-tag {
+  position: absolute;
+  left: 50%;
+  bottom: -9px;
+  z-index: 2;
+  transform: translateX(-50%);
   font-size: 11px;
-  line-height: 1.5;
-  padding: 1px 9px;
-  border-radius: 999px;
+  line-height: 1.45;
+  padding: 2px 10px;
+  border-radius: 8px;
   letter-spacing: 0.4px;
   color: var(--muted);
-  background: rgba(12, 16, 22, 0.82);
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: #141a22;
+  border: 2px solid var(--bg);
   white-space: nowrap;
 }
 .role-tag.is-admin {

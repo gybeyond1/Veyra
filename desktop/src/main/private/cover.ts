@@ -176,11 +176,15 @@ export function peekCover(site: string, rawUrl: string): Entry | null {
  * 家里宽带有时能过，过了就落盘缓存；过不去立刻收手，交给渲染层去取。
  * 同一时刻只允许一条探测（见 probing），一屏 24 张图不该开 24 条注定超时的连接。
  */
-async function probeDirect(target: URL, referer: string): Promise<{ body: Buffer; type: string } | null> {
+async function probeDirect(
+  target: URL,
+  referer: string,
+  budgetMs = PROBE_BUDGET,
+): Promise<{ body: Buffer; type: string } | null> {
   const siteReferer = String(referer || '').trim();
-  const edge = Date.now() + PROBE_BUDGET;
+  const edge = Date.now() + Math.max(600, budgetMs);
   for (const candidate of coverVariants(target)) {
-    const budget = Math.min(PROBE_BUDGET, edge - Date.now());
+    const budget = Math.min(budgetMs, edge - Date.now());
     if (budget < 600) break;
     const res = await fetchDirect(candidate.toString(), budget, undefined, true);
     let body = accept(res);
@@ -197,8 +201,12 @@ async function probeDirect(target: URL, referer: string): Promise<{ body: Buffer
   return null;
 }
 
-/** 取一张封面，返回可直接写进响应的字节与类型 */
-export async function loadCover(site: string, rawUrl: string): Promise<Entry | null> {
+/**
+ * 取一张封面，返回可直接写进响应的字节与类型。
+ * budgetMs 是给 <img> 这类同步等待用的：12 秒的默认预算放在请求链路里就是「灰块挂 12 秒」，
+ * 路由层会传一个更短的数，超了就先 302 交渲染层。
+ */
+export async function loadCover(site: string, rawUrl: string, budgetMs?: number): Promise<Entry | null> {
   const cached = peekCover(site, rawUrl);
   if (cached) return cached;
   const url = String(rawUrl || '').trim();
@@ -215,7 +223,8 @@ export async function loadCover(site: string, rawUrl: string): Promise<Entry | n
   if (/^(127\.0\.0\.1|localhost|\[::1\])$/i.test(target.hostname)) return null;
 
   const provider = providerOf(site);
-  const deadline = Date.now() + COVER_BUDGET;
+  const totalBudget = budgetMs && budgetMs > 0 ? budgetMs : COVER_BUDGET;
+  const deadline = Date.now() + totalBudget;
   const left = () => Math.max(1200, deadline - Date.now());
   const remember = (body: Buffer, type: string): Entry => {
     const entry: Entry = { body, type, at: Date.now() };
@@ -227,18 +236,23 @@ export async function loadCover(site: string, rawUrl: string): Promise<Entry | n
 
   /*
    * 帝果这类纯图源：图床（Cloudflare 前置）只认住宅 / 浏览器出口，机房 IP 直接 reset，
-   * Node 的 TLS 指纹也常常过不去。所以只给一个很短的探测窗口，拿不到就收手 ——
-   * 上层会把原图 302 回渲染层，让 Chromium 用自己的网络栈去取（和 WebUI 同一条退路）。
-   * 以前这里一路重试到 12 秒，还顺手熔断整个图床，结果连那条 302 都被挡成了 503。
+   * Node 的 TLS 指纹也常常过不去。给一个很短的探测窗口，能过就省掉中转。
+   *
+   * 注意这里【不再 return】。以前探测失败直接撂挑子，只剩「302 交渲染层」这一条路 ——
+   * 而 <img> 直接取原图没有 Referer、也躲不开防盗链，多数时候拿回来的是 403 的 HTML。
+   * WebUI 和手机端一直好好的，就是因为他们走的是后端 /api/sources/{site}/cover。
+   * 所以探测失败继续往下：后端转发 → 本机 curl → 最后才 302。
    */
-  if (provider && provider.coverDirect) {
-    if (broken(target.host) || probing.has(target.host)) return null;
+  if (provider && provider.coverDirect && !broken(target.host) && !probing.has(target.host)) {
     probing.add(target.host);
     try {
-      const hit = await probeDirect(target, provider.referer || '');
-      if (!hit) return null;
-      breakers.delete(target.host);
-      return remember(hit.body, hit.type);
+      /* 探测只占四成预算：剩下的留给后端转发，别一张图把整段预算耗在本机出口上 */
+      const probeBudget = Math.max(1200, Math.min(PROBE_BUDGET, Math.round(totalBudget * 0.4)));
+      const hit = await probeDirect(target, provider.referer || '', probeBudget);
+      if (hit) {
+        breakers.delete(target.host);
+        return remember(hit.body, hit.type);
+      }
     } finally {
       probing.delete(target.host);
     }
@@ -248,11 +262,15 @@ export async function loadCover(site: string, rawUrl: string): Promise<Entry | n
     const body = await backendCover(site, target.toString());
     const decoded = decryptHuangguoCover(body);
     const type = imageType(decoded);
-    if (type) return remember(decoded, type);
+    if (type) {
+      /* 后端能出图说明这条路是通的：把探测期记下的失败清掉，别让熔断挡住下一次 */
+      breakers.delete(target.host);
+      return remember(decoded, type);
+    }
   } catch (error) {
     const status = Number((error as { status?: number }).status || 0);
     /* 503：后端明确说这个图床整站取不到（熔断期），本机出口也一样不通，别再占线程 */
-    if (status === 503 && !(provider && provider.coverDirect)) {
+    if (status === 503) {
       markFail(target.host);
       return null;
     }
