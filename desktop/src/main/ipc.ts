@@ -185,6 +185,15 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
   'catalog.category': (payload: { source?: string; type?: string; slug?: string; page?: number }) =>
     catalog.category(source.requireSource(payload?.source), payload),
   'catalog.tags': (payload?: { source?: string }) => catalog.tags(source.requireSource(payload?.source)),
+  // 分类清单：同步返回（静态表 + 上次缓存），不跟内容加载绑在一起
+  'catalog.categories': (payload?: { source?: string }) => {
+    const current = source.requireSource(payload?.source);
+    const base = catalog.categories(current);
+    return { ...base, genres: catalog.cachedGenres(current) };
+  },
+  // 后台补一次真实分类，回来了再替换按钮
+  'catalog.refreshCategories': (payload?: { source?: string }) =>
+    catalog.refreshCategories(source.requireSource(payload?.source)),
   'catalog.search': (payload: { source?: string; q: string }) =>
     catalog.search(source.requireSource(payload?.source), payload.q),
   'catalog.detail': (payload: { source?: string; id: string }) =>

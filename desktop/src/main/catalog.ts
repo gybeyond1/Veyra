@@ -8,6 +8,7 @@ import type { ContentSource } from './source';
 import { playUrl, prepare } from './media';
 import { session } from './session';
 import { userDataDir } from './paths';
+import { fixedCategories, mergeCategories, type CategoryOption } from '../shared/siteCategories';
 
 const SITE = 'https://hongguoduanju.com';
 
@@ -118,6 +119,54 @@ export async function category(
   };
   writeCache(cacheKey, payload);
   return payload;
+}
+
+/* ---------------- 分类清单 ----------------
+ * 分类按钮不该跟内容一起等：静态表立刻给，接口结果落盘后下次直接合并进来。
+ * 缓存键按「具体源」分区（私密模式下是 huangguo:dsd 这种），换源不会串。
+ */
+function categoryScope(source: ContentSource): string {
+  return source === 'huangguo' ? privateSource.currentSite() : source;
+}
+
+export function categories(source: ContentSource): { items: CategoryOption[]; site: string } {
+  const site = categoryScope(source);
+  const cached = readCache<CategoryOption[]>(`cats:${site}`) || [];
+  return { items: mergeCategories(fixedCategories(site), cached), site };
+}
+
+/**
+ * 后台补一次真实分类。
+ * 红果的 tags 是题材（第二维），跟「全部 / 短剧 / 漫剧」不是一回事，
+ * 单独放 genres 里返回，界面上另起一组；私密源的分类就一套，genres 恒为空。
+ */
+export async function refreshCategories(
+  source: ContentSource,
+): Promise<{ items: CategoryOption[]; genres: CategoryOption[]; site: string }> {
+  const site = categoryScope(source);
+  const fixed = fixedCategories(site);
+  try {
+    const { items } = await tags(source);
+    const rows: CategoryOption[] = items
+      .filter((item) => item.name && item.slug)
+      .map((item) => ({ slug: item.slug, name: item.name }));
+    if (source === 'hongguo') {
+      writeCache(`genres:${site}`, rows);
+      const cachedGenres = readCache<CategoryOption[]>(`genres:${site}`) || rows;
+      return { items: fixed, genres: cachedGenres, site };
+    }
+    writeCache(`cats:${site}`, rows);
+    return { items: mergeCategories(fixed, rows), genres: [], site };
+  } catch {
+    /* 拉不到就用本地表 —— 分类按钮本来就不该因为网络失败变空 */
+    const base = categories(source);
+    return { items: base.items, genres: readCache<CategoryOption[]>(`genres:${site}`) || [], site };
+  }
+}
+
+/** 进页面时同步拿一次：分类表 + 上次缓存的题材（红果才有） */
+export function cachedGenres(source: ContentSource): CategoryOption[] {
+  return readCache<CategoryOption[]>(`genres:${categoryScope(source)}`) || [];
 }
 
 export async function tags(source: ContentSource): Promise<{ items: { name: string; slug: string; type: string }[] }> {

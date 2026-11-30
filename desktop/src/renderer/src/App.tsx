@@ -305,7 +305,14 @@ export default function App() {
 
       <main className={`main${showBar ? ' with-bar' : ''}`}>
         {view === 'home' && (
-          <HomePage key={sourceKey} source={source} keyword={keyword} onClearSearch={clearSearch} onOpen={openDetail} />
+          <HomePage
+            key={sourceKey}
+            source={source}
+            site={source === 'huangguo' ? privateSite : 'hongguo'}
+            keyword={keyword}
+            onClearSearch={clearSearch}
+            onOpen={openDetail}
+          />
         )}
         {view === 'library' && (
           <LibraryPage

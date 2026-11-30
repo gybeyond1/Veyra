@@ -1,5 +1,7 @@
 /** 主进程与渲染层共用的类型与 IPC 契约。 */
 
+import type { CategoryOption } from './siteCategories';
+
 export interface AccountUser {
   id: string;
   username: string;
@@ -205,6 +207,16 @@ export interface Api {
   'catalog.cachedDetail': (payload: { source?: string; id: string }) => Promise<SeriesDetail | null>;
   'catalog.category': (payload: { source?: string; type?: string; slug?: string; page?: number }) => Promise<CategoryPayload>;
   'catalog.tags': (payload?: { source?: string }) => Promise<{ items: { name: string; slug: string; type: string }[] }>;
+  'catalog.categories': (payload?: { source?: string }) => Promise<{
+    items: CategoryOption[];
+    genres: CategoryOption[];
+    site: string;
+  }>;
+  'catalog.refreshCategories': (payload?: { source?: string }) => Promise<{
+    items: CategoryOption[];
+    genres: CategoryOption[];
+    site: string;
+  }>;
   'catalog.search': (payload: { source?: string; q: string }) => Promise<{ items: SeriesCard[] }>;
   'catalog.detail': (payload: { source?: string; id: string }) => Promise<SeriesDetail>;
   'catalog.play': (payload: { source?: string; id: string; episode: number; hevc?: boolean }) => Promise<{

@@ -1,64 +1,110 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CategoryPayload, SeriesCard } from '@shared/types';
+import { fixedCategories, type CategoryOption } from '@shared/siteCategories';
 import { call, errorText } from '../api';
 import SeriesTile from '../components/SeriesTile';
 
 interface Props {
   source: 'hongguo' | 'huangguo';
+  /** 当前私密源 id（公开模式下就是 hongguo）：分类表按它取 */
+  site: string;
   /** 顶栏提交的搜索词；非空时整页切成搜索结果，空则回到全部剧集 */
   keyword: string;
   onClearSearch: () => void;
   onOpen: (id: string, fallback: { title: string; cover: string }) => void;
 }
 
-interface Tag {
-  name: string;
-  slug: string;
-  type: string;
-}
+type Shape = 'all' | 'short' | 'comic';
 
 /**
  * 首页 = 全部剧集。
  *
  * 没有侧栏、没有轮播、没有「推荐给你」，进来看见的就是一面墙的封面。
  * 搜索不再是独立一页：顶栏输入回车，这面墙原地换成搜索结果，清掉就回来。
+ *
+ * 分类只有一个下拉：按钮上写当前选中的那一项，点开才摊出全部选项。
+ * 清单写死在 shared/siteCategories 里，切源立刻就有、不等接口 ——
+ * 以前那排「全部 / 独家精选 / 中文字幕 / 收起分类」平铺同级，看着像四个同级筛选，
+ * 可「全部」是取消筛选、「收起分类」是收菜单，全堆在一行里谁也读不懂。
  */
-export default function HomePage({ source, keyword, onClearSearch, onOpen }: Props) {
-  const [type, setType] = useState<'short' | 'comic'>('short');
+export default function HomePage({ source, site, keyword, onClearSearch, onOpen }: Props) {
+  const [shape, setShape] = useState<Shape>('all');
   const [slug, setSlug] = useState('');
   const [page, setPage] = useState(1);
-  const [tags, setTags] = useState<Tag[]>([]);
-  /** 50 来个题材默认收起来：一行「全部 · 选择分类」就够，摊开会把首屏顶下去 */
-  const [tagOpen, setTagOpen] = useState(false);
+  const [cats, setCats] = useState<CategoryOption[]>(() => fixedCategories(site));
+  const [genres, setGenres] = useState<CategoryOption[]>([]);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [items, setItems] = useState<SeriesCard[]>([]);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState('');
   const [hasMore, setHasMore] = useState(false);
+
+  const menuRef = useRef<HTMLDivElement | null>(null);
 
   const searching = Boolean(keyword);
   const [hits, setHits] = useState<SeriesCard[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
   const [searchError, setSearchError] = useState('');
 
-  // 题材：短剧 25 个、漫剧 26 个，随内容源切换重新拉
+  const hasTypes = source === 'hongguo';
+  const type: 'short' | 'comic' = shape === 'comic' ? 'comic' : 'short';
+
+  /*
+   * 分类：先用静态表把按钮画出来，再让主进程去补真实清单。
+   * 补回来只做「加」不做「减」—— 接口偶尔只吐半张表，不能让按钮凭空消失。
+   */
   useEffect(() => {
     let alive = true;
-    call<{ items: Tag[] }>('catalog.tags', { source })
+    setCats(fixedCategories(site));
+    setGenres([]);
+    setSlug('');
+    setShape('all');
+    setMenuOpen(false);
+
+    call<{ items: CategoryOption[]; genres: CategoryOption[]; site: string }>('catalog.categories', { source })
       .then((result) => {
-        if (alive) setTags(Array.isArray(result?.items) ? result.items : []);
+        if (!alive || !result) return;
+        if (Array.isArray(result.items) && result.items.length) setCats(result.items);
+        if (Array.isArray(result.genres) && result.genres.length) setGenres(result.genres);
       })
-      .catch(() => alive && setTags([]));
+      .catch(() => undefined);
+
+    call<{ items: CategoryOption[]; genres: CategoryOption[]; site: string }>('catalog.refreshCategories', { source })
+      .then((result) => {
+        if (!alive || !result) return;
+        if (Array.isArray(result.items) && result.items.length) setCats(result.items);
+        if (Array.isArray(result.genres) && result.genres.length) setGenres(result.genres);
+      })
+      .catch(() => undefined);
+
     return () => {
       alive = false;
     };
-  }, [source]);
+  }, [source, site]);
+
+  // 点面板外面 / 按 Esc 收起
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onDown(event: MouseEvent) {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') setMenuOpen(false);
+    }
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [menuOpen]);
 
   // 搜索词一变就回第一页；换源时也重置，别把上一个源的分页带过来
   useEffect(() => {
     setPage(1);
   }, [keyword, source]);
 
-  // 全部剧集：切 tab / 题材 / 翻页都重新拉
+  // 全部剧集：切形态 / 分类 / 翻页都重新拉
   useEffect(() => {
     if (searching) return;
     let alive = true;
@@ -104,23 +150,30 @@ export default function HomePage({ source, keyword, onClearSearch, onOpen }: Pro
     };
   }, [keyword, source, searching]);
 
-  /*
-   * 「短剧 / 漫剧」只有红果分这两档；五个私密源各自只有一套分类，
-   * 所以那一排切换按钮在私密模式下根本不出现，标签也不再按 type 过滤。
-   */
-  const hasTypes = source === 'hongguo';
-  const visibleTags = useMemo(() => {
-    if (!hasTypes) return tags;
-    const mine = tags.filter((tag) => tag.type === type || tag.slug.startsWith(`${type}:`));
-    return mine.length ? mine : tags;
-  }, [tags, type, hasTypes]);
-
-  function switchType(next: 'short' | 'comic') {
-    setType(next);
+  function pickShape(next: Shape) {
+    setShape(next);
     setSlug('');
     setPage(1);
-    setTagOpen(false);
+    setMenuOpen(false);
   }
+
+  function pickSlug(next: string) {
+    setSlug(next);
+    setPage(1);
+    setMenuOpen(false);
+  }
+
+  /* 按钮上那句话：选了什么就写什么，没选就是「全部」 */
+  const triggerLabel = (() => {
+    if (hasTypes) {
+      if (slug) return genres.find((item) => item.slug === slug)?.name || slug;
+      if (shape === 'short') return '短剧';
+      if (shape === 'comic') return '漫剧';
+      return '全部';
+    }
+    if (!slug) return '全部';
+    return cats.find((item) => item.slug === slug)?.name || slug;
+  })();
 
   if (searching) {
     return (
@@ -166,55 +219,89 @@ export default function HomePage({ source, keyword, onClearSearch, onOpen }: Pro
   return (
     <div className="page">
       <div className="filter-row">
-        {hasTypes && (
-          <div className="seg seg-inline">
-            <button type="button" className={type === 'short' ? 'active' : ''} onClick={() => switchType('short')}>
-              短剧
-            </button>
-            <button type="button" className={type === 'comic' ? 'active' : ''} onClick={() => switchType('comic')}>
-              漫剧
-            </button>
-          </div>
-        )}
-
-        <div className="chips">
+        <div className="cat-pick" ref={menuRef}>
           <button
             type="button"
-            className={!slug ? 'chip active' : 'chip'}
-            onClick={() => {
-              setSlug('');
-              setPage(1);
-            }}
+            className={`chip cat-trigger${menuOpen ? ' is-open' : ''}`}
+            aria-haspopup="listbox"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((value) => !value)}
           >
-            全部
+            <span>{triggerLabel}</span>
+            <i className="cat-caret" aria-hidden="true" />
           </button>
 
-          {tagOpen &&
-            visibleTags.map((tag) => (
-              <button
-                key={tag.slug}
-                type="button"
-                className={slug === tag.slug ? 'chip active' : 'chip'}
-                onClick={() => {
-                  setSlug(tag.slug);
-                  setPage(1);
-                }}
-              >
-                {tag.name}
-              </button>
-            ))}
+          {menuOpen && (
+            <div className="cat-menu" role="listbox">
+              <div className="cat-group">
+                {/* 只有下面还有「题材」那组时，这组才需要标题；单组场景标题只是噪音 */}
+                {hasTypes && genres.length > 0 && <p className="cat-group-title">分类</p>}
+                {hasTypes ? (
+                  (
+                    [
+                      { key: 'all' as Shape, name: '全部' },
+                      { key: 'short' as Shape, name: '短剧' },
+                      { key: 'comic' as Shape, name: '漫剧' },
+                    ]
+                  ).map((row) => {
+                    const current = !slug && shape === row.key;
+                    return (
+                      <button
+                        key={row.key}
+                        type="button"
+                        role="option"
+                        aria-selected={current}
+                        className={`cat-item${current ? ' is-current' : ''}`}
+                        onClick={() => pickShape(row.key)}
+                      >
+                        <span>{row.name}</span>
+                        {current && <span className="tick">✓</span>}
+                      </button>
+                    );
+                  })
+                ) : (
+                  cats.map((row) => {
+                    const current = row.slug === slug;
+                    return (
+                      <button
+                        key={row.slug || '_all'}
+                        type="button"
+                        role="option"
+                        aria-selected={current}
+                        className={`cat-item${current ? ' is-current' : ''}`}
+                        onClick={() => pickSlug(row.slug)}
+                      >
+                        <span>{row.name}</span>
+                        {current && <span className="tick">✓</span>}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
 
-          {/* 收起时把当前选中的题材露出来，不然看不出筛了什么 */}
-          {!tagOpen && slug && (
-            <button type="button" className="chip active">
-              {visibleTags.find((tag) => tag.slug === slug)?.name || '已选题材'}
-            </button>
-          )}
-
-          {visibleTags.length > 0 && (
-            <button type="button" className="chip chip-more" onClick={() => setTagOpen((value) => !value)}>
-              {tagOpen ? '收起分类' : `选择分类（${visibleTags.length}）`}
-            </button>
+              {/* 红果的题材是第二维：内容形态之外再筛一道 */}
+              {hasTypes && genres.length > 0 && (
+                <div className="cat-group">
+                  <p className="cat-group-title">题材</p>
+                  {genres.map((row) => {
+                    const current = row.slug === slug;
+                    return (
+                      <button
+                        key={row.slug}
+                        type="button"
+                        role="option"
+                        aria-selected={current}
+                        className={`cat-item${current ? ' is-current' : ''}`}
+                        onClick={() => pickSlug(row.slug)}
+                      >
+                        <span>{row.name}</span>
+                        {current && <span className="tick">✓</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           )}
         </div>
       </div>
@@ -234,7 +321,7 @@ export default function HomePage({ source, keyword, onClearSearch, onOpen }: Pro
       ) : items.length === 0 ? (
         <div className="empty-block">
           <h3>没有内容</h3>
-          <p>这个题材暂时没有内容，换个分类看看。</p>
+          <p>这个分类暂时没有内容，换个分类看看。</p>
         </div>
       ) : (
         <>

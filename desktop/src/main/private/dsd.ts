@@ -346,7 +346,13 @@ async function home(): Promise<PrivateHome> {
 
 async function category(slug: string, pageNumber: number): Promise<PrivateList> {
   const list = await loadCategories();
-  const id = list.some((item) => item.id && item.id === String(slug)) ? String(slug) : await defaultCategory();
+  const wanted = String(slug || '').trim();
+  /* 分类 id 是数字、且每个镜像都不一样，所以前端表里写的是中文名：
+     先按 id 找，找不到再按名字找，都对不上才退回默认分类。 */
+  const hit =
+    (wanted && list.find((item) => item.id && item.id === wanted)) ||
+    (wanted && list.find((item) => item.id && item.name === wanted));
+  const id = hit ? String(hit.id) : await defaultCategory();
   return loadList(id, Math.max(1, Number(pageNumber) || 1));
 }
 

@@ -878,6 +878,7 @@ body.page-windowed #stage{overflow:hidden}
 }
 .hero-tune-actions{margin-top:1.4rem;display:flex;flex-wrap:wrap}
 .hero-tune-actions .btn{min-width:14rem;text-align:center;margin:0 1.2rem 1rem 0}
+.hero-tune-actions .btn.is-saved{background:var(--chip-bg);color:var(--chip-ink);opacity:.72}
 
 /* 自定义主题：右边这块二维码就是上传入口，手机扫完选图即可。
    二维码底下不放任何说明文字 —— 电视上字号小，反而看不清。 */

@@ -1091,6 +1091,87 @@ input::placeholder {
   cursor: default;
 }
 
+/* 分类下拉：一个按钮 + 一张面板，替掉以前平铺一排的题材胶囊 */
+.cat-pick {
+  position: relative;
+  flex: none;
+}
+.cat-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  font-size: 13px;
+  color: var(--text);
+}
+.cat-trigger.is-open {
+  color: var(--gold);
+  border-color: rgba(243, 198, 105, 0.4);
+}
+.cat-caret {
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid currentColor;
+  opacity: 0.7;
+  transition: transform 0.16s ease;
+}
+.cat-trigger.is-open .cat-caret {
+  transform: rotate(180deg);
+}
+.cat-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 40;
+  min-width: 176px;
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  background: var(--panel);
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.5);
+  animation: pop-in 0.14s ease;
+}
+.cat-group + .cat-group {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.cat-group-title {
+  margin: 4px 10px 6px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--muted);
+}
+.cat-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  text-align: left;
+  white-space: nowrap;
+}
+.cat-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+.cat-item.is-current {
+  background: rgba(243, 198, 105, 0.12);
+  color: var(--gold);
+}
+.cat-item .tick {
+  font-size: 11px;
+}
+
 /* 首页内嵌的题材筛选：50 来个展开后是一大片，收起时只留一行 */
 .chip-more {
   border-style: dashed;
@@ -2203,7 +2284,7 @@ input::placeholder {
 }
 .settings-close:hover {
   color: var(--text);
-  border-color: var(--accent);
+  border-color: var(--gold);
 }
 .settings-page {
   padding-right: 56px;
@@ -2271,7 +2352,9 @@ input::placeholder {
 .update-track i {
   display: block;
   height: 100%;
-  background: var(--accent);
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--gold-deep), var(--gold));
+  box-shadow: 0 0 10px rgba(243, 198, 105, 0.45);
   transition: width 0.2s linear;
 }
 .settings-modal .page {

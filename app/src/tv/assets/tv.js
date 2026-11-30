@@ -304,20 +304,24 @@ function saveCustom() {
   try { localStorage.setItem(CUSTOM_STORE, JSON.stringify(customParams())); } catch (error) { }
 }
 
-/* ---------------- 把调好的背景烘焙成一张图 ----------------
+/* ---------------- 背景烘焙：一张原图 + 一张调好的结果 ----------------
    实时 filter: blur() 是逐帧合成的，1920 的图叠一层模糊，老 GPU 直接掉帧。
-   点「保存为图片」就把当前参数一次性算进像素里，之后只显示这张静态图：
-   模糊用降采样再放大（老内核没有 ctx.filter，但 bilinear 缩放自带柔和过渡），
-   亮度 / 饱和度走一遍像素循环。存的是一张 1280 宽的 JPEG，两三百 KB。 */
+   所以主界面永远只显示一张「已经算好的静态图」，实时滤镜只出现在面板里那个小预览窗。
+
+   存两份东西：
+     - 原图（customSrc，由原生侧留着的上传图）—— 每次进面板都从它开始调；
+     - 结果图（BAKED_STORE 里那张 JPEG）—— 点「保存为背景」时生成，覆盖上一张。
+   以前把参数也算进签名里，拖一下滑块结果图就失效、主背景退回实时渲染 ——
+   既卡，又让人分不清屏幕上到底是图还是实时滤镜。现在签名只认原图：
+   换图才重烘焙，调参数只影响「要不要重新保存」。 */
 var BAKED_STORE = 'veyra.tv.custombg.baked';
 var bakedCache = null;
 var BAKED_STYLE = { blur: 0, sat: 100, bri: 100, zoom: 100 };
 
-/* 参数或图变了就失效：签名对不上就退回实时预览 */
+/* 只认原图：同一张图反复调参数，不该让已保存的结果失效 */
 function customSig() {
-  var p = customParams();
   var src = customSrc || '';
-  return [p.blur, p.bri, p.sat, src.length, src.slice(0, 48), src.slice(-48)].join('|');
+  return [src.length, src.slice(0, 48), src.slice(-48)].join('|');
 }
 
 function bakedUrl() {
@@ -326,7 +330,20 @@ function bakedUrl() {
     try { bakedCache = JSON.parse(localStorage.getItem(BAKED_STORE) || 'null'); } catch (error) { bakedCache = null; }
   }
   if (!bakedCache || !bakedCache.url) return '';
-  return bakedCache.sig === customSig() ? bakedCache.url : '';
+  return bakedCache.srcSig === customSig() ? bakedCache.url : '';
+}
+
+/* 屏幕上那张图当时的参数：遮罩浓度得跟着它走，不然调参时主界面会先变淡 */
+function appliedTune() {
+  if (!bakedUrl()) return null;
+  var saved = bakedCache && bakedCache.params;
+  return saved && typeof saved === 'object' ? saved : null;
+}
+
+function sameTune(a, b) {
+  if (!a || !b) return false;
+  return Number(a.blur) === Number(b.blur) && Number(a.bri) === Number(b.bri)
+    && Number(a.sat) === Number(b.sat) && Number(a.veil) === Number(b.veil);
 }
 
 function applyPixelTune(ctx, w, h, p) {
@@ -351,6 +368,7 @@ function applyPixelTune(ctx, w, h, p) {
   ctx.putImageData(data, 0, 0);
 }
 
+/* 按钮只表达两件事：现在能不能保存、上次那张是不是已经跟当前参数一致 */
 function paintBakeButton() {
   var btn = document.getElementById('tune-bake');
   if (!btn) return;
@@ -358,16 +376,22 @@ function paintBakeButton() {
   btn.hidden = !custom;
   if (!custom) return;
   btn.disabled = false;
-  btn.textContent = bakedUrl() ? '已保存为图片' : '保存为图片';
+  var saved = sameTune(appliedTune(), customParams()) && !!bakedUrl();
+  btn.textContent = saved ? '已保存为背景' : '保存为背景';
+  btn.classList.toggle('is-saved', !!saved);
 }
 
-function bakeCustomBg() {
-  if (!customSrc) { toast('先扫码传一张背景图', true); return; }
-  var btn = document.getElementById('tune-bake');
-  if (btn) { btn.disabled = true; btn.textContent = '正在生成…'; }
+var baking = false;
+function bakeCustomBg(silent) {
+  if (baking) return;
+  if (!customSrc) { if (!silent) toast('先扫码传一张背景图', true); return; }
+  baking = true;
+  var btn = silent ? null : document.getElementById('tune-bake');
+  if (btn) { btn.disabled = true; btn.textContent = '正在生成背景…'; }
   var p = customParams();
   var img = new Image();
   img.onload = function () {
+    baking = false;
     try {
       var W = Math.min(1280, img.width || 1280);
       var H = Math.max(2, Math.round(W * (img.height || 720) / (img.width || 1280)));
@@ -390,31 +414,47 @@ function bakeCustomBg() {
       ctx.drawImage(src, 0, 0, sw, sh, 0, 0, W, H);
       applyPixelTune(ctx, W, H, p);
       var url = out.toDataURL('image/jpeg', 0.86);
-      bakedCache = { sig: customSig(), url: url };
+      /* 结果图连着它那一套参数一起存：遮罩浓度不入像素，得知道当时调的是多少 */
+      bakedCache = {
+        srcSig: customSig(),
+        url: url,
+        params: { blur: p.blur, bri: p.bri, sat: p.sat, veil: p.veil }
+      };
       var persisted = true;
       try { localStorage.setItem(BAKED_STORE, JSON.stringify(bakedCache)); } catch (error) { persisted = false; }
       applyHero();
       syncTunePreview();
       if (btn) { btn.disabled = false; }
       paintBakeButton();
-      toast(persisted
-        ? '已保存为图片：之后只显示这张，不再实时算模糊'
-        : '已生效，但电视存不下这张图，重启后要再保存一次');
+      if (!silent) {
+        toast(persisted
+          ? '已设为背景：主界面直接用这张图，不再实时算模糊'
+          : '已生效，但电视存不下这张图，重启后要再保存一次');
+      }
     } catch (error) {
       if (btn) { btn.disabled = false; }
       paintBakeButton();
-      toast('保存失败：' + (error.message || error), true);
+      if (!silent) toast('保存失败：' + (error.message || error), true);
     }
   };
   img.onerror = function () {
+    baking = false;
     if (btn) { btn.disabled = false; }
     paintBakeButton();
-    toast('背景图读取失败，换一张试试', true);
+    if (!silent) toast('背景图读取失败，换一张试试', true);
   };
   img.src = customSrc;
 }
 
 /* 取一次图：native 存着压缩后的 JPEG，页面每次启动只需要这一份 data URL */
+/* 有原图、但还没有「照参数烘焙好的结果」时静默补一张。
+   上传完就该看到效果，不能让用户先对着原图发愣、再自己去点一次保存。 */
+function ensureBaked() {
+  if (!customThemeOn() || !customSrc) return;
+  if (bakedUrl()) { paintBakeButton(); return; }
+  bakeCustomBg(true);
+}
+
 function loadCustomBg() {
   if (customSrc || customLoading) return;
   customLoading = true;
@@ -423,6 +463,7 @@ function loadCustomBg() {
     customSrc = typeof value === 'string' ? value : '';
     if (customBgOn()) applyBackdropMode();
     syncTunePreview();
+    ensureBaked();
   }).catch(function () { customLoading = false; });
 }
 
@@ -458,11 +499,24 @@ function renderBgQr() {
     + '<p class="cap"><b>手机扫码换背景</b>选一张图上传<br>换好这张图立刻生效</p>';
 }
 
-function syncTunePreview() {
+/* 面板里那个小预览窗：自定义背景时永远从【原图】起调，实时滤镜只在这一小块上跑。
+   正是「原图当底、参数现算」这一条，让用户重新进面板时看到的是干净起点，而不是上次那张成品图。 */
+function paintTunePreview() {
   if (!heroPreviewImg) return;
-  if (customThemeOn() && (bakedUrl() || customSrc)) { heroPreviewImg.src = bakedUrl() || customSrc; return; }
-  if (customThemeOn()) { heroPreviewImg.removeAttribute('src'); return; }
-  if (!heroPreviewImg.getAttribute('src') && backdropSrc) heroPreviewImg.src = backdropSrc;
+  var p = tuneParams();
+  if (customThemeOn()) {
+    if (!customSrc) { heroPreviewImg.removeAttribute('src'); return; }
+    if (heroPreviewImg.getAttribute('src') !== customSrc) heroPreviewImg.src = customSrc;
+    heroStyle(heroPreviewImg, customParams());
+  } else {
+    if (!heroPreviewImg.getAttribute('src') && backdropSrc) heroPreviewImg.src = backdropSrc;
+    heroStyle(heroPreviewImg, p);
+  }
+  if (heroPreviewVeil) heroPreviewVeil.style.opacity = String(p.veil / 100);
+}
+
+function syncTunePreview() {
+  paintTunePreview();
 }
 
 function renderThemeGrid() {
@@ -556,32 +610,39 @@ function applyHero() {
     /* 自定义图整张铺开：换图只在 data URL 变了的时候动一次 img.src */
     var src = baked || customSrc;
     if (bgImg && bgImg.getAttribute('src') !== src) bgImg.src = src;
-    if (bgImg) bgImg.classList.remove('is-dim');
-    /* 烘焙图已经把模糊/亮度/饱和算进像素里了：再套滤镜就是二次处理，还白耗 GPU */
-    heroStyle(bgImg, baked ? BAKED_STYLE : p);
+    if (bgImg) { bgImg.classList.remove('is-dim'); bgImg.setAttribute('data-custom', '1'); }
+    /* 主界面永远用已保存的那张静态图：filter 恒为 none，拖滑块时背景也不重绘。
+       还没保存过就先铺原图，等烘焙完再换 —— 中间这段时间不会有实时模糊。 */
+    heroStyle(bgImg, BAKED_STYLE);
   } else {
     /* 离开自定义场景（最典型的就是进详情页）时必须把那张图撤掉：
        data-backdrop 已经切回 poster 了，但 img 的 src 还是用户的图，
        CSS 会让它照样显示 —— 详情页要的是这部剧自己的封面。
        撤掉后先留深色底，等海报解密到位由 setBackdrop 换上来。 */
-    if (bgImg && customSrc && bgImg.getAttribute('src') === customSrc) {
+    /* 用标记认自己铺的图：自定义背景可能是原图，也可能是烘焙后那张 JPEG，
+       比对 src 容易漏（烘焙图保存后 src 就变了），盯住标记最简单。 */
+    if (bgImg && bgImg.getAttribute('data-custom')) {
       bgImg.removeAttribute('src');
+      bgImg.removeAttribute('data-custom');
       bgImg.classList.add('is-dim');
     }
     heroStyle(bgImg, onDetail ? DETAIL_HERO : heroParams());
   }
-  /* 预览窗永远显示「你正在调的那套」，否则在详情页调参看不到变化 */
-  heroStyle(heroPreviewImg, baked ? BAKED_STYLE : p);
-
   var mainVeil = document.querySelector('#tv-bg .veil');
   if (mainVeil) {
     /* 只有海报 / 自定义底图才显示遮罩，纯色主题下这块是透明的 */
     var strength = 0;
-    if (custom) strength = p.veil / 100;
-    else if (heroBackdropOn()) strength = (onDetail ? DETAIL_HERO.veil : heroParams().veil) / 100;
+    if (custom) {
+      /* 遮罩跟着「屏幕上那张图」当时的参数走：拖滑块时先别动主界面 */
+      var saved = appliedTune();
+      strength = (saved ? Number(saved.veil) : p.veil) / 100;
+      if (!isFinite(strength)) strength = p.veil / 100;
+    } else if (heroBackdropOn()) strength = (onDetail ? DETAIL_HERO.veil : heroParams().veil) / 100;
     mainVeil.style.opacity = String(strength);
   }
-  if (heroPreviewVeil) heroPreviewVeil.style.opacity = String(p.veil / 100);
+
+  /* 预览窗永远显示「你正在调的那套」，否则在详情页调参看不到变化 */
+  paintTunePreview();
 }
 function tuneFields() { return customThemeOn() ? CUSTOM_FIELDS : HERO_FIELDS; }
 function tuneParams() { return customThemeOn() ? customParams() : heroParams(); }
@@ -627,7 +688,7 @@ function syncHeroTune() {
   if (title) title.textContent = custom ? '自定义背景' : '海报背景参数';
   var hint = document.getElementById('tune-hint');
   if (hint) hint.textContent = custom
-    ? '扫码换图，← → 调参数；调好按「保存为图片」，之后不再实时算模糊'
+    ? '扫码换原图，← → 调参数；预览满意后按「保存为背景」，主界面就用这张静态图'
     : '选中一行后按 ← → 调节，自动保存';
   var qr = document.getElementById('bg-qr');
   if (qr) qr.hidden = !custom;
@@ -645,7 +706,7 @@ function syncHeroTune() {
     renderTuneRows();
     applyHero();
   }
-  if (custom) { loadCustomBg(); renderBgQr(); }
+  if (custom) { loadCustomBg(); renderBgQr(); ensureBaked(); }
   syncTunePreview();
 }
 function adjustTune(key, dir) {
@@ -656,19 +717,35 @@ function adjustTune(key, dir) {
   next = Math.max(f.min, Math.min(f.max, next));
   if (next === p[key]) return;
   p[key] = next;
-  if (customThemeOn()) saveCustom(); else saveHero();
+  if (customThemeOn()) {
+    /* 自定义背景：只改预览窗和按钮。主背景是「已保存的那张静态图」，
+       拖动时不重绘、不重算，老盒子才不会跟着掉帧。 */
+    saveCustom();
+    paintTuneRow(key);
+    paintTunePreview();
+    paintBakeButton();
+    return;
+  }
+  saveHero();
   paintTuneRow(key);
   applyHero();
-  if (customThemeOn()) paintBakeButton();
 }
 function resetHero() {
   var p = tuneParams();
   var fields = tuneFields();
   for (var i = 0; i < fields.length; i++) p[fields[i].key] = fields[i].def;
-  if (customThemeOn()) saveCustom(); else saveHero();
+  if (customThemeOn()) {
+    saveCustom();
+    renderTuneRows();
+    paintTunePreview();
+    paintBakeButton();
+    toast('参数已恢复默认，按「保存为背景」才会换上去');
+    return;
+  }
+  saveHero();
   renderTuneRows();
   applyHero();
-  toast(customThemeOn() ? '背景参数已恢复默认' : '海报参数已恢复默认');
+  toast('海报参数已恢复默认');
 }
 function focusTuneRow() {
   var focused = document.querySelector('.is-focused');
@@ -688,6 +765,31 @@ function closeTheme() {
   themePanel.classList.remove('is-hero-preview');
   state.focusKey = 'acct:theme';
   restoreFocus();
+  /* 没点保存就退出：把参数还原成「屏幕上那张图」那一套，
+     免得下次进面板看到一组根本没生效的数字。 */
+  if (customThemeOn()) revertUnsavedTune();
+}
+
+function revertUnsavedTune() {
+  var saved = appliedTune();
+  var p = customParams();
+  var fields = CUSTOM_FIELDS;
+  var target = {};
+  for (var i = 0; i < fields.length; i++) {
+    var key = fields[i].key;
+    target[key] = saved && isFinite(Number(saved[key])) ? Number(saved[key]) : fields[i].def;
+  }
+  var dirty = false;
+  for (var j = 0; j < fields.length; j++) {
+    if (Number(p[fields[j].key]) !== Number(target[fields[j].key])) { dirty = true; break; }
+  }
+  if (!dirty) return;
+  for (var m = 0; m < fields.length; m++) p[fields[m].key] = target[fields[m].key];
+  saveCustom();
+  renderTuneRows();
+  paintTunePreview();
+  paintBakeButton();
+  toast('未保存的调节已还原，按「保存为背景」才会换上去');
 }
 
 /* ---------------- 封面：走原生桥，避免直接命中防盗链 ----------------
@@ -849,7 +951,7 @@ function setBackdrop(src, raw) {
       backdropKey = key;
       backdropSrc = finalSrc;
       var img = document.getElementById('tv-bg-img');
-      if (img) { img.classList.remove('is-dim'); img.src = finalSrc; }
+      if (img) { img.classList.remove('is-dim'); img.removeAttribute('data-custom'); img.src = finalSrc; }
       /* 参数面板里的预览窗跟着同一张图走，调参时看到的就是屏幕上那张 */
       if (heroPreviewImg) heroPreviewImg.src = finalSrc;
     };
@@ -4589,9 +4691,11 @@ window.hgResume = function () {
 /* 手机扫码上传完成：原生把压缩后的 data URL 推过来，直接换背景 */
 window.veyraTvBgUpdated = function (dataUrl) {
   if (!dataUrl) { toast('这张图没读出来，换一张试试', true); return; }
+  /* 换了原图：旧的结果图直接作废（srcSig 对不上），按当前参数重烘一张 */
   customSrc = dataUrl;
   if (customBgOn()) applyBackdropMode();
   syncTunePreview();
+  ensureBaked();
   toast('背景已更新');
 };
 
