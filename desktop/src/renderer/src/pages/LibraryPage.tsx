@@ -7,6 +7,8 @@ import DownloadsPage from './DownloadsPage';
 interface Props {
   source: 'hongguo' | 'huangguo';
   onOpen: (id: string, fallback: { title: string; cover: string }) => void;
+  /** 整页没有顶栏，返回键自己带 */
+  onBack: () => void;
   /** 下载任务：下载页并进「我的」，三个 tab 并排 */
   tasks: DownloadTask[];
   remote: RemoteTask[];
@@ -45,7 +47,7 @@ function progressText(item: LibraryItem): string {
   return `第 ${episode} 集 · ${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-export default function LibraryPage({ source, onOpen, tasks, remote, onRefresh, onPlayLocal, onPlayRemote, notify }: Props) {
+export default function LibraryPage({ source, onOpen, onBack, tasks, remote, onRefresh, onPlayLocal, onPlayRemote, notify }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [bookmarks, setBookmarks] = useState<LibraryItem[]>([]);
@@ -80,13 +82,18 @@ export default function LibraryPage({ source, onOpen, tasks, remote, onRefresh, 
 
   return (
     <div className="page">
-      <div className="page-head">
-        <h1>我的</h1>
-        <p>
-          {source === 'huangguo'
-            ? `只显示${siteName ? `「${siteName}」` : '当前私密源'}的记录，换源会换成那一套，和手机端同一个账号。`
-            : '只显示公开模式的记录，和手机端同一个账号。'}
-        </p>
+      <div className="page-head library-head">
+        <button type="button" className="ghost back" onClick={onBack}>
+          ← 返回
+        </button>
+        <div className="library-head-text">
+          <h1>我的</h1>
+          <p>
+            {source === 'huangguo'
+              ? `只显示${siteName ? `「${siteName}」` : '当前私密源'}的记录，换源会换成那一套，和手机端同一个账号。`
+              : '只显示公开模式的记录，和手机端同一个账号。'}
+          </p>
+        </div>
       </div>
 
       <div className="seg">

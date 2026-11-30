@@ -1,18 +1,18 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { AppSettings, DownloadTask, RemoteTask, SessionState } from '@shared/types';
 import { call, errorText } from './api';
-import Sidebar from './components/Sidebar';
+import TopBar from './components/TopBar';
+import AvatarDock from './components/AvatarDock';
 import IntroOverlay from './components/IntroOverlay';
 import LoginPage from './pages/LoginPage';
 import HomePage from './pages/HomePage';
-import BrowsePage from './pages/BrowsePage';
 import DetailPage from './pages/DetailPage';
 import LibraryPage from './pages/LibraryPage';
 import SettingsPage from './pages/SettingsPage';
 import PlayerPage from './pages/PlayerPage';
 import type { DetailFallback } from './pages/DetailPage';
 
-export type View = 'home' | 'search' | 'library' | 'detail' | 'settings' | 'player';
+export type View = 'home' | 'library' | 'detail' | 'player';
 export type Source = 'hongguo' | 'huangguo';
 
 interface PlayerState {
@@ -27,24 +27,32 @@ interface PlayerState {
   remoteUrl?: string;
 }
 
+interface SiteRow {
+  id: string;
+  name: string;
+}
+
 export default function App() {
   const [booting, setBooting] = useState(true);
   const [session, setSession] = useState<SessionState>({ server: '', user: null });
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [view, setView] = useState<View>('home');
+  /** 从「我的」点进详情，返回时回到「我的」而不是首页 */
+  const [backView, setBackView] = useState<View>('home');
   const [source, setSource] = useState<Source>('hongguo');
   const [detailId, setDetailId] = useState('');
   const [detailFallback, setDetailFallback] = useState<DetailFallback | null>(null);
   const [player, setPlayer] = useState<PlayerState | null>(null);
   const [tasks, setTasks] = useState<DownloadTask[]>([]);
   const [remoteTasks, setRemoteTasks] = useState<RemoteTask[]>([]);
-  const [searchSeed, setSearchSeed] = useState('');
+  const [keyword, setKeyword] = useState('');
+  const [sites, setSites] = useState<SiteRow[]>([]);
   const [privateOpen, setPrivateOpen] = useState(false);
   const [privateCode, setPrivateCode] = useState('');
   const [privateBusy, setPrivateBusy] = useState(false);
   /** 动态码验证通过后先播启动动画，播完再切私密内容 */
   const [introOpen, setIntroOpen] = useState(false);
-  /** 设置从侧栏挪进左下角头像菜单，这里是弹窗开关 */
+  /** 头像在左下角，点开是设置弹窗 */
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
 
@@ -82,16 +90,18 @@ export default function App() {
     let alive = true;
     (async () => {
       try {
-        const [state, config, mode] = await Promise.all([
+        const [state, config, mode, list] = await Promise.all([
           call<SessionState>('auth.session'),
           call<AppSettings>('app.settings'),
           // 私密模式是主进程的内存状态：设置页切源会整页重载，重载后必须把它读回来，
           // 否则 source 回到初值 hongguo —— 表现就是「换个源就掉回红果」
           call<{ active: 'hongguo' | 'huangguo'; unlocked: boolean }>('source.state').catch(() => null),
+          call<SiteRow[]>('privateSite.sources').catch(() => []),
         ]);
         if (!alive) return;
         setSession(state);
         setSettings(config);
+        setSites(Array.isArray(list) ? list : []);
         if (mode?.active === 'huangguo' && mode.unlocked) setSource('huangguo');
         if (state.user) await refreshTasks();
       } catch (error) {
@@ -147,13 +157,16 @@ export default function App() {
   const openDetail = useCallback((id: string, fallback?: DetailFallback) => {
     setDetailId(id);
     setDetailFallback(fallback || null);
+    setBackView(view === 'library' ? 'library' : 'home');
     setView('detail');
+  }, [view]);
+
+  const startSearch = useCallback((value: string) => {
+    setKeyword(value);
+    setView('home');
   }, []);
 
-  const startSearch = useCallback((keyword: string) => {
-    setSearchSeed(keyword);
-    setView('search');
-  }, []);
+  const clearSearch = useCallback(() => setKeyword(''), []);
 
   const play = useCallback(
     (id: string, episode: number, title: string) => {
@@ -168,6 +181,7 @@ export default function App() {
       try {
         await call('source.leave');
         setSource('hongguo');
+        setKeyword('');
         setView('home');
         notify('已切回公开内容');
       } catch (error) {
@@ -201,6 +215,11 @@ export default function App() {
 
   /** 当前私密源：下载任务按它隔离（公开模式忽略） */
   const privateSite = settings?.privateSite || 'huangguoai';
+  const privateLabel = useMemo(() => {
+    if (source !== 'huangguo') return '';
+    return sites.find((row) => row.id === privateSite)?.name || '私密';
+  }, [source, sites, privateSite]);
+
   const libraryTasks = useMemo(
     () =>
       tasks.filter((task) => {
@@ -236,25 +255,31 @@ export default function App() {
     );
   }
 
+  /** 顶栏只属于首页；详情 / 播放 / 我的都是整页，各带自己的返回键 */
+  const showBar = view === 'home';
+
   return (
     <div className="app">
-      <Sidebar
-        view={view}
-        user={session.user}
-        server={session.server}
-        source={source}
-        activeDownloads={activeDownloads.length}
-        onNav={(next) => setView(next)}
-        onOpenSettings={() => setSettingsOpen(true)}
-      />
+      {showBar && (
+        <TopBar
+          keyword={keyword}
+          onSubmit={startSearch}
+          onClear={clearSearch}
+          privateLabel={privateLabel}
+          activeDownloads={activeDownloads.length}
+          onOpenLibrary={() => setView('library')}
+        />
+      )}
 
-      <main className="main">
-        {view === 'home' && <HomePage source={source} onOpen={openDetail} />}
-        {view === 'search' && <BrowsePage mode="search" seed={searchSeed} source={source} onOpen={openDetail} />}
+      <main className={`main${showBar ? ' with-bar' : ''}`}>
+        {view === 'home' && (
+          <HomePage source={source} keyword={keyword} onClearSearch={clearSearch} onOpen={openDetail} />
+        )}
         {view === 'library' && (
           <LibraryPage
             source={source}
             onOpen={openDetail}
+            onBack={() => setView('home')}
             tasks={libraryTasks}
             remote={remoteTasks}
             onRefresh={() => {
@@ -278,7 +303,7 @@ export default function App() {
             source={source}
             fallback={detailFallback}
             settings={settings}
-            onBack={() => setView('home')}
+            onBack={() => setView(backView)}
             onDownloaded={refreshTasks}
             onPlay={(episode) => play(detailId, episode, detailFallback?.title || '')}
             notify={notify}
@@ -297,8 +322,9 @@ export default function App() {
             onEpisode={(next) => setPlayer({ ...player, episode: next })}
           />
         )}
-        {view === 'settings' && <div className="page" />}
       </main>
+
+      <AvatarDock user={session.user} server={session.server} onOpenSettings={() => setSettingsOpen(true)} />
 
       {privateOpen && (
         <div className="modal-mask" onClick={() => !privateBusy && setPrivateOpen(false)}>
@@ -347,6 +373,7 @@ export default function App() {
                 setSettingsOpen(false);
                 setSession({ server: session.server, user: null });
                 setSource('hongguo');
+                setKeyword('');
                 setTasks([]);
               }}
             />
@@ -359,6 +386,7 @@ export default function App() {
           onDone={() => {
             setIntroOpen(false);
             setSource('huangguo');
+            setKeyword('');
             setView('home');
             notify('已进入私密模式');
           }}

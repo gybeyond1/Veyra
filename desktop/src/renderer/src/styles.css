@@ -191,27 +191,217 @@ input::placeholder {
   50% { transform: scale(0.94); opacity: 0.75; }
 }
 
-/* ---------- 布局 ---------- */
+/* ---------- 布局：没有侧栏，整窗都是内容 ---------- */
 .app {
-  display: grid;
-  grid-template-columns: 226px 1fr;
+  position: relative;
   height: 100%;
 }
 
-.sidebar {
-  background: linear-gradient(180deg, #11161d, #0c1015);
-  border-right: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  padding: 20px 14px 16px;
-  gap: 18px;
+.main {
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 24px 0 0;
+}
+/* 首页顶上压着顶栏，内容从它下面开始；往下翻封面从栏底下穿过 */
+.main.with-bar {
+  padding-top: 76px;
 }
 
-.brand {
+/* ---------- 顶栏：左搜索，右「我的」 ---------- */
+.topbar {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 66px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 24px;
+  z-index: 40;
+  background: rgba(9, 12, 17, 0.78);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+}
+.topbar-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  padding-right: 4px;
+  flex: none;
+}
+.topbar-logo {
+  height: 26px;
+  width: auto;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.search-field {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 340px;
+  max-width: 42vw;
+  height: 40px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  cursor: text;
+  transition: width 0.22s ease, border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+}
+.search-field:focus-within {
+  width: 430px;
+  background: rgba(255, 255, 255, 0.085);
+  border-color: rgba(243, 198, 105, 0.42);
+  box-shadow: 0 0 0 3px rgba(243, 198, 105, 0.08);
+}
+.search-field svg {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  color: var(--muted);
+}
+.search-field input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: none;
+  outline: none;
+  color: var(--text);
+  font-size: 14px;
+}
+.search-field input::placeholder {
+  color: var(--muted);
+}
+.search-clear {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--muted);
+  font-size: 15px;
+  line-height: 1;
+  padding: 0;
+}
+.search-clear:hover {
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.mode-pill {
+  font-size: 11px;
+  color: var(--gold);
+  background: rgba(243, 198, 105, 0.1);
+  border: 1px solid rgba(243, 198, 105, 0.24);
+  border-radius: 999px;
+  padding: 4px 10px;
+  max-width: 200px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.topbar-right {
+  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 4px 8px 10px;
+}
+.icon-btn {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  color: var(--text);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.icon-btn svg {
+  width: 20px;
+  height: 20px;
+}
+.icon-btn:hover {
+  background: rgba(243, 198, 105, 0.12);
+  border-color: rgba(243, 198, 105, 0.35);
+  color: var(--gold);
+}
+.icon-badge {
+  position: absolute;
+  top: -3px;
+  right: -3px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--gold);
+  color: #241a08;
+  font-size: 10px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  border: 2px solid #0b0e13;
+}
+
+/* ---------- 左下角头像：点开是设置 ---------- */
+.avatar-dock {
+  position: fixed;
+  left: 20px;
+  bottom: 20px;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: 5px;
+  border-radius: 999px;
+  background: rgba(12, 16, 22, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+.avatar-dock:hover {
+  border-color: rgba(243, 198, 105, 0.4);
+  background: rgba(16, 21, 28, 0.92);
+}
+.dock-label {
+  max-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--gold);
+  opacity: 0;
+  transition: max-width 0.2s ease, opacity 0.2s ease, padding 0.2s ease;
+}
+.avatar-dock:hover .dock-label {
+  max-width: 60px;
+  opacity: 1;
+  padding: 0 10px 0 9px;
+}
+/* 头像浮在封面之上，底下垫一层暗角，滚到浅色封面时也不糊在一起 */
+.avatar-dock::before {
+  content: '';
+  position: fixed;
+  left: 0;
+  bottom: 0;
+  width: 260px;
+  height: 160px;
+  pointer-events: none;
+  z-index: -1;
+  background: radial-gradient(140px 140px at 44px calc(100% - 44px), rgba(6, 9, 13, 0.82), rgba(6, 9, 13, 0) 72%);
 }
 .brand-mark {
   width: 32px;
@@ -231,88 +421,13 @@ input::placeholder {
   border-radius: 15px;
   font-size: 26px;
 }
-.brand-text strong {
-  display: block;
-  font-size: 16px;
-  letter-spacing: 0.4px;
-}
-.brand-text small {
-  color: var(--muted);
-  font-size: 11px;
-  letter-spacing: 1px;
-}
-
-.nav {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.nav-item {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 10px 12px;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  border: 1px solid transparent;
-  color: var(--muted);
-  text-align: left;
-  transition: background 0.15s ease, color 0.15s ease;
-}
-.nav-item:hover {
-  background: rgba(255, 255, 255, 0.045);
-  color: var(--text);
-}
-.nav-item.active {
-  background: rgba(243, 198, 105, 0.1);
-  border-color: rgba(243, 198, 105, 0.22);
-  color: var(--gold);
-  font-weight: 600;
-}
-.nav-icon {
-  width: 18px;
-  height: 18px;
-  display: grid;
-  place-items: center;
-}
-.nav-icon svg {
-  width: 100%;
-  height: 100%;
-}
-.nav-badge {
-  margin-left: auto;
-  background: var(--gold);
-  color: #241a08;
-  font-size: 11px;
-  font-weight: 800;
-  border-radius: 999px;
-  padding: 1px 7px;
-}
-
-.side-bottom {
-  margin-top: auto;
-  display: flex;
-  flex-direction: column;
-}
-.side-foot {
-  margin-top: 0;
-  border-top: 1px solid var(--line);
-  padding-top: 14px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.account {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-  flex: 1;
-}
+/* 头像：侧栏拆掉后只剩左下角这一颗，稍微放大一点 */
 .avatar {
-  width: 32px;
-  height: 32px;
+  position: relative;
+  width: 38px;
+  height: 38px;
   border-radius: 50%;
+  overflow: hidden;
   background: linear-gradient(140deg, #2a3442, #3a4658);
   display: grid;
   place-items: center;
@@ -320,36 +435,12 @@ input::placeholder {
   color: var(--gold);
   flex: none;
 }
-.account-meta {
-  min-width: 0;
-}
-.account-meta strong {
-  display: block;
-  font-size: 13px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.account-meta small {
-  display: block;
-  color: var(--muted);
-  font-size: 11px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 
-.main {
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 26px 34px 48px;
-}
 .page {
-  max-width: 1420px;
-  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 26px;
+  gap: 18px;
+  padding: 0 24px 92px;
   animation: fade 0.25s ease;
 }
 @keyframes fade {
@@ -357,33 +448,68 @@ input::placeholder {
   to { opacity: 1; transform: none; }
 }
 
-/* ---------- 首页 ---------- */
-.topbar {
+/* 播放页自己带标题栏，不留顶栏的位置；画面按窗口高度收着放，别撑出滚动条 */
+.page.player-page {
+  padding: 14px 20px 22px;
+  gap: 14px;
+}
+
+/* ---------- 首页：一面墙的封面 ---------- */
+/* 筛选行：短剧/漫剧 + 题材，压成一行，别把首屏顶掉 */
+.filter-row {
   display: flex;
   align-items: center;
-  gap: 18px;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-height: 36px;
 }
-.search-mini {
-  position: relative;
-  width: 340px;
+.filter-row .chips {
+  flex: 1;
+  min-width: 0;
 }
-.search-mini svg {
-  position: absolute;
-  left: 11px;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 16px;
-  height: 16px;
-  color: var(--muted);
+
+/* 搜索结果头 */
+.list-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
 }
-.search-mini input {
-  padding-left: 34px;
+.list-head h2 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: 0.3px;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
 }
-.topbar-tip {
-  margin-left: auto;
+.list-head h2 span {
   color: var(--muted);
   font-size: 12px;
-  letter-spacing: 0.3px;
+  font-weight: 500;
+}
+.list-head .chip {
+  margin-left: auto;
+}
+
+/* 我的：整页，自带返回键 */
+.library-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 18px;
+}
+.library-head .back {
+  margin: 2px 0 0;
+  flex: none;
+}
+.library-head-text h1 {
+  margin: 0 0 4px;
+  font-size: 26px;
+  letter-spacing: 0.4px;
+}
+.library-head-text p {
+  margin: 0;
+  color: var(--muted);
 }
 
 .hero-banner {
@@ -512,8 +638,10 @@ input::placeholder {
 
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(156px, 1fr));
-  gap: 18px 16px;
+  /* 卡宽固定在一个舒适区间，列数完全由窗口宽度决定 —— 窗口多宽就铺多宽，不留两侧白 */
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  gap: 22px 16px;
+  align-items: start;
 }
 
 .tile {
@@ -827,28 +955,6 @@ input::placeholder {
   max-width: none;
 }
 
-.search-bar {
-  display: flex;
-  gap: 12px;
-  max-width: 640px;
-  /* 输入框和按钮同高：input 撑开行高，按钮跟着拉伸，别各算各的 */
-  align-items: stretch;
-}
-.search-bar input {
-  /* flex:1 但不许把按钮挤扁；min-width:0 让长关键词在框内滚动而不是撑破布局 */
-  flex: 1;
-  min-width: 0;
-  padding: 11px 14px;
-  font-size: 15px;
-}
-.search-bar button {
-  /* 不参与收缩 + 禁止折行：之前被压到「一个字宽」，才有了上「搜」下「索」 */
-  flex: none;
-  white-space: nowrap;
-  padding: 0 22px;
-  font-size: 14px;
-}
-
 .pager {
   display: flex;
   align-items: center;
@@ -879,6 +985,12 @@ input::placeholder {
 .back {
   align-self: flex-start;
   margin-bottom: -10px;
+}
+/* 详情页留一点上限：集号按钮铺到 2560 会排成 40 个一行，读起来更累 */
+.detail-page {
+  width: 100%;
+  max-width: 1680px;
+  margin: 0 auto;
 }
 .detail-head {
   display: flex;
@@ -1594,7 +1706,10 @@ input::placeholder {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  /* 侧栏拆了，播放页自己居中；太宽的视频看着累，压在 1180 以内 */
+  width: 100%;
   max-width: 1180px;
+  margin: 0 auto;
 }
 .player-head {
   display: flex;
@@ -1626,6 +1741,10 @@ input::placeholder {
   background: #000;
   border-radius: var(--radius);
   overflow: hidden;
+  /* 没有侧栏之后画面可以更大，但高度不能超出窗口，否则标题栏会被顶出视野 */
+  width: min(100%, calc((100vh - 168px) * 16 / 9));
+  max-height: calc(100vh - 168px);
+  margin: 0 auto;
   aspect-ratio: 16 / 9;
   border: 1px solid var(--line);
 }
@@ -1861,96 +1980,17 @@ input::placeholder {
   outline: none;
 }
 
-/* ---- 侧栏：手机端同款图标 + 头像菜单 ---- */
-.brand-logo {
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  object-fit: cover;
-  flex: none;
-}
-.side-bottom {
-  position: relative;
-}
-.account-wrap {
-  position: relative;
-  width: 100%;
-}
-.account {
-  width: 100%;
-  padding: 6px;
-  border: none;
-  border-radius: 10px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.account:hover,
-.account.open {
-  background: rgba(255, 255, 255, 0.06);
-}
-.account .avatar {
-  position: relative;
-  overflow: hidden;
-}
-.account .avatar img {
+/* ---- 头像（左下角 dock） ---- */
+.avatar img {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
-.account .avatar em {
+.avatar em {
   position: relative;
   font-style: normal;
-}
-.account-more {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 16px;
-  line-height: 1;
-}
-.account-scrim {
-  position: fixed;
-  inset: 0;
-  z-index: 40;
-}
-.account-menu {
-  position: absolute;
-  left: 6px;
-  right: 6px;
-  bottom: 56px;
-  z-index: 41;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  background: #1b212b;
-  box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
-}
-.account-menu button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 9px 10px;
-  border: none;
-  border-radius: 8px;
-  background: none;
-  color: inherit;
-  font: inherit;
-  font-size: 13px;
-  text-align: left;
-  cursor: pointer;
-}
-.account-menu button:hover {
-  background: rgba(255, 255, 255, 0.07);
-}
-.menu-lock {
-  font-size: 12px;
 }
 
 /* ---- 设置弹窗 ---- */
