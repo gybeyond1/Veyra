@@ -8,13 +8,10 @@ interface Props {
   notify: (text: string, tone?: 'info' | 'error') => void;
   onSaved: (settings: AppSettings) => void;
   onClose?: () => void;
-  /** 当前内容源：决定「私密模式」按钮显示进入还是返回 */
-  source: 'hongguo' | 'huangguo';
-  onTogglePrivate: () => void;
   onLogout: () => void;
 }
 
-export default function SettingsPage({ settings, notify, onSaved, onClose, source, onTogglePrivate, onLogout }: Props) {
+export default function SettingsPage({ settings, notify, onSaved, onClose, onLogout }: Props) {
   const [info, setInfo] = useState<ServerInfo | null>(null);
   const [draft, setDraft] = useState<AppSettings | null>(settings);
   const [saving, setSaving] = useState(false);
@@ -151,21 +148,7 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, sourc
 
           <section className="panel">
             <h2>账号</h2>
-            <div className="row">
-              <div>
-                <strong>私密模式</strong>
-                <p>
-                  {source === 'huangguo'
-                    ? '当前在私密内容里，切回公开内容不需要验证。'
-                    : '进入私密内容需要输入验证器里的 6 位动态码。'}
-                </p>
-              </div>
-              <div className="row-ctrl">
-                <button type="button" className={source === 'huangguo' ? 'ghost' : 'primary'} onClick={onTogglePrivate}>
-                  {source === 'huangguo' ? '返回公开模式' : '进入私密模式'}
-                </button>
-              </div>
-            </div>
+            <p className="hint">换内容源不用进这里：首页搜索框右边那颗标签，点开就能在红果和五个私密源之间切。</p>
             <div className="row">
               <div>
                 <strong>退出登录</strong>
@@ -180,8 +163,6 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, sourc
           </section>
 
           <DevicePanel notify={notify} />
-
-          {source === 'huangguo' && <PrivateSitePanel notify={notify} />}
 
           <section className="panel">
             <h2>下载</h2>
@@ -527,69 +508,6 @@ function DevicePanel({ notify }: { notify: (text: string, tone?: 'info' | 'error
           )}
         </div>
       ))}
-    </section>
-  );
-}
-
-interface SiteRow {
-  id: string;
-  name: string;
-  description?: string;
-}
-
-/**
- * 私密内容源：清单由主进程给（本机清单为骨架，后端下发的同名源以后端为准），
- * 五个源都在本机解析，解析不通时自动改走后端，断网也能用。
- * 切换后整页重载：首页/分类/详情的缓存都按源存，混着显示比刷新一次更难受。
- */
-function PrivateSitePanel({ notify }: { notify: (text: string, tone?: 'info' | 'error') => void }) {
-  const [sites, setSites] = useState<SiteRow[]>([]);
-  const [current, setCurrent] = useState('huangguoai');
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    call<AppSettings>('app.settings')
-      .then((data) => setCurrent(String(data?.privateSite || 'huangguoai')))
-      .catch(() => undefined);
-    call<SiteRow[]>('privateSite.sources')
-      .then((rows) => setSites(Array.isArray(rows) ? rows : []))
-      .catch(() => setSites([]));
-  }, []);
-
-  async function pick(id: string) {
-    if (id === current || busy) return;
-    setBusy(true);
-    try {
-      await call('app.saveSettings', { privateSite: id });
-      notify('已切换内容源，正在刷新');
-      // 换源等于换一套内容：缓存、片单、当前页全部重来，重载最干净
-      setTimeout(() => location.reload(), 260);
-    } catch (issue) {
-      notify(errorText(issue), 'error');
-      setBusy(false);
-    }
-  }
-
-  const rows: SiteRow[] = sites.filter((row) => row.id);
-
-  return (
-    <section className="panel">
-      <h2>私密内容源</h2>
-      <p className="hint">五个源都在本机解析（与手机端同一套协议），解析不通时自动改走服务器，没网也能用。</p>
-      <div className="site-picker">
-        {rows.map((row) => (
-          <button
-            key={row.id}
-            type="button"
-            className={`site-choice${row.id === current ? ' is-active' : ''}`}
-            disabled={busy}
-            onClick={() => void pick(row.id)}
-          >
-            <strong>{row.name}</strong>
-            <small>{row.description || ''}</small>
-          </button>
-        ))}
-      </div>
     </section>
   );
 }

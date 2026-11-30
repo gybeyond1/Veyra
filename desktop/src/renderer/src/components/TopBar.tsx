@@ -1,26 +1,51 @@
 import { useEffect, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+
+export interface SiteRow {
+  id: string;
+  name: string;
+  description?: string;
+}
 
 interface Props {
   /** 已提交的搜索词（由 App 持有，用于判断当前是否在搜索结果里） */
   keyword: string;
   onSubmit: (value: string) => void;
   onClear: () => void;
-  /** 私密源名，公开模式传空串 —— 只在私密模式显示那颗金色小标 */
-  privateLabel: string;
+  /** 当前内容源：hongguo 公开 / huangguo 私密 */
+  source: 'hongguo' | 'huangguo';
+  /** 私密模式下正在用哪个源 */
+  privateSite: string;
+  /** 五个私密源（主进程给的清单） */
+  sites: SiteRow[];
+  /** 选了一个源：'hongguo' 或私密源 id。要不要验证动态码由 App 判断 */
+  onPickSource: (id: string) => void;
   activeDownloads: number;
   onOpenLibrary: () => void;
 }
 
 /**
- * 顶部一条：左边品牌 + 搜索框，右边「我的」。
+ * 顶部一条：左边品牌 + 搜索框，中间一颗「源标签」，右边「我的」。
  *
- * 桌面端原来靠左侧 226px 侧栏放导航，等于把一整列窗口白白交出去；
- * 现在导航只剩两件事——搜索和我的——都收到这一条里，剩下的窗口全部给封面。
- * 固定吸顶 + 毛玻璃：往下翻封面从它下面穿过，随时能搜、随时能进「我的」。
+ * 源标签就是切换内容源的地方 —— 公开的红果和五个私密源都在同一个下拉里，
+ * 不用再进设置点两次（以前换私密源要开设置面板、选完还整页重载）。
  */
-export default function TopBar({ keyword, onSubmit, onClear, privateLabel, activeDownloads, onOpenLibrary }: Props) {
+export default function TopBar({
+  keyword,
+  onSubmit,
+  onClear,
+  source,
+  privateSite,
+  sites,
+  onPickSource,
+  activeDownloads,
+  onOpenLibrary,
+}: Props) {
   const [text, setText] = useState(keyword);
+  const [open, setOpen] = useState(false);
   const input = useRef<HTMLInputElement | null>(null);
+  const menu = useRef<HTMLDivElement | null>(null);
+  const pop = useRef<HTMLDivElement | null>(null);
 
   // 外面清了搜索（切源、点清除），输入框跟着空
   useEffect(() => {
@@ -43,11 +68,54 @@ export default function TopBar({ keyword, onSubmit, onClear, privateLabel, activ
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  // 点别处 / 按 Esc 收起下拉
+  useEffect(() => {
+    if (!open) return;
+    function onDown(event: MouseEvent) {
+      if (menu.current && !menu.current.contains(event.target as Node)) setOpen(false);
+    }
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [open]);
+
+  // 展开后焦点进第一项：鼠标点开和键盘都能接着用方向键
+  useEffect(() => {
+    if (!open) return;
+    const first = pop.current?.querySelector<HTMLButtonElement>('.source-item.is-current')
+      || pop.current?.querySelector<HTMLButtonElement>('.source-item');
+    first?.focus();
+  }, [open]);
+
   function submit() {
     const value = text.trim();
     if (!value) return;
     onSubmit(value);
   }
+
+  function pick(id: string) {
+    setOpen(false);
+    onPickSource(id);
+  }
+
+  /** 下拉里的方向键：上下移动焦点，回车选中，左右键不参与 */
+  function onPopKey(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape') {
+      setOpen(false);
+      return;
+    }
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    event.preventDefault();
+    const items = Array.from(pop.current?.querySelectorAll<HTMLButtonElement>('.source-item') || []);
+    if (!items.length) return;
+    const at = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === 'ArrowDown'
+      ? (at < 0 || at === items.length - 1 ? 0 : at + 1)
+      : (at <= 0 ? items.length - 1 : at - 1);
+    items[next].focus();
+  }
+
+  const currentName = sites.find((row) => row.id === privateSite)?.name || '私密';
+  const isPrivate = source === 'huangguo';
 
   return (
     <header className="topbar">
@@ -92,7 +160,68 @@ export default function TopBar({ keyword, onSubmit, onClear, privateLabel, activ
         )}
       </label>
 
-      {privateLabel && <span className="mode-pill">私密 · {privateLabel}</span>}
+      <div className="source-menu" ref={menu}>
+        <button
+          type="button"
+          className={`mode-pill${isPrivate ? ' is-private' : ''}`}
+          title="切换内容源"
+          aria-haspopup="listbox"
+          aria-expanded={open}
+          onClick={() => setOpen((value) => !value)}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault();
+              setOpen(true);
+            }
+          }}
+        >
+          <i className="mode-dot" aria-hidden="true" />
+          <span className="mode-text">{isPrivate ? `私密 · ${currentName}` : '公开 · 红果'}</span>
+          <i className="mode-caret" aria-hidden="true" />
+        </button>
+
+        {open && (
+          <div className="source-pop" role="listbox" ref={pop} onKeyDown={onPopKey}>
+            <p className="source-group">公开</p>
+            <button
+              type="button"
+              role="option"
+              aria-selected={!isPrivate}
+              className={`source-item${!isPrivate ? ' is-current' : ''}`}
+              onClick={() => pick('hongguo')}
+            >
+              <span>
+                <strong>红果</strong>
+                <small>公开内容，不用动态码</small>
+              </span>
+              {!isPrivate && <i className="source-check" aria-hidden="true">✓</i>}
+            </button>
+
+            <p className="source-group">私密源</p>
+            {sites.map((row) => {
+              const active = isPrivate && row.id === privateSite;
+              return (
+                <button
+                  key={row.id}
+                  type="button"
+                  role="option"
+                  aria-selected={active}
+                  className={`source-item${active ? ' is-current' : ''}`}
+                  onClick={() => pick(row.id)}
+                >
+                  <span>
+                    <strong>{row.name}</strong>
+                    {row.description && <small>{row.description}</small>}
+                  </span>
+                  {active && <i className="source-check" aria-hidden="true">✓</i>}
+                </button>
+              );
+            })}
+
+            <p className="source-foot">本次启动内验证一次动态码，之后切别的私密源不再询问</p>
+          </div>
+        )}
+      </div>
 
       <div className="topbar-right">
         <button type="button" className="icon-btn" title="我的" onClick={onOpenLibrary}>

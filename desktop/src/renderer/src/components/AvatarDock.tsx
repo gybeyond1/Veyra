@@ -7,21 +7,26 @@ interface Props {
   onOpenSettings: () => void;
 }
 
+/** 服务端只有三种角色，界面上照用户的说法叫「管理员 / 特权组 / 普通用户」 */
+const ROLE_LABEL: Record<string, string> = { admin: '管理员', vip: '特权组', user: '普通用户' };
+
 /**
- * 左下角只有一个头像。导航收进顶栏之后，设置不需要再占一列位置，
- * 挂在这里既不妨碍看封面，又比藏在菜单里好找——悬停会浮出「设置」。
+ * 左下角只有一颗头像，点开是设置。
+ * 头像下面是用户组角标，一眼能看出当前账号是什么身份。
  */
 export default function AvatarDock({ user, server, onOpenSettings }: Props) {
   const [broken, setBroken] = useState(false);
   const base = server.replace(/\/+$/, '');
   const avatar = !broken && base ? `${base}${user.avatar || `/api/avatar/${user.id}.jpg`}` : '';
+  const role = ROLE_LABEL[user.role] ? user.role : 'user';
 
   return (
-    <button type="button" className="avatar-dock" onClick={onOpenSettings} title="设置">
-      <span className="avatar">
+    <button type="button" className="avatar-dock" onClick={onOpenSettings} title="打开设置">
+      <span className={`avatar role-${role}`}>
         {avatar && <img src={avatar} alt="" onError={() => setBroken(true)} />}
         <em>{(user.username || '?').slice(0, 1).toUpperCase()}</em>
       </span>
+      <span className={`role-tag is-${role}`}>{ROLE_LABEL[role]}</span>
       <span className="dock-label">设置</span>
     </button>
   );

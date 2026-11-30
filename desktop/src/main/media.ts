@@ -10,7 +10,7 @@ import { fetchBinary, fetchBinaryFast, requestJson } from './http';
 import { serverModules } from './server-modules';
 import * as remoteSite from './remote-site';
 import { providerOf } from './private/registry';
-import { coverHostBroken, loadCover } from './private/cover';
+import { coverHandsOver, coverHostBroken, loadCover, peekCover } from './private/cover';
 import { session } from './session';
 import { readSettings } from './store';
 import { list as listTasks } from './downloads';
@@ -1079,16 +1079,35 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     // 渲染层 <img src> 直接指过来（懒加载、浏览器缓存照常生效），
     // 不用把几百 KB 的 base64 塞进首页 IPC。
     const [, , siteRaw] = url.pathname.split('/');
+    const site = decodeURIComponent(siteRaw || '');
     const target = url.searchParams.get('url') || '';
     try {
-      const entry = await loadCover(decodeURIComponent(siteRaw || ''), target);
+      /* 先看本地（内存 / 磁盘）：有就直接发字节，一张图都不再走网络 */
+      const cached = peekCover(site, target);
+      if (cached) {
+        res.writeHead(200, {
+          'Content-Type': cached.type,
+          'Content-Length': cached.body.length,
+          'Cache-Control': 'private, max-age=600',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end(cached.body);
+        return;
+      }
+      /*
+       * 帝果这类图床只认浏览器 / 住宅出口（Cloudflare 掐机房 IP、也掐 Node 的 TLS
+       * 指纹），本机取不到不等于用户取不到。直接 302 让 <img> 用 Chromium 的网络栈
+       * 去取，同时在后台补一次缓存 —— 能取到就落盘，下次进来直接发字节。
+       * 302 必须抢在熔断判断前面，否则「本机试过一次失败」会把唯一能出图的路堵死。
+       */
+      if (coverHandsOver(site) && /^https?:\/\//i.test(target)) {
+        void loadCover(site, target).catch(() => undefined);
+        res.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
+        res.end();
+        return;
+      }
+      const entry = await loadCover(site, target);
       if (!entry) {
-        /*
-         * 主进程（Node / curl）取不到时把原图交回渲染层：<img> 跟着这个 302
-         * 用 Chromium 的网络栈去取。帝果这类图床按 TLS 指纹拦 Node —— 手机
-         * （OkHttp）和 WebUI（浏览器）都能过，只有主进程过不去。
-         * 这和 WebUI「后端 302 让客户端自己取」是同一条退路。
-         */
         if (coverHostBroken(target)) {
           // 整站熔断期：浏览器去也一样不通，别让一屏 24 张图各等一遍超时
           return json(res, 503, { error: '封面图床暂时不可达' });

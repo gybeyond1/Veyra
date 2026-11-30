@@ -298,17 +298,163 @@ input::placeholder {
   background: rgba(255, 255, 255, 0.18);
 }
 
+/* ---------- 源标签：点开是公开 + 五个私密源的下拉 ---------- */
+.source-menu {
+  position: relative;
+  flex: none;
+}
 .mode-pill {
-  font-size: 11px;
-  color: var(--gold);
-  background: rgba(243, 198, 105, 0.1);
-  border: 1px solid rgba(243, 198, 105, 0.24);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 10px 0 11px;
   border-radius: 999px;
-  padding: 4px 10px;
-  max-width: 200px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.055);
+  color: var(--muted);
+  font-size: 12px;
   white-space: nowrap;
+  transition: border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+.mode-pill:hover,
+.mode-pill[aria-expanded='true'] {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text);
+}
+.mode-pill.is-private {
+  color: var(--gold);
+  border-color: rgba(243, 198, 105, 0.28);
+  background: rgba(243, 198, 105, 0.1);
+}
+.mode-pill.is-private:hover,
+.mode-pill.is-private[aria-expanded='true'] {
+  border-color: rgba(243, 198, 105, 0.5);
+  background: rgba(243, 198, 105, 0.16);
+}
+.mode-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.9;
+  flex: none;
+}
+.mode-text {
+  max-width: 170px;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.mode-caret {
+  width: 0;
+  height: 0;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 4px solid currentColor;
+  opacity: 0.7;
+  flex: none;
+  transition: transform 0.16s ease;
+}
+.mode-pill[aria-expanded='true'] .mode-caret {
+  transform: rotate(180deg);
+}
+
+.source-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 60;
+  width: 264px;
+  max-height: min(70vh, 460px);
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  background: rgba(16, 21, 28, 0.97);
+  backdrop-filter: blur(20px) saturate(140%);
+  -webkit-backdrop-filter: blur(20px) saturate(140%);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  animation: pop-in 0.14s ease;
+}
+.source-group {
+  margin: 10px 8px 5px;
+  font-size: 10px;
+  letter-spacing: 1px;
+  color: var(--muted);
+}
+.source-group:first-child {
+  margin-top: 2px;
+}
+.source-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  text-align: left;
+  color: var(--text);
+}
+.source-item + .source-item {
+  margin-top: 2px;
+}
+.source-item:hover,
+.source-item:focus-visible {
+  background: rgba(255, 255, 255, 0.07);
+  outline: none;
+}
+.source-item > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.source-item strong {
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.source-item small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.source-item.is-current {
+  background: rgba(243, 198, 105, 0.1);
+}
+.source-item.is-current strong {
+  color: var(--gold);
+}
+.source-check {
+  color: var(--gold);
+  font-style: normal;
+  font-size: 12px;
+  flex: none;
+}
+.source-foot {
+  margin: 8px 6px 2px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 .topbar-right {
@@ -358,50 +504,64 @@ input::placeholder {
 /* ---------- 左下角头像：点开是设置 ---------- */
 .avatar-dock {
   position: fixed;
-  left: 20px;
-  bottom: 20px;
+  left: 24px;
+  bottom: 22px;
   z-index: 45;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  gap: 0;
-  padding: 5px;
-  border-radius: 999px;
-  background: rgba(12, 16, 22, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
-  transition: border-color 0.16s ease, background 0.16s ease;
-}
-.avatar-dock:hover {
-  border-color: rgba(243, 198, 105, 0.4);
-  background: rgba(16, 21, 28, 0.92);
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
 }
 .dock-label {
-  max-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
+  position: absolute;
+  left: calc(100% + 10px);
+  top: 28px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(16, 21, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   font-size: 12px;
   color: var(--gold);
+  white-space: nowrap;
   opacity: 0;
-  transition: max-width 0.2s ease, opacity 0.2s ease, padding 0.2s ease;
+  transform: translateX(-4px);
+  pointer-events: none;
+  transition: opacity 0.16s ease, transform 0.16s ease;
 }
 .avatar-dock:hover .dock-label {
-  max-width: 60px;
   opacity: 1;
-  padding: 0 10px 0 9px;
+  transform: none;
 }
-/* 头像浮在封面之上，底下垫一层暗角，滚到浅色封面时也不糊在一起 */
-.avatar-dock::before {
-  content: '';
-  position: fixed;
-  left: 0;
-  bottom: 0;
-  width: 260px;
-  height: 160px;
-  pointer-events: none;
-  z-index: -1;
-  background: radial-gradient(140px 140px at 44px calc(100% - 44px), rgba(6, 9, 13, 0.82), rgba(6, 9, 13, 0) 72%);
+/* 用户组角标：贴在头像下面，金色=管理员，淡金=特权组，灰色=普通 */
+.role-tag {
+  font-size: 11px;
+  line-height: 1.5;
+  padding: 1px 9px;
+  border-radius: 999px;
+  letter-spacing: 0.4px;
+  color: var(--muted);
+  background: rgba(12, 16, 22, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  white-space: nowrap;
+}
+.role-tag.is-admin {
+  color: #241a08;
+  font-weight: 700;
+  background: linear-gradient(140deg, var(--gold), #e0a94a);
+  border-color: transparent;
+  box-shadow: 0 4px 14px rgba(243, 198, 105, 0.25);
+}
+.role-tag.is-vip {
+  color: var(--gold);
+  font-weight: 600;
+  background: rgba(243, 198, 105, 0.14);
+  border-color: rgba(243, 198, 105, 0.34);
 }
 .brand-mark {
   width: 32px;
@@ -421,19 +581,30 @@ input::placeholder {
   border-radius: 15px;
   font-size: 26px;
 }
-/* 头像：侧栏拆掉后只剩左下角这一颗，稍微放大一点 */
+/* 头像：侧栏拆掉后只剩左下角这一颗，这里是全窗口唯一的人像，做到 76px */
 .avatar {
   position: relative;
-  width: 38px;
-  height: 38px;
+  width: 76px;
+  height: 76px;
   border-radius: 50%;
   overflow: hidden;
   background: linear-gradient(140deg, #2a3442, #3a4658);
   display: grid;
   place-items: center;
   font-weight: 700;
+  font-size: 26px;
   color: var(--gold);
   flex: none;
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.avatar-dock:hover .avatar {
+  border-color: rgba(243, 198, 105, 0.75);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55), 0 0 0 3px rgba(243, 198, 105, 0.16);
+}
+.avatar.role-admin {
+  border-color: rgba(243, 198, 105, 0.55);
 }
 
 .page {
@@ -2042,44 +2213,6 @@ input::placeholder {
 }
 /* 设备管理：一行一台，改名/移除在右边，展开的确认条单独占一行 */
 /* 私密内容源：一行一个，当前源高亮；点一下换源并重载 */
-.site-picker {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 10px;
-}
-.site-choice {
-  flex: 1 1 200px;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--panel-2);
-  text-align: left;
-  cursor: pointer;
-}
-.site-choice strong {
-  font-size: 13px;
-}
-.site-choice small {
-  font-size: 11.5px;
-  color: var(--muted);
-  line-height: 1.5;
-}
-.site-choice.is-active {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--panel-2));
-}
-.site-choice.is-active strong {
-  color: var(--accent);
-}
-.site-choice:disabled {
-  opacity: 0.6;
-  cursor: default;
-}
-
 .device-row {
   display: flex;
   flex-wrap: wrap;

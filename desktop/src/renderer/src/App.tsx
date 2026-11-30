@@ -40,6 +40,10 @@ export default function App() {
   /** 从「我的」点进详情，返回时回到「我的」而不是首页 */
   const [backView, setBackView] = useState<View>('home');
   const [source, setSource] = useState<Source>('hongguo');
+  /** 本次启动内已经验证过动态码：之后切任何私密源都不再问 */
+  const [unlocked, setUnlocked] = useState(false);
+  /** 输了动态码之后要进哪个源（源标签下拉里点的那个） */
+  const [pendingSite, setPendingSite] = useState('');
   const [detailId, setDetailId] = useState('');
   const [detailFallback, setDetailFallback] = useState<DetailFallback | null>(null);
   const [player, setPlayer] = useState<PlayerState | null>(null);
@@ -102,6 +106,7 @@ export default function App() {
         setSession(state);
         setSettings(config);
         setSites(Array.isArray(list) ? list : []);
+        if (mode?.unlocked) setUnlocked(true);
         if (mode?.active === 'huangguo' && mode.unlocked) setSource('huangguo');
         if (state.user) await refreshTasks();
       } catch (error) {
@@ -176,21 +181,51 @@ export default function App() {
     [source],
   );
 
-  async function togglePrivate() {
-    if (source === 'huangguo') {
-      try {
-        await call('source.leave');
-        setSource('hongguo');
-        setKeyword('');
-        setView('home');
-        notify('已切回公开内容');
-      } catch (error) {
-        notify(errorText(error), 'error');
+  /** 当前私密源：下载任务按它隔离（公开模式忽略） */
+  const privateSite = settings?.privateSite || 'huangguoai';
+  /** 换源 / 换私密源都要把首页整份重来，用 key 直接重挂，分页和筛选一起清掉 */
+  const sourceKey = `${source}:${privateSite}`;
+
+  /**
+   * 换源：公开的红果 ↔ 五个私密源，都在顶栏那颗标签里点。
+   * 动态码一个进程只验一次 —— 验过之后切到别的私密源直接换，
+   * 关掉软件重开才需要再验（这是桌面端和电视端一致的规矩）。
+   */
+  const applySite = useCallback(
+    async (id: string) => {
+      if (id !== 'hongguo' && id !== privateSite) {
+        const saved = await call<AppSettings>('app.saveSettings', { privateSite: id });
+        setSettings(saved);
       }
-      return;
+      setSource(id === 'hongguo' ? 'hongguo' : 'huangguo');
+      setKeyword('');
+      setDetailId('');
+      setView('home');
+    },
+    [privateSite],
+  );
+
+  async function pickSource(id: string) {
+    try {
+      if (id === 'hongguo') {
+        if (source === 'hongguo') return;
+        await call('source.leave');
+        await applySite('hongguo');
+        notify('已切回红果（公开内容）');
+        return;
+      }
+      if (source === 'huangguo' && id === privateSite) return;
+      if (!unlocked) {
+        setPendingSite(id);
+        setPrivateCode('');
+        setPrivateOpen(true);
+        return;
+      }
+      await applySite(id);
+      notify(`已切到 ${sites.find((row) => row.id === id)?.name || '私密源'}`);
+    } catch (error) {
+      notify(errorText(error), 'error');
     }
-    setPrivateCode('');
-    setPrivateOpen(true);
   }
 
   async function submitPrivate() {
@@ -199,6 +234,7 @@ export default function App() {
     try {
       await call('source.enter', { code: privateCode });
       setPrivateOpen(false);
+      setUnlocked(true);
       // 先放动画；切 source 的动作放到 onDone 里
       setIntroOpen(true);
     } catch (error) {
@@ -212,13 +248,6 @@ export default function App() {
     () => tasks.filter((task) => task.status === 'downloading' || task.status === 'merging' || task.status === 'queued'),
     [tasks],
   );
-
-  /** 当前私密源：下载任务按它隔离（公开模式忽略） */
-  const privateSite = settings?.privateSite || 'huangguoai';
-  const privateLabel = useMemo(() => {
-    if (source !== 'huangguo') return '';
-    return sites.find((row) => row.id === privateSite)?.name || '私密';
-  }, [source, sites, privateSite]);
 
   const libraryTasks = useMemo(
     () =>
@@ -265,7 +294,10 @@ export default function App() {
           keyword={keyword}
           onSubmit={startSearch}
           onClear={clearSearch}
-          privateLabel={privateLabel}
+          source={source}
+          privateSite={privateSite}
+          sites={sites}
+          onPickSource={(id) => void pickSource(id)}
           activeDownloads={activeDownloads.length}
           onOpenLibrary={() => setView('library')}
         />
@@ -273,7 +305,7 @@ export default function App() {
 
       <main className={`main${showBar ? ' with-bar' : ''}`}>
         {view === 'home' && (
-          <HomePage source={source} keyword={keyword} onClearSearch={clearSearch} onOpen={openDetail} />
+          <HomePage key={sourceKey} source={source} keyword={keyword} onClearSearch={clearSearch} onOpen={openDetail} />
         )}
         {view === 'library' && (
           <LibraryPage
@@ -327,10 +359,17 @@ export default function App() {
       <AvatarDock user={session.user} server={session.server} onOpenSettings={() => setSettingsOpen(true)} />
 
       {privateOpen && (
-        <div className="modal-mask" onClick={() => !privateBusy && setPrivateOpen(false)}>
+        <div
+          className="modal-mask"
+          onClick={() => {
+            if (privateBusy) return;
+            setPrivateOpen(false);
+            setPendingSite('');
+          }}
+        >
           <div className="modal" onClick={(event) => event.stopPropagation()}>
-            <h2>进入私密模式</h2>
-            <p className="modal-desc">输入验证器里的 6 位动态码。桌面端每次启动后首次进入都需要验证。</p>
+            <h2>进入私密源{pendingSite ? ` · ${sites.find((row) => row.id === pendingSite)?.name || ''}` : ''}</h2>
+            <p className="modal-desc">输入验证器里的 6 位动态码。本次启动只需验证一次，之后切换其它私密源不再询问。</p>
             <input
               className="private-code"
               value={privateCode}
@@ -344,7 +383,15 @@ export default function App() {
               }}
             />
             <div className="modal-actions">
-              <button type="button" className="ghost" onClick={() => setPrivateOpen(false)} disabled={privateBusy}>
+              <button
+                type="button"
+                className="ghost"
+                onClick={() => {
+                  setPrivateOpen(false);
+                  setPendingSite('');
+                }}
+                disabled={privateBusy}
+              >
                 取消
               </button>
               <button type="button" className="primary" onClick={submitPrivate} disabled={privateBusy || privateCode.length !== 6}>
@@ -363,16 +410,12 @@ export default function App() {
               notify={notify}
               onSaved={(next) => setSettings(next)}
               onClose={() => setSettingsOpen(false)}
-              source={source}
-              onTogglePrivate={async () => {
-                setSettingsOpen(false);
-                await togglePrivate();
-              }}
               onLogout={async () => {
                 await call('auth.logout');
                 setSettingsOpen(false);
                 setSession({ server: session.server, user: null });
                 setSource('hongguo');
+                setUnlocked(false);
                 setKeyword('');
                 setTasks([]);
               }}
@@ -385,10 +428,12 @@ export default function App() {
         <IntroOverlay
           onDone={() => {
             setIntroOpen(false);
-            setSource('huangguo');
-            setKeyword('');
-            setView('home');
-            notify('已进入私密模式');
+            const target = pendingSite || privateSite;
+            setPendingSite('');
+            void applySite(target).then(() => {
+              const name = sites.find((row) => row.id === target)?.name || '私密内容';
+              notify(`已进入 ${name}`);
+            });
           }}
         />
       )}

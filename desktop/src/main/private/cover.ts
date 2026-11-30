@@ -27,6 +27,8 @@ const MEMORY_TTL = 10 * 60 * 1000;
  *  12 秒是给「Node 探测 3s + curl 兜底 6s」留够余量 —— 帝果这类站 Node 必然超时，
  *  预算太紧就会在 curl 还没回来时被截断，表现就是「封面永远是灰的」。 */
 const COVER_BUDGET = 12000;
+/** 帝果这类「浏览器才取得到」的图床：本机只探这么久，拿不到就交回渲染层 */
+const PROBE_BUDGET = 3200;
 
 interface Entry {
   body: Buffer;
@@ -37,6 +39,8 @@ interface Entry {
 const memory = new Map<string, Entry>();
 /** 同一个图床连续两次「连响应都没拿到」就熔断 45 秒，别让一屏 24 张图各跑一遍超时 */
 const breakers = new Map<string, { fails: number; until: number }>();
+/** 正在探测的图床：一屏 24 张图不该同时开 24 条注定超时的连接 */
+const probing = new Set<string>();
 const BREAKER_AFTER = 2;
 const BREAKER_MS = 45 * 1000;
 
@@ -123,14 +127,19 @@ function markFail(host: string): void {
   breakers.set(host, fails >= BREAKER_AFTER ? { fails: 0, until: Date.now() + BREAKER_MS } : { fails, until: 0 });
 }
 
-/** 直连取图：先裸取，401/403 再补源站 Referer（图床防盗链两派都有） */
-async function fetchDirect(url: string, budget: number, referer?: string): Promise<Res | null> {
+/**
+ * 直连取图：先裸取，401/403 再补源站 Referer（图床防盗链两派都有）。
+ * probe=true 时不走 curl 兜底 —— curl 每条要多花 3 秒，而探测期只是想知道
+ * 「本机这个出口到底通不通」，两个通道都试一遍纯属浪费时间。
+ */
+async function fetchDirect(url: string, budget: number, referer?: string, probe = false): Promise<Res | null> {
   try {
     return await requestVia(url, {
       headers: { Accept: 'image/*,*/*', ...(referer ? { Referer: referer } : {}) },
       timeout: Math.max(1500, Math.min(budget, 12000)),
       maxBytes: 8 << 20,
       proxy: proxyOf() || undefined,
+      fallbackCurl: !probe,
     });
   } catch {
     return null;
@@ -143,8 +152,11 @@ function accept(res: Res | null): Buffer | null {
   return imageType(body) ? body : null;
 }
 
-/** 取一张封面，返回可直接写进响应的字节与类型 */
-export async function loadCover(site: string, rawUrl: string): Promise<Entry | null> {
+/**
+ * 只看本地有没有：内存 → 磁盘。不发任何网络请求。
+ * 「只能靠浏览器取」的源用它先探一下 —— 有缓存就直出，没有就先 302 再后台补缓存。
+ */
+export function peekCover(site: string, rawUrl: string): Entry | null {
   const url = String(rawUrl || '').trim();
   if (!/^https?:\/\//i.test(url)) return null;
   const key = `${site}|${url}`;
@@ -156,6 +168,42 @@ export async function loadCover(site: string, rawUrl: string): Promise<Entry | n
     memory.set(key, disk);
     return disk;
   }
+  return null;
+}
+
+/**
+ * 帝果这类「只认住宅 / 浏览器出口」的图床：给一个很短的探测窗口。
+ * 家里宽带有时能过，过了就落盘缓存；过不去立刻收手，交给渲染层去取。
+ * 同一时刻只允许一条探测（见 probing），一屏 24 张图不该开 24 条注定超时的连接。
+ */
+async function probeDirect(target: URL, referer: string): Promise<{ body: Buffer; type: string } | null> {
+  const siteReferer = String(referer || '').trim();
+  const edge = Date.now() + PROBE_BUDGET;
+  for (const candidate of coverVariants(target)) {
+    const budget = Math.min(PROBE_BUDGET, edge - Date.now());
+    if (budget < 600) break;
+    const res = await fetchDirect(candidate.toString(), budget, undefined, true);
+    let body = accept(res);
+    /*
+     * 补 Referer 只在「拿到响应但不是图」时值得做：那是防盗链的 HTML 反盗链页。
+     * 连响应都没有说明出口被掐，补什么头都一样，别再多花一个超时。
+     */
+    if (!body && res && siteReferer) {
+      body = accept(await fetchDirect(candidate.toString(), budget, siteReferer, true));
+    }
+    if (body) return { body, type: imageType(body) };
+  }
+  markFail(target.host);
+  return null;
+}
+
+/** 取一张封面，返回可直接写进响应的字节与类型 */
+export async function loadCover(site: string, rawUrl: string): Promise<Entry | null> {
+  const cached = peekCover(site, rawUrl);
+  if (cached) return cached;
+  const url = String(rawUrl || '').trim();
+  if (!/^https?:\/\//i.test(url)) return null;
+  const key = `${site}|${url}`;
 
   let target: URL;
   try {
@@ -177,25 +225,22 @@ export async function loadCover(site: string, rawUrl: string): Promise<Entry | n
     return entry;
   };
 
-  /* 帝果这类纯图源：本机直连优先，省掉「本机 → 后端 → 源站 → 后端 → 本机」一整圈 */
+  /*
+   * 帝果这类纯图源：图床（Cloudflare 前置）只认住宅 / 浏览器出口，机房 IP 直接 reset，
+   * Node 的 TLS 指纹也常常过不去。所以只给一个很短的探测窗口，拿不到就收手 ——
+   * 上层会把原图 302 回渲染层，让 Chromium 用自己的网络栈去取（和 WebUI 同一条退路）。
+   * 以前这里一路重试到 12 秒，还顺手熔断整个图床，结果连那条 302 都被挡成了 503。
+   */
   if (provider && provider.coverDirect) {
-    for (const candidate of coverVariants(target)) {
-      const res = await fetchDirect(candidate.toString(), left());
-      const body = accept(res);
-      if (body) return remember(body, imageType(body));
-    }
-    /*
-     * 图床防盗链认站点 Referer 的那一派：裸取会返回 200 的 HTML 反盗链页
-     * （状态码是好的，内容不是图），补上站点主页再试一轮。
-     * 以前这里补的是图床自己的 origin，等于没补。
-     */
-    const siteReferer = String(provider.referer || '').trim();
-    if (siteReferer) {
-      for (const candidate of coverVariants(target)) {
-        const res = await fetchDirect(candidate.toString(), left(), siteReferer);
-        const body = accept(res);
-        if (body) return remember(body, imageType(body));
-      }
+    if (broken(target.host) || probing.has(target.host)) return null;
+    probing.add(target.host);
+    try {
+      const hit = await probeDirect(target, provider.referer || '');
+      if (!hit) return null;
+      breakers.delete(target.host);
+      return remember(hit.body, hit.type);
+    } finally {
+      probing.delete(target.host);
     }
   }
 
@@ -249,6 +294,16 @@ export function coverHostBroken(rawUrl: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * 这个源的封面取不到时，该不该把原图交给渲染层自己去取。
+ * 帝果（coverDirect）的图床只认浏览器 / 住宅出口，本机取不到不等于用户取不到，
+ * 所以永远留 302 这条退路；其它源的封面是密文，交给浏览器只会得到一块灰。
+ */
+export function coverHandsOver(site: string): boolean {
+  const provider = providerOf(site);
+  return Boolean(provider && provider.coverDirect);
 }
 
 /**

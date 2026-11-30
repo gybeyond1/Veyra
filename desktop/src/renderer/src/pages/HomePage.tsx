@@ -104,10 +104,16 @@ export default function HomePage({ source, keyword, onClearSearch, onOpen }: Pro
     };
   }, [keyword, source, searching]);
 
+  /*
+   * 「短剧 / 漫剧」只有红果分这两档；五个私密源各自只有一套分类，
+   * 所以那一排切换按钮在私密模式下根本不出现，标签也不再按 type 过滤。
+   */
+  const hasTypes = source === 'hongguo';
   const visibleTags = useMemo(() => {
+    if (!hasTypes) return tags;
     const mine = tags.filter((tag) => tag.type === type || tag.slug.startsWith(`${type}:`));
     return mine.length ? mine : tags;
-  }, [tags, type]);
+  }, [tags, type, hasTypes]);
 
   function switchType(next: 'short' | 'comic') {
     setType(next);
@@ -160,14 +166,16 @@ export default function HomePage({ source, keyword, onClearSearch, onOpen }: Pro
   return (
     <div className="page">
       <div className="filter-row">
-        <div className="seg seg-inline">
-          <button type="button" className={type === 'short' ? 'active' : ''} onClick={() => switchType('short')}>
-            短剧
-          </button>
-          <button type="button" className={type === 'comic' ? 'active' : ''} onClick={() => switchType('comic')}>
-            漫剧
-          </button>
-        </div>
+        {hasTypes && (
+          <div className="seg seg-inline">
+            <button type="button" className={type === 'short' ? 'active' : ''} onClick={() => switchType('short')}>
+              短剧
+            </button>
+            <button type="button" className={type === 'comic' ? 'active' : ''} onClick={() => switchType('comic')}>
+              漫剧
+            </button>
+          </div>
+        )}
 
         <div className="chips">
           <button
