@@ -26,7 +26,7 @@ import java.util.Map;
  * - 自动跟随重定向；支持 Range（进度拖动时服务端按分片返回，位置跳过兜底）。
  */
 final class ChannelHttpDataSource extends BaseDataSource implements HttpDataSource {
-    static final int TIMEOUT_MS = 5_000;
+    static final int TIMEOUT_MS = 10_000;
     private static final String UA = "Mozilla/5.0 (Linux; Android) HuangGuo/0.1";
 
     private final String address;                  // "host:port"，null/空 = 直连
@@ -119,9 +119,15 @@ final class ChannelHttpDataSource extends BaseDataSource implements HttpDataSour
             }
             proxy = new Proxy(Proxy.Type.HTTP, new InetSocketAddress(host, port));
         }
-        HttpURLConnection conn = proxy == null
-                ? (HttpURLConnection) url.openConnection()
-                : (HttpURLConnection) url.openConnection(proxy);
+        /*
+         * 必须显式 NO_PROXY：本数据源只连两类地址——后端令牌地址、127.0.0.1 本机网关。
+         * 两者都不该经系统代理。若这里传 null，Android 的 url.openConnection() 会继承
+         * WiFi 系统 HTTP 代理（如 192.168.31.76:7890 的局域网 Clash），把发往本机/后端的
+         * 请求塞进那个代理，弱网下十几秒超时——表现为「开代理就播不了、关掉就能播」。
+         * 只有原生源明确要用代理时 address 才非空，此时才走显式 proxy。
+         */
+        HttpURLConnection conn = (HttpURLConnection) url.openConnection(
+                proxy == null ? Proxy.NO_PROXY : proxy);
         conn.setConnectTimeout(TIMEOUT_MS);
         conn.setReadTimeout(TIMEOUT_MS);
         conn.setUseCaches(false);

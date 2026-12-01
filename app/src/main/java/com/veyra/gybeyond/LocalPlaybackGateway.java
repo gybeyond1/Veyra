@@ -314,10 +314,11 @@ final class LocalPlaybackGateway {
         HttpURLConnection conn = null;
         try {
             URL upstream = new URL(asset.address);
-            // 仅代理模式：清单/分片/密钥全部经本机局域网代理出去，后端不碰媒体流。
-            conn = (HttpURLConnection) (session.proxy == null
-                    ? upstream.openConnection()
-                    : upstream.openConnection(session.proxy));
+            // 仅代理模式：清单/分片/密钥全部经本机显式指定的局域网代理出去；
+            // 仅直连模式：显式 NO_PROXY 直连。绝不传 null —— 那会继承系统 WiFi 代理，
+            // 把取流请求塞进用户的局域网代理导致超时（和播放器端同一个坑）。
+            conn = (HttpURLConnection) upstream.openConnection(
+                    session.proxy == null ? Proxy.NO_PROXY : session.proxy);
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(true);

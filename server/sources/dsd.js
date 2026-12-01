@@ -985,7 +985,7 @@ module.exports = {
    * 手机/电视带 carry=1 时仍按「仅直连」下发真实地址（本机网关能贴 Referer）。
    */
   noDirect: true,
-  noDirectReason: '帝果的媒体服务器只认住宅/手机出口，浏览器直连取不到流，已自动走后端转发',
+  noDirectReason: '帝果要求 Referer 防盗链且媒体域无 CORS 头，浏览器直连带不上，已自动改由后端转发',
   categories: loadCategories,
   home: home_,
   category,

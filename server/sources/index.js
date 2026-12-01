@@ -966,7 +966,7 @@ function mount(app, deps) {
         // 这个源只能后端代取（比如剧果的 CloudFront 签名 Cookie 浏览器带不上），
         // 与其让用户看到莫名 403，不如自动降级并说明原因
         const notice = provider.noDirectReason
-          || `${provider.name}的播放要签名 Cookie，当前环境带不上，已自动走后端转发`;
+          || `${provider.name}的分片要签名 Cookie / Referer，浏览器跨域带不上，已自动改由后端转发`;
         const token = issueMediaToken();
         return res.json({
           id,
