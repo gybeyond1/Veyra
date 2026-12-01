@@ -369,6 +369,8 @@ video{width:100%;border-radius:10px;background:#000}
 /* 管理项（仅 adminToken 时显示） */
 .admin-only{display:none!important}
 body.is-admin .admin-only{display:block!important}
+/* .set-row 本身是 flex；管理员态下不能让上面的 block!important 把开关挤到第二行 */
+body.is-admin .set-row.admin-only{display:flex!important}
 
 </style>
 </head>
@@ -489,18 +491,15 @@ body.is-admin .admin-only{display:block!important}
     <span id="login-err" style="color:var(--err);font-size:12px"></span>
   </div>
   <div id="admin-area" style="display:none">
-    <div style="display:none"><button id="btn-check-upd"></button><button id="btn-nas-dl"></button><button id="btn-admin-diagnose"></button><button id="btn-save-reg"></button><button id="btn-admin-logout"></button></div>
+    <div style="display:none"><button id="btn-check-upd"></button><button id="btn-nas-dl"></button><button id="btn-admin-diagnose"></button><button id="btn-save-reg"></button><button id="btn-admin-logout"></button><span id="acct-name"></span></div>
     <div class="set-row">
-      <div><div class="sr-label" id="acct-name">当前账号</div><div class="sr-hint">切内容源在顶栏搜索框右边的源标签，不用进来。</div></div>
-    </div>
-    <div class="set-row">
-      <div><div class="sr-label">取流模式</div><div class="sr-hint">后端转发最稳、能绕过地区限制；直连用浏览器自己的网络。</div></div>
+      <div><div class="sr-label">取流模式</div></div>
       <div class="sr-ctrl"><span class="sr-state" id="ch-state">后端转发</span>
         <label class="switch"><input type="checkbox" id="ch-toggle"><span class="slider"></span></label>
       </div>
     </div>
     <div class="set-row admin-only">
-      <div><div class="sr-label">开放注册</div><div class="sr-hint">关闭后新用户无法注册，改动即时生效。</div></div>
+      <div><div class="sr-label">开放注册</div></div>
       <div class="sr-ctrl"><label class="switch"><input type="checkbox" id="reg-open"><span class="slider"></span></label></div>
     </div>
     <select id="private-site" style="display:none"></select>
@@ -514,7 +513,7 @@ body.is-admin .admin-only{display:block!important}
       </div>
     </details>
     <details class="fold admin-only">
-    <summary>二步验证 <span id="otp-fold-state" style="font-size:11px;color:var(--mut);font-weight:400"></span></summary>
+    <summary>动态码</summary>
     <div class="fold-body">
     <div id="otp-unbound">
       <p class="otp-tip">把下面这串密钥导入 Bitwarden / 1Password / Google Authenticator，再把验证器里实时显示的 6 位码填到下面完成绑定。<b>绑定后这串密钥会自动隐藏</b>，动态码只在验证器里查看。</p>
@@ -529,7 +528,7 @@ body.is-admin .admin-only{display:block!important}
       <p class="otp-tip" id="otp-bind-status"></p>
     </div>
     <div id="otp-bound" hidden>
-      <p><span class="otp-bound-title"><b class="ok-mark">✓</b>已通过二步验证</span></p>
+      <p><span class="otp-bound-title"><b class="ok-mark">✓</b>动态码已绑定</span></p>
       <p class="otp-tip">动态码请到 Bitwarden 里查看，这里不再显示。需要换绑设备时点「解绑」，输入当前 6 位动态码即可重新拿到密钥。</p>
       <button class="ghost" id="btn-otp-unbind">解绑</button>
       <div class="otp-unbind-box" id="otp-unbind-box" hidden>
@@ -2238,8 +2237,6 @@ function renderOtp(d){
   const bound=!!d.bound;
   document.getElementById('otp-unbound').hidden=bound;
   document.getElementById('otp-bound').hidden=!bound;
-  const foldState=document.getElementById('otp-fold-state');
-  if(foldState)foldState.textContent=bound?'已开启':'';
   const secretEl=document.getElementById('otp-secret');
   if(bound){
     // 已绑定：密钥一律不留在页面上
