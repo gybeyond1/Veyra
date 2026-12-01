@@ -27,7 +27,8 @@ a{color:var(--gold)}
 /* ---------- 顶栏 ---------- */
 .topbar{position:sticky;top:0;z-index:100;height:66px;display:flex;align-items:center;gap:12px;padding:0 24px;background:rgba(9,12,17,.82);backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%);border-bottom:1px solid rgba(255,255,255,.055)}
 .topbar-brand{display:flex;align-items:center;gap:9px;font-size:15px;font-weight:700;letter-spacing:.6px;padding-right:4px;flex:none;color:var(--text)}
-.brand-mark{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;font-weight:800;font-size:17px;color:#241a08;background:linear-gradient(140deg,var(--gold),#e0a94a);box-shadow:0 6px 16px rgba(243,198,105,.2);flex:none}
+.brand-mark{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;font-weight:800;font-size:17px;color:#241a08;background:linear-gradient(140deg,var(--gold),#e0a94a);box-shadow:0 6px 16px rgba(243,198,105,.2);flex:none;overflow:hidden;padding:0}
+.brand-mark img{width:100%;height:100%;object-fit:cover;display:block}
 .pc-nav{display:flex;gap:2px;background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:10px;padding:3px;flex:none}
 .pc-nav button{background:transparent;border:none;color:var(--mut);padding:7px 18px;border-radius:8px;cursor:pointer;font-size:14px;font-weight:600;transition:.2s}
 .pc-nav button:hover{color:var(--text)}
@@ -75,6 +76,9 @@ a{color:var(--gold)}
 .avatar-wrap{position:relative;display:inline-flex;isolation:isolate}
 .avatar{position:relative;width:64px;height:64px;border-radius:50%;overflow:visible;background:linear-gradient(140deg,#2a3442,#3a4658);display:grid;place-items:center;font-weight:700;font-size:24px;color:var(--gold);flex:none;border:2px solid rgba(255,255,255,.14);box-shadow:0 12px 30px rgba(0,0,0,.5);transition:border-color .16s,box-shadow .16s}
 .avatar em{font-style:normal}
+.avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
+.avatar:has(img){border-color:rgba(243,198,105,.55)}
+.avatar-mini img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
 .avatar-dock:hover .avatar{border-color:rgba(243,198,105,.75);box-shadow:0 14px 34px rgba(0,0,0,.55),0 0 0 3px rgba(243,198,105,.16)}
 .role-tag{position:absolute;left:50%;bottom:-9px;z-index:2;transform:translateX(-50%);font-size:11px;line-height:1.45;padding:2px 10px;border-radius:8px;letter-spacing:.4px;color:var(--muted);background:#141a22;border:2px solid var(--bg);white-space:nowrap}
 .role-tag.is-admin{color:#241a08;font-weight:700;background:linear-gradient(140deg,var(--gold),#e0a94a);border-color:transparent;box-shadow:0 4px 14px rgba(243,198,105,.25)}
@@ -329,7 +333,7 @@ body.is-admin .admin-only{display:block!important}
 </head>
 <body>
 <div class="topbar" id="topbar">
-  <div class="topbar-brand"><span class="brand-mark">V</span><span>Veyra</span></div>
+  <div class="topbar-brand"><span class="brand-mark"><img src="/logo.png" alt="Veyra"></span><span>Veyra</span></div>
   <nav class="pc-nav" id="pc-nav" aria-label="主导航">
     <button type="button" data-view="adult" class="active">短剧</button>
     <button type="button" data-view="ai">漫剧</button>
@@ -344,9 +348,6 @@ body.is-admin .admin-only{display:block!important}
     </button>
     <div class="source-pop" id="source-pop" role="listbox"></div>
   </div>
-  <button class="icon-btn" id="btn-settings" title="设置" aria-label="设置">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8.2" r="3.9"/><path d="M4.6 20c.6-3.9 3.6-6 7.4-6s6.8 2.1 7.4 6" stroke-linecap="round"/></svg>
-  </button>
   <button class="icon-btn" id="btn-profile" title="我的" aria-label="我的">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="3.6"/><path d="M4.8 20c.7-4 3.6-6.2 7.2-6.2s6.5 2.2 7.2 6.2" stroke-linecap="round"/></svg>
   </button>
@@ -431,7 +432,7 @@ body.is-admin .admin-only{display:block!important}
 
 <button type="button" class="avatar-dock" id="avatar-dock" title="打开设置" aria-label="打开设置">
   <span class="avatar-wrap">
-    <span class="avatar" id="dock-avatar"><em>V</em></span>
+    <span class="avatar" id="dock-avatar"></span>
     <span class="role-tag is-admin" id="dock-role">管理员</span>
   </span>
   <span class="dock-label">设置</span>
@@ -464,6 +465,7 @@ body.is-admin .admin-only{display:block!important}
       <label id="ch-relay" data-ch="relay">后端转发</label>
       <label id="ch-direct" data-ch="direct">直连</label>
     </div>
+    <div class="admin-only">
     <h2>二步验证</h2>
     <div id="otp-unbound">
       <p class="otp-tip">把下面这串密钥导入 Bitwarden / 1Password / Google Authenticator，再把验证器里实时显示的 6 位码填到下面完成绑定。<b>绑定后这串密钥会自动隐藏</b>，动态码只在验证器里查看。</p>
@@ -490,6 +492,7 @@ body.is-admin .admin-only{display:block!important}
         <p class="otp-tip" id="otp-unbind-status"></p>
       </div>
     </div>
+    </div><!-- /二步验证：仅管理员可见（OTP 接口 requireAdmin） -->
     <h2>设备</h2>
     <p style="font-size:12px;color:var(--mut);margin-bottom:8px">同账号的设备都在这里。改名不需要验证；移除会让它退出登录，需要 6 位动态码。</p>
     <table><thead><tr><th>设备</th><th>账号</th><th>状态</th><th>操作</th></tr></thead><tbody id="device-rows"><tr><td colspan="4" style="color:var(--mut)">加载中…</td></tr></tbody></table>
@@ -532,7 +535,7 @@ body.is-admin .admin-only{display:block!important}
 
 <div id="login-gate" style="position:fixed;inset:0;background:var(--bg);z-index:999;display:flex;align-items:center;justify-content:center;padding:20px;overflow-y:auto">
   <div class="login-card-v2">
-    <div class="lc-brand"><span class="brand-mark">V</span> Veyra</div>
+    <div class="lc-brand"><span class="brand-mark"><img src="/logo.png" alt="Veyra"></span> Veyra</div>
     <div class="lc-tabs">
       <button type="button" data-lt="password" class="active">账号登录</button>
       <button type="button" data-lt="qr">扫码登录</button>
@@ -582,6 +585,23 @@ let _items=[], _detail=null;
 function setLoginErr(m){document.getElementById('gate-err').textContent=m||''}
 function hideGate(){document.getElementById('login-gate').style.display='none'}
 function showGate(){document.getElementById('login-gate').style.display='flex'}
+// 头像容器渲染：有图显示图，失败/无图回退首字母。keep 是首字母元素（个人中心里复用）。
+function renderAvatar(host,avatarUrl,initial,keep){
+  if(!host)return;
+  host.querySelectorAll('img').forEach(function(i){i.remove()});
+  var fallback=keep||host.querySelector('em');
+  if(avatarUrl){
+    if(!fallback){fallback=document.createElement('em');host.appendChild(fallback)}
+    fallback.textContent=initial;fallback.style.display='none';
+    var img=document.createElement('img');img.alt='';
+    img.onerror=function(){img.remove();fallback.style.display=''};
+    img.src=avatarUrl;
+    host.insertBefore(img,fallback);
+  }else{
+    if(!fallback){fallback=document.createElement('em');host.appendChild(fallback)}
+    fallback.textContent=initial;fallback.style.display='';
+  }
+}
 function applyIdentity(){
   // 管理员态：暴露管理项；普通用户态：只有桌面端五项
   document.body.classList.toggle('is-admin',!!adminToken);
@@ -590,8 +610,13 @@ function applyIdentity(){
     if(adminToken){dockRole.textContent='管理员';dockRole.className='role-tag is-admin'}
     else if(currentUser){dockRole.textContent=currentUser.role==='vip'?'VIP':'用户';dockRole.className='role-tag'}
   }
+  // 左下角头像 / 个人中心头像：有真实头像就显示图片，加载失败才回退首字母
+  // （后端 GET /api/avatar/:id.jpg，currentUser.avatar 带版本号防缓存）
+  const avatarUrl=(currentUser&&currentUser.avatar)||(currentUser&&currentUser.id?('/api/avatar/'+currentUser.id+'.jpg'):'');
+  const initial=(currentUser&&currentUser.username||'V').slice(0,1).toUpperCase();
+  renderAvatar(document.getElementById('dock-avatar'),avatarUrl,initial);
   const ini=document.getElementById('profile-initial');
-  if(ini)ini.textContent=(currentUser&&currentUser.username||'V').slice(0,1).toUpperCase();
+  if(ini)renderAvatar(ini.parentNode,avatarUrl,initial,ini);
   const acctNm=document.getElementById('acct-name');
   if(acctNm)acctNm.textContent=adminToken?'管理员':(currentUser?currentUser.username:'当前账号');
   const nm=document.getElementById('profile-name');
@@ -759,7 +784,6 @@ function openDrawer(){
   if(adminToken){loadAdmin();loadChannelUi();}
 }
 function closeDrawer(){drawer.classList.remove('open');drawerMask.classList.remove('open')}
-document.getElementById('btn-settings').onclick=()=>drawer.classList.contains('open')?closeDrawer():openDrawer();
 document.getElementById('btn-close-drawer').onclick=closeDrawer;
 drawerMask.onclick=closeDrawer;
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeDrawer()});

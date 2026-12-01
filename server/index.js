@@ -307,6 +307,12 @@ app.get('/', (_req, res) => {
   res.sendFile(path.join(__dirname, 'webui.html'));
 });
 
+// Veyra 软件图标：WebUI 顶栏 / 登录页用，避免外链或内联大 base64
+app.get('/logo.png', (_req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(path.join(__dirname, 'logo.png'));
+});
+
 // hls.js 本地托管：不依赖 cdn.jsdelivr.net（国内网络不稳定会导致 m3u8 播放直接失败）
 app.get('/hls.min.js', (_req, res) => {
   res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
