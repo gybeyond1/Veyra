@@ -390,21 +390,25 @@ html.gate-open,html.gate-open body{overflow:hidden;height:100%;overscroll-behavi
 .login-ver{text-align:center;font-size:11px;color:#c0c6d3;margin-top:12px;letter-spacing:1px}
 @media(max-width:900px){
   #login-gate{align-items:flex-start}
-  .login-stage{flex-direction:column;gap:22px;padding:20px 0;max-width:440px}
-  .login-brand{max-width:none;width:100%;text-align:center}
-  .login-brand-logo{margin-bottom:16px;font-size:26px}
-  .login-brand-title{justify-content:center}
-  .login-brand-title h1{font-size:30px}
-  .login-brand-title svg{width:34px;height:34px}
-  .login-brand-sub{font-size:14px;margin-bottom:14px}
-  .login-posters{height:120px;margin-bottom:14px;max-width:340px;margin-left:auto;margin-right:auto}
-  .login-posters .pst{height:110px;width:96px;top:8px}
-  .login-posters .p0{left:10px}.login-posters .p1{left:80px;top:0;width:130px;height:120px}.login-posters .p2{left:200px}.login-posters .p3{display:none}
-  .login-feats{justify-content:center;gap:18px;margin-bottom:0}
+  .login-stage{flex-direction:column;gap:14px;padding:16px 0 20px;max-width:440px}
+  /* 关键：纵向布局下必须清掉桌面端的 flex:1 1 520px，否则 flex-basis 当高度用，
+     品牌区被撑到 520px，海报和登录卡之间空一大截、顶部被挤出视口 */
+  .login-brand{flex:none;max-width:none;width:100%;text-align:center}
+  .login-brand-logo{margin-bottom:12px;font-size:24px}
+  .login-brand-title{justify-content:center;margin-bottom:8px}
+  .login-brand-title h1{font-size:26px}
+  .login-brand-title svg{width:30px;height:30px}
+  .login-brand-sub{font-size:13px;margin-bottom:12px}
+  .login-posters{height:104px;margin-bottom:12px;max-width:320px;margin-left:auto;margin-right:auto}
+  .login-posters .pst{height:96px;width:84px;top:6px}
+  .login-posters .p0{left:8px}.login-posters .p1{left:70px;top:0;width:112px;height:104px}.login-posters .p2{left:180px}.login-posters .p3{display:none}
+  .login-feats{justify-content:center;gap:16px;margin-bottom:0}
   .login-feat{font-size:12px}
   .login-brand-desc{display:none}
-  .login-card{flex:none;width:100%;max-width:420px;padding:28px 22px 22px}
+  .login-card{flex:none;width:100%;max-width:420px;padding:24px 22px 20px}
   .login-card h2{font-size:23px}
+  .login-tip{margin-bottom:18px}
+  .login-main{min-height:210px}
 }
 /* 个人中心 */
 .profile-modal{max-width:640px}
