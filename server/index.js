@@ -1860,6 +1860,91 @@ app.get('/api/update/apk', (req, res) => {
   });
 });
 
+
+// ---- Web 扫码登录（APK / 电视端零改动）----
+// 协议与 veyra://tv-login 完全一致：本后端临时充当「被扫设备」，
+// 手机 App 扫二维码后把 {code,token,server,user} POST 到 /login?t=<session>，
+// 网页轮询 /api/qr/poll 拿到刚签发的 Web 用户 token 即完成登录。
+const QR_TTL_MS = 5 * 60 * 1000;
+const qrSessions = new Map(); // t -> {code, createdAt, grantedToken, status}
+function qrHostOf(req) {
+  // 反代后要拿浏览器实际访问的 host:port；APK 才能 POST 回同一个入口。
+  const raw = String(req.headers.host || '');
+  const forwarded = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const hostHeader = forwarded || raw;
+  let hostname = hostHeader.split(':')[0];
+  let port = hostHeader.split(':')[1];
+  const proto = String(req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')).split(',')[0].trim();
+  if (!port) port = proto === 'https' ? '443' : '80';
+  // IPv6 主机要带方括号
+  if (hostname.includes(':') && !hostname.startsWith('[')) hostname = '[' + hostname + ']';
+  return { host: hostname, port: Number(port) || 80 };
+}
+app.post('/api/qr/start', (req, res) => {
+  const t = crypto.randomBytes(16).toString('hex');
+  const code = String(crypto.randomInt(100000, 1000000));
+  // url 先占位，下面算出后回填（qr/image 端点要用）
+  qrSessions.set(t, { code, createdAt: Date.now(), grantedToken: null, status: 'pending', url: '' });
+  const { host, port } = qrHostOf(req);
+  const name = 'Veyra 网页版';
+  const url = 'veyra://tv-login?h=' + encodeURIComponent(host) + '&p=' + port +
+    '&t=' + encodeURIComponent(t) + '&c=' + encodeURIComponent(code) +
+    '&n=' + encodeURIComponent(name);
+  const sess = qrSessions.get(t); if (sess) sess.url = url;
+  // 顺手清过期会话
+  const now = Date.now();
+  for (const [k, v] of qrSessions) if (now - v.createdAt > QR_TTL_MS) qrSessions.delete(k);
+  res.json({ t, url, code, host, port, expiresIn: Math.floor(QR_TTL_MS / 1000) });
+});
+// APK 扫码确认后 POST 到这里（路径必须与 QrScanActivity.push 一致）
+app.post('/login', (req, res) => {
+  const t = String(req.query.t || '');
+  const sess = qrSessions.get(t);
+  if (!sess) return res.status(403).json({ ok: false, error: 'session' });
+  if (Date.now() - sess.createdAt > QR_TTL_MS) { qrSessions.delete(t); return res.status(410).json({ ok: false, error: 'expired' }); }
+  const body = req.body || {};
+  if (String(body.code || '') !== sess.code) return res.status(403).json({ ok: false, error: 'code' });
+  const token = String(body.token || '');
+  const session = sessions[token];
+  const user = session && users[session.userId];
+  if (!user) return res.status(400).json({ ok: false, error: 'user' });
+  // 用户传上来的 server 只做记录，真正登录在本后端签发新 token。
+  sess.grantedToken = issueToken(user.id);
+  sess.grantedUser = publicUser(user);
+  sess.status = 'ok';
+  res.json({ ok: true });
+});
+// 二维码 SVG（自包含，不依赖外网 QR 服务）
+app.get('/api/qr/image', async (req, res) => {
+  const t = String(req.query.t || '');
+  const sess = qrSessions.get(t);
+  if (!sess) return res.status(404).send('expired');
+  try {
+    const QRCode = require('qrcode');
+    const svg = await QRCode.toString(sess.url, { type: 'svg', margin: 1, width: 220, errorCorrectionLevel: 'M' });
+    res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(svg);
+  } catch (e) { res.status(500).send('qr error'); }
+});
+app.get('/api/qr/poll', (req, res) => {
+  const t = String(req.query.t || '');
+  const sess = qrSessions.get(t);
+  if (!sess) return res.json({ status: 'expired' });
+  if (Date.now() - sess.createdAt > QR_TTL_MS) {
+    qrSessions.delete(t);
+    return res.json({ status: 'expired' });
+  }
+  if (sess.status === 'ok') {
+    // 一次性消费：拿到后即删除，防止 token 被重复轮询
+    const out = { status: 'ok', token: sess.grantedToken, user: sess.grantedUser };
+    qrSessions.delete(t);
+    return res.json(out);
+  }
+  res.json({ status: 'pending' });
+});
+
+
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`veyra-backend listening on 0.0.0.0:${PORT}, data dir: ${DATA_DIR}`);
   /* 分集/详情接口只认真实 so 签名，没配 signer 时 /episodes 会返回空。

@@ -283,6 +283,48 @@ video{width:100%;border-radius:10px;background:#000}
   .drawer.open{transform:translateY(0)}
   .modal{padding:18px}
 }
+
+/* ===== v2 登录页 / 个人中心 ===== */
+.login-card-v2{width:min(420px,94vw);background:var(--panel);border:1px solid var(--line-strong);border-radius:18px;padding:28px;box-shadow:0 30px 80px rgba(0,0,0,.6)}
+.lc-brand{font-size:24px;font-weight:800;color:var(--acc);display:flex;align-items:center;gap:10px;justify-content:center;margin-bottom:20px}
+.lc-brand .brand-mark{width:34px;height:34px;font-size:19px}
+.lc-tabs{display:flex;gap:4px;background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:10px;padding:3px;margin-bottom:18px}
+.lc-tabs button{flex:1;background:transparent;border:none;color:var(--mut);padding:8px 0;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600}
+.lc-tabs button.active{background:var(--gold);color:#1a1e26}
+.lc-pane{display:flex;flex-direction:column;gap:12px}
+.lc-pane input{width:100%;background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--fg);border-radius:10px;padding:12px 14px;font-size:14px;outline:none}
+.lc-pane input:focus{border-color:rgba(243,198,105,.45)}
+.lc-primary{background:var(--acc);color:#1a1e26;border:none;border-radius:10px;padding:13px;font-size:15px;font-weight:700;cursor:pointer;margin-top:4px}
+.lc-ghost{background:rgba(255,255,255,.06);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:11px;font-size:13px;cursor:pointer;width:100%}
+.lc-err{color:var(--err);font-size:13px;min-height:18px;text-align:center;margin-top:6px}
+.lc-admin{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line);font-size:12px;color:var(--mut)}
+.lc-admin button{background:none;border:none;color:var(--acc);cursor:pointer;font-size:12px;text-decoration:underline}
+#lc-admin-box{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.qr-box-v2{display:flex;flex-direction:column;align-items:center;gap:12px;min-height:220px;justify-content:center}
+.qr-img-v2 svg,.qr-img-v2 img{width:200px;height:200px;border-radius:12px;background:#fff;padding:8px}
+.qr-hint-v2{font-size:12px;color:var(--mut);text-align:center;line-height:1.6}
+/* 个人中心 */
+.profile-modal{max-width:640px}
+.profile-head{padding:8px 4px 16px;border-bottom:1px solid var(--line)}
+.profile-who{display:flex;align-items:center;gap:14px}
+.avatar-mini{width:48px;height:48px;border-radius:50%;display:grid;place-items:center;background:linear-gradient(140deg,#2a3442,#3a4658);border:2px solid var(--gold);font-size:20px;font-weight:800;color:var(--gold)}
+.profile-who h3{margin:0 0 3px;font-size:17px}
+.profile-who p{margin:0;font-size:12px;color:var(--mut)}
+.profile-seg{display:flex;gap:6px;margin:16px 0}
+.profile-seg button{flex:1;background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--mut);padding:9px;border-radius:9px;cursor:pointer;font-size:13px;font-weight:600}
+.profile-seg button.active{background:var(--gold);color:#1a1e26;border-color:var(--gold)}
+.profile-body{min-height:260px;max-height:56vh;overflow-y:auto}
+.profile-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:12px}
+.profile-card{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;cursor:pointer}
+.profile-card img{width:100%;aspect-ratio:3/4;object-fit:cover;display:block;background:#1a1e26}
+.profile-card .pc-t{font-size:12px;padding:7px 8px;line-height:1.35;height:48px;overflow:hidden}
+.profile-card .pc-s{font-size:11px;color:var(--mut);padding:0 8px 8px}
+.profile-foot{display:flex;justify-content:flex-end;padding-top:14px;border-top:1px solid var(--line);margin-top:14px}
+.profile-empty{text-align:center;color:var(--mut);padding:60px 20px;font-size:13px;line-height:1.8}
+/* 管理项（仅 adminToken 时显示） */
+.admin-only{display:none!important}
+body.is-admin .admin-only{display:block!important}
+
 </style>
 </head>
 <body>
@@ -304,6 +346,9 @@ video{width:100%;border-radius:10px;background:#000}
   </div>
   <button class="icon-btn" id="btn-settings" title="设置" aria-label="设置">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8.2" r="3.9"/><path d="M4.6 20c.6-3.9 3.6-6 7.4-6s6.8 2.1 7.4 6" stroke-linecap="round"/></svg>
+  </button>
+  <button class="icon-btn" id="btn-profile" title="我的" aria-label="我的">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="3.6"/><path d="M4.8 20c.7-4 3.6-6.2 7.2-6.2s6.5 2.2 7.2 6.2" stroke-linecap="round"/></svg>
   </button>
   <div id="mode-switch" style="display:none">
     <button id="mode-public">公开</button>
@@ -402,17 +447,16 @@ video{width:100%;border-radius:10px;background:#000}
     <span id="login-err" style="color:var(--err);font-size:12px"></span>
   </div>
   <div id="admin-area" style="display:none">
-    <h2>客户端</h2>
-    <div class="upd-grid">
-      <button id="btn-check-upd">检查更新</button>
-      <button class="ghost" id="btn-nas-dl">NAS 下载管理</button>
-    </div>
-    <h2>注册开关</h2>
-    <div class="row"><label style="font-size:13px"><input type="checkbox" id="reg-open" style="width:auto"> 开放注册</label><button id="btn-save-reg">保存</button></div>
-    <h2>后端代理</h2>
-    <input id="backend-proxy" placeholder="http://ip:port 或 socks5://ip:port">
-    <div class="row"><button id="btn-save-proxy">保存</button><button class="ghost" id="btn-test-proxy">测试</button></div>
-    <p id="proxy-status" style="font-size:12px;color:var(--mut)"></p>
+    <h2>账号</h2>
+    <p style="font-size:12px;color:var(--mut);margin-bottom:8px">换内容源不用进这里：顶栏搜索框右边的源标签点开即可切换。</p>
+    <div class="row"><div><b id="acct-name">当前账号</b><p style="font-size:12px;color:var(--mut)">退出后回到登录页。</p></div><button id="acct-logout" class="ghost danger">退出登录</button></div>
+    <div style="display:none"><button id="btn-check-upd"></button><button id="btn-nas-dl"></button><button id="btn-admin-diagnose"></button></div>
+    <h2 class="admin-only">注册开关</h2>
+    <div class="row admin-only"><label style="font-size:13px"><input type="checkbox" id="reg-open" style="width:auto"> 开放注册</label><button id="btn-save-reg">保存</button></div>
+    <h2 class="admin-only">后端代理</h2>
+    <input id="backend-proxy" class="admin-only" placeholder="http://ip:port 或 socks5://ip:port">
+    <div class="row admin-only"><button id="btn-save-proxy">保存</button><button class="ghost" id="btn-test-proxy">测试</button></div>
+    <p id="proxy-status" class="admin-only" style="font-size:12px;color:var(--mut)"></p>
     <select id="private-site" style="display:none"></select>
     <h2>私密网络模式</h2>
     <p style="font-size:12px;color:var(--mut)">只影响播放取流：直连＝用你当前浏览器的网络去连源站；后端转发＝视频也经后端取（最稳，能绕过地区限制）。详情与选集始终由后端解析。</p>
@@ -449,11 +493,12 @@ video{width:100%;border-radius:10px;background:#000}
     <h2>设备</h2>
     <p style="font-size:12px;color:var(--mut);margin-bottom:8px">同账号的设备都在这里。改名不需要验证；移除会让它退出登录，需要 6 位动态码。</p>
     <table><thead><tr><th>设备</th><th>账号</th><th>状态</th><th>操作</th></tr></thead><tbody id="device-rows"><tr><td colspan="4" style="color:var(--mut)">加载中…</td></tr></tbody></table>
-    <h2>用户管理</h2>
-    <table><thead><tr><th>用户</th><th>用户组</th><th>操作</th></tr></thead><tbody id="user-rows"></tbody></table>
-    <div class="row" style="margin-top:16px">
-      <button class="ghost" id="btn-admin-diagnose">私密源诊断</button>
-      <button class="ghost" id="btn-admin-logout">退出登录</button>
+    <h2 class="admin-only">用户管理</h2>
+    <table class="admin-only"><thead><tr><th>用户</th><th>用户组</th><th>操作</th></tr></thead><tbody id="user-rows"></tbody></table>
+    <h2>关于</h2>
+    <p style="font-size:12px;color:var(--mut);line-height:1.7">Veyra · 自建短剧系统。数据存在你自己的服务器上，网页只保存登录凭据。内容版权归各源站所有。</p>
+    <div style="display:none">
+      <button class="ghost" id="btn-admin-logout">退出</button>
     </div>
   </div>
 </div>
@@ -466,45 +511,210 @@ video{width:100%;border-radius:10px;background:#000}
   </div>
 </div>
 
+
+<div class="modal-overlay" id="profile-overlay">
+  <div class="modal modal-wide profile-modal">
+    <button class="modal-close" id="btn-close-profile">✕</button>
+    <div class="profile-head">
+      <div class="profile-who"><span class="avatar-mini"><em id="profile-initial">V</em></span><div><h3 id="profile-name">未登录</h3><p id="profile-sub">点右上角头像查看你的观看记录</p></div></div>
+    </div>
+    <div class="seg profile-seg">
+      <button type="button" data-pt="history" class="active">最近在看</button>
+      <button type="button" data-pt="favorites">收藏</button>
+      <button type="button" data-pt="downloads">下载</button>
+    </div>
+    <div id="profile-body" class="profile-body"><div class="loading">加载中…</div></div>
+    <div class="profile-foot"><button id="profile-logout" class="ghost">退出登录</button></div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
-<div id="login-gate" style="position:fixed;inset:0;background:var(--bg);z-index:999;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:16px">
-  <div style="font-size:28px;font-weight:800;color:var(--acc)">Veyra</div>
-  <input type="password" id="gate-pass" placeholder="管理员密码" style="width:280px;background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--fg);border-radius:10px;padding:12px 16px;font-size:15px;outline:none">
-  <button id="gate-btn" style="background:var(--acc);color:#1a1e26;border:none;border-radius:10px;padding:12px 40px;font-size:15px;font-weight:700;cursor:pointer">进入</button>
-  <div id="gate-err" style="color:var(--err);font-size:13px"></div>
+<div id="login-gate" style="position:fixed;inset:0;background:var(--bg);z-index:999;display:flex;align-items:center;justify-content:center;padding:20px;overflow-y:auto">
+  <div class="login-card-v2">
+    <div class="lc-brand"><span class="brand-mark">V</span> Veyra</div>
+    <div class="lc-tabs">
+      <button type="button" data-lt="password" class="active">账号登录</button>
+      <button type="button" data-lt="qr">扫码登录</button>
+      <button type="button" data-lt="register">注册</button>
+    </div>
+    <div id="lc-password" class="lc-pane">
+      <input id="gate-user" placeholder="账号（3–24 位字母数字下划线）" autocomplete="username" spellcheck="false">
+      <input type="password" id="gate-pass" placeholder="登录密码" autocomplete="current-password">
+      <button id="gate-btn" class="lc-primary">登录</button>
+    </div>
+    <div id="lc-qr" class="lc-pane" style="display:none">
+      <div id="qr-box" class="qr-box-v2"><div id="qr-img" class="qr-img-v2"></div><p id="qr-hint" class="qr-hint-v2">正在生成二维码…</p></div>
+      <button id="qr-refresh" class="lc-ghost">刷新二维码</button>
+    </div>
+    <div id="lc-register" class="lc-pane" style="display:none">
+      <input id="reg-user" placeholder="账号（3–24 位字母数字下划线）" autocomplete="username" spellcheck="false">
+      <input type="password" id="reg-pass" placeholder="登录密码" autocomplete="new-password">
+      <input id="reg-code" placeholder="管理员动态码（6 位，注册时向管理员索取）" inputmode="numeric" maxlength="6">
+      <button id="reg-btn" class="lc-primary">注册并登录</button>
+    </div>
+    <div id="gate-err" class="lc-err"></div>
+    <div class="lc-admin">
+      <span>服务器管理员？</span>
+      <button type="button" id="gate-admin-toggle">用密钥进管理后台</button>
+    </div>
+    <div id="lc-admin-box" style="display:none">
+      <input type="password" id="gate-admin-pass" placeholder="管理员密钥（docker-compose 的 ADMIN_PASSWORD）">
+      <button id="gate-admin-btn" class="lc-ghost">进入管理后台</button>
+    </div>
+  </div>
 </div>
 
 <script src="intro.js?v=0.31.72"></script>
 <script>
-let mode='public', adminToken=localStorage.getItem('veyraAdmin')||'';
-const AUTH=()=>({Authorization:'Bearer '+adminToken});
+let mode='public';
+let adminToken=localStorage.getItem('veyraAdmin')||'';
+let userToken=localStorage.getItem('veyraUser')||'';
+let currentUser=null;   // {id,username,role,avatar}
+// 共享取址：优先用户 token，回退管理员 token（私密源/download 都能用）
+const AUTH=()=>({Authorization:'Bearer '+(userToken||adminToken)});
+const ADMINAUTH=()=>({Authorization:'Bearer '+adminToken});
+const JSONH=()=>({'Content-Type':'application/json'});
 const grid=document.getElementById('grid');
 const HUANGGUO_BASE='https://huangguoai.io/';
-let _items=[], _detail=null; // _detail={id,title,seriesId,eps:[{number}],vids:[]}
+let _items=[], _detail=null;
 
+function setLoginErr(m){document.getElementById('gate-err').textContent=m||''}
+function hideGate(){document.getElementById('login-gate').style.display='none'}
+function showGate(){document.getElementById('login-gate').style.display='flex'}
+function applyIdentity(){
+  // 管理员态：暴露管理项；普通用户态：只有桌面端五项
+  document.body.classList.toggle('is-admin',!!adminToken);
+  const dockRole=document.getElementById('dock-role');
+  if(dockRole){
+    if(adminToken){dockRole.textContent='管理员';dockRole.className='role-tag is-admin'}
+    else if(currentUser){dockRole.textContent=currentUser.role==='vip'?'VIP':'用户';dockRole.className='role-tag'}
+  }
+  const ini=document.getElementById('profile-initial');
+  if(ini)ini.textContent=(currentUser&&currentUser.username||'V').slice(0,1).toUpperCase();
+  const acctNm=document.getElementById('acct-name');
+  if(acctNm)acctNm.textContent=adminToken?'管理员':(currentUser?currentUser.username:'当前账号');
+  const nm=document.getElementById('profile-name');
+  if(nm)nm.textContent=adminToken?'管理员':(currentUser?currentUser.username:'未登录');
+  const sb=document.getElementById('profile-sub');
+  if(sb)sb.textContent=adminToken?'管理后台会话':(currentUser?'你的观看记录与收藏':'点右上角头像查看你的观看记录');
+}
+function enterApp(user,isAdmin){
+  if(isAdmin){adminToken=user;localStorage.setItem('veyraAdmin',adminToken)}
+  else{userToken=user.token||user;localStorage.setItem('veyraUser',userToken);currentUser=user.user||user}
+  applyIdentity();hideGate();loadView();
+}
+// 账号密码登录
 async function gateLogin(){
+  const u=document.getElementById('gate-user').value.trim();
   const p=document.getElementById('gate-pass').value;
+  setLoginErr('');
   try{
-    const r=await fetch('/api/admin/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({password:p})});
+    const r=await fetch('/api/login',{method:'POST',headers:JSONH(),body:JSON.stringify({username:u,password:p})});
     const d=await r.json().catch(()=>({}));
-    if(!r.ok){document.getElementById('gate-err').textContent=d.error||'密码错误';return}
-    adminToken=d.token;localStorage.setItem('veyraAdmin',adminToken);
-    document.getElementById('login-gate').style.display='none';
-    loadView();
-  }catch(e){document.getElementById('gate-err').textContent='网络错误'}
+    if(!r.ok){setLoginErr(d.error||'账号或密码错误');return}
+    enterApp(d,false);
+  }catch(e){setLoginErr('网络错误')}
 }
 document.getElementById('gate-btn').onclick=gateLogin;
 document.getElementById('gate-pass').addEventListener('keydown',e=>{if(e.key==='Enter')gateLogin()});
-
-(async()=>{
-  if(!adminToken){document.getElementById('gate-pass').focus();return}
+// 注册
+async function regSubmit(){
+  const u=document.getElementById('reg-user').value.trim();
+  const p=document.getElementById('reg-pass').value;
+  const c=document.getElementById('reg-code').value.trim();
+  setLoginErr('');
   try{
-    const r=await fetch('/api/admin/session',{headers:AUTH()});
-    if(r.ok){document.getElementById('login-gate').style.display='none';loadView();return}
+    const r=await fetch('/api/register',{method:'POST',headers:JSONH(),body:JSON.stringify({username:u,password:p,code:c})});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok){setLoginErr(d.error||'注册失败');return}
+    enterApp(d,false);
+  }catch(e){setLoginErr('网络错误')}
+}
+document.getElementById('reg-btn').onclick=regSubmit;
+// 管理员密钥登录
+async function adminLogin(){
+  const p=document.getElementById('gate-admin-pass').value;
+  setLoginErr('');
+  try{
+    const r=await fetch('/api/admin/login',{method:'POST',headers:JSONH(),body:JSON.stringify({password:p})});
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok){setLoginErr(d.error||'密钥错误');return}
+    currentUser=null;enterApp(d.token,true);
+  }catch(e){setLoginErr('网络错误')}
+}
+document.getElementById('gate-admin-btn').onclick=adminLogin;
+// 登录页 tab 切换
+document.querySelectorAll('#login-gate .lc-tabs button').forEach(b=>{
+  b.onclick=()=>{
+    document.querySelectorAll('#login-gate .lc-tabs button').forEach(x=>x.classList.toggle('active',x===b));
+    ['password','qr','register'].forEach(k=>{
+      document.getElementById('lc-'+k).style.display=(k===b.dataset.lt)?'flex':'none';
+    });
+    setLoginErr('');
+    if(b.dataset.lt==='qr')startQr();
+  };
+});
+document.getElementById('gate-admin-toggle').onclick=()=>{
+  const box=document.getElementById('lc-admin-box');
+  box.style.display=box.style.display==='none'?'flex':'none';
+};
+// 扫码登录状态
+let qrSession=null,qrPoll=null;
+async function startQr(){
+  clearInterval(qrPoll);qrSession=null;
+  document.getElementById('qr-img').innerHTML='';
+  document.getElementById('qr-hint').textContent='正在生成二维码…';
+  try{
+    const r=await fetch('/api/qr/start',{method:'POST',headers:JSONH()});
+    const d=await r.json();
+    if(!r.ok)throw new Error(d.error||'生成失败');
+    qrSession=d;
+    drawQr(d.url);
+    document.getElementById('qr-hint').textContent='用手机 Veyra App 扫一扫，确认后自动登录';
+    qrPoll=setInterval(()=>pollQr(d.t),1200);
+  }catch(e){document.getElementById('qr-hint').textContent='二维码生成失败：'+e.message}
+}
+function drawQr(text){
+  // 走后端同源 SVG，不依赖外网 QR 服务（国内网络不稳）
+  if(qrSession&&qrSession.t){
+    document.getElementById('qr-img').innerHTML='<img src="/api/qr/image?t='+encodeURIComponent(qrSession.t)+'" alt="登录二维码">';
+  }else{
+    document.getElementById('qr-img').textContent='二维码不可用';
+  }
+}
+async function pollQr(t){
+  try{
+    const r=await fetch('/api/qr/poll?t='+encodeURIComponent(t));
+    const d=await r.json();
+    if(d.status==='ok'){
+      clearInterval(qrPoll);
+      // 后端返回的是本后端签发的用户 token 与 user
+      enterApp({token:d.token,user:d.user},false);
+    }else if(d.status==='expired'){
+      clearInterval(qrPoll);
+      document.getElementById('qr-hint').textContent='二维码已过期，点「刷新二维码」重试';
+    }
   }catch(e){}
-  adminToken='';localStorage.removeItem('veyraAdmin');
-  document.getElementById('gate-pass').focus();
+}
+document.getElementById('qr-refresh').onclick=startQr;
+// 会话恢复：管理员态验 admin session，否则验 user token -> /api/me
+(async()=>{
+  if(adminToken){
+    try{
+      const r=await fetch('/api/admin/session',{headers:ADMINAUTH()});
+      if(r.ok){applyIdentity();hideGate();loadView();return}
+    }catch(e){}
+    adminToken='';localStorage.removeItem('veyraAdmin');
+  }
+  if(userToken){
+    try{
+      const r=await fetch('/api/me',{headers:{Authorization:'Bearer '+userToken}});
+      if(r.ok){const d=await r.json();currentUser=d.user;applyIdentity();hideGate();loadView();return}
+    }catch(e){}
+    userToken='';localStorage.removeItem('veyraUser');
+  }
+  applyIdentity();showGate();
 })();
 
 function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.style.display='block';setTimeout(()=>t.style.display='none',2500)}
@@ -540,11 +750,11 @@ const drawerMask=document.getElementById('drawer-mask');
 function openDrawer(){
   loadPrivateSites();
   drawer.classList.add('open');drawerMask.classList.add('open');
-  // 手机「我的」现在直接进这里，所以未登录时必须先给登录框，不能空着显示一块没数据的面板
-  const logged=!!adminToken;
+  // 普通用户 token 也能进设置（桌面端五项）；只有管理员才拉管理数据
+  const logged=!!(adminToken||userToken);
   document.getElementById('login-area').style.display=logged?'none':'block';
   document.getElementById('admin-area').style.display=logged?'block':'none';
-  if(logged){loadAdmin();loadChannelUi();}
+  if(adminToken){loadAdmin();loadChannelUi();}
 }
 function closeDrawer(){drawer.classList.remove('open');drawerMask.classList.remove('open')}
 document.getElementById('btn-settings').onclick=()=>drawer.classList.contains('open')?closeDrawer():openDrawer();
@@ -1980,7 +2190,7 @@ document.getElementById('btn-otp-unbind-confirm').onclick=async()=>{
   }catch(e){ st.textContent='网络错误'; st.style.color='var(--err)'; }
 };
 
-document.getElementById('btn-admin-logout').onclick=()=>{adminToken='';localStorage.removeItem('veyraAdmin');location.reload()};
+document.getElementById('btn-admin-logout').onclick=()=>{adminToken='';userToken='';currentUser=null;localStorage.removeItem('veyraAdmin');localStorage.removeItem('veyraUser');location.reload()};
 
 // ---- 私密源诊断面板 ----
 /*
@@ -2297,6 +2507,89 @@ async function delUser(id){
       return true;
     }catch(e){return false}
   };
+})();
+
+
+/* ===== 个人中心：最近在看 / 收藏 / 下载 ===== */
+(function(){
+  const ov=document.getElementById('profile-overlay');
+  const body=document.getElementById('profile-body');
+  const btn=document.getElementById('btn-profile');
+  let tab='history';
+  function open(){
+    if(!adminToken&&!userToken){showGate();return}
+    ov.classList.add('open');applyIdentity();load();
+  }
+  function close(){ov.classList.remove('open')}
+  btn.onclick=open;
+  document.getElementById('btn-close-profile').onclick=close;
+  ov.addEventListener('click',e=>{if(e.target===ov)close()});
+  document.querySelectorAll('.profile-seg button').forEach(b=>b.onclick=()=>{
+    document.querySelectorAll('.profile-seg button').forEach(x=>x.classList.toggle('active',x===b));
+    tab=b.dataset.pt;load();
+  });
+  document.getElementById('profile-logout').onclick=()=>{
+    adminToken='';userToken='';currentUser=null;
+    localStorage.removeItem('veyraAdmin');localStorage.removeItem('veyraUser');
+    close();showGate();
+  };
+  function esc(s){const d=document.createElement('div');d.textContent=s||'';return d.innerHTML}
+  function cards(items,subOf){
+    if(!items.length)return '<div class="profile-empty">还没有内容</div>';
+    return '<div class="profile-grid">'+items.map(it=>{
+      const cover=it.cover||'';
+      const img=cover?('<img src="'+esc(cover)+'" loading="lazy" onerror="this.style.display=\'none\'">'):'';
+      return '<div class="profile-card" data-id="'+esc(it.id||'')+'">'+img+
+        '<div class="pc-t">'+esc(it.title||'')+'</div><div class="pc-s">'+esc(subOf(it))+'</div></div>';
+    }).join('')+'</div>';
+  }
+  function itemsOf(payload){
+    const b=payload&&payload.bookmarks, hst=payload&&(payload.history||payload.progress);
+    return {fav:Object.values(b||{}),hist:Object.values(hst||{})};
+  }
+  async function load(){
+    if(!adminToken&&!userToken){body.innerHTML='<div class="profile-empty">请先登录</div>';return}
+    body.innerHTML='<div class="loading">加载中…</div>';
+    if(tab==='downloads'){
+      try{
+        const r=await fetch('/api/download/tasks',{headers:AUTH()});
+        const d=await r.json();
+        if(!r.ok)throw new Error(d.error||'加载失败');
+        const tasks=d.tasks||[];
+        body.innerHTML=tasks.length?('<div class="profile-grid">'+tasks.map(t=>{
+          const title=t.title||t.name||('任务 '+t.id);
+          return '<div class="profile-card"><div class="pc-t">'+esc(title)+'</div><div class="pc-s">'+esc(t.status||'')+'</div></div>';
+        }).join('')+'</div>'):'<div class="profile-empty">还没有下载任务</div>';
+      }catch(e){body.innerHTML='<div class="profile-empty">下载列表加载失败：'+esc(e.message)+'</div>'}
+      return;
+    }
+    try{
+      const src=mode==='private'?'huangguo':'hongguo';
+      const r=await fetch('/api/library?source='+src,{headers:AUTH()});
+      const d=await r.json();
+      if(!r.ok)throw new Error(d.error||'加载失败');
+      const got=itemsOf(d.payload);
+      if(tab==='favorites'){
+        body.innerHTML=cards(got.fav,()=>'已收藏');
+      }else{
+        const sub=(it)=>it.completed?'已看完':(it.episode?('第 '+it.episode+' 集'):'');
+        body.innerHTML=cards(got.hist,sub);
+      }
+    }catch(e){body.innerHTML='<div class="profile-empty">加载失败：'+esc(e.message)+'</div>'}
+  }
+})();
+
+
+/* 设置里的「账号」分组：退出 + 账号名 */
+(function(){
+  const out=document.getElementById('acct-logout');
+  if(out)out.onclick=()=>{
+    adminToken='';userToken='';currentUser=null;
+    localStorage.removeItem('veyraAdmin');localStorage.removeItem('veyraUser');
+    closeDrawer();showGate();location.reload();
+  };
+  const nm=document.getElementById('acct-name');
+  if(nm)nm.textContent=adminToken?'管理员':(currentUser?currentUser.username:'当前账号');
 })();
 
 /* init */
