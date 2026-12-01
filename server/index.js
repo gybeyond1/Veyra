@@ -96,8 +96,28 @@ function regTooFrequent(req) {
   return false;
 }
 const ADMIN_SESSION_TTL_MS = 8 * 3600 * 1000; // 管理员会话 8 小时
+// 管理员会话持久化到 DATA_DIR：后端重启/容器重建后不必重新输密钥（用户 token 早已持久化）。
+// 只在签发/校验/删除时写盘，量极小；过期会话启动时清理。
 const adminSessions = new Map(); // adminToken -> expiry ms
-
+const ADMIN_SESSIONS_FILE = () => path.join(DATA_DIR, 'admin-sessions.json');
+function loadAdminSessions() {
+  try {
+    const obj = JSON.parse(fs.readFileSync(ADMIN_SESSIONS_FILE(), 'utf8'));
+    const now = Date.now();
+    for (const [token, expiry] of Object.entries(obj || {})) {
+      if (Number(expiry) > now) adminSessions.set(token, Number(expiry));
+    }
+  } catch { /* 首次运行，无会话文件 */ }
+}
+function saveAdminSessions() {
+  try {
+    const obj = {};
+    for (const [token, expiry] of adminSessions) obj[token] = expiry;
+    const tmp = ADMIN_SESSIONS_FILE() + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(obj));
+    fs.renameSync(tmp, ADMIN_SESSIONS_FILE());
+  } catch (e) { console.log('[admin-sessions] 保存失败:', e.message); }
+}
 // 黄果站点域名白名单（后端转发接口只允许抓这些域名，避免变成开放代理）
 // 主站 2026-11 从 *.pqhybuxo.cc 迁到 huangguoai.io；封面 CDN pic.drleao.cn / 详情图 expose.eisees.com；视频播放 yd-*.hzjvlo.cn；
 // hongguoduanju.com 为红果官方站（搜索联想接口 /incent_resource/suggestion 补全短剧名用）
@@ -185,6 +205,7 @@ function verifyOtp(code) {
 }
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
+loadAdminSessions(); // 目录就绪后再载入持久化的管理员会话
 const AVATAR_DIR = path.join(DATA_DIR, 'avatars');
 fs.mkdirSync(AVATAR_DIR, { recursive: true });
 
@@ -247,6 +268,7 @@ function requireAdmin(req, res, next) {
 function issueAdminToken() {
   const token = crypto.randomBytes(32).toString('hex');
   adminSessions.set(token, Date.now() + ADMIN_SESSION_TTL_MS);
+  saveAdminSessions();
   return token;
 }
 
@@ -717,6 +739,7 @@ app.get('/api/admin/session', requireAdmin, (_req, res) => res.json({ ok: true }
 app.post('/api/admin/logout', requireAdmin, (req, res) => {
   const token = extractBearer(req);
   if (token) adminSessions.delete(token);
+  saveAdminSessions();
   res.json({ ok: true });
 });
 

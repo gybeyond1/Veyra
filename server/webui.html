@@ -316,25 +316,83 @@ video{width:100%;border-radius:10px;background:#000}
   .modal{padding:18px}
 }
 
-/* ===== v2 登录页 / 个人中心 ===== */
-.login-card-v2{width:min(420px,94vw);background:var(--panel);border:1px solid var(--line-strong);border-radius:18px;padding:28px;box-shadow:0 30px 80px rgba(0,0,0,.6)}
-.lc-brand{font-size:24px;font-weight:800;color:var(--acc);display:flex;align-items:center;gap:10px;justify-content:center;margin-bottom:20px}
-.lc-brand .brand-mark{width:34px;height:34px;font-size:19px}
-.lc-tabs{display:flex;gap:4px;background:rgba(255,255,255,.05);border:1px solid var(--line);border-radius:10px;padding:3px;margin-bottom:18px}
-.lc-tabs button{flex:1;background:transparent;border:none;color:var(--mut);padding:8px 0;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600}
-.lc-tabs button.active{background:var(--gold);color:#1a1e26}
-.lc-pane{display:flex;flex-direction:column;gap:12px}
-.lc-pane input{width:100%;background:rgba(255,255,255,.05);border:1px solid var(--line);color:var(--fg);border-radius:10px;padding:12px 14px;font-size:14px;outline:none}
-.lc-pane input:focus{border-color:rgba(243,198,105,.45)}
-.lc-primary{background:var(--acc);color:#1a1e26;border:none;border-radius:10px;padding:13px;font-size:15px;font-weight:700;cursor:pointer;margin-top:4px}
+/* ===== v2 登录页（图二：左品牌 + 右浅色登录卡）/ 个人中心 ===== */
+#login-gate{background:#0b0e16}
+.login-bg{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+.login-bg i{position:absolute;border-radius:14px;filter:blur(3px);opacity:.28}
+.login-bg i:nth-child(1){width:220px;height:150px;top:-20px;left:8%;transform:rotate(-8deg);background:linear-gradient(160deg,#2b6cb0,#1a365d)}
+.login-bg i:nth-child(2){width:260px;height:175px;top:6%;right:12%;transform:rotate(9deg);background:linear-gradient(160deg,#2c7a7b,#1a365d)}
+.login-bg i:nth-child(3){width:200px;height:140px;bottom:-10px;left:26%;transform:rotate(6deg);background:linear-gradient(160deg,#975a16,#742a2a)}
+.login-bg i:nth-child(4){width:240px;height:160px;bottom:4%;right:6%;transform:rotate(-7deg);background:linear-gradient(160deg,#c05621,#7b2cbf)}
+.login-stage{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:56px;width:100%;max-width:1240px;margin:0 auto}
+/* 左侧品牌 */
+.login-brand{flex:1 1 520px;max-width:600px;color:#fff}
+.login-brand-logo{font-size:30px;font-weight:900;letter-spacing:-1px;background:linear-gradient(120deg,#12e3c8,#7de2ff);-webkit-background-clip:text;background-clip:text;color:transparent;margin-bottom:46px}
+.login-brand-title{display:flex;align-items:center;gap:14px;margin-bottom:12px}
+.login-brand-title svg{width:44px;height:44px;flex:none;color:#12e3c8}
+.login-brand-title h1{font-size:44px;line-height:1.15;margin:0;font-weight:850;letter-spacing:-1px}
+.login-brand-sub{font-size:17px;color:#aab3c5;margin:0 0 30px}
+.login-posters{position:relative;height:210px;margin-bottom:30px;max-width:520px}
+.login-posters .pst{position:absolute;top:14px;width:150px;height:190px;border-radius:14px;border:3px solid rgba(255,255,255,.12);box-shadow:0 16px 40px rgba(0,0,0,.5);display:flex;align-items:flex-end;padding:12px;overflow:hidden}
+.login-posters .pst span{font-size:13px;font-weight:800;line-height:1.3;color:#fff;text-shadow:0 2px 6px rgba(0,0,0,.7)}
+.login-posters .p0{left:8px;transform:rotate(-9deg) scale(.92);background:linear-gradient(160deg,#2b6cb0,#1a365d)}
+.login-posters .p1{left:120px;top:0;width:185px;height:210px;z-index:3;border-color:#12e3c8;box-shadow:0 0 0 2px rgba(18,227,200,.35),0 20px 50px rgba(0,0,0,.6);background:linear-gradient(160deg,#c05621,#7b2cbf)}
+.login-posters .p2{left:280px;transform:rotate(9deg) scale(.92);background:linear-gradient(160deg,#2c7a7b,#1a365d)}
+.login-posters .p3{left:390px;transform:rotate(15deg) scale(.82);opacity:.7;background:linear-gradient(160deg,#975a16,#742a2a)}
+.login-feats{display:flex;gap:30px;margin-bottom:30px;flex-wrap:wrap}
+.login-feat{display:flex;align-items:center;gap:8px;font-size:14px;color:#dbe2ef;font-weight:600}
+.login-feat svg{width:22px;height:22px;color:#12e3c8}
+.login-brand-desc{font-size:13px;line-height:1.9;color:#7f8aa0;max-width:440px}
+/* 右侧浅色登录卡 */
+.login-card{flex:0 0 420px;width:420px;background:linear-gradient(155deg,#fff 0%,#f2f4fb 100%);border-radius:22px;padding:40px 38px 28px;color:#1a1d29;position:relative;box-shadow:0 0 0 1.5px rgba(176,107,255,.55),0 0 26px rgba(176,107,255,.35),0 30px 80px rgba(0,0,0,.5)}
+.login-card h2{text-align:center;font-size:26px;margin:0 0 8px;color:#4a5163;font-weight:750}
+.login-tip{text-align:center;font-size:13px;color:#9aa1b2;margin:0 0 26px}
+.login-main{display:flex;gap:20px;align-items:center;min-height:220px;width:100%}
+.login-scan{display:flex;gap:20px;align-items:center;width:100%}
+.login-qr-box{width:170px;height:170px;flex:none;background:#fff;border-radius:12px;padding:8px;box-shadow:0 6px 20px rgba(20,24,40,.1);position:relative}
+#qr-img img{width:100%;height:100%;display:block}
+.login-qr-logo{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:34px;height:34px;border-radius:9px;background:#fff;padding:3px;box-shadow:0 2px 8px rgba(0,0,0,.12)}
+.login-qr-cap{position:absolute;left:0;right:0;bottom:-22px;text-align:center;font-size:12px;color:#8b93a5}
+.login-acts{flex:1;display:flex;flex-direction:column;gap:12px}
+.login-btn{border-radius:24px;padding:13px 10px;font-size:14px;font-weight:700;cursor:pointer;text-align:center;border:1.5px solid transparent;width:100%;transition:.15s}
+.login-btn-primary{background:linear-gradient(120deg,#0fbfa8,#12d8c0);color:#fff;box-shadow:0 8px 18px rgba(15,191,168,.3)}
+.login-btn-primary:hover{filter:brightness(1.06)}
+.login-btn-outline{background:#fff;color:#3a4152;border-color:#c9cfdd}
+.login-btn-outline:hover{border-color:#12e3c8;color:#00bfa8}
+.login-btn-link{background:none;color:#6b7385;border:none;font-weight:600;padding:8px}
+.login-btn-link:hover{color:#00bfa8}
+/* 登录表单态（复用原 pane id，白底样式） */
+.lc-pane{display:flex;flex-direction:column;gap:12px;width:100%}
+.lc-pane input{width:100%;background:#fff;border:1.5px solid #dfe3ec;color:#1a1d29;border-radius:11px;padding:13px 14px;font-size:14px;outline:none}
+.lc-pane input:focus{border-color:#12e3c8}
+.lc-primary{background:linear-gradient(120deg,#0fbfa8,#12d8c0);color:#fff;border:none;border-radius:24px;padding:13px;font-size:15px;font-weight:700;cursor:pointer;margin-top:2px}
 .lc-ghost{background:rgba(255,255,255,.06);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:11px;font-size:13px;cursor:pointer;width:100%}
-.lc-err{color:var(--err);font-size:13px;min-height:18px;text-align:center;margin-top:6px}
-.lc-admin{display:flex;align-items:center;justify-content:center;gap:8px;margin-top:14px;padding-top:14px;border-top:1px solid var(--line);font-size:12px;color:var(--mut)}
-.lc-admin button{background:none;border:none;color:var(--acc);cursor:pointer;font-size:12px;text-decoration:underline}
-#lc-admin-box{display:flex;flex-direction:column;gap:10px;margin-top:12px}
-.qr-box-v2{display:flex;flex-direction:column;align-items:center;gap:12px;min-height:220px;justify-content:center}
-.qr-img-v2 svg,.qr-img-v2 img{width:200px;height:200px;border-radius:12px;background:#fff;padding:8px}
-.qr-hint-v2{font-size:12px;color:var(--mut);text-align:center;line-height:1.6}
+.lc-back{background:none;border:none;color:#8b93a5;font-size:12px;cursor:pointer;padding:2px 0;align-self:center}
+.lc-err{color:#e03b3b;font-size:13px;min-height:18px;text-align:center;margin-top:6px}
+#lc-admin-box{display:flex;flex-direction:column;gap:10px;width:100%}
+.login-qr-wrap{width:170px;flex:none;text-align:center}
+.qr-hint-v2{font-size:11px;color:#8b93a5;text-align:center;line-height:1.5;margin:10px 0 0}
+.login-foot{text-align:center;margin-top:22px;padding-top:16px;border-top:1px solid #e7e9f1;font-size:12px;color:#9aa1b2}
+.login-foot a{color:#00bfa8;text-decoration:none}
+.login-ver{text-align:center;font-size:11px;color:#c0c6d3;margin-top:12px;letter-spacing:1px}
+@media(max-width:900px){
+  #login-gate{align-items:flex-start}
+  .login-stage{flex-direction:column;gap:22px;padding:20px 0;max-width:440px}
+  .login-brand{max-width:none;width:100%;text-align:center}
+  .login-brand-logo{margin-bottom:16px;font-size:26px}
+  .login-brand-title{justify-content:center}
+  .login-brand-title h1{font-size:30px}
+  .login-brand-title svg{width:34px;height:34px}
+  .login-brand-sub{font-size:14px;margin-bottom:14px}
+  .login-posters{height:120px;margin-bottom:14px;max-width:340px;margin-left:auto;margin-right:auto}
+  .login-posters .pst{height:110px;width:96px;top:8px}
+  .login-posters .p0{left:10px}.login-posters .p1{left:80px;top:0;width:130px;height:120px}.login-posters .p2{left:200px}.login-posters .p3{display:none}
+  .login-feats{justify-content:center;gap:18px;margin-bottom:0}
+  .login-feat{font-size:12px}
+  .login-brand-desc{display:none}
+  .login-card{flex:none;width:100%;max-width:420px;padding:28px 22px 22px}
+  .login-card h2{font-size:23px}
+}
 /* 个人中心 */
 .profile-modal{max-width:640px}
 .profile-head{padding:8px 4px 16px;border-bottom:1px solid var(--line)}
@@ -585,44 +643,78 @@ body.is-admin .set-row.admin-only{display:flex!important}
       <button type="button" data-pt="downloads">下载</button>
     </div>
     <div id="profile-body" class="profile-body"><div class="loading">加载中…</div></div>
-    <div class="profile-foot"><button id="profile-logout" class="ghost">退出登录</button></div>
+    <div style="display:none"><button id="profile-logout" class="ghost"></button></div>
   </div>
 </div>
 
 <div class="toast" id="toast"></div>
 
 <div id="login-gate" style="position:fixed;inset:0;background:var(--bg);z-index:999;display:flex;align-items:center;justify-content:center;padding:20px;overflow-y:auto">
-  <div class="login-card-v2">
-    <div class="lc-brand"><span class="brand-mark"><img src="/logo.png" alt="Veyra"></span></div>
-    <div class="lc-tabs">
-      <button type="button" data-lt="password" class="active">账号登录</button>
-      <button type="button" data-lt="qr">扫码登录</button>
-      <button type="button" data-lt="register">注册</button>
-    </div>
-    <div id="lc-password" class="lc-pane">
-      <input id="gate-user" placeholder="账号（3–24 位字母数字下划线）" autocomplete="username" spellcheck="false">
-      <input type="password" id="gate-pass" placeholder="登录密码" autocomplete="current-password">
-      <button id="gate-btn" class="lc-primary">登录</button>
-    </div>
-    <div id="lc-qr" class="lc-pane" style="display:none">
-      <div id="qr-box" class="qr-box-v2"><div id="qr-img" class="qr-img-v2"></div><p id="qr-hint" class="qr-hint-v2">正在生成二维码…</p></div>
-      <button id="qr-refresh" class="lc-ghost">刷新二维码</button>
-    </div>
-    <div id="lc-register" class="lc-pane" style="display:none">
-      <input id="reg-user" placeholder="账号（3–24 位字母数字下划线）" autocomplete="username" spellcheck="false">
-      <input type="password" id="reg-pass" placeholder="登录密码" autocomplete="new-password">
-      <input id="reg-code" placeholder="管理员动态码（6 位，注册时向管理员索取）" inputmode="numeric" maxlength="6">
-      <button id="reg-btn" class="lc-primary">注册并登录</button>
-    </div>
-    <div id="gate-err" class="lc-err"></div>
-    <div class="lc-admin">
-      <span>服务器管理员？</span>
-      <button type="button" id="gate-admin-toggle">用密钥进管理后台</button>
-    </div>
-    <div id="lc-admin-box" style="display:none">
-      <input type="password" id="gate-admin-pass" placeholder="管理员密钥（docker-compose 的 ADMIN_PASSWORD）">
-      <button id="gate-admin-btn" class="lc-ghost">进入管理后台</button>
-    </div>
+  <div class="login-bg"><i></i><i></i><i></i><i></i></div>
+  <div class="login-stage">
+    <!-- 左侧品牌展示 -->
+    <section class="login-brand">
+      <div class="login-brand-logo">veyra</div>
+      <div class="login-brand-title">
+        <svg viewBox="0 0 48 48" fill="none"><rect x="6" y="18" width="36" height="22" rx="4" stroke="currentColor" stroke-width="2.5"/><path d="M6 18l5-8h26l5 8" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/><path d="M14 10l-3 8m12-8l-3 8m12-8l-3 8" stroke="currentColor" stroke-width="2"/><circle cx="24" cy="29" r="6" stroke="currentColor" stroke-width="2.5"/><circle cx="24" cy="29" r="2" fill="currentColor"/></svg>
+        <h1>veyra 短剧聚合平台</h1>
+      </div>
+      <p class="login-brand-sub">汇聚多元短剧，一站式流畅观看</p>
+      <div class="login-posters">
+        <div class="pst p0"><span>重生之都市修仙</span></div>
+        <div class="pst p1"><span>总裁的隐藏妻子</span></div>
+        <div class="pst p2"><span>穿越古代当王妃</span></div>
+        <div class="pst p3"><span>甜宠蜜恋</span></div>
+      </div>
+      <div class="login-feats">
+        <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M8 5v14"/></svg>海量内容</span>
+        <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="18" cy="17" r="2"/></svg>智能聚合</span>
+        <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>极速播放</span>
+      </div>
+      <p class="login-brand-desc">veyra 为用户提供短剧内容聚合、分类浏览与快速播放服务，打造统一的沉浸式观看入口。</p>
+    </section>
+    <!-- 右侧浅色登录卡 -->
+    <section class="login-card">
+      <h2>欢迎登录</h2>
+      <p class="login-tip">扫码进入 veyra 观看世界</p>
+      <div class="login-main" id="login-main">
+        <!-- 扫码态：二维码 + 三个入口 -->
+        <div class="login-scan" id="login-scan">
+          <div class="login-qr-wrap"><div class="login-qr-box" id="qr-box"><div id="qr-img"></div><img class="login-qr-logo" src="/logo.png" alt=""></div><p id="qr-hint" class="qr-hint-v2">正在生成二维码…</p></div>
+          <div class="login-acts" id="login-acts">
+            <button type="button" class="login-btn login-btn-primary" id="act-password">账号密码登录</button>
+            <button type="button" class="login-btn login-btn-outline" id="act-admin">管理员登录</button>
+            <button type="button" class="login-btn login-btn-link" id="act-register">注册</button>
+          </div>
+        </div>
+        <!-- 账号密码 -->
+        <div id="lc-password" class="lc-pane" style="display:none">
+          <input id="gate-user" placeholder="账号（3–24 位字母数字下划线）" autocomplete="username" spellcheck="false">
+          <input type="password" id="gate-pass" placeholder="登录密码" autocomplete="current-password">
+          <button id="gate-btn" class="lc-primary">登录</button>
+        </div>
+        <!-- 扫码详情（保留给 QR 逻辑；二维码主体已上移到 login-scan） -->
+        <div id="lc-qr" class="lc-pane" style="display:none">
+          <button id="qr-refresh" class="lc-ghost">刷新二维码</button>
+        </div>
+        <!-- 注册 -->
+        <div id="lc-register" class="lc-pane" style="display:none">
+          <input id="reg-user" placeholder="账号（3–24 位字母数字下划线）" autocomplete="username" spellcheck="false">
+          <input type="password" id="reg-pass" placeholder="登录密码" autocomplete="new-password">
+          <input id="reg-code" placeholder="管理员动态码（6 位，注册时向管理员索取）" inputmode="numeric" maxlength="6">
+          <button id="reg-btn" class="lc-primary">注册并登录</button>
+        </div>
+        <!-- 管理员密钥 -->
+        <div id="lc-admin-box" style="display:none">
+          <input type="password" id="gate-admin-pass" placeholder="管理员密钥（docker-compose 的 ADMIN_PASSWORD）">
+          <button id="gate-admin-btn" class="lc-primary">进入管理后台</button>
+        </div>
+        <button type="button" class="lc-back" id="lc-back" style="display:none">← 返回</button>
+      </div>
+      <div id="gate-err" class="lc-err"></div>
+      <div class="login-foot">遇到问题？<a href="https://github.com/gybeyond1/Veyra/issues" target="_blank" rel="noopener">联系管理员</a></div>
+      <div class="login-ver">veyra v1.0.0</div>
+    </section>
   </div>
 </div>
 
@@ -740,21 +832,28 @@ async function adminLogin(){
   }catch(e){setLoginErr('网络错误')}
 }
 document.getElementById('gate-admin-btn').onclick=adminLogin;
-// 登录页 tab 切换
-document.querySelectorAll('#login-gate .lc-tabs button').forEach(b=>{
-  b.onclick=()=>{
-    document.querySelectorAll('#login-gate .lc-tabs button').forEach(x=>x.classList.toggle('active',x===b));
-    ['password','qr','register'].forEach(k=>{
-      document.getElementById('lc-'+k).style.display=(k===b.dataset.lt)?'flex':'none';
-    });
-    setLoginErr('');
-    if(b.dataset.lt==='qr')startQr();
-  };
-});
-document.getElementById('gate-admin-toggle').onclick=()=>{
-  const box=document.getElementById('lc-admin-box');
-  box.style.display=box.style.display==='none'?'flex':'none';
-};
+// 登录页视图切换（图二：默认扫码 + 三个入口按钮）
+function showLoginView(view){
+  const scan=document.getElementById('login-scan');
+  const panes=['lc-password','lc-qr','lc-register','lc-admin-box'];
+  const back=document.getElementById('lc-back');
+  if(view==='scan'){
+    scan.style.display='flex';
+    panes.forEach(id=>document.getElementById(id).style.display='none');
+    back.style.display='none';
+    if(!qrSession)startQr();
+  }else{
+    scan.style.display='none';
+    panes.forEach(id=>document.getElementById(id).style.display='none');
+    document.getElementById('lc-'+view).style.display='flex';
+    back.style.display='block';
+  }
+  setLoginErr('');
+}
+document.getElementById('act-password').onclick=()=>showLoginView('password');
+document.getElementById('act-register').onclick=()=>showLoginView('register');
+document.getElementById('act-admin').onclick=()=>showLoginView('admin-box');
+document.getElementById('lc-back').onclick=()=>showLoginView('scan');
 // 扫码登录状态
 let qrSession=null,qrPoll=null;
 async function startQr(){
@@ -813,6 +912,8 @@ document.getElementById('qr-refresh').onclick=startQr;
     userToken='';localStorage.removeItem('veyraUser');
   }
   applyIdentity();showGate();
+  // 默认就是扫码态：登录门显示时主动生成二维码（原来靠点击 tab 触发）
+  try{startQr()}catch(e){}
 })();
 
 function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.style.display='block';setTimeout(()=>t.style.display='none',2500)}
