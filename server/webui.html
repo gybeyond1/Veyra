@@ -317,8 +317,14 @@ video{width:100%;border-radius:10px;background:#000}
 }
 
 /* ===== v2 登录页（图二：左品牌 + 右浅色登录卡）/ 个人中心 ===== */
-#login-gate{background:#0b0e16}
-.login-bg{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+/* 登录门显示时锁定背景滚动，防止手机上滑穿透到主页面（图一） */
+html.gate-open,html.gate-open body{overflow:hidden;height:100%;overscroll-behavior:none}
+#login-gate{background:#0b0e16;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+/* 压暗的短剧海报墙背景（固定不滚动），由 JS 拉取红果榜单封面填充 */
+.login-bg{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:0}
+.login-bg .hg-poster{position:absolute;border-radius:14px;object-fit:cover;filter:brightness(.34) saturate(.85);box-shadow:0 10px 40px rgba(0,0,0,.5)}
+.login-bg .hg-shade{position:absolute;inset:0;background:radial-gradient(120% 90% at 25% 10%,rgba(11,14,22,.55) 0%,rgba(11,14,22,.86) 60%,rgba(11,14,22,.94) 100%)}
+.login-stage{z-index:1}
 .login-bg i{position:absolute;border-radius:14px;filter:blur(3px);opacity:.28}
 .login-bg i:nth-child(1){width:220px;height:150px;top:-20px;left:8%;transform:rotate(-8deg);background:linear-gradient(160deg,#2b6cb0,#1a365d)}
 .login-bg i:nth-child(2){width:260px;height:175px;top:6%;right:12%;transform:rotate(9deg);background:linear-gradient(160deg,#2c7a7b,#1a365d)}
@@ -333,12 +339,14 @@ video{width:100%;border-radius:10px;background:#000}
 .login-brand-title h1{font-size:44px;line-height:1.15;margin:0;font-weight:850;letter-spacing:-1px}
 .login-brand-sub{font-size:17px;color:#aab3c5;margin:0 0 30px}
 .login-posters{position:relative;height:210px;margin-bottom:30px;max-width:520px}
-.login-posters .pst{position:absolute;top:14px;width:150px;height:190px;border-radius:14px;border:3px solid rgba(255,255,255,.12);box-shadow:0 16px 40px rgba(0,0,0,.5);display:flex;align-items:flex-end;padding:12px;overflow:hidden}
-.login-posters .pst span{font-size:13px;font-weight:800;line-height:1.3;color:#fff;text-shadow:0 2px 6px rgba(0,0,0,.7)}
-.login-posters .p0{left:8px;transform:rotate(-9deg) scale(.92);background:linear-gradient(160deg,#2b6cb0,#1a365d)}
-.login-posters .p1{left:120px;top:0;width:185px;height:210px;z-index:3;border-color:#12e3c8;box-shadow:0 0 0 2px rgba(18,227,200,.35),0 20px 50px rgba(0,0,0,.6);background:linear-gradient(160deg,#c05621,#7b2cbf)}
-.login-posters .p2{left:280px;transform:rotate(9deg) scale(.92);background:linear-gradient(160deg,#2c7a7b,#1a365d)}
-.login-posters .p3{left:390px;transform:rotate(15deg) scale(.82);opacity:.7;background:linear-gradient(160deg,#975a16,#742a2a)}
+.login-posters .pst{position:absolute;top:14px;width:150px;height:190px;border-radius:14px;border:3px solid rgba(255,255,255,.12);box-shadow:0 16px 40px rgba(0,0,0,.5);display:flex;align-items:flex-end;padding:0;overflow:hidden;background:linear-gradient(160deg,#2b6cb0,#1a365d)}
+.login-posters .pst img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0}
+.login-posters .pst::after{content:"";position:absolute;inset:0;background:linear-gradient(to top,rgba(0,0,0,.78) 0%,transparent 42%);z-index:1}
+.login-posters .pst span{position:relative;z-index:2;font-size:13px;font-weight:800;line-height:1.3;color:#fff;text-shadow:0 2px 6px rgba(0,0,0,.7);padding:12px}
+.login-posters .p0{left:8px;transform:rotate(-9deg) scale(.92)}
+.login-posters .p1{left:120px;top:0;width:185px;height:210px;z-index:3;border-color:#12e3c8;box-shadow:0 0 0 2px rgba(18,227,200,.35),0 20px 50px rgba(0,0,0,.6)}
+.login-posters .p2{left:280px;transform:rotate(9deg) scale(.92)}
+.login-posters .p3{left:390px;transform:rotate(15deg) scale(.82);opacity:.7}
 .login-feats{display:flex;gap:30px;margin-bottom:30px;flex-wrap:wrap}
 .login-feat{display:flex;align-items:center;gap:8px;font-size:14px;color:#dbe2ef;font-weight:600}
 .login-feat svg{width:22px;height:22px;color:#12e3c8}
@@ -347,7 +355,10 @@ video{width:100%;border-radius:10px;background:#000}
 .login-card{flex:0 0 420px;width:420px;background:linear-gradient(155deg,#fff 0%,#f2f4fb 100%);border-radius:22px;padding:40px 38px 28px;color:#1a1d29;position:relative;box-shadow:0 0 0 1.5px rgba(176,107,255,.55),0 0 26px rgba(176,107,255,.35),0 30px 80px rgba(0,0,0,.5)}
 .login-card h2{text-align:center;font-size:26px;margin:0 0 8px;color:#4a5163;font-weight:750}
 .login-tip{text-align:center;font-size:13px;color:#9aa1b2;margin:0 0 26px}
-.login-main{display:flex;gap:20px;align-items:center;min-height:220px;width:100%}
+.login-main{display:flex;gap:20px;align-items:center;justify-content:center;min-height:240px;width:100%}
+/* 表单态（账号/注册/管理员）：切换后占满卡片宽度并垂直居中 */
+.login-main.flex-form{flex-direction:column;justify-content:center}
+.login-main.flex-form .lc-pane,.login-main.flex-form #lc-admin-box{align-self:stretch}
 .login-scan{display:flex;gap:20px;align-items:center;width:100%}
 .login-qr-box{width:170px;height:170px;flex:none;background:#fff;border-radius:12px;padding:8px;box-shadow:0 6px 20px rgba(20,24,40,.1);position:relative}
 #qr-img img{width:100%;height:100%;display:block}
@@ -363,11 +374,13 @@ video{width:100%;border-radius:10px;background:#000}
 .login-btn-link:hover{color:#00bfa8}
 /* 登录表单态（复用原 pane id，白底样式） */
 .lc-pane{display:flex;flex-direction:column;gap:12px;width:100%}
-.lc-pane input{width:100%;background:#fff;border:1.5px solid #dfe3ec;color:#1a1d29;border-radius:11px;padding:13px 14px;font-size:14px;outline:none}
-.lc-pane input:focus{border-color:#12e3c8}
+.lc-pane input,#lc-admin-box input{width:100%;background:#fff;border:1.5px solid #dfe3ec;color:#1a1d29;border-radius:11px;padding:13px 14px;font-size:14px;outline:none}
+.lc-pane input:focus,#lc-admin-box input:focus{border-color:#12e3c8}
 .lc-primary{background:linear-gradient(120deg,#0fbfa8,#12d8c0);color:#fff;border:none;border-radius:24px;padding:13px;font-size:15px;font-weight:700;cursor:pointer;margin-top:2px}
 .lc-ghost{background:rgba(255,255,255,.06);color:var(--fg);border:1px solid var(--line);border-radius:10px;padding:11px;font-size:13px;cursor:pointer;width:100%}
-.lc-back{background:none;border:none;color:#8b93a5;font-size:12px;cursor:pointer;padding:2px 0;align-self:center}
+/* 返回按钮固定在登录卡左上角，不再挤在输入框下方、不再换行 */
+.lc-back{position:absolute;top:18px;left:18px;background:none;border:none;color:#9aa1b2;font-size:13px;cursor:pointer;padding:2px 6px;line-height:1;white-space:nowrap;z-index:3}
+.lc-back:hover{color:#00bfa8}
 .lc-err{color:#e03b3b;font-size:13px;min-height:18px;text-align:center;margin-top:6px}
 #lc-admin-box{display:flex;flex-direction:column;gap:10px;width:100%}
 .login-qr-wrap{width:170px;flex:none;text-align:center}
@@ -650,7 +663,7 @@ body.is-admin .set-row.admin-only{display:flex!important}
 <div class="toast" id="toast"></div>
 
 <div id="login-gate" style="position:fixed;inset:0;background:var(--bg);z-index:999;display:flex;align-items:center;justify-content:center;padding:20px;overflow-y:auto">
-  <div class="login-bg"><i></i><i></i><i></i><i></i></div>
+  <div class="login-bg" id="login-bg"><div class="hg-wall" id="hg-wall"></div><div class="hg-shade"></div></div>
   <div class="login-stage">
     <!-- 左侧品牌展示 -->
     <section class="login-brand">
@@ -660,11 +673,11 @@ body.is-admin .set-row.admin-only{display:flex!important}
         <h1>veyra 短剧聚合平台</h1>
       </div>
       <p class="login-brand-sub">汇聚多元短剧，一站式流畅观看</p>
-      <div class="login-posters">
-        <div class="pst p0"><span>重生之都市修仙</span></div>
-        <div class="pst p1"><span>总裁的隐藏妻子</span></div>
-        <div class="pst p2"><span>穿越古代当王妃</span></div>
-        <div class="pst p3"><span>甜宠蜜恋</span></div>
+      <div class="login-posters" id="login-posters">
+        <div class="pst p0"><img alt="" loading="lazy"><span>热门短剧</span></div>
+        <div class="pst p1"><img alt="" loading="lazy"><span>热门短剧</span></div>
+        <div class="pst p2"><img alt="" loading="lazy"><span>热门短剧</span></div>
+        <div class="pst p3"><img alt="" loading="lazy"><span>热门短剧</span></div>
       </div>
       <div class="login-feats">
         <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M8 5v14"/></svg>海量内容</span>
@@ -706,14 +719,14 @@ body.is-admin .set-row.admin-only{display:flex!important}
         </div>
         <!-- 管理员密钥 -->
         <div id="lc-admin-box" style="display:none">
-          <input type="password" id="gate-admin-pass" placeholder="管理员密钥（docker-compose 的 ADMIN_PASSWORD）">
+          <input type="password" id="gate-admin-pass" placeholder="管理员密钥" autocomplete="off" spellcheck="false">
           <button id="gate-admin-btn" class="lc-primary">进入管理后台</button>
         </div>
         <button type="button" class="lc-back" id="lc-back" style="display:none">← 返回</button>
       </div>
       <div id="gate-err" class="lc-err"></div>
-      <div class="login-foot">遇到问题？<a href="https://github.com/gybeyond1/Veyra/issues" target="_blank" rel="noopener">联系管理员</a></div>
-      <div class="login-ver">veyra v1.0.0</div>
+      <div class="login-foot">遇到问题？<a href="https://github.com/gybeyond1/Veyra/issues" target="_blank" rel="noopener">联系开发者</a></div>
+      <div class="login-ver">veyra v0.31.109</div>
     </section>
   </div>
 </div>
@@ -733,8 +746,8 @@ const HUANGGUO_BASE='https://huangguoai.io/';
 let _items=[], _detail=null;
 
 function setLoginErr(m){document.getElementById('gate-err').textContent=m||''}
-function hideGate(){document.getElementById('login-gate').style.display='none'}
-function showGate(){document.getElementById('login-gate').style.display='flex'}
+function hideGate(){document.getElementById('login-gate').style.display='none';document.documentElement.classList.remove('gate-open')}
+function showGate(){document.getElementById('login-gate').style.display='flex';document.documentElement.classList.add('gate-open')}
 // 头像容器渲染：有图显示图，失败/无图回退首字母。keep 是首字母元素（个人中心里复用）。
 function renderAvatar(host,avatarUrl,initial,keep){
   if(!host)return;
@@ -835,18 +848,21 @@ document.getElementById('gate-admin-btn').onclick=adminLogin;
 // 登录页视图切换（图二：默认扫码 + 三个入口按钮）
 function showLoginView(view){
   const scan=document.getElementById('login-scan');
+  const main=document.getElementById('login-main');
   const panes=['lc-password','lc-qr','lc-register','lc-admin-box'];
   const back=document.getElementById('lc-back');
   if(view==='scan'){
     scan.style.display='flex';
     panes.forEach(id=>document.getElementById(id).style.display='none');
     back.style.display='none';
+    main.classList.remove('flex-form');
     if(!qrSession)startQr();
   }else{
     scan.style.display='none';
     panes.forEach(id=>document.getElementById(id).style.display='none');
     document.getElementById('lc-'+view).style.display='flex';
     back.style.display='block';
+    main.classList.add('flex-form');
   }
   setLoginErr('');
 }
@@ -895,6 +911,49 @@ async function pollQr(t){
   }catch(e){}
 }
 document.getElementById('qr-refresh').onclick=startQr;
+// 登录页海报墙：从红果公开首页榜单取排名靠前的封面/剧名，填充背景墙 + 左侧叠放海报。
+// 接口是公开接口（无需登录），失败时静默保留占位渐变，不影响登录。
+async function loadLoginPosters(){
+  let items=[];
+  try{
+    const r=await fetch('/api/web/hongguo/home');
+    if(!r.ok)return;
+    const d=await r.json();
+    const pool=[].concat(d.homepageRecommend||[],d.items||[],d.homepageNewest||[]);
+    const seen=new Set();
+    for(const it of pool){
+      if(!it||!it.cover||seen.has(it.cover))continue;
+      seen.add(it.cover);items.push(it);
+      if(items.length>=16)break;
+    }
+  }catch(e){return}
+  if(!items.length)return;
+  // 背景压暗海报墙：随机铺 12 张，固定不滚动
+  const wall=document.getElementById('hg-wall');
+  if(wall){
+    const picks=items.slice(0,12);
+    const tiles=picks.map((it,i)=>{
+      const w=180+Math.round(Math.random()*140),h=Math.round(w*1.35);
+      const left=Math.round(Math.random()*92),top=Math.round(Math.random()*80);
+      const rot=(Math.random()*24-12).toFixed(1);
+      return '<img class="hg-poster" loading="lazy" src="'+escapeHtml(it.cover)+'" style="width:'+w+'px;height:'+h+'px;left:'+left+'%;top:'+top+'%;transform:rotate('+rot+'deg)">';
+    }).join('');
+    wall.innerHTML=tiles;
+  }
+  // 左侧叠放 4 张：取榜单前 4，替换封面与剧名
+  const stack=document.getElementById('login-posters');
+  if(stack){
+    const cards=stack.querySelectorAll('.pst');
+    cards.forEach((card,i)=>{
+      const it=items[i];
+      if(!it)return;
+      const img=card.querySelector('img');
+      if(img)img.src=escapeHtml(it.cover);
+      const label=card.querySelector('span');
+      if(label)label.textContent=it.title||'热门短剧';
+    });
+  }
+}
 // 会话恢复：管理员态验 admin session，否则验 user token -> /api/me
 (async()=>{
   if(adminToken){
@@ -914,6 +973,8 @@ document.getElementById('qr-refresh').onclick=startQr;
   applyIdentity();showGate();
   // 默认就是扫码态：登录门显示时主动生成二维码（原来靠点击 tab 触发）
   try{startQr()}catch(e){}
+  // 拉取红果榜单封面填充海报墙
+  try{loadLoginPosters()}catch(e){}
 })();
 
 function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.style.display='block';setTimeout(()=>t.style.display='none',2500)}
