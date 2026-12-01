@@ -394,7 +394,8 @@ html.gate-open,html.gate-open body{overflow:hidden;height:100%;overscroll-behavi
   /* 关键：纵向布局下必须清掉桌面端的 flex:1 1 520px，否则 flex-basis 当高度用，
      品牌区被撑到 520px，海报和登录卡之间空一大截、顶部被挤出视口 */
   .login-brand{flex:none;max-width:none;width:100%;text-align:center}
-  .login-brand-logo{margin-bottom:12px;font-size:24px}
+  /* 手机端隐藏顶部独立的 veyra 字标（窄屏下先被截断），标题里已带品牌名 */
+  .login-brand-logo{display:none}
   .login-brand-title{justify-content:center;margin-bottom:8px}
   .login-brand-title h1{font-size:26px}
   .login-brand-title svg{width:30px;height:30px}
@@ -407,8 +408,12 @@ html.gate-open,html.gate-open body{overflow:hidden;height:100%;overscroll-behavi
   .login-brand-desc{display:none}
   .login-card{flex:none;width:100%;max-width:420px;padding:24px 22px 20px}
   .login-card h2{font-size:23px}
-  .login-tip{margin-bottom:18px}
-  .login-main{min-height:210px}
+  .login-tip{margin-bottom:16px}
+  .login-main{min-height:200px}
+  /* 收紧登录卡中下部空白，让整页一屏放得下、无需上下滑 */
+  #gate-err{min-height:6px;margin-top:2px}
+  .login-foot{margin-top:12px;padding-top:12px}
+  .login-ver{margin-top:8px}
 }
 /* 个人中心 */
 .profile-modal{max-width:640px}
@@ -684,7 +689,7 @@ body.is-admin .set-row.admin-only{display:flex!important}
         <div class="pst p3"><img alt="" loading="lazy"><span>热门短剧</span></div>
       </div>
       <div class="login-feats">
-        <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M8 5v14"/></svg>海量内容</span>
+        <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M8 5v14"/></svg>海量短剧</span>
         <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="18" cy="17" r="2"/></svg>智能聚合</span>
         <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>极速播放</span>
       </div>
