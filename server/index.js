@@ -1638,6 +1638,50 @@ app.get('/api/admin/devices', requireAdmin, (req, res) => {
   const userId = String(req.query.userId || '').trim();
   res.json({ devices: deviceHub.list(userId) });
 });
+// 管理后台「各账号下载总览」：密钥登录专属。聚合后端 NAS 任务 + 各设备上报的本地下载，按账号分组，
+// 每条带来源角标（电脑/手机/服务器/NAS/电视）。纯新增接口，不影响账号体系的 /api/download/tasks。
+app.get('/api/admin/all-downloads', requireAdmin, (_req, res) => {
+  try {
+    const byAccount = new Map();
+    const ensure = (key, username, role) => {
+      if (!byAccount.has(key)) byAccount.set(key, { id: key, username, role: role || '', items: [] });
+      return byAccount.get(key);
+    };
+    // 1) 后端下载任务：有 upload=传到 NAS/远程存储 -> NAS 角标；否则 -> 服务器角标
+    for (const t of (downloader.listTasks('', true) || [])) {
+      const owner = String(t.owner || 'admin');
+      const u = users[owner];
+      const acct = ensure(owner, u ? u.username : (owner === 'admin' ? '管理员' : owner), u ? u.role : 'admin');
+      const isNas = !!t.upload;
+      acct.items.push({
+        id: 'srv-' + t.id, title: t.title || '', cover: t.cover || '',
+        source: isNas ? 'nas' : 'server', sourceLabel: isNas ? 'NAS' : '服务器',
+        status: t.status || '', percent: Number(t.percent) || 0,
+        doneCount: t.doneCount || 0, totalCount: t.totalCount || 0, episodeCount: t.episodeCount || 0,
+      });
+    }
+    // 2) 各设备上报的本地下载：platform -> 电脑 / 手机 / 电视
+    const plat = {
+      desktop: ['desktop', '电脑'], windows: ['desktop', '电脑'], mac: ['desktop', '电脑'], pc: ['desktop', '电脑'],
+      android: ['phone', '手机'], ios: ['phone', '手机'], tv: ['tv', '电视'],
+    };
+    for (const d of (deviceHub.list('') || [])) {
+      if (!Array.isArray(d.tasks) || !d.tasks.length) continue;
+      const acct = ensure(d.userId || ('dev:' + d.username), d.username || '未知账号', '');
+      const [source, sourceLabel] = plat[d.platform] || ['phone', '手机'];
+      for (const t of d.tasks) {
+        acct.items.push({
+          id: 'dev-' + d.id + '-' + (t.id || ''), title: t.title || '', cover: t.cover || '',
+          source, sourceLabel, status: t.status || '', percent: Number(t.percent) || 0,
+          doneCount: t.doneCount || 0, totalCount: t.totalCount || 0, episodeCount: t.episodeCount || 0,
+        });
+      }
+    }
+    const accounts = [...byAccount.values()].filter(a => a.items.length)
+      .sort((a, b) => (b.items.length - a.items.length) || String(a.username).localeCompare(String(b.username)));
+    res.json({ accounts, total: accounts.reduce((n, a) => n + a.items.length, 0) });
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
 // 移除设备：会让那台设备退出登录，破坏性操作，必须当前动态码
 app.delete('/api/admin/devices/:id', requireAdmin, (req, res) => {
   const code = String((req.body && req.body.code) || req.query.code || '').replace(/\D/g, '');

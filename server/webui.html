@@ -347,10 +347,23 @@ video{width:100%;border-radius:10px;background:#000}
 .profile-seg button.active{background:var(--gold);color:#1a1e26;border-color:var(--gold)}
 .profile-body{min-height:260px;max-height:56vh;overflow-y:auto}
 .profile-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(120px,1fr));gap:12px}
-.profile-card{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;cursor:pointer}
+.profile-card{position:relative;background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden;cursor:pointer}
 .profile-card img{width:100%;aspect-ratio:3/4;object-fit:cover;display:block;background:#1a1e26}
 .profile-card .pc-t{font-size:12px;padding:7px 8px;line-height:1.35;height:48px;overflow:hidden}
 .profile-card .pc-s{font-size:11px;color:var(--mut);padding:0 8px 8px}
+/* 密钥后台下载角标：海报右下角 */
+.pc-badge{position:absolute;right:6px;bottom:52px;font-size:10px;font-weight:700;line-height:1;padding:4px 7px;border-radius:6px;color:#fff;letter-spacing:.3px;box-shadow:0 2px 8px rgba(0,0,0,.45)}
+.pc-badge.b-desktop{background:#3a7bd5}
+.pc-badge.b-phone{background:#2e9e6b}
+.pc-badge.b-server{background:#8a63d2}
+.pc-badge.b-nas{background:#d08a2e}
+.pc-badge.b-tv{background:#c04b6e}
+.pc-prog{position:absolute;left:0;bottom:0;height:3px;background:var(--gold);opacity:.9}
+/* 密钥后台：按账号分组 */
+.dl-group{margin-bottom:22px}
+.dl-group-h{display:flex;align-items:center;gap:8px;margin:0 0 10px;font-size:14px;font-weight:700;color:var(--fg)}
+.dl-group-h .dl-count{font-size:11px;font-weight:600;color:var(--mut);background:rgba(255,255,255,.06);border:1px solid var(--line);border-radius:20px;padding:2px 9px}
+.dl-group-h .dl-role{font-size:10px;font-weight:600;color:var(--gold);border:1px solid rgba(243,198,105,.35);border-radius:6px;padding:2px 7px}
 .profile-foot{display:flex;justify-content:flex-end;padding-top:14px;border-top:1px solid var(--line);margin-top:14px}
 .profile-empty{text-align:center;color:var(--mut);padding:60px 20px;font-size:13px;line-height:1.8}
 /* 管理项（仅 adminToken 时显示） */
@@ -361,7 +374,7 @@ body.is-admin .admin-only{display:block!important}
 </head>
 <body>
 <div class="topbar" id="topbar">
-  <div class="topbar-brand"><span class="brand-mark"><img src="/logo.png" alt="Veyra"></span><span>Veyra</span></div>
+  <div class="topbar-brand"><span class="brand-mark"><img src="/logo.png" alt="Veyra"></span></div>
   <nav class="pc-nav" id="pc-nav" aria-label="主导航">
     <button type="button" data-view="adult" class="active">短剧</button>
     <button type="button" data-view="ai">漫剧</button>
@@ -581,7 +594,7 @@ body.is-admin .admin-only{display:block!important}
 
 <div id="login-gate" style="position:fixed;inset:0;background:var(--bg);z-index:999;display:flex;align-items:center;justify-content:center;padding:20px;overflow-y:auto">
   <div class="login-card-v2">
-    <div class="lc-brand"><span class="brand-mark"><img src="/logo.png" alt="Veyra"></span> Veyra</div>
+    <div class="lc-brand"><span class="brand-mark"><img src="/logo.png" alt="Veyra"></span></div>
     <div class="lc-tabs">
       <button type="button" data-lt="password" class="active">账号登录</button>
       <button type="button" data-lt="qr">扫码登录</button>
@@ -656,9 +669,10 @@ function applyIdentity(){
     if(adminToken){dockRole.textContent='管理员';dockRole.className='role-tag is-admin'}
     else if(currentUser){dockRole.textContent=currentUser.role==='vip'?'VIP':'用户';dockRole.className='role-tag'}
   }
-  // 左下角头像 / 个人中心头像：有真实头像就显示图片，加载失败才回退首字母
-  // （后端 GET /api/avatar/:id.jpg，currentUser.avatar 带版本号防缓存）
-  const avatarUrl=(currentUser&&currentUser.avatar)||(currentUser&&currentUser.id?('/api/avatar/'+currentUser.id+'.jpg'):'');
+  // 左下角头像 / 个人中心头像：
+  //  - 密钥登录（管理后台）：复用软件 logo 当管理员头像，绝不再显示字母 V
+  //  - 账号/扫码登录：读用户真实头像（GET /api/avatar/:id.jpg），失败才回退首字母
+  const avatarUrl=adminToken?'/logo.png':((currentUser&&currentUser.avatar)||(currentUser&&currentUser.id?('/api/avatar/'+currentUser.id+'.jpg'):''));
   const initial=(currentUser&&currentUser.username||'V').slice(0,1).toUpperCase();
   renderAvatar(document.getElementById('dock-avatar'),avatarUrl,initial);
   const ini=document.getElementById('profile-initial');
@@ -668,7 +682,19 @@ function applyIdentity(){
   const nm=document.getElementById('profile-name');
   if(nm)nm.textContent=adminToken?'管理员':(currentUser?currentUser.username:'未登录');
   const sb=document.getElementById('profile-sub');
-  if(sb)sb.textContent=adminToken?'管理后台会话':(currentUser?'你的观看记录与收藏':'点右上角头像查看你的观看记录');
+  if(sb)sb.textContent=adminToken?'全部账号的下载内容':(currentUser?'你的观看记录与收藏':'点右上角头像查看你的观看记录');
+  // 右上角图标：密钥登录=下载图标（看各账号下载）；账号/扫码=小人（个人中心）
+  const bp=document.getElementById('btn-profile');
+  if(bp){
+    bp.innerHTML=adminToken
+      ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12" stroke-linecap="round"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M4.5 19.5h15" stroke-linecap="round"/></svg>'
+      : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="8" r="3.6"/><path d="M4.8 20c.7-4 3.6-6.2 7.2-6.2s6.5 2.2 7.2 6.2" stroke-linecap="round"/></svg>';
+    bp.title=adminToken?'下载':'我的';
+    bp.setAttribute('aria-label',bp.title);
+  }
+  // 密钥登录：个人中心的「最近在看/收藏/下载」三个 tab 换成「全部下载」
+  const seg=document.querySelector('.profile-seg');
+  if(seg)seg.style.display=adminToken?'none':'';
 }
 function enterApp(user,isAdmin){
   if(isAdmin){adminToken=user;localStorage.setItem('veyraAdmin',adminToken)}
@@ -2641,6 +2667,9 @@ async function delUser(id){
   async function load(){
     if(!adminToken&&!userToken){body.innerHTML='<div class="profile-empty">请先登录</div>';return}
     body.innerHTML='<div class="loading">加载中…</div>';
+    // 密钥登录（管理后台）：按账号展示全部下载，海报右下角带来源角标。
+    // 账号/扫码登录走下面原有逻辑，完全不受影响。
+    if(adminToken){return loadAdminDownloads()}
     if(tab==='downloads'){
       try{
         const r=await fetch('/api/download/tasks',{headers:AUTH()});
@@ -2667,6 +2696,34 @@ async function delUser(id){
         body.innerHTML=cards(got.hist,sub);
       }
     }catch(e){body.innerHTML='<div class="profile-empty">加载失败：'+esc(e.message)+'</div>'}
+  }
+  // 密钥后台：各账号下载总览
+  async function loadAdminDownloads(){
+    try{
+      const r=await fetch('/api/admin/all-downloads',{headers:ADMINAUTH()});
+      const d=await r.json();
+      if(!r.ok)throw new Error(d.error||'加载失败');
+      const accounts=d.accounts||[];
+      if(!accounts.length){body.innerHTML='<div class="profile-empty">还没有任何下载内容<br><span style="font-size:12px">各设备与服务器的下载会汇总到这里</span></div>';return}
+      const roleText={admin:'管理员',vip:'特权组',user:'普通用户'};
+      const shortStatus=s=>({done:'已完成',ready:'待合并',queued:'排队中',downloading:'下载中',merging:'合并中',failed:'失败'})[s]||s||'';
+      body.innerHTML=accounts.map(a=>{
+        const cards=a.items.map(it=>{
+          const cover=it.cover||'';
+          const img=cover?('<img src="'+esc(cover)+'" loading="lazy" onerror="this.style.display=\'none\'">'):'';
+          const badge='<span class="pc-badge b-'+esc(it.source)+'">'+esc(it.sourceLabel)+'</span>';
+          const pct=Number(it.percent)||0;
+          const prog=(pct>0&&pct<100)?('<i class="pc-prog" style="width:'+pct+'%"></i>'):'';
+          const total=it.totalCount||it.episodeCount||0;
+          const sub=shortStatus(it.status)+(total?(' · '+(it.doneCount||0)+'/'+total+' 集'):'');
+          return '<div class="profile-card">'+img+badge+prog+
+            '<div class="pc-t">'+esc(it.title||'')+'</div><div class="pc-s">'+esc(sub)+'</div></div>';
+        }).join('');
+        const role=a.role?('<span class="dl-role">'+esc(roleText[a.role]||a.role)+'</span>'):'';
+        return '<div class="dl-group"><div class="dl-group-h"><span>'+esc(a.username)+'</span>'+role+
+          '<span class="dl-count">'+a.items.length+' 项</span></div><div class="profile-grid">'+cards+'</div></div>';
+      }).join('');
+    }catch(e){body.innerHTML='<div class="profile-empty">下载内容加载失败：'+esc(e.message)+'</div>'}
   }
 })();
 
