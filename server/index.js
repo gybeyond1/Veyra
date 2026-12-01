@@ -1933,6 +1933,59 @@ app.get('/api/update/apk', (req, res) => {
   });
 });
 
+// 登录页「下载客户端」：按文件名从本域名直发，后端从 GitHub 拉并缓存到本地。
+// 用户已经通过域名进来了，下载不能再跳 GitHub（国内又慢又常被墙）。
+// 四个白名单文件对应最新 release；先发本地缓存（国内满速），没有就实时转发并落盘。
+const CLIENT_FILES = {
+  'Veyra-0.31.109.apk': 'https://github.com/gybeyond1/Veyra/releases/download/v0.31.109/Veyra-0.31.109.apk',
+  'Veyra-Desktop-0.31.109.exe': 'https://github.com/gybeyond1/Veyra/releases/download/v0.31.109/Veyra-Desktop-0.31.109.exe',
+  'Veyra-TV-0.31.109.apk': 'https://github.com/gybeyond1/Veyra/releases/download/v0.31.109/Veyra-TV-0.31.109.apk',
+  'Veyra-TV-Legacy-0.31.109.apk': 'https://github.com/gybeyond1/Veyra/releases/download/v0.31.109/Veyra-TV-Legacy-0.31.109.apk',
+};
+const CLIENT_CACHE_DIR = path.join(DATA_DIR, 'client-download');
+app.get('/api/client-download/:file', (req, res) => {
+  const name = String(req.params.file || '');
+  const url = CLIENT_FILES[name];
+  if (!url) return res.status(404).json({ error: '客户端不存在' });
+  const ct = /\.exe$/i.test(name)
+    ? 'application/vnd.microsoft.portable-executable'
+    : 'application/vnd.android.package-archive';
+  const send = (file, size) => {
+    res.setHeader('Content-Type', ct);
+    if (size) res.setHeader('Content-Length', String(size));
+    res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
+    res.setHeader('Cache-Control', 'public, max-age=604800');
+    res.sendFile(file);
+  };
+  try {
+    fs.mkdirSync(CLIENT_CACHE_DIR, { recursive: true });
+    const cached = path.join(CLIENT_CACHE_DIR, name);
+    if (fs.existsSync(cached) && fs.statSync(cached).size > 100000) return send(cached);
+  } catch { /* 缓存目录不可写则退回实时转发 */ }
+  // 本地没缓存：curl 流式拉到临时文件（EXE 有 136MB，不能走 proxyFetch 的 16MB 内存上限），
+  // 下完落盘再发给浏览器，下次直接走本地缓存。
+  fs.mkdirSync(CLIENT_CACHE_DIR, { recursive: true });
+  const tmp = path.join(CLIENT_CACHE_DIR, name + '.tmp');
+  const finalFile = path.join(CLIENT_CACHE_DIR, name);
+  const { spawn } = require('child_process');
+  const curlArgs = ['-s', '-L', '--fail', '-m', '600', '-o', tmp];
+  if (backendProxy) curlArgs.push('-x', backendProxy);
+  curlArgs.push(url);
+  const proc = spawn('curl', curlArgs, { stdio: 'ignore' });
+  proc.on('error', e => {
+    if (!res.headersSent) res.status(502).json({ error: '下载失败: ' + e.message });
+  });
+  proc.on('close', code => {
+    if (code !== 0 || !fs.existsSync(tmp) || fs.statSync(tmp).size < 100000) {
+      try { fs.unlinkSync(tmp); } catch {}
+      if (!res.headersSent) return res.status(502).json({ error: '下载失败（curl ' + code + '）' });
+      return res.end();
+    }
+    try { fs.renameSync(tmp, finalFile); } catch { /* 落盘失败不影响本次下载 */ }
+    send(fs.existsSync(finalFile) ? finalFile : tmp);
+  });
+});
+
 
 // ---- Web 扫码登录（APK / 电视端零改动）----
 // 协议与 veyra://tv-login 完全一致：本后端临时充当「被扫设备」，
