@@ -51,9 +51,15 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import javax.net.ssl.HttpsURLConnection;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 /**
  * 手机端扫码：扫另一台设备（电视 / 电脑 / 手机 / 平板）的登录二维码，把本机账号授权过去。
@@ -66,7 +72,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * 二维码内容由 MainActivity.tvLoginInfo() 生成：
  *   veyra://tv-login?h=192.168.1.5&p=8765&t=<relay token>&c=<一次性码>&n=<设备名>
- * 扫到之后先弹确认框，用户点「允许登录」才 POST 到那台设备的 http://h:p/login?t=…。
+ * 扫到之后先弹确认框，用户点「允许登录」才 POST 到那台设备的 <scheme>://h:p/login?t=…。
+ * scheme 由二维码里的 s= 指定（https 部署必须为 https，否则连不上），缺省 http 兼容老码。
  */
 public class QrScanActivity extends Activity implements LifecycleOwner {
     private static final String TAG = "VeyraQrScan";
@@ -453,7 +460,7 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
 
         new Thread(() -> {
             try {
-                push(login.host, login.port, login.token, login.code);
+                push(login.host, login.port, login.scheme, login.token, login.code);
                 finishWith(true, "已登录 " + login.name);
             } catch (Exception error) {
                 final String message = error.getMessage() == null ? "登录失败" : error.getMessage();
@@ -664,15 +671,35 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
 
     /* ---------------- 登录请求 ---------------- */
 
-    private void push(String host, int port, String relayToken, String code) throws Exception {
+    private void push(String host, int port, String scheme, String relayToken, String code) throws Exception {
         JSONObject session = new JSONObject(sessionJson);
         JSONObject body = new JSONObject()
                 .put("code", code)
                 .put("token", session.optString("token"))
                 .put("server", session.optString("server"))
                 .put("user", session.optJSONObject("user"));
-        URL url = new URL("http://" + host + ":" + port + "/login?t=" + Uri.encode(relayToken));
+        // "https"/"http" 由二维码里的 s= 指定；缺省按 http，兼容老二维码。
+        // https 时端口 443 可省略，带上也无害，这里统一带上（后端算端口时已是 443）。
+        URL url = new URL(scheme + "://" + host + ":" + port + "/login?t=" + Uri.encode(relayToken));
         HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        if ("https".equals(scheme)) {
+            // 自签 / 内网证书放行：和项目里 WebDavRemoteClient、localsrc.Net.relaxed 同一套做法。
+            // 扫码登录只是把本机会话 POST 回用户自己扫的那台设备，不涉及第三方，放行不会引入额外风险。
+            try {
+                final X509TrustManager trustAll = new X509TrustManager() {
+                    @Override public void checkClientTrusted(X509Certificate[] chain, String authType) { }
+                    @Override public void checkServerTrusted(X509Certificate[] chain, String authType) { }
+                    @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+                };
+                SSLContext ssl = SSLContext.getInstance("TLS");
+                ssl.init(null, new TrustManager[]{trustAll}, new SecureRandom());
+                HttpsURLConnection https = (HttpsURLConnection) connection;
+                https.setSSLSocketFactory(ssl.getSocketFactory());
+                https.setHostnameVerifier((hostname, session0) -> true);
+            } catch (Exception ignored) {
+                // 证书配置失败就走系统默认校验，让连接自己报错，至少不会崩。
+            }
+        }
         try {
             connection.setRequestMethod("POST");
             connection.setConnectTimeout(6000);
@@ -704,17 +731,19 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
         }
     }
 
-    /** 二维码里承载的登录信息。n 是设备名，老版本码没有就退回 IP。 */
+    /** 二维码里承载的登录信息。n 是设备名、s 是回传协议，老版本码没有就分别退回 IP / http。 */
     private static final class TvLogin {
         final String host;
         final int port;
+        final String scheme;
         final String token;
         final String code;
         final String name;
 
-        TvLogin(String host, int port, String token, String code, String name) {
+        TvLogin(String host, int port, String scheme, String token, String code, String name) {
             this.host = host;
             this.port = port;
+            this.scheme = scheme;
             this.token = token;
             this.code = code;
             this.name = name;
@@ -736,9 +765,12 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
             } catch (NumberFormatException error) {
                 throw new IllegalArgumentException("登录码里的端口不对，请刷新二维码");
             }
+            // s=https 时回传走 https；老码没有 s= 就默认 http，保持兼容。
+            String scheme = uri.getQueryParameter("s");
+            if (!"https".equals(scheme)) scheme = "http";
             String name = uri.getQueryParameter("n");
             if (name == null || name.trim().isEmpty()) name = host;
-            return new TvLogin(host, portNumber, token, code, name.trim());
+            return new TvLogin(host, portNumber, scheme, token, code, name.trim());
         }
 
         String label() {

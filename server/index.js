@@ -1867,34 +1867,52 @@ app.get('/api/update/apk', (req, res) => {
 // 网页轮询 /api/qr/poll 拿到刚签发的 Web 用户 token 即完成登录。
 const QR_TTL_MS = 5 * 60 * 1000;
 const qrSessions = new Map(); // t -> {code, createdAt, grantedToken, status}
-function qrHostOf(req) {
-  // 反代后要拿浏览器实际访问的 host:port；APK 才能 POST 回同一个入口。
-  const raw = String(req.headers.host || '');
-  const forwarded = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
-  const hostHeader = forwarded || raw;
-  let hostname = hostHeader.split(':')[0];
-  let port = hostHeader.split(':')[1];
-  const proto = String(req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')).split(',')[0].trim();
-  if (!port) port = proto === 'https' ? '443' : '80';
-  // IPv6 主机要带方括号
-  if (hostname.includes(':') && !hostname.startsWith('[')) hostname = '[' + hostname + ']';
-  return { host: hostname, port: Number(port) || 80 };
+function qrHostOf(req, body) {
+  // 反代后要拿浏览器实际访问的 scheme + host:port；APK 才能 POST 回同一个入口，
+  // 并且必须用同一个协议 —— 网页走 https 却让 APK 用 http 回传必然连不上。
+  // 最可靠的来源是前端把 location.protocol / location.host 传上来（就是用户地址栏里那个入口）；
+  // 老前端不带这两个字段时，退回 x-forwarded-* / req.secure 推断，保持向后兼容。
+  body = body || {};
+  let proto = String(body.protocol || '').replace(/:$/, '');
+  let hostHeader = String(body.host || '');
+  if (!hostHeader) {
+    const forwarded = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+    hostHeader = forwarded || String(req.headers.host || '');
+  }
+  if (!proto) proto = String(req.headers['x-forwarded-proto'] || (req.secure ? 'https' : 'http')).split(',')[0].trim();
+  const scheme = proto === 'https' ? 'https' : 'http';
+  // 解析 host:port，兼容 IPv6 方括号写法 [::1]:8765
+  let hostname = hostHeader, port = '';
+  const bracket = /^\[([^\]]+)\](?::(\d+))?$/.exec(hostHeader);
+  if (bracket) {
+    hostname = '[' + bracket[1] + ']'; port = bracket[2] || '';
+  } else {
+    const idx = hostHeader.lastIndexOf(':');
+    if (idx >= 0 && /^\d+$/.test(hostHeader.slice(idx + 1))) {
+      hostname = hostHeader.slice(0, idx); port = hostHeader.slice(idx + 1);
+    }
+  }
+  if (!port) port = scheme === 'https' ? '443' : '80';
+  return { host: hostname, port: Number(port) || 80, scheme };
 }
 app.post('/api/qr/start', (req, res) => {
   const t = crypto.randomBytes(16).toString('hex');
   const code = String(crypto.randomInt(100000, 1000000));
   // url 先占位，下面算出后回填（qr/image 端点要用）
   qrSessions.set(t, { code, createdAt: Date.now(), grantedToken: null, status: 'pending', url: '' });
-  const { host, port } = qrHostOf(req);
+  const { host, port, scheme } = qrHostOf(req, req.body);
+  // s= 告诉 APK 用哪个协议回传：https 部署必须带，否则 APK 仍走 http 连不上。
+  // 老版本 APK 不认识 s= 会忽略它、默认 http，纯 http 部署不受影响。
   const name = 'Veyra 网页版';
   const url = 'veyra://tv-login?h=' + encodeURIComponent(host) + '&p=' + port +
+    '&s=' + scheme +
     '&t=' + encodeURIComponent(t) + '&c=' + encodeURIComponent(code) +
     '&n=' + encodeURIComponent(name);
-  const sess = qrSessions.get(t); if (sess) sess.url = url;
+  const sess = qrSessions.get(t); if (sess) { sess.url = url; sess.scheme = scheme; }
   // 顺手清过期会话
   const now = Date.now();
   for (const [k, v] of qrSessions) if (now - v.createdAt > QR_TTL_MS) qrSessions.delete(k);
-  res.json({ t, url, code, host, port, expiresIn: Math.floor(QR_TTL_MS / 1000) });
+  res.json({ t, url, code, host, port, scheme, expiresIn: Math.floor(QR_TTL_MS / 1000) });
 });
 // APK 扫码确认后 POST 到这里（路径必须与 QrScanActivity.push 一致）
 app.post('/login', (req, res) => {

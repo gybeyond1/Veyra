@@ -666,7 +666,9 @@ async function startQr(){
   document.getElementById('qr-img').innerHTML='';
   document.getElementById('qr-hint').textContent='正在生成二维码…';
   try{
-    const r=await fetch('/api/qr/start',{method:'POST',headers:JSONH()});
+    // 把浏览器地址栏真实的协议/host 传给后端：反代 https 时 x-forwarded-* 未必可信，
+    // location 才是用户实际访问的入口。APK 会照这个协议回传登录请求。
+    const r=await fetch('/api/qr/start',{method:'POST',headers:JSONH(),body:JSON.stringify({protocol:location.protocol,host:location.host})});
     const d=await r.json();
     if(!r.ok)throw new Error(d.error||'生成失败');
     qrSession=d;
