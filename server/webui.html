@@ -385,6 +385,21 @@ html.gate-open,html.gate-open body{overflow:hidden;height:100%;overscroll-behavi
 #lc-admin-box{display:flex;flex-direction:column;gap:10px;width:100%}
 .login-qr-wrap{width:170px;flex:none;text-align:center}
 .qr-hint-v2{font-size:11px;color:#8b93a5;text-align:center;line-height:1.5;margin:10px 0 0}
+.qr-hint-v2 a{color:#00bfa8;cursor:pointer;text-decoration:underline;font-weight:600}
+/* 下载客户端入口 */
+.login-dl-btn{display:block;margin:12px auto 0;background:rgba(15,191,168,.1);color:#00bfa8;border:1px solid rgba(15,191,168,.35);border-radius:20px;padding:8px 18px;font-size:12px;font-weight:700;cursor:pointer;transition:.15s}
+.login-dl-btn:hover{background:rgba(15,191,168,.18)}
+/* 下载客户端弹窗（盖在登录门之上，登录门 z-index 999） */
+#client-dl-overlay{z-index:1200}
+.cli-dl{display:flex;flex-direction:column;gap:12px}
+.cli-dl-item{display:flex;align-items:center;gap:14px;padding:14px 16px;background:rgba(255,255,255,.04);border:1px solid var(--line);border-radius:12px;text-decoration:none;color:var(--fg);transition:.15s}
+.cli-dl-item:hover{border-color:var(--acc);background:rgba(243,198,105,.07)}
+.cli-dl-ico{width:42px;height:42px;flex:none;display:grid;place-items:center;border-radius:10px;background:rgba(243,198,105,.14);color:var(--acc);font-size:22px}
+.cli-dl-meta{flex:1;min-width:0}
+.cli-dl-meta b{display:block;font-size:14px;margin-bottom:2px}
+.cli-dl-meta small{display:block;color:var(--mut);font-size:12px}
+.cli-dl-arrow{color:var(--acc);font-size:18px;flex:none}
+.cli-dl-note{font-size:12px;color:var(--mut);text-align:center;margin-top:4px}
 .login-foot{text-align:center;margin-top:22px;padding-top:16px;border-top:1px solid #e7e9f1;font-size:12px;color:#9aa1b2}
 .login-foot a{color:#00bfa8;text-decoration:none}
 .login-ver{text-align:center;font-size:11px;color:#c0c6d3;margin-top:12px;letter-spacing:1px}
@@ -734,9 +749,34 @@ body.is-admin .set-row.admin-only{display:flex!important}
         <button type="button" class="lc-back" id="lc-back" style="display:none">← 返回</button>
       </div>
       <div id="gate-err" class="lc-err"></div>
+      <button type="button" class="login-dl-btn" id="act-download">⬇ 下载客户端</button>
       <div class="login-foot">遇到问题？<a href="https://github.com/gybeyond1/Veyra/issues" target="_blank" rel="noopener">联系开发者</a></div>
       <div class="login-ver">veyra v0.31.109</div>
     </section>
+  </div>
+</div>
+
+<!-- 下载客户端弹窗（登录页可用，覆盖在登录门之上） -->
+<div class="modal-overlay" id="client-dl-overlay">
+  <div class="modal" style="max-width:520px">
+    <button class="modal-close" id="btn-close-client-dl">✕</button>
+    <h3 style="margin-bottom:4px">下载 Veyra 客户端</h3>
+    <p style="font-size:12px;color:var(--mut);margin-bottom:18px">选择适合你设备的版本，下载安装后即可使用</p>
+    <div class="cli-dl">
+      <a class="cli-dl-item" href="/api/client-download/Veyra-0.31.109.apk" target="_blank" rel="noopener">
+        <span class="cli-dl-ico">▤</span><span class="cli-dl-meta"><b>手机端 · Android</b><small>Veyra-0.31.109.apk · 安装在手机</small></span><span class="cli-dl-arrow">↓</span>
+      </a>
+      <a class="cli-dl-item" href="/api/client-download/Veyra-Desktop-0.31.109.exe" target="_blank" rel="noopener">
+        <span class="cli-dl-ico">▣</span><span class="cli-dl-meta"><b>电脑端 · Windows</b><small>Veyra-Desktop-0.31.109.exe · 桌面客户端</small></span><span class="cli-dl-arrow">↓</span>
+      </a>
+      <a class="cli-dl-item" href="/api/client-download/Veyra-TV-0.31.109.apk" target="_blank" rel="noopener">
+        <span class="cli-dl-ico">▦</span><span class="cli-dl-meta"><b>电视端 · TV 版</b><small>Veyra-TV-0.31.109.apk · 智能电视 / 电视盒子</small></span><span class="cli-dl-arrow">↓</span>
+      </a>
+      <a class="cli-dl-item" href="/api/client-download/Veyra-TV-Legacy-0.31.109.apk" target="_blank" rel="noopener">
+        <span class="cli-dl-ico">▦</span><span class="cli-dl-meta"><b>电视端 · Legacy 版</b><small>Veyra-TV-Legacy-0.31.109.apk · 旧版电视 / 低版本系统</small></span><span class="cli-dl-arrow">↓</span>
+      </a>
+    </div>
+    <p class="cli-dl-note">若浏览器拦截下载，请到 <a href="https://github.com/gybeyond1/Veyra/releases" target="_blank" rel="noopener" style="color:var(--acc)">Releases 页面</a> 手动下载</p>
   </div>
 </div>
 
@@ -895,7 +935,10 @@ async function startQr(){
     drawQr(d.url);
     document.getElementById('qr-hint').textContent='用手机 Veyra App 扫一扫，确认后自动登录';
     qrPoll=setInterval(()=>pollQr(d.t),1200);
-  }catch(e){document.getElementById('qr-hint').textContent='二维码生成失败：'+e.message}
+  }catch(e){
+    document.getElementById('qr-hint').innerHTML='二维码生成失败，点<a id="qr-retry">重试</a>';
+    document.getElementById('qr-retry').onclick=startQr;
+  }
 }
 function drawQr(text){
   // 走后端同源 SVG，不依赖外网 QR 服务（国内网络不稳）
@@ -915,11 +958,16 @@ async function pollQr(t){
       enterApp({token:d.token,user:d.user},false);
     }else if(d.status==='expired'){
       clearInterval(qrPoll);
-      document.getElementById('qr-hint').textContent='二维码已过期，点「刷新二维码」重试';
+      document.getElementById('qr-hint').innerHTML='二维码已过期，点<a id="qr-retry">刷新二维码</a>重试';
+      document.getElementById('qr-retry').onclick=startQr;
     }
   }catch(e){}
 }
 document.getElementById('qr-refresh').onclick=startQr;
+// 下载客户端弹窗
+document.getElementById('act-download').onclick=()=>{document.getElementById('client-dl-overlay').style.display='flex'};
+document.getElementById('btn-close-client-dl').onclick=()=>{document.getElementById('client-dl-overlay').style.display='none'};
+document.getElementById('client-dl-overlay').addEventListener('click',e=>{if(e.target.id==='client-dl-overlay')e.currentTarget.style.display='none'});
 // 登录页海报墙：从红果公开首页榜单取排名靠前的封面/剧名，填充背景墙 + 左侧叠放海报。
 // 接口是公开接口（无需登录），失败时静默保留占位渐变，不影响登录。
 async function loadLoginPosters(){
