@@ -1078,6 +1078,9 @@ document.getElementById('mode-public').onclick=()=>setMode('public');
    和顶部露出的那一条页面底色；fixed+inset:0 的图层本来就铺满视口，不需要它。 */
 async function askPrivateOtp(){
   // 对齐桌面端：本次会话首次进私密必须验 6 位动态码；admin/vip 由服务端免码放行。
+  // 管理台密钥登录（只有 adminToken、无 userToken）：等同桌面端 admin，直接免码放行。
+  // 后端 /api/otp/verify 只认用户会话 sessions[token]，不认 adminToken，故此处前端放行。
+  if(!userToken&&adminToken){privateUnlocked=true;return true}
   if(!userToken&&!adminToken){toast('请先登录');showGate();return false}
   const ov=document.getElementById('otp-overlay');
   const inp=document.getElementById('otp-code');
@@ -2854,8 +2857,8 @@ async function delUser(id){
       sel.value=id;
       sel.dispatchEvent(new Event('change',{bubbles:true}));
     }
-    if(mode!=='private')document.getElementById('mode-private').click(); // enterPrivateView → setMode('private')
-    syncPill();
+    if(mode!=='private')document.getElementById('mode-private').click(); // enterPrivateView → setMode('private')，其末尾会 syncPill
+    else syncPill(); // 已在私密、仅切换源：刷新 pill 文案为新源名
   }
   // 暴露同步函数，供模式切换 / 源 change 之后刷新文案
   window.__veyraSyncSourcePill=syncPill;
