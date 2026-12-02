@@ -157,6 +157,9 @@ a{color:var(--gold)}
 .modal-wide{position:relative;width:min(560px,92vw);max-height:82vh;display:flex;flex-direction:column}
 .modal-wide .modal-close{position:absolute;top:14px;right:14px}
 .modal h2,.modal h3{color:var(--text)}
+.otp-modal{max-width:440px}
+.otp-modal input{width:100%;background:rgba(255,255,255,.06);border:1px solid var(--line-strong);color:var(--text);border-radius:10px;padding:12px 14px;font-size:20px;letter-spacing:8px;text-align:center;outline:none;font-family:inherit}
+.otp-modal input:focus{border-color:var(--acc)}
 
 /* 选集 */
 .ep-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(60px,1fr));gap:8px;margin-top:16px}
@@ -805,12 +808,28 @@ body.is-admin .set-row.admin-only{display:flex!important}
   </div>
 </div>
 
+<!-- 进私密源前的动态码校验（对齐桌面端：每次会话首次进入必须验证；admin/vip 服务端免码放行） -->
+<div class="modal-overlay" id="otp-overlay">
+  <div class="modal otp-modal">
+    <button class="modal-close" id="otp-close" aria-label="关闭">✕</button>
+    <h3 style="margin-bottom:6px">动态码验证</h3>
+    <p style="font-size:12px;color:var(--mut);margin-bottom:16px;line-height:1.65">进入私密模式需要验证 6 位动态码。<br>管理员 / 特权组输入任意 6 位即可放行；普通用户请填写验证器中的当前码。</p>
+    <input id="otp-code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="6 位动态码" aria-label="6 位动态码">
+    <div id="otp-err" style="color:var(--err);font-size:12px;min-height:18px;margin-top:8px"></div>
+    <div class="modal-actions" style="justify-content:flex-end">
+      <button class="btn-ghost" id="otp-cancel">取消</button>
+      <button class="btn-main" id="otp-ok">验证并进入</button>
+    </div>
+  </div>
+</div>
+
 <script src="intro.js?v=0.31.72"></script>
 <script>
 let mode='public';
 let adminToken=localStorage.getItem('veyraAdmin')||'';
 let userToken=localStorage.getItem('veyraUser')||'';
 let currentUser=null;   // {id,username,role,avatar}
+let privateUnlocked=false; // 本次会话是否已用动态码解锁私密模式（对齐桌面端：刷新/切号重置，不持久化）
 // 共享取址：优先用户 token，回退管理员 token（私密源/download 都能用）
 const AUTH=()=>({Authorization:'Bearer '+(userToken||adminToken)});
 const ADMINAUTH=()=>({Authorization:'Bearer '+adminToken});
@@ -821,7 +840,7 @@ let _items=[], _detail=null;
 
 function setLoginErr(m){document.getElementById('gate-err').textContent=m||''}
 function hideGate(){const g=document.getElementById('login-gate');g.style.display='none';g.style.opacity='0';document.documentElement.classList.remove('gate-open')}
-function showGate(){const g=document.getElementById('login-gate');g.style.display='flex';document.documentElement.classList.add('gate-open');g.style.transition='opacity .18s ease';g.style.opacity='1'}
+function showGate(){privateUnlocked=false;const g=document.getElementById('login-gate');g.style.display='flex';document.documentElement.classList.add('gate-open');g.style.transition='opacity .18s ease';g.style.opacity='1'}
 // 头像容器渲染：有图显示图，失败/无图回退首字母。keep 是首字母元素（个人中心里复用）。
 function renderAvatar(host,avatarUrl,initial,keep){
   if(!host)return;
@@ -875,6 +894,7 @@ function applyIdentity(){
   if(seg)seg.style.display=adminToken?'none':'';
 }
 function enterApp(user,isAdmin){
+  privateUnlocked=false;
   if(isAdmin){adminToken=user;localStorage.setItem('veyraAdmin',adminToken)}
   else{userToken=user.token||user;localStorage.setItem('veyraUser',userToken);currentUser=user.user||user}
   applyIdentity();hideGate();loadView();
@@ -1056,10 +1076,52 @@ document.getElementById('mode-public').onclick=()=>setMode('public');
 /* 进私密模式：先放启动动画（图层自带黑底、无控件、点击无响应），播完再切。
    这里刻意不再 requestFullscreen —— 全屏 API 换来的是 Chrome 的「退出全屏」提示条
    和顶部露出的那一条页面底色；fixed+inset:0 的图层本来就铺满视口，不需要它。 */
+async function askPrivateOtp(){
+  // 对齐桌面端：本次会话首次进私密必须验 6 位动态码；admin/vip 由服务端免码放行。
+  if(!userToken&&!adminToken){toast('请先登录');showGate();return false}
+  const ov=document.getElementById('otp-overlay');
+  const inp=document.getElementById('otp-code');
+  const err=document.getElementById('otp-err');
+  const okBtn=document.getElementById('otp-ok');
+  inp.value='';err.textContent='';okBtn.disabled=false;okBtn.textContent='验证并进入';
+  ov.classList.add('open');
+  return new Promise(resolve=>{
+    setTimeout(()=>{try{inp.focus()}catch(e){}},40);
+    const cleanup=()=>{
+      ov.classList.remove('open');ov.onclick=null;
+      okBtn.onclick=null;inp.onkeydown=null;
+      document.getElementById('otp-cancel').onclick=null;
+      document.getElementById('otp-close').onclick=null;
+    };
+    const cancel=()=>{cleanup();resolve(false)};
+    const submit=async()=>{
+      const digits=String(inp.value||'').replace(/\D/g,'');
+      if(digits.length!==6){err.textContent='请输入 6 位动态码';return}
+      okBtn.disabled=true;okBtn.textContent='验证中…';err.textContent='';
+      try{
+        const r=await fetch('/api/otp/verify',{method:'POST',headers:Object.assign({'Content-Type':'application/json'},AUTH()),body:JSON.stringify({code:digits})});
+        const d=await r.json().catch(()=>({}));
+        if(r.ok&&d.ok){privateUnlocked=true;cleanup();resolve(true);return}
+        err.textContent=d.error||'验证失败，请重试';
+      }catch(e){err.textContent='网络错误：'+e.message}
+      okBtn.disabled=false;okBtn.textContent='验证并进入';
+    };
+    okBtn.onclick=submit;
+    inp.onkeydown=e=>{if(e.key==='Enter')submit();else if(e.key==='Escape')cancel()};
+    document.getElementById('otp-cancel').onclick=cancel;
+    document.getElementById('otp-close').onclick=cancel;
+    ov.onclick=e=>{if(e.target===ov)cancel()};
+  });
+}
 async function enterPrivateView(){
   if(mode==='private'){setMode('private');return}
+  if(!privateUnlocked){
+    const ok=await askPrivateOtp();
+    if(!ok)return; // 取消或验证失败，留在公开模式，不加载任何私密内容
+  }
   try{ if(window.veyraIntro) await window.veyraIntro.play(); }catch(e){}
   setMode('private');
+  try{window.__veyraSyncSourcePill&&window.__veyraSyncSourcePill()}catch(e){}
 }
 document.getElementById('mode-private').onclick=enterPrivateView;
 document.getElementById('search-input').addEventListener('keydown',e=>{if(e.key==='Enter')doSearch()});
