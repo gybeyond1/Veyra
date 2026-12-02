@@ -336,6 +336,7 @@ html.gate-open,html.gate-open body{overflow:hidden;height:100%;overscroll-behavi
 .login-brand-logo{font-size:30px;font-weight:900;letter-spacing:-1px;background:linear-gradient(120deg,#12e3c8,#7de2ff);-webkit-background-clip:text;background-clip:text;color:transparent;margin-bottom:46px}
 .login-brand-title{display:flex;align-items:center;gap:14px;margin-bottom:12px}
 .login-brand-title svg{width:44px;height:44px;flex:none;color:#12e3c8}
+.login-brand-title .brand-logo-img{width:44px;height:44px;flex:none;border-radius:11px;object-fit:contain;box-shadow:0 6px 18px rgba(0,0,0,.4)}
 .login-brand-title h1{font-size:44px;line-height:1.15;margin:0;font-weight:850;letter-spacing:-1px}
 .login-brand-sub{font-size:17px;color:#aab3c5;margin:0 0 30px}
 .login-posters{position:relative;height:210px;margin-bottom:30px;max-width:520px}
@@ -404,7 +405,8 @@ html.gate-open,html.gate-open body{overflow:hidden;height:100%;overscroll-behavi
 .login-foot a{color:#00bfa8;text-decoration:none}
 .login-ver{text-align:center;font-size:11px;color:#c0c6d3;margin-top:12px;letter-spacing:1px}
 @media(max-width:900px){
-  #login-gate{align-items:flex-start}
+  /* 手机端锁死登录门自身滚动：图一已刚好铺满可视区，上滑不应再推动内容（图二） */
+  #login-gate{align-items:flex-start;overflow:hidden!important;height:100dvh;-webkit-overflow-scrolling:auto}
   .login-stage{flex-direction:column;gap:14px;padding:16px 0 20px;max-width:440px}
   /* 关键：纵向布局下必须清掉桌面端的 flex:1 1 520px，否则 flex-basis 当高度用，
      品牌区被撑到 520px，海报和登录卡之间空一大截、顶部被挤出视口 */
@@ -414,6 +416,7 @@ html.gate-open,html.gate-open body{overflow:hidden;height:100%;overscroll-behavi
   .login-brand-title{justify-content:center;margin-bottom:8px}
   .login-brand-title h1{font-size:26px}
   .login-brand-title svg{width:30px;height:30px}
+  .login-brand-title .brand-logo-img{width:30px;height:30px;border-radius:8px}
   .login-brand-sub{font-size:13px;margin-bottom:12px}
   .login-posters{height:104px;margin-bottom:12px;max-width:320px;margin-left:auto;margin-right:auto}
   .login-posters .pst{height:96px;width:84px;top:6px}
@@ -693,7 +696,7 @@ body.is-admin .set-row.admin-only{display:flex!important}
     <section class="login-brand">
       <div class="login-brand-logo">veyra</div>
       <div class="login-brand-title">
-        <svg viewBox="0 0 48 48" fill="none"><rect x="6" y="18" width="36" height="22" rx="4" stroke="currentColor" stroke-width="2.5"/><path d="M6 18l5-8h26l5 8" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"/><path d="M14 10l-3 8m12-8l-3 8m12-8l-3 8" stroke="currentColor" stroke-width="2"/><circle cx="24" cy="29" r="6" stroke="currentColor" stroke-width="2.5"/><circle cx="24" cy="29" r="2" fill="currentColor"/></svg>
+        <img src="/logo.png" alt="Veyra" class="brand-logo-img">
         <h1>veyra 短剧聚合平台</h1>
       </div>
       <p class="login-brand-sub">汇聚多元短剧，一站式流畅观看</p>
