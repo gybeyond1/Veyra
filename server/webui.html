@@ -840,7 +840,7 @@ let _items=[], _detail=null;
 
 function setLoginErr(m){document.getElementById('gate-err').textContent=m||''}
 function hideGate(){const g=document.getElementById('login-gate');g.style.display='none';g.style.opacity='0';document.documentElement.classList.remove('gate-open')}
-function showGate(){privateUnlocked=false;const g=document.getElementById('login-gate');g.style.display='flex';document.documentElement.classList.add('gate-open');g.style.transition='opacity .18s ease';g.style.opacity='1'}
+function showGate(){privateUnlocked=false;try{localStorage.removeItem('veyraNavState')}catch(e){}const g=document.getElementById('login-gate');g.style.display='flex';document.documentElement.classList.add('gate-open');g.style.transition='opacity .18s ease';g.style.opacity='1'}
 // 头像容器渲染：有图显示图，失败/无图回退首字母。keep 是首字母元素（个人中心里复用）。
 function renderAvatar(host,avatarUrl,initial,keep){
   if(!host)return;
@@ -894,7 +894,7 @@ function applyIdentity(){
   if(seg)seg.style.display=adminToken?'none':'';
 }
 function enterApp(user,isAdmin){
-  privateUnlocked=false;
+  privateUnlocked=false;try{localStorage.removeItem('veyraNavState')}catch(e){}
   if(isAdmin){adminToken=user;localStorage.setItem('veyraAdmin',adminToken)}
   else{userToken=user.token||user;localStorage.setItem('veyraUser',userToken);currentUser=user.user||user}
   applyIdentity();hideGate();loadView();
@@ -1205,7 +1205,21 @@ const privateSubNames=()=>{
   return {adult:first,ai:second.length?second:first};
 };
 function siteApi(path){
-  return fetch('/api/sources/'+encodeURIComponent(privateSite)+'/'+path,{headers:AUTH()}).then(r=>r.json().then(d=>{
+  // 源清单还没就绪时（首屏 restore 的旧源 id 尚未被 loadPrivateSites 校验），
+  // 直接打 /api/sources/<失效id>/... 会被后端 404 fallback 成 HTML，
+  // r.json() 就报 Unexpected token '<'。这里先等清单就绪（最多 ~2s）再发。
+  return (async()=>{
+    for(let i=0;i<20&&(!privateSiteList.length||!privateSiteList.some(s=>s.id===privateSite));i++){
+      await new Promise(r=>setTimeout(r,100));
+    }
+    if(!privateSite||!privateSiteList.some(s=>s.id===privateSite)){
+      // 清单就绪后仍找不到，交给 loadPrivateSites 的迁移逻辑兜底，再等一拍
+      loadPrivateSites();
+      await new Promise(r=>setTimeout(r,300));
+      if(!privateSite)throw new Error('内容源暂不可用，请稍后重试');
+    }
+    return fetch('/api/sources/'+encodeURIComponent(privateSite)+'/'+path,{headers:AUTH()});
+  })().then(r=>r.json().then(d=>{
     if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d;
   }));
 }
@@ -2907,11 +2921,15 @@ async function delUser(id){
     var s=null;try{s=JSON.parse(localStorage.getItem(KEY)||'null')}catch(e){}
     if(!s)return false;
     try{
-      if(s.mode==='private'||s.mode==='public')mode=s.mode;
+      // 私密模式只有在本会话已通过动态码解锁后才恢复；否则强制回公开，
+      // 防止切号/刷新后普通用户绕过 OTP 直接落在私密页。
+      if(s.mode==='private'&&privateUnlocked)mode='private';
+      else if(s.mode==='public')mode='public';
+      else mode='public';
       if(['adult','ai','tags','listing'].indexOf(s.view)>=0)view=s.view;
       if(typeof s.subTab==='number')subTab=s.subTab;
       if(s.publicSlug){publicSlug=s.publicSlug;publicName=s.publicName||''}
-      if(s.privateSite){privateSite=s.privateSite;try{localStorage.setItem('veyraPrivateSite',privateSite)}catch(e){}}
+      if(s.privateSite){privateSite=s.privateSite; /* 有效性由 loadPrivateSites 校验并迁移，不在这里写回 localStorage */}
       document.querySelectorAll('[data-view]').forEach(function(b){b.classList.toggle('active',b.dataset.view===view)});
       document.getElementById('mode-public').classList.toggle('active',mode==='public');
       document.getElementById('mode-private').classList.toggle('active',mode==='private');
