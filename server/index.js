@@ -1933,56 +1933,108 @@ app.get('/api/update/apk', (req, res) => {
   });
 });
 
-// 登录页「下载客户端」：按文件名从本域名直发，后端从 GitHub 拉并缓存到本地。
+// 登录页「下载客户端」：按通道从本域名直发，版本永远跟最新发布走。
 // 用户已经通过域名进来了，下载不能再跳 GitHub（国内又慢又常被墙）。
-// 四个白名单文件对应最新 release；先发本地缓存（国内满速），没有就实时转发并落盘。
-const CLIENT_FILES = {
-  'Veyra-0.31.109.apk': 'https://github.com/gybeyond1/Veyra/releases/download/v0.31.109/Veyra-0.31.109.apk',
-  'Veyra-Desktop-0.31.109.exe': 'https://github.com/gybeyond1/Veyra/releases/download/v0.31.109/Veyra-Desktop-0.31.109.exe',
-  'Veyra-TV-0.31.109.apk': 'https://github.com/gybeyond1/Veyra/releases/download/v0.31.109/Veyra-TV-0.31.109.apk',
-  'Veyra-TV-Legacy-0.31.109.apk': 'https://github.com/gybeyond1/Veyra/releases/download/v0.31.109/Veyra-TV-Legacy-0.31.109.apk',
-};
+// 前端只传通道（mobile/desktop/tv/tvlegacy），后端动态解析当前最新版：
+//   ① 优先发 appUpdater 后台已拉好的最新版（它自动更新清单、自动清理旧版）；
+//   ② 兜底查 GitHub releases/latest，按通道匹配资产，curl 流式下载并按版本命名缓存。
+// 关键是绝不写死版本号——软件发新版、后端清掉旧缓存后，这里自动指向新版本。
+const CLIENT_CHANNELS = ['mobile', 'desktop', 'tv', 'tvlegacy'];
 const CLIENT_CACHE_DIR = path.join(DATA_DIR, 'client-download');
-app.get('/api/client-download/:file', (req, res) => {
-  const name = String(req.params.file || '');
-  const url = CLIENT_FILES[name];
-  if (!url) return res.status(404).json({ error: '客户端不存在' });
-  const ct = /\.exe$/i.test(name)
+function clientMatchesChannel(channel, name) {
+  const v = String(name || '');
+  if (channel === 'desktop') return /\.exe$/i.test(v) && /desktop/i.test(v);
+  if (!v.endsWith('.apk')) return false;
+  const legacy = /tv[-_.]?legacy/i.test(v);
+  if (channel === 'tvlegacy') return legacy;
+  if (legacy) return false;
+  return /(^|[-_.])tv([-_.]|$)/i.test(v) === (channel === 'tv');
+}
+// 查 GitHub 最新发布（5 分钟内存缓存，避免每次请求都打 API）。
+let _clientLatest = { at: 0, data: null };
+function latestReleaseForClient(cb) {
+  const now = Date.now();
+  if (_clientLatest.data && now - _clientLatest.at < 5 * 60 * 1000) return cb(null, _clientLatest.data);
+  proxyFetch.requestThroughProxy('https://api.github.com/repos/gybeyond1/Veyra/releases/latest', backendProxy, {
+    headers: { 'User-Agent': 'Veyra-Backend', 'Accept': 'application/vnd.github+json' },
+    timeout: 20000, maxBytes: 1024 * 1024, redirects: 3,
+  }, (err, result) => {
+    if (err) return cb(err);
+    if (!result || result.status < 200 || result.status >= 300) return cb(new Error('GitHub HTTP ' + (result && result.status)));
+    try {
+      const rel = JSON.parse(result.body.toString('utf8'));
+      _clientLatest = { at: Date.now(), data: { tag: rel.tag_name, assets: rel.assets || [] } };
+      cb(null, _clientLatest.data);
+    } catch (e) { cb(e); }
+  });
+}
+app.get('/api/client-download/:channel', (req, res) => {
+  const channel = String(req.params.channel || '');
+  if (CLIENT_CHANNELS.indexOf(channel) < 0) return res.status(404).json({ error: '客户端不存在' });
+  const ct = channel === 'desktop'
     ? 'application/vnd.microsoft.portable-executable'
     : 'application/vnd.android.package-archive';
-  const send = (file, size) => {
+  const send = (file, name) => {
     res.setHeader('Content-Type', ct);
-    if (size) res.setHeader('Content-Length', String(size));
     res.setHeader('Content-Disposition', `attachment; filename="${name}"`);
-    res.setHeader('Cache-Control', 'public, max-age=604800');
+    // 版本会更新，禁用长期缓存，避免浏览器拿旧包
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(file);
   };
+  // ① 优先：appUpdater 清单里该通道的最新版本地包（已自动拉好、自动清旧版）
   try {
-    fs.mkdirSync(CLIENT_CACHE_DIR, { recursive: true });
-    const cached = path.join(CLIENT_CACHE_DIR, name);
-    if (fs.existsSync(cached) && fs.statSync(cached).size > 100000) return send(cached);
-  } catch { /* 缓存目录不可写则退回实时转发 */ }
-  // 本地没缓存：curl 流式拉到临时文件（EXE 有 136MB，不能走 proxyFetch 的 16MB 内存上限），
-  // 下完落盘再发给浏览器，下次直接走本地缓存。
-  fs.mkdirSync(CLIENT_CACHE_DIR, { recursive: true });
-  const tmp = path.join(CLIENT_CACHE_DIR, name + '.tmp');
-  const finalFile = path.join(CLIENT_CACHE_DIR, name);
-  const { spawn } = require('child_process');
-  const curlArgs = ['-s', '-L', '--fail', '-m', '600', '-o', tmp];
-  if (backendProxy) curlArgs.push('-x', backendProxy);
-  curlArgs.push(url);
-  const proc = spawn('curl', curlArgs, { stdio: 'ignore' });
-  proc.on('error', e => {
-    if (!res.headersSent) res.status(502).json({ error: '下载失败: ' + e.message });
-  });
-  proc.on('close', code => {
-    if (code !== 0 || !fs.existsSync(tmp) || fs.statSync(tmp).size < 100000) {
-      try { fs.unlinkSync(tmp); } catch {}
-      if (!res.headersSent) return res.status(502).json({ error: '下载失败（curl ' + code + '）' });
+    const snap = appUpdater.snapshot();
+    const entry = snap && snap.channels && snap.channels[channel];
+    if (entry && entry.file && path.basename(entry.file) === entry.file) {
+      const local = path.join(DATA_DIR, 'app-update', channel, entry.file);
+      if (fs.existsSync(local) && fs.statSync(local).size > 100000) return send(local, entry.file);
+    }
+  } catch { /* 清单不可用则走兜底 */ }
+
+  // ② 兜底：查 GitHub 最新发布，按通道匹配资产；curl 流式下载，缓存按真实文件名（含版本）命名。
+  latestReleaseForClient((err, rel) => {
+    if (err || !rel) {
+      if (!res.headersSent) return res.status(502).json({ error: '获取最新版本失败' + (err ? ': ' + err.message : '') });
       return res.end();
     }
-    try { fs.renameSync(tmp, finalFile); } catch { /* 落盘失败不影响本次下载 */ }
-    send(fs.existsSync(finalFile) ? finalFile : tmp);
+    const asset = (rel.assets || []).find(a => a && typeof a.name === 'string' && clientMatchesChannel(channel, a.name));
+    if (!asset || !asset.browser_download_url) {
+      if (!res.headersSent) return res.status(404).json({ error: '最新发布中暂无该渠道安装包' });
+      return res.end();
+    }
+    const name = asset.name;
+    const dir = path.join(CLIENT_CACHE_DIR, channel);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      const cached = path.join(dir, name);
+      if (fs.existsSync(cached) && fs.statSync(cached).size > 100000) return send(cached, name);
+    } catch { /* 缓存目录不可写则退回实时转发 */ }
+    // EXE 有 136MB，走 curl 流式落盘，不能进内存。
+    fs.mkdirSync(dir, { recursive: true });
+    const tmp = path.join(dir, name + '.tmp');
+    const finalFile = path.join(dir, name);
+    const curlArgs = ['-s', '-L', '--fail', '-m', '600', '-o', tmp];
+    if (backendProxy) curlArgs.push('-x', backendProxy);
+    curlArgs.push(asset.browser_download_url);
+    const proc = require('child_process').spawn('curl', curlArgs, { stdio: 'ignore' });
+    proc.on('error', e => {
+      if (!res.headersSent) res.status(502).json({ error: '下载失败: ' + e.message });
+    });
+    proc.on('close', code => {
+      if (code !== 0 || !fs.existsSync(tmp) || fs.statSync(tmp).size < 100000) {
+        try { fs.unlinkSync(tmp); } catch {}
+        if (!res.headersSent) return res.status(502).json({ error: '下载失败（curl ' + code + '）' });
+        return res.end();
+      }
+      try { fs.renameSync(tmp, finalFile); } catch { /* 落盘失败不影响本次下载 */ }
+      // 只保留当前版本包，清掉同通道旧版本，避免发新版后磁盘堆积
+      try {
+        for (const f of fs.readdirSync(dir)) {
+          if (f !== name && /\.(apk|exe)$/i.test(f)) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
+        }
+      } catch {}
+      send(fs.existsSync(finalFile) ? finalFile : tmp, name);
+    });
   });
 });
 
