@@ -829,7 +829,8 @@ let mode='public';
 let adminToken=localStorage.getItem('veyraAdmin')||'';
 let userToken=localStorage.getItem('veyraUser')||'';
 let currentUser=null;   // {id,username,role,avatar}
-let privateUnlocked=false; // 本次会话是否已用动态码解锁私密模式（对齐桌面端：刷新/切号重置，不持久化）
+let privateUnlocked=(()=>{try{return sessionStorage.getItem('veyraPrivateUnlocked')==='1'}catch(e){return false}})(); // 会话级解锁态：刷新保留、同一浏览器会话内保留、关闭浏览器自动清除
+function setUnlocked(v){privateUnlocked=!!v;try{if(v)sessionStorage.setItem('veyraPrivateUnlocked','1');else sessionStorage.removeItem('veyraPrivateUnlocked')}catch(e){}}
 // 共享取址：优先用户 token，回退管理员 token（私密源/download 都能用）
 const AUTH=()=>({Authorization:'Bearer '+(userToken||adminToken)});
 const ADMINAUTH=()=>({Authorization:'Bearer '+adminToken});
@@ -840,7 +841,7 @@ let _items=[], _detail=null;
 
 function setLoginErr(m){document.getElementById('gate-err').textContent=m||''}
 function hideGate(){const g=document.getElementById('login-gate');g.style.display='none';g.style.opacity='0';document.documentElement.classList.remove('gate-open')}
-function showGate(){privateUnlocked=false;try{localStorage.removeItem('veyraNavState')}catch(e){}const g=document.getElementById('login-gate');g.style.display='flex';document.documentElement.classList.add('gate-open');g.style.transition='opacity .18s ease';g.style.opacity='1'}
+function showGate(){setUnlocked(false);try{localStorage.removeItem('veyraNavState')}catch(e){}const g=document.getElementById('login-gate');g.style.display='flex';document.documentElement.classList.add('gate-open');g.style.transition='opacity .18s ease';g.style.opacity='1'}
 // 头像容器渲染：有图显示图，失败/无图回退首字母。keep 是首字母元素（个人中心里复用）。
 function renderAvatar(host,avatarUrl,initial,keep){
   if(!host)return;
@@ -894,7 +895,7 @@ function applyIdentity(){
   if(seg)seg.style.display=adminToken?'none':'';
 }
 function enterApp(user,isAdmin){
-  privateUnlocked=false;try{localStorage.removeItem('veyraNavState')}catch(e){}
+  setUnlocked(false);try{localStorage.removeItem('veyraNavState')}catch(e){}
   if(isAdmin){adminToken=user;localStorage.setItem('veyraAdmin',adminToken)}
   else{userToken=user.token||user;localStorage.setItem('veyraUser',userToken);currentUser=user.user||user}
   applyIdentity();hideGate();loadView();
@@ -1080,7 +1081,7 @@ async function askPrivateOtp(){
   // 对齐桌面端：本次会话首次进私密必须验 6 位动态码；admin/vip 由服务端免码放行。
   // 管理台密钥登录（只有 adminToken、无 userToken）：等同桌面端 admin，直接免码放行。
   // 后端 /api/otp/verify 只认用户会话 sessions[token]，不认 adminToken，故此处前端放行。
-  if(!userToken&&adminToken){privateUnlocked=true;return true}
+  if(!userToken&&adminToken){setUnlocked(true);return true}
   if(!userToken&&!adminToken){toast('请先登录');showGate();return false}
   const ov=document.getElementById('otp-overlay');
   const inp=document.getElementById('otp-code');
@@ -1104,7 +1105,7 @@ async function askPrivateOtp(){
       try{
         const r=await fetch('/api/otp/verify',{method:'POST',headers:Object.assign({'Content-Type':'application/json'},AUTH()),body:JSON.stringify({code:digits})});
         const d=await r.json().catch(()=>({}));
-        if(r.ok&&d.ok){privateUnlocked=true;cleanup();resolve(true);return}
+        if(r.ok&&d.ok){setUnlocked(true);cleanup();resolve(true);return}
         err.textContent=d.error||'验证失败，请重试';
       }catch(e){err.textContent='网络错误：'+e.message}
       okBtn.disabled=false;okBtn.textContent='验证并进入';
@@ -1240,6 +1241,7 @@ function loadPrivateSites(){
       if(privateSite)localStorage.setItem(SITE_KEY,privateSite);
     }
     paint();
+    try{window.__veyraRenderSourcePop&&window.__veyraRenderSourcePop()}catch(e){}
     loadRemoteCats();
   }).catch(e=>{privateSiteList=[];sel.innerHTML='<option value="">源清单加载失败：'+escapeHtml(e.message)+'</option>'});
 }
@@ -2846,12 +2848,13 @@ async function delUser(id){
     pop.innerHTML=h;
     pop.querySelectorAll('[data-source]').forEach(b=>b.onclick=()=>pickSource(b.dataset.source));
   }
+  window.__veyraRenderSourcePop=renderPop;
   function syncPill(){
     text.textContent=currentName();
     pill.classList.toggle('is-private',mode==='private');
   }
   function closePop(){pop.classList.remove('open');pill.setAttribute('aria-expanded','false')}
-  function openPop(){renderPop();pop.classList.add('open');pill.setAttribute('aria-expanded','true')}
+  function openPop(){renderPop();if(!privateSiteList.length)loadPrivateSites();pop.classList.add('open');pill.setAttribute('aria-expanded','true')}
   pill.onclick=e=>{e.stopPropagation();pop.classList.contains('open')?closePop():openPop()};
   document.addEventListener('click',e=>{
     if(!document.getElementById('source-menu').contains(e.target))closePop();
