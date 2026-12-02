@@ -2132,15 +2132,13 @@ async function submitDownloadTo(target, remoteId) {
 /* 设置主界面。私密内容源的切换只保留在「黄果网络通道」弹窗里（第一项「内容源」），
    这里不再单独放一个入口 —— 两处打开的是同一个弹窗，重复一项只会让人以为设了两个东西。 */
 function renderSettings() {
+  /* v0.31.115：去掉三个分组标题，按「账号 → 取址 → 内容与网络 → 远程服务器 → 外观 → 关于」排列。 */
   content.innerHTML = `<div class="settings-page"><h1>设置</h1>
-    ${window.renderAppearance ? window.renderAppearance() : ''}
-    <h2 class="settings-group">内容与播放</h2>
-    <section><button type="button" class="settings-link" data-proxy-open><span><strong>内容与网络</strong><small data-proxy-summary>${privateMode() ? '私密模式 · ' : '公开模式 · '}${esc(proxySummaryText())}</small></span>${icon('arrow')}</button></section>
-    <section><button type="button" class="settings-link" data-diagnose-open><span><strong>取址方式</strong><small data-route-summary>本地优先 · 关掉后端也能播</small></span>${icon('arrow')}</button></section>
-    <h2 class="settings-group">账号与设备</h2>
     <section><button type="button" class="settings-link" data-account-management="1"><span><strong>账号管理</strong><small>${state.account.loggedIn ? esc(state.account.username) : '登录或注册账号'}</small></span>${icon('arrow')}</button></section>
+    <section><button type="button" class="settings-link" data-diagnose-open><span><strong>取址方式</strong><small data-route-summary>本地优先 · 关掉后端也能播</small></span>${icon('arrow')}</button></section>
+    <section><button type="button" class="settings-link" data-proxy-open><span><strong>内容与网络</strong><small data-proxy-summary>${privateMode() ? '私密模式 · ' : '公开模式 · '}${esc(proxySummaryText())}</small></span>${icon('arrow')}</button></section>
     <section><button type="button" class="settings-link" data-remote-open><span><strong>远程服务器</strong><small data-remote-summary>${esc(remoteSummaryText())}</small></span>${icon('arrow')}</button></section>
-    <h2 class="settings-group">其它</h2>
+    ${window.renderAppearance ? window.renderAppearance() : ''}
     <section><button type="button" class="settings-link" data-about-open><span><strong>关于 Veyra</strong><small>项目地址 · GPL-3.0 开源</small></span>${icon('arrow')}</button></section></div>`;
   if (window.bindAppearance) window.bindAppearance();
   api('hot-update-status').then(window.hgHotUpdateStatus).catch(() => {});
@@ -3267,13 +3265,18 @@ function paintEpisodeSection() {
 function renderDetail() {
   let data = state.detail;
   if (!data) { renderSkeleton(); return; }
-  /* 详情封面兜底：v0.31.113 起分集列表改走 App v5 签名，那条接口有剧集但Often 不给封面，
-     于是详情页顶部背景就没了（首页卡片上明明有）。点进来那张卡片、按剧名记过的封面都能补上，
-     优先用卡片（就是用户刚看到的这张），其次用剧名映射。不改动 state.detail，只影响这一次渲染。 */
-  if (!data.cover) {
+  /* 详情封面兜底：v0.31.115 修正 —— 集数加载出来后封面消失。
+     根因：fresh 详情接口带回的 cover 常常是「非空但加载不出来」的 URL（签名过期/占位路径），
+     上一版只在 !data.cover（空值）时才兜底，这种坏 URL 盖掉了点进来那张卡片上的好封面。
+     现在改成卡片封面优先：只要点进来那张卡片有封面，就始终用它渲染顶部，
+     不让 fresh 的 cover 冲掉它——用户点进来时看到的就是这张，加载集数后不该变没。
+     卡片没有时再退到按剧名记过的封面，最后才用详情接口自己的 cover。
+     仍不改动 state.detail，只影响这一次渲染。 */
+  {
     const card = state.sourceItem && String(state.sourceItem.id) === String(data.id) ? state.sourceItem.cover : '';
     const byTitle = data.title ? loadTitleCovers().get(String(data.title)) : '';
-    if (card || byTitle) data = { ...data, cover: card || byTitle };
+    const reliable = card || byTitle;
+    if (reliable && reliable !== data.cover) data = { ...data, cover: reliable };
   }
   const loading = state.detailLoading;
   const emptyEp = !loading && !asArray(data.episodes).filter(item => Number(item.number) > 0).length;
