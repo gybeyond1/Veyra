@@ -2649,6 +2649,7 @@ window.__veyraRemoteOpen = () => !!(remotePop && !remotePop.hidden);
    这里把「取一个播放地址」拆成几条独立链路各打一次，逐行给出通/不通 + 耗时 + 原因。 */
 var diagPop = null, diagRunning = false, diagData = null, diagRoute = null;
 const DIAG_GROUPS = [
+  ['detail', '分集列表（能不能把剧集列出来）'],
   ['local', '本地取址（APK 自己签名）'],
   ['backend', 'NAS 后端'],
   ['stream', '视频流（CDN 直连）']
@@ -2666,9 +2667,9 @@ function diagRowHtml(item) {
 function currentDiagRoute() {
   if (diagRoute) return diagRoute;
   if (diagData && typeof diagData.priority === 'number') {
-    return { priority: diagData.priority, layout: diagData.layout || 2, shape: diagData.shape || 1 };
+    return { priority: diagData.priority, layout: diagData.layout || 2, shape: diagData.shape || 1, detailSign: diagData.detailSign || 1 };
   }
-  return { priority: 1, layout: 2, shape: 1 };
+  return { priority: 1, layout: 2, shape: 1, detailSign: 1 };
 }
 
 function diagRouteHtml() {
@@ -2698,6 +2699,11 @@ function diagRouteHtml() {
       ${btn(route.shape === 2, 'V5 主路径', 'data-route-shape="2"')}
       ${btn(route.shape === 3, '播放器扁平体', 'data-route-shape="3"')}
     </div>
+    <p class="appearance-note" style="margin:10px 0 6px">分集列表签名（决定后端关掉还能不能把剧集列出来）</p>
+    <div class="remote-test-row" style="display:flex;gap:8px;flex-wrap:wrap">
+      ${btn(route.detailSign !== 2, 'v5 签名（默认）', 'data-route-detail="1"')}
+      ${btn(route.detailSign === 2, '关掉，走旧路径', 'data-route-detail="2"')}
+    </div>
     <p class="appearance-note" style="margin:6px 0 0">${esc(note)}</p>
   </div>`;
 }
@@ -2714,7 +2720,7 @@ function diagBodyHtml() {
     html += `<div class="diag-group"><h3>${title}</h3>${rows.map(diagRowHtml).join('')}</div>`;
   }
   // 结论先行：哪条链路能用、最快多少毫秒。视频流不算「取址」，所以只在都没有时兜底提到
-  const usable = items.filter(item => item.ok && item.group !== 'stream').sort((a, b) => a.ms - b.ms);
+  const usable = items.filter(item => item.ok && item.group !== 'stream' && item.group !== 'detail').sort((a, b) => a.ms - b.ms);
   const stream = items.find(item => item.group === 'stream');
   let verdict;
   if (usable.length) {
@@ -2755,6 +2761,8 @@ function ensureDiagPop() {
     if (layoutBtn) { setDiagRoute({ layout: Number(layoutBtn.dataset.routeLayout) }); return; }
     const shapeBtn = event.target.closest('[data-route-shape]');
     if (shapeBtn) { setDiagRoute({ shape: Number(shapeBtn.dataset.routeShape) }); return; }
+    const detailBtn = event.target.closest('[data-route-detail]');
+    if (detailBtn) { setDiagRoute({ detailSign: Number(detailBtn.dataset.routeDetail) }); return; }
   });
   document.body.appendChild(diagPop);
   return diagPop;

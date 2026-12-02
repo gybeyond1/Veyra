@@ -67,6 +67,13 @@ final class LinkDiagnostics {
             }
         }
 
+        /* 分集列表：和「取播放地址」是两层。以前只测后者，于是后端关掉后
+           明明整部剧一集都列不出来，检测里却全是绿的。风控在这一层的表现
+           同样是 200 + 0 字节，所以「有正文」就代表签名被放行。 */
+        JSONObject episodes = HongguoAppApi.probe(sample);
+        items.put(row("detail", "分集列表签名", episodes.optBoolean("ok"),
+                episodes.optLong("ms"), episodes.optString("detail")));
+
         // ---- NAS 后端 ----
         String base = "";
         try {
@@ -90,6 +97,7 @@ final class LinkDiagnostics {
             result.put("priority", PlaybackRoute.priority(context));
             result.put("layout", PlaybackRoute.layout(context));
             result.put("shape", PlaybackRoute.shape(context));
+            result.put("detailSign", PlaybackRoute.detailSign(context));
             result.put("at", System.currentTimeMillis());
         } catch (Throwable ignored) {
             // JSONObject.put 只有 key 为空才会抛，这里的 key 全是常量

@@ -245,6 +245,11 @@ final class HongguoRepository {
         if (detail == null || detail.getEpisodes().isEmpty()) {
             Detail local = detailFromApp(id);
             note.append(" · 本地 ").append(local == null ? "取不到" : local.getEpisodes().size() + " 集");
+            /* 把「分集列表」这一层到底走的哪条签名链写进空态：以前只写「取不到」，
+               用户和我们都看不出是签名被拒、设备注册失败、还是回退到了旧路径。 */
+            if (local == null || local.getEpisodes().isEmpty()) {
+                note.append("（").append(HongguoAppApi.lastMode).append("）");
+            }
             if (local != null && !local.getEpisodes().isEmpty()) detail = local;
             else if (detail == null) detail = local;
         }
@@ -257,7 +262,10 @@ final class HongguoRepository {
             else if (detail == null) detail = pendingDetail(id);
         }
         detailNotes.put(id, note.toString());
-        details.put(id, detail);
+        /* 一集都没拿到时不要落缓存：详情页的「重新获取」必须能重新问一次上游，
+           否则后端重新起来 / 签名链路修好了，点多少下都还是那句「暂无剧集」。 */
+        if (detail != null && !detail.getEpisodes().isEmpty()) details.put(id, detail);
+        else details.remove(id);
         return detail;
     }
 

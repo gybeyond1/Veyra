@@ -15,17 +15,47 @@ import java.util.Map;
 import java.util.TreeMap;
 
 /**
- * 红果 App 的读接口（api5-normal-sinfonlineb.fqnovel.com）。
+ * 红果 App 的读接口（api5-normal-sinfonline*.fqnovel.com）。
  *
- * 2026-10-15 变更：签名接口已被红果对第三方静默风控（HTTP 200 空 body），改用无签名 +
- * 固定设备参数（klink_egdi/iid/device_id/cdid…，与 hongguo-dl 同款），video_detail
- * 与 album_detail 这两条读接口到现在（2026-11-25）仍然正常返回。
+ * 2026-10-15 起一度改成「无签名 + 固定设备参数」，因为那时签名接口被静默风控。
+ * 但站方 2026-11-23 之后把「参数不全 / 缺 x-medusa」的请求一律判成非客户端
+ * （HTTP 200 + 0 字节）：这条无签名读接口同样失效，表现就是「后端一关，整部剧
+ * 一集都列不出来」。后端能出分集靠的是自己的完整签名链，本地却一直裸奔。
+ *
+ * 现在主路径改成 App 内已经验证能通的 v5 全套签名（{@link HongguoV5#sign}，
+ * 和相关作品 / 搜索 / 制作方同一套）+ 同一台落盘设备，三个官方域名轮询；
+ * 播放接口族还可能按模拟器布局校验，所以再补一轮 {@link HongguoV5#signPlayback}。
+ * 三轮都拿不到正文才自动回退到原来的无签名路径 —— 不比旧版差，也不会把失败藏起来。
  */
 final class HongguoAppApi {
     private static final String BASE = "https://api5-normal-sinfonlineb.fqnovel.com";
     private static final String UA = "com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; "
             + "Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)";
     private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
+
+    /* 签名版主路径用的官方域名。签名只覆盖 query + body，与域名无关，
+       所以签一次就能在三个域名上轮询，任一被放行即可出分集。 */
+    private static final String[] SIGNED_HOSTS = {
+            "https://api5-normal-sinfonlinea.fqnovel.com",
+            "https://api5-normal-sinfonlineb.fqnovel.com",
+            "https://api5-normal-sinfonlinec.fqnovel.com",
+    };
+    private static final String[] VERSION_KEYS = {
+            "version_code", "manifest_version_code", "update_version_code", "pv_player"};
+
+    /** 最近一次 post() 实际走的路径，只给链路检测/空态诊断显示，不参与业务判断。 */
+    static volatile String lastMode = "未请求";
+
+    /** 分集列表签名档位：默认开（v5 签名优先）；关掉则一律走旧的无签名路径，供实机 A/B。 */
+    static final int DETAIL_SIGN_ON = 1;
+    static final int DETAIL_SIGN_OFF = 2;
+    private static volatile int detailSign = DETAIL_SIGN_ON;
+
+    static void setDetailSign(int mode) {
+        detailSign = (mode == DETAIL_SIGN_OFF) ? DETAIL_SIGN_OFF : DETAIL_SIGN_ON;
+    }
+
+    static int detailSign() { return detailSign; }
 
     private final OkHttpClient http;
     private final LinkedHashMap<String, JSONObject> cache = new LinkedHashMap<>(32, 0.75f, true);
@@ -191,23 +221,168 @@ final class HongguoAppApi {
         return params;
     }
 
-    /** POST 一个 JSON body；非 2xx 或空正文返回 null（红果风控就是 200 + 空）。 */
+    /**
+     * 与 {@link HongguoApi#related} 完全同源的签名参数：基线设备参数 + 版本号改写，
+     * 再换成同一台落盘设备。x-medusa 内部用的静态 DEVICE 也照旧，不自己另造一套，
+     * 以免签名头里的设备身份和 query 对不上。
+     */
+    private static LinkedHashMap<String, String> signedValues() throws Exception {
+        LinkedHashMap<String, String> values = new LinkedHashMap<>(HongguoV5.DEVICE);
+        for (String key : VERSION_KEYS) values.put(key, "72232");
+        values.put("version_name", "7.2.2.32");
+        String[] who = HongguoApi.identity();
+        values.put("iid", who[1]);
+        values.put("device_id", who[0]);
+        return values;
+    }
+
+    /** POST 一个 JSON body：v5 签名优先，三域名两轮布局都拿不到正文才自动回退旧路径。 */
     private JSONObject post(String path, JSONObject body) {
+        byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+        if (detailSign == DETAIL_SIGN_ON) {
+            JSONObject signed = postSigned(path, payload);
+            if (signed != null) return signed;
+        } else {
+            lastMode = "分集签名已关闭（链路检测里可开启）";
+        }
+        return postPlain(path, payload);
+    }
+
+    private JSONObject postSigned(String path, byte[] payload) {
+        LinkedHashMap<String, String> values;
+        try {
+            values = signedValues();
+        } catch (Exception error) {
+            lastMode = "v5 签名不可用（设备身份注册失败）";
+            return null;
+        }
+        /* 第一轮：读接口全套签名（和相关作品 / 搜索同族），三个官方域名轮询。 */
+        for (String host : SIGNED_HOSTS) {
+            try {
+                HongguoV5.Signed signed = HongguoV5.sign(host + path, values, payload,
+                        System.currentTimeMillis());
+                String text = send(signed.url, signed.headers, payload);
+                if (text != null) {
+                    lastMode = "v5 全套签名 · " + shortHost(host);
+                    return new JSONObject(text);
+                }
+            } catch (Exception ignored) {
+                // 换下一个域名
+            }
+        }
+        /* 第二轮：/novel/player/ 这一族接口也可能只认「模拟器布局」三头，补齐
+           播放签名再试一遍。这是用户实机验证过能出 1080p 的那套头部组合。 */
+        for (String host : SIGNED_HOSTS) {
+            try {
+                HongguoV5.Signed signed = HongguoV5.signPlayback(host + path, values, payload,
+                        System.currentTimeMillis());
+                LinkedHashMap<String, String> headers = new LinkedHashMap<>(signed.headers);
+                headers.put("User-Agent", HongguoV5.APP_UA);
+                headers.put("Accept", "application/json");
+                headers.put("Content-Type", "application/json; charset=UTF-8");
+                headers.put("x-ss-stub", HongguoV5.hexText(HongguoV5.md5(payload)).toUpperCase());
+                headers.put("sdk-version", "2");
+                headers.put("x-xs-from-web", "0");
+                String text = send(signed.url, headers, payload);
+                if (text != null) {
+                    lastMode = "v5 模拟器布局签名 · " + shortHost(host);
+                    return new JSONObject(text);
+                }
+            } catch (Exception ignored) {
+                // 换下一个域名
+            }
+        }
+        lastMode = "v5 签名三域名均无正文 → 已回退无签名";
+        return null;
+    }
+
+    /** 发一次带签名的 POST；非 2xx / 空正文返回 null（风控就是 200 + 0 字节）。 */
+    private String send(String url, Map<String, String> headers, byte[] payload) throws Exception {
+        Request.Builder rb = new Request.Builder().url(url)
+                .post(RequestBody.create(JSON, payload));
+        for (Map.Entry<String, String> header : headers.entrySet()) {
+            rb.header(header.getKey(), header.getValue());
+        }
+        // 不要手动设 Accept-Encoding: gzip，okhttp 只有在未显式设置时才会自动解压。
+        try (Response response = http.newCall(rb.build()).execute()) {
+            if (!response.isSuccessful() || response.body() == null) return null;
+            String text = response.body().string();
+            return text.isEmpty() ? null : text;
+        }
+    }
+
+    /** 旧路径（无签名 + 固定设备参数），作为最后兜底保留：签名版不比它差。 */
+    private JSONObject postPlain(String path, byte[] payload) {
         try {
             Request.Builder rb = new Request.Builder()
                     .url(BASE + path + "?" + goEncode(deviceParams()))
-                    .post(RequestBody.create(JSON, body.toString().getBytes(StandardCharsets.UTF_8)))
+                    .post(RequestBody.create(JSON, payload))
                     .header("User-Agent", UA)
                     .header("Accept", "application/json");
-            // 注意：不要手动设 Accept-Encoding: gzip——okhttp 只有在未显式设置时才会自动解压 gzip 响应。
             try (Response response = http.newCall(rb.build()).execute()) {
                 if (!response.isSuccessful() || response.body() == null) return null;
                 String text = response.body().string();
-                return text.isEmpty() ? null : new JSONObject(text);
+                if (text.isEmpty()) return null;
+                if (lastMode.startsWith("v5 签名三域名") || "未请求".equals(lastMode)) {
+                    lastMode = "无签名（旧路径）";
+                }
+                return new JSONObject(text);
             }
         } catch (Exception ignored) {
             return null;
         }
+    }
+
+    private static String shortHost(String host) {
+        int at = host.indexOf("sinfonline");
+        return at < 0 ? host : host.substring(at + "sinfonline".length()).replace(".fqnovel.com", "");
+    }
+
+    /**
+     * 链路检测专用：用给定 id 打一次「分集列表」签名请求，只报告有没有拿到正文。
+     * 站方风控的表现一律是 200 + 0 字节，所以「有正文」就等于「这层签名被放行」。
+     */
+    static JSONObject probe(String seriesId) {
+        long started = System.currentTimeMillis();
+        JSONObject body = new JSONObject();
+        try {
+            body.put("series_id", String.valueOf(seriesId));
+        } catch (Exception ignored) {
+            return probeRow(false, 0, "构造请求失败");
+        }
+        byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
+        LinkedHashMap<String, String> values;
+        try {
+            values = signedValues();
+        } catch (Exception error) {
+            return probeRow(false, System.currentTimeMillis() - started,
+                    "设备身份注册失败：" + error.getMessage());
+        }
+        for (String host : SIGNED_HOSTS) {
+            try {
+                HongguoV5.Signed signed = HongguoV5.sign(host + "/novel/player/video_detail/v1/",
+                        values, payload, System.currentTimeMillis());
+                String text = new HongguoAppApi().send(signed.url, signed.headers, payload);
+                if (text != null) {
+                    return probeRow(true, System.currentTimeMillis() - started,
+                            "v5 签名已放行 · " + shortHost(host) + " · 正文 " + text.length() + "B");
+                }
+            } catch (Exception ignored) {
+                // 换下一个域名
+            }
+        }
+        return probeRow(false, System.currentTimeMillis() - started,
+                "三域名均 200/0B（本地出口或设备态仍被风控）");
+    }
+
+    private static JSONObject probeRow(boolean ok, long ms, String detail) {
+        JSONObject row = new JSONObject();
+        try {
+            row.put("ok", ok).put("ms", ms).put("detail", detail);
+        } catch (Exception ignored) {
+            // 常量 key
+        }
+        return row;
     }
 
     /** Go url.Values.Encode()：TreeMap 按键排序 + QueryEscape（空格→+、~ 保留、其余 %XX 大写）。 */

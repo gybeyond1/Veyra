@@ -26,6 +26,7 @@ final class PlaybackRoute {
     private static final String KEY_PRIORITY = "hongguoPriority";
     private static final String KEY_LAYOUT = "hongguoMedusaLayout";
     private static final String KEY_SHAPE = "hongguoPrimaryShape";
+    private static final String KEY_DETAIL_SIGN = "hongguoDetailSign";
 
     static final int LOCAL_FIRST = 1;
     static final int BACKEND_FIRST = 2;
@@ -84,8 +85,25 @@ final class PlaybackRoute {
         prefs(context).edit().putInt(KEY_SHAPE, chosen).apply();
     }
 
-    /** 冷启动把落盘的布局喂给签名器。 */
+    /** 分集列表签名，默认开：v5 全套签名优先，全空才回退旧的无签名读接口。 */
+    static int detailSign(Context context) {
+        if (context == null) return HongguoAppApi.DETAIL_SIGN_ON;
+        int value = prefs(context).getInt(KEY_DETAIL_SIGN, HongguoAppApi.DETAIL_SIGN_ON);
+        return (value == HongguoAppApi.DETAIL_SIGN_OFF)
+                ? HongguoAppApi.DETAIL_SIGN_OFF : HongguoAppApi.DETAIL_SIGN_ON;
+    }
+
+    static void setDetailSign(Context context, int value) {
+        if (context == null) return;
+        int chosen = (value == HongguoAppApi.DETAIL_SIGN_OFF)
+                ? HongguoAppApi.DETAIL_SIGN_OFF : HongguoAppApi.DETAIL_SIGN_ON;
+        prefs(context).edit().putInt(KEY_DETAIL_SIGN, chosen).apply();
+        HongguoAppApi.setDetailSign(chosen);   // 立即生效
+    }
+
+    /** 冷启动把落盘的布局与分集签名档位喂给签名器。 */
     static void apply(Context context) {
         HongguoV5.setPlaybackLayout(layout(context));
+        HongguoAppApi.setDetailSign(detailSign(context));
     }
 }
