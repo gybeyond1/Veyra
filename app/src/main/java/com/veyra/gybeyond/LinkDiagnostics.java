@@ -87,6 +87,8 @@ final class LinkDiagnostics {
             result.put("vid", sample);
             result.put("base", base == null ? "" : base);
             result.put("items", items);
+            result.put("priority", PlaybackRoute.priority(context));
+            result.put("layout", PlaybackRoute.layout(context));
             result.put("at", System.currentTimeMillis());
         } catch (Throwable ignored) {
             // JSONObject.put 只有 key 为空才会抛，这里的 key 全是常量

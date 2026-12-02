@@ -2647,7 +2647,7 @@ window.__veyraRemoteOpen = () => !!(remotePop && !remotePop.hidden);
    取流失败在用户眼里长得一模一样：转圈、然后报错。但成因可能是本地签名被拒、
    后端地址不对、后端挂了、出口 IP 被限流、CDN 打不开——处理方式完全不同。
    这里把「取一个播放地址」拆成几条独立链路各打一次，逐行给出通/不通 + 耗时 + 原因。 */
-var diagPop = null, diagRunning = false, diagData = null;
+var diagPop = null, diagRunning = false, diagData = null, diagRoute = null;
 const DIAG_GROUPS = [
   ['local', '本地取址（APK 自己签名）'],
   ['backend', 'NAS 后端'],
@@ -2661,6 +2661,35 @@ function diagRowHtml(item) {
     <span class="diag-name">${esc(item.name || '检测项')}</span>
     <span class="diag-ms">${item.ms > 0 ? `${item.ms}ms` : '—'}</span>
     <small class="diag-detail">${esc(item.detail || '')}</small></div>`;
+}
+
+function currentDiagRoute() {
+  if (diagRoute) return diagRoute;
+  if (diagData && typeof diagData.priority === 'number') {
+    return { priority: diagData.priority, layout: diagData.layout || 2 };
+  }
+  return { priority: 1, layout: 2 };
+}
+
+function diagRouteHtml() {
+  const route = currentDiagRoute();
+  const btn = (active, label, attrs) => `<button type="button" class="${active ? 'remote-primary' : 'remote-secondary'}" style="flex:1;min-width:128px" ${attrs}>${label}</button>`;
+  const note = route.priority === 2
+    ? '先问后端（真实 so 签名），拿不到再回落本地；后端关掉时会自动走本地三层。'
+    : '本地签名优先，本地三层全空才问后端；关掉后端也能纯本地出片。';
+  return `<div class="diag-route">
+    <p class="appearance-note" style="margin:10px 0 6px">取址策略（立即生效，重启保留）</p>
+    <div class="remote-test-row" style="display:flex;gap:8px;flex-wrap:wrap">
+      ${btn(route.priority === 1, '本地优先 · 后端兜底', 'data-route-priority="1"')}
+      ${btn(route.priority === 2, '后端优先 · 本地兜底', 'data-route-priority="2"')}
+    </div>
+    <p class="appearance-note" style="margin:10px 0 6px">x-medusa 布局（本地签名）</p>
+    <div class="remote-test-row" style="display:flex;gap:8px;flex-wrap:wrap">
+      ${btn(route.layout === 2, '模拟器布局（openhongguo）', 'data-route-layout="2"')}
+      ${btn(route.layout === 1, 'Veyra 原版', 'data-route-layout="1"')}
+    </div>
+    <p class="appearance-note" style="margin:6px 0 0">${esc(note)} 切换后自动重新检测。</p>
+  </div>`;
 }
 
 function diagBodyHtml() {
@@ -2696,6 +2725,7 @@ function renderDiagPop() {
     <div class="appearance-head"><h2 id="diag-title">链路检测</h2></div>
     ${vid || base ? `<p class="appearance-note diag-meta">${vid ? `测试分集 ${esc(vid)}` : ''}${base ? `${vid ? ' · ' : ''}后端 ${esc(base)}` : ''}</p>` : ''}
     <div class="remote-test-row"><button type="button" class="remote-primary" data-diag-run${diagRunning ? ' disabled' : ''}>${diagRunning ? '检测中…' : '开始检测'}</button></div>
+    ${diagRouteHtml()}
     <div class="diag-body">${diagBodyHtml()}</div>
     <div class="remote-actions"><button type="button" class="remote-secondary" data-diag-close>关闭</button></div>
   </div>`;
@@ -2709,6 +2739,10 @@ function ensureDiagPop() {
   diagPop.addEventListener('click', event => {
     if (event.target === diagPop || event.target.closest('[data-diag-close]')) { closeDiagPop(); return; }
     if (event.target.closest('[data-diag-run]')) runDiagnose();
+    const priorityBtn = event.target.closest('[data-route-priority]');
+    if (priorityBtn) { setDiagRoute({ priority: Number(priorityBtn.dataset.routePriority) }); return; }
+    const layoutBtn = event.target.closest('[data-route-layout]');
+    if (layoutBtn) { setDiagRoute({ layout: Number(layoutBtn.dataset.routeLayout) }); return; }
   });
   document.body.appendChild(diagPop);
   return diagPop;
@@ -2718,11 +2752,31 @@ function openDiagPop() {
   ensureDiagPop();
   diagData = null;
   diagRunning = false;
+  diagRoute = null;
   diagPop.hidden = false;
   document.body.classList.add('appearance-open');
   renderDiagPop();
   updateBackEnabled();
+  api('get-link-route', {}).then(route => { diagRoute = route; renderDiagPop(); }).catch(() => {});
   runDiagnose();   // 进弹窗直接开测，少一次点击
+}
+
+/** 切换取址策略 / x-medusa 布局：落盘 + 立即生效 + 自动重测，便于实机 A/B。 */
+async function setDiagRoute(patch) {
+  if (diagRunning) { toast('检测中，等这一轮跑完再切', true); return; }
+  const next = Object.assign({}, currentDiagRoute(), patch);
+  diagRoute = next;
+  renderDiagPop();
+  try {
+    await api('set-link-route', patch);
+    toast('已切换，正在重新检测');
+  } catch (error) {
+    diagRoute = null;
+    toast(error.message || '切换失败', true);
+    renderDiagPop();
+    return;
+  }
+  runDiagnose();
 }
 
 function closeDiagPop() {
@@ -2738,6 +2792,9 @@ async function runDiagnose() {
   renderDiagPop();
   try {
     diagData = await api('link-diagnose', {});
+    if (diagData && typeof diagData.priority === 'number') {
+      diagRoute = { priority: diagData.priority, layout: diagData.layout || 2 };
+    }
   } catch (error) {
     diagData = { items: [{ group: 'local', name: '检测请求失败', ok: false, ms: 0, detail: error.message }] };
   } finally {

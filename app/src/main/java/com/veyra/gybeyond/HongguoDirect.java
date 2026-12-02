@@ -147,6 +147,8 @@ final class HongguoDirect {
                 if (cached != null) cachedAt = savedAt();
             }
         }
+        /* 设置页选的 x-medusa 布局要在第一次取址前就生效。 */
+        PlaybackRoute.apply(appContext);
     }
 
     /** 应用上下文：详情兜底问后端时要用它读服务器地址。 */
@@ -251,6 +253,24 @@ final class HongguoDirect {
     static StreamInfo fetch(String vid, boolean background, boolean album) throws Exception {
         if (vid == null || !vid.matches("[0-9]{1,30}")) throw new IOException("分集编号无效");
 
+        /* 取址顺序可以在设置页「链路检测」里切：本地优先（默认，本地三层全空才问后端）
+           或后端优先（先问后端真实 so 签名，拿不到再回落本地三层）。
+           后端没配 / 关掉 / 连不上时 fetchFromBackend 直接返回 null，两种策略都会
+           继续把本地三层跑完 —— 关掉后端依然能纯本地出片，不会卡在等后端。 */
+        boolean backendFirst = appContext != null
+                && PlaybackRoute.priority(appContext) == PlaybackRoute.BACKEND_FIRST;
+        boolean backendTried = false;
+        if (backendFirst) {
+            StreamInfo remoteFirst = fetchFromBackend(vid, album);
+            backendTried = true;
+            if (remoteFirst != null) {
+                lastAllEmptyAt = 0L;
+                consecutiveEmpty = 0;
+                remember(vid, remoteFirst);
+                return remoteFirst;
+            }
+        }
+
         /* 刚刚连续吃空正文：现在再打只会让上游把身份和出口 IP 一起判死，
            直接告诉用户几秒后再点，比硬撞更容易恢复。 */
         long cooling = lastAllEmptyAt;
@@ -342,7 +362,7 @@ final class HongguoDirect {
         /* 本地三层全空：交给 Veyra 后端兜底。
            2026-11-27 起本地签名已能取到模型（74532 profile + 完整设备信封），
            正常情况下走不到这里；只有上游临时封禁 / 出口 IP 被限流时才靠后端。 */
-        StreamInfo remote = fetchFromBackend(vid, album);
+        StreamInfo remote = backendTried ? null : fetchFromBackend(vid, album);
         if (remote != null) {
             lastAllEmptyAt = 0L;
             consecutiveEmpty = 0;

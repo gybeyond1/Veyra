@@ -37,6 +37,47 @@ final class HongguoV5 {
     static final byte[] SIGN_KEY = hex(
             "b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d");
 
+    /* ------------------------------------------------------------------
+     * openhongguo v0.4.1「模拟器布局」基线（2026-11-23 之后服务端放行的那套）。
+     *
+     * 来源：openhongguo internal/protocol/sign/{playback_v5_constants.go,
+     * medusa_v5.go, medusa_device.go, helios.go}，以及 2026-12-02 的实机 A/B：
+     * 本地 Go 签名因为 device_type 非空启用 env.Device=medusaDeviceOf(...) 发出
+     * 「真机布局」(flags=0405 + medusaV5DeviceBlock) 被拦，注释掉那行、回落到
+     * 模拟器布局后 3 个域名全部直接返回 360p~1080p。
+     *
+     * 与本项目原有的 v04.10.03 基线是同一套线格式算法（SBOX / xmxor / AES 变体 /
+     * packedHead=0xca / check 完全一致），区别只在下面三个常量和整套字段布局。
+     * 因此做成可切换的两套，播放签名默认走模拟器布局，原版保留可一键回退。
+     * ------------------------------------------------------------------ */
+    private static final byte[] OHG_MAGIC = hex("f7e85ffad7d7dc3bd62ac87057cf6118");
+    private static final String OHG_LICENSE = "AXYQOS6n2m60x1fVZHIrH3iol";
+    private static final byte[] OHG_SIGN_KEY = hex(
+            "8ebdfa3806ecc5cee79423e6029ed82540bc2218bb7eaef71cb691f7aa8aa2f5");
+    /** message 字段 10：模拟器布局 0800（真机布局是 0405）。 */
+    private static final byte[] OHG_FLAGS = hex("0800000000000000");
+    private static final byte[] VEYRA_FLAGS = hex("4480000000000000");
+    /** message 字段 21 Status：模拟器布局 369（377 会被静默丢弃）。 */
+    private static final int OHG_STATUS = 369;
+    /** message 字段 24：模拟器进程抓到的 JSON 信封。 */
+    private static final String OHG_JSON = "{\"cmr\":16777216,\"cmr2\":16777216,"
+            + "\"un_h\":2398682137,\"vpn\":0,\"sts\":27,\"kd\":0,\"fkd\":1963693275,"
+            + "\"pd\":1442983616,\"lp\":\"2|520830913092|521433182354|2078052786776|1081701896\","
+            + "\"fl\":\"0|0|2523408538|2586339478|997724116|0|0|0|0|606600138\","
+            + "\"dyn\":\"\",\"do\":0,\"tk\":true}";
+    private static final String VEYRA_JSON = "{\"cmr\":16777216,\"cmr2\":16777216,\"un_h\":11,"
+            + "\"vpn\":0,\"kd\":0,\"dyn\":\"\",\"do\":1,\"tk\":true}";
+
+    static final int LAYOUT_VEYRA = 1;          // 原有 Veyra 真机布局
+    static final int LAYOUT_OPEN_EMULATOR = 2;  // openhongguo 模拟器布局（默认）
+    private static volatile int playbackLayout = LAYOUT_OPEN_EMULATOR;
+
+    /** 播放签名的 x-medusa 布局。只影响 signPlayback()，搜索/详情等接口签名不受影响。 */
+    static void setPlaybackLayout(int layout) {
+        playbackLayout = (layout == LAYOUT_VEYRA) ? LAYOUT_VEYRA : LAYOUT_OPEN_EMULATOR;
+    }
+    static int playbackLayout() { return playbackLayout; }
+
     /** v5 专用 sbox：4 组 256 字节，按时间戳低 2 位选组。 */
     private static final byte[] SBOX = hex(
             "53290fe9e51f316f90f74a7e034d367784ab49237cd0135cdc632c322fd3be0e2624a417ecd9151a7ff64f60730a87f9445ec6ada2f865d22b696c4188f24c0d"
@@ -530,6 +571,13 @@ final class HongguoV5 {
             return this;
         }
 
+        /** 写长度为 0 的 bytes 字段（bytes() 会跳过空串，模拟器布局的 env.13 需要它）。 */
+        Proto empty(int tag) {
+            emit(out, varint(((long) tag << 3) | 2));
+            emit(out, varint(0));
+            return this;
+        }
+
         byte[] done() { return out.toByteArray(); }
     }
 
@@ -552,6 +600,11 @@ final class HongguoV5 {
 
     /** 固定随机数的版本，供离线对拍使用。 */
     static String helios(int ts, int random) {
+        return helios(ts, random, LICENSE);
+    }
+
+    /** 播放签名专用：x-helios 与 x-medusa 必须用同一套 license，布局切换时一起换。 */
+    private static String helios(int ts, int random, String license) {
         byte[] ascii = hexText(md5(concat(le32(random), "8662".getBytes(StandardCharsets.UTF_8))))
                 .getBytes(StandardCharsets.US_ASCII);
 
@@ -575,7 +628,7 @@ final class HongguoV5 {
             b8 = queue.remove(0);
         }
 
-        byte[] text = (ts + "-" + LICENSE + "-8662").getBytes(StandardCharsets.US_ASCII);
+        byte[] text = (ts + "-" + license + "-8662").getBytes(StandardCharsets.US_ASCII);
         int padding = 16 - text.length % 16;
         byte[] data = new byte[text.length + padding];
         System.arraycopy(text, 0, data, 0, text.length);
@@ -598,21 +651,45 @@ final class HongguoV5 {
 
     // ---------------- Medusa（v5） ----------------
 
+    /** 非播放接口签名用的 medusa：永远走原有 Veyra 基线，不受播放布局开关影响。 */
     static String medusa(String url, byte[] body, int ts, Map<String, String> identity) {
         return medusa(url, body, ts, identity, RANDOM.nextInt(), RANDOM.nextInt(),
-                RANDOM.nextInt(), PROCESS_NONCE, PROCESS_STARTED);
+                RANDOM.nextInt(), PROCESS_NONCE, PROCESS_STARTED, LAYOUT_VEYRA);
     }
 
     /** 固定随机数的版本，供离线对拍使用（nonce / randField / 进程 nonce / 进程启动时间）。 */
     static String medusa(String url, byte[] body, int ts, Map<String, String> identity,
                          int nonce, int randField, int packedRand, String processNonce,
                          long processStarted) {
+        return medusa(url, body, ts, identity, nonce, randField, packedRand,
+                processNonce, processStarted, LAYOUT_VEYRA);
+    }
+
+    /** 播放取址用的 medusa：按设置页「链路检测」里选的布局生成。 */
+    static String medusaPlayback(String url, byte[] body, int ts, Map<String, String> identity) {
+        return medusa(url, body, ts, identity, RANDOM.nextInt(), RANDOM.nextInt(),
+                RANDOM.nextInt(), PROCESS_NONCE, PROCESS_STARTED, playbackLayout());
+    }
+
+    /** 离线对拍：指定布局 + 固定随机数。 */
+    static String medusa(String url, byte[] body, int ts, Map<String, String> identity,
+                         int nonce, int randField, int packedRand, String processNonce,
+                         long processStarted, int layout) {
+        boolean ohg = layout == LAYOUT_OPEN_EMULATOR;
+        byte[] magic = ohg ? OHG_MAGIC : MAGIC;
+        byte[] signKey = ohg ? OHG_SIGN_KEY : SIGN_KEY;
+        String license = ohg ? OHG_LICENSE : LICENSE;
+        byte[] flags = ohg ? OHG_FLAGS : VEYRA_FLAGS;
+
         String query = url.substring(url.indexOf('?') + 1);
         byte[] queryHash = sm3(query.getBytes(StandardCharsets.UTF_8));
         byte[] bodyHash = body == null ? new byte[16] : md5(body);
-        byte[] digest = hashF13(queryHash, bodyHash, ts);
+        /* openhongguo 真实 so 的 field 13 有 16 个 variant，这里实现 5(MD5 head)
+           与 12(SHA head) 两档；Veyra 原版 hashF13 只等价于 variant 12 的 head，
+           尾部算法不同，直接沿用会让服务端算出的摘要对不上。 */
+        byte[] digest = ohg ? openDigest(queryHash, bodyHash, ts)
+                            : hashF13(queryHash, bodyHash, ts);
 
-        byte[] flags = hex("4480000000000000");
         String version = identity.get("version_name");
         String deviceId = identity.get("device_id");
         String deviceType = identity.get("device_type");
@@ -642,29 +719,38 @@ final class HongguoV5 {
                 .text(34, brand).text(35, brand).text(36, brand).sint(38, 31)
                 .done();
 
-        byte[] env = new Proto()
-                .sint(1, envLaunch).sint(2, 247235599).sint(3, 247235596).sint(5, 7)
-                .text(6, "v04.10.03.04-bugfix").sint(7, envPid).text(8, channel)
-                .bytes(12, deviceInfo)
-                .bytes(13, new Proto().sint(1, ts).sint(2, -2).sint(4, 200).done())
-                .text(14, version)
-                .done();
+        /* 模拟器布局：不带真机 device block，env.12 换成 SDK 的 !notset! / -999999
+           占位结构，env 补上 PID/PPID 与三个时钟字段，env.14 为 !notset!。
+           这正是 openhongguo 注释掉 env.Device = medusaDeviceOf(...) 后回落的形态。 */
+        byte[] env = ohg ? openEmulatorEnv(ts, deviceId, processStarted)
+                : new Proto()
+                    .sint(1, envLaunch).sint(2, 247235599).sint(3, 247235596).sint(5, 7)
+                    .text(6, "v04.10.03.04-bugfix").sint(7, envPid).text(8, channel)
+                    .bytes(12, deviceInfo)
+                    .bytes(13, new Proto().sint(1, ts).sint(2, -2).sint(4, 200).done())
+                    .text(14, version)
+                    .done();
+
+        /* 字段 7 / 16 只有真机布局才有；Proto.text() 遇到空串直接跳过，正好用来省略。 */
+        byte[] counters = ohg
+                ? new Proto().sint(1, 694367).sint(2, 694367).sint(3, 694367).sint(5, 694367).done()
+                : new Proto().sint(1, 305).sint(2, 4).sint(3, 694367).sint(5, 1621072674L).done();
 
         byte[] message = new Proto()
-                .bytes(1, MAGIC).sint(2, 5).sint(3, randField & 0xFFFFFFFFL)
-                .text(4, "8662").text(5, deviceId).text(6, LICENSE).text(7, version)
+                .bytes(1, magic).sint(2, 5).sint(3, randField & 0xFFFFFFFFL)
+                .text(4, "8662").text(5, deviceId).text(6, license)
+                .text(7, ohg ? "" : version)
                 .text(8, "v04.10.03-ml-android").sint(9, 0x040a0300L)
                 .bytes(10, flags).sint(12, ts).bytes(13, digest)
                 .bytes(14, slice(queryHash, 0, 6))
-                .bytes(15, new Proto().sint(1, 305).sint(2, 4).sint(3, 694367).sint(5, 1621072674L).done())
-                .text(16, deviceToken)
-                .sint(17, ts).text(20, "none").sint(21, 312)
+                .bytes(15, counters)
+                .text(16, ohg ? "" : deviceToken)
+                .sint(17, ts).text(20, "none").sint(21, ohg ? OHG_STATUS : 312)
                 .bytes(23, env)
-                .text(24, "{\"cmr\":16777216,\"cmr2\":16777216,\"un_h\":11,\"vpn\":0,\"kd\":0,"
-                        + "\"dyn\":\"\",\"do\":1,\"tk\":true}")
+                .text(24, ohg ? OHG_JSON : VEYRA_JSON)
                 .done();
 
-        byte[] keyHash = sm3(concat(concat(SIGN_KEY, le32(nonce)), SIGN_KEY));
+        byte[] keyHash = sm3(concat(concat(signKey, le32(nonce)), signKey));
         int high = (nonce >>> 16) & 255;
         int mixed = ((high << 11) | (nonce >>> 24)) ^ (high >>> 5) ^ high;
         byte[] seed = le32(~mixed);
@@ -677,11 +763,11 @@ final class HongguoV5 {
                 concat(concat(new byte[]{(byte) 0xca}, le32(packedRand)), le32(check)),
                 concat(transformed, new byte[]{(byte) (nonce >>> 16), (byte) (nonce >>> 24)}));
 
-        byte[] cipherKey = md5(slice(SIGN_KEY, 0, 16));
-        byte[] cipherIv = md5(slice(SIGN_KEY, 16, 32));
+        byte[] cipherKey = md5(slice(signKey, 0, 16));
+        byte[] cipherIv = md5(slice(signKey, 16, 32));
         byte[] encrypted = new Cipher(cipherKey, ts).encrypt(packed, cipherIv);
 
-        byte[] prefix = concat(le32(5), MAGIC);
+        byte[] prefix = concat(le32(5), magic);
         byte[] tsBytes = le32(ts);
         for (int i = 0; i < prefix.length; i++) prefix[i] ^= tsBytes[i & 3];
 
@@ -689,6 +775,165 @@ final class HongguoV5 {
                 concat(prefix, new byte[]{(byte) nonce, (byte) (nonce >>> 8), 0, 1}),
                 encrypted);
         return Base64Compat.getEncoder().encodeToString(out);
+    }
+
+    /** openhongguo 模拟器布局的 env（medusaV5Env 的 Device == nil 分支）。 */
+    private static byte[] openEmulatorEnv(int ts, String deviceId, long launchMillis) {
+        return new Proto()
+                .text(6, "v04.10.03.04-bugfix")
+                .sint(7, 4321)                       // PID
+                .text(8, "xiaomi_8662_64")           // channel
+                .bytes(12, openEmulatorDevice(deviceId, launchMillis))
+                .empty(13)
+                .text(14, "!notset!")
+                .sint(15, 1234)                      // PPID
+                .sint(18, (long) ts + 766353820L)
+                .sint(19, (long) ts + 16L)
+                .sint(20, (long) ts - 1072050540L)
+                .done();
+    }
+
+    /** openhongguo medusaV5Device：SDK 在 unidbg 里答不上来的一律 !notset! / -999999。 */
+    private static byte[] openEmulatorDevice(String deviceId, long launchMillis) {
+        Proto p = new Proto().sint(1, 1).text(3, "8662").text(4, deviceId);
+        for (int tag = 5; tag <= 40; tag++) {
+            if (tag == 5 || tag == 6 || (tag >= 11 && tag <= 13) || tag == 15 || tag == 22
+                    || (tag >= 30 && tag <= 37)) {
+                p.text(tag, "!notset!");
+            } else if ((tag >= 7 && tag <= 10) || tag == 14 || (tag >= 23 && tag <= 25)
+                    || tag == 27 || tag == 29 || tag == 38) {
+                p.sint(tag, -999999);
+            } else if (tag >= 16 && tag <= 21) {
+                p.f32(tag, -999999f);
+            } else if (tag == 26 || tag == 28 || tag == 40) {
+                p.sint(tag, launchMillis);
+            }
+        }
+        return p.done();
+    }
+
+    /* ==================================================================
+     * openhongguo v0.4.1 / libmetasec_ml.so 的 field-13 摘要（f13V5）。
+     * 与本项目底层共用 SM3 / HASH_TABLE / branch0Init / 96 轮 mix，
+     * 差别是：真实 so 按 variant 分 16 档，签名器只发 5 与 12 两档；
+     * 且 4 字节尾部是 APHash 变体 + 位修正，不是 Veyra 的 sumMd5|0x20。
+     * 来源：openhongguo internal/protocol/sign/{f13.go,f13_v5.go,prim.go}。
+     * ================================================================== */
+    private static int openVariant(byte[] querySm3, byte[] bodyMd5, int ts) {
+        return getIv(getIv(getIv(0x20230928, querySm3), bodyMd5), le32(ts)) & 15;
+    }
+
+    private static boolean openDigestSupported(String query, byte[] body, int ts) {
+        int variant = openVariant(sm3(query.getBytes(StandardCharsets.UTF_8)),
+                body == null ? new byte[16] : md5(body), ts);
+        return variant == 5 || variant == 12;
+    }
+
+    private static byte[] openDigest(byte[] querySm3, byte[] bodyMd5, int ts) {
+        int variant = openVariant(querySm3, bodyMd5, ts);
+        byte[] head = (variant == 5) ? openHeadMd5(querySm3, bodyMd5, ts)
+                : slice(hashF13(querySm3, bodyMd5, ts), 0, 16);   // variant 12 的 SHA head
+        byte[] out = new byte[20];
+        System.arraycopy(head, 0, out, 0, 16);
+        System.arraycopy(openTail(head), 0, out, 16, 4);
+        return out;
+    }
+
+    /** f13V5Tail：APHash 变体 over head[:8]，再修两个 bit。 */
+    private static byte[] openTail(byte[] head) {
+        int h = 0x20220420;
+        for (int i = 0; i < 8; i++) {
+            int cb = head[i] & 255;
+            if ((i & 1) == 0) h = (h << 7) ^ cb ^ (h >>> 3) ^ h;
+            else h = ~(((h << 11) | cb) ^ (h >>> 5) ^ h);
+        }
+        byte[] out = le32(h);
+        out[0] &= (byte) 0xdb;
+        out[3] ^= 1;
+        return out;
+    }
+
+    private static int i32le(byte[] data, int at) {
+        return (data[at] & 255) | ((data[at + 1] & 255) << 8)
+                | ((data[at + 2] & 255) << 16) | ((data[at + 3] & 255) << 24);
+    }
+
+    private static int ror8(byte value, int count) {
+        int c = count & 7;
+        int v = value & 255;
+        return ((v >>> c) | (v << (8 - c))) & 255;
+    }
+
+    private static final int[] OPEN_IV = {0x79e0f2fb, 0xc8b52570, 0xebc2f8cd, 0x7c104d93};
+    private static final int[] OPEN_FINAL = {0x19be4866, 0xe85986b4, 0xe19b326e, 0x71d1d7d4};
+    private static final byte[] OPEN_PAD = hex("8496779dd4150bf8");
+    private static final int[] OPEN_K = {
+        0xa7aefe20, 0x7149f1d6, 0x47e4ca07, 0xe9b58f67, 0x93b924de, 0xc614d0f5, 0x38afe0ef, 0xb2bbad73,
+        0xe24444c3, 0x9d3aec9b, 0xdf7b37e4, 0xd8b16d40, 0xf8ac31b8, 0x76b9a90b, 0x31d833ee, 0x953fce64,
+        0x6a6b2b48, 0x8c138276, 0x6d24a010, 0x18da124b, 0xbbeb82ee, 0x39f7ea56, 0x149f4fe1, 0x229946bc,
+        0x0327f309, 0xf4f50e66, 0x62d569aa, 0x78419f92, 0x4db088a7, 0x7430a018, 0xf31d88f4, 0x2f4ed651,
+        0x9b13fe59, 0x45c5910d, 0x374bf0ec, 0xd5a5b69e, 0xefaceb16, 0x714f4811, 0x4c98233b, 0xc9e6e7b1,
+        0xd0623b3f, 0xdf5e4f6f, 0xccb31244, 0xaddab856, 0x6faf9c9e, 0x62804e10, 0x6fa7e29d, 0x7e429d51,
+        0xcdb31e01, 0xb339e419, 0xe497a8a3, 0xebeca6bc, 0x1746cd57, 0xfbf4f54a, 0xd5ea2a8b, 0xb4f02ed2,
+        0x0512b192, 0xefad4d29, 0xd59bec05, 0x2a1436e2, 0xfaea73c1, 0x1ebdbae8, 0x8ff257bd, 0x2d59351d,
+    };
+    private static final int[] OPEN_ORDER = {
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        0, 10, 5, 14, 3, 4, 15, 13, 6, 1, 12, 8, 9, 7, 11, 2,
+        8, 10, 3, 1, 14, 3, 7, 2, 5, 0, 13, 9, 11, 4, 15, 12,
+        8, 9, 15, 10, 2, 6, 5, 13, 13, 1, 7, 3, 11, 14, 4, 12,
+    };
+    private static final int[] OPEN_SHIFT = {
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    };
+
+    /** f13V5HeadMD5：variant 5，一次 64 轮 MD5 压缩，IV / K / 白化都按 ts 旋转。 */
+    private static byte[] openHeadMd5(byte[] querySm3, byte[] bodyMd5, int ts) {
+        byte[] in = new byte[52];
+        System.arraycopy(querySm3, 0, in, 0, 32);
+        System.arraycopy(bodyMd5, 0, in, 32, 16);
+        System.arraycopy(le32(ts), 0, in, 48, 4);
+        int rot = (ts - 1) & 7;
+        int pw0 = 0, pw1 = 0;
+        for (int i = 0; i < 4; i++) {
+            pw0 |= (ror8(OPEN_PAD[i], rot) & 255) << (8 * i);
+            pw1 |= (ror8(OPEN_PAD[4 + i], rot) & 255) << (8 * i);
+        }
+        int[] m = {
+            i32le(in, 36), i32le(in, 32), pw0, i32le(in, 24),
+            i32le(in, 40), i32le(in, 28), pw1, i32le(in, 44),
+            i32le(in, 0), i32le(in, 4), i32le(in, 8), 0x1a0,
+            i32le(in, 48), i32le(in, 16), i32le(in, 20), i32le(in, 12),
+        };
+        int[] ivv = new int[4];
+        for (int i = 0; i < 4; i++) ivv[i] = Integer.rotateRight(OPEN_IV[i], (ts + 2) & 31);
+        int a = ivv[0], b = ivv[1], c = ivv[2], d = ivv[3];
+        for (int i = 0; i < 64; i++) {
+            int f;
+            switch (i / 16) {
+                case 0: f = d ^ (b & (c ^ d)); break;
+                case 1: f = c ^ (d & (b ^ c)); break;
+                case 2: f = b ^ c ^ d; break;
+                default: f = c ^ (b | ~d); break;
+            }
+            int k = Integer.rotateRight(OPEN_K[i], (ts + 3 + (i / 16)) & 31);
+            int x = a + f + m[OPEN_ORDER[i]] + k;
+            int na = d;
+            int nb = b + Integer.rotateLeft(x, OPEN_SHIFT[i]);
+            int nc = b;
+            int nd = c;
+            a = na; b = nb; c = nc; d = nd;
+        }
+        int[] state = {a, b, c, d};
+        byte[] out = new byte[16];
+        for (int i = 0; i < 4; i++) {
+            int word = (ivv[i] + state[i]) ^ Integer.rotateRight(OPEN_FINAL[i], (ts + 8) & 31);
+            System.arraycopy(le32(word), 0, out, i * 4, 4);
+        }
+        return out;
     }
 
     static byte[] slice(byte[] data, int from, int to) {
@@ -857,12 +1102,20 @@ final class HongguoV5 {
             LinkedHashMap<String, String> all = new LinkedHashMap<>(values);
             all.put("_rticket", String.valueOf(ticket));
             String query = encodeQuery(all);
-            if (branch(query, body, ts) != 0) continue;
+            int layout = playbackLayout();
+            /* 模拟器布局接受 variant 5 / 12（与 openhongguo signer 一致）；
+               Veyra 原版只挑 variant 12。 */
+            if (layout == LAYOUT_OPEN_EMULATOR) {
+                if (!openDigestSupported(query, body, ts)) continue;
+            } else if (branch(query, body, ts) != 0) {
+                continue;
+            }
             String url = base + "?" + query;
             LinkedHashMap<String, String> headers = new LinkedHashMap<>();
             headers.put("x-khronos", String.valueOf(ts));
-            headers.put("x-helios", helios(ts));
-            headers.put("x-medusa", medusa(url, body, ts, all));
+            headers.put("x-helios", helios(ts, RANDOM.nextInt(),
+                    layout == LAYOUT_OPEN_EMULATOR ? OHG_LICENSE : LICENSE));
+            headers.put("x-medusa", medusaPlayback(url, body, ts, all));
             return new Signed(url, headers);
         }
         throw new IllegalStateException("无法生成播放签名");

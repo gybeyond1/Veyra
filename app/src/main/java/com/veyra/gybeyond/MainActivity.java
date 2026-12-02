@@ -1421,6 +1421,22 @@ public final class MainActivity extends Activity {
             // 设置页「链路检测」：本地 / 后端 / 视频流各打一次，返回每条的耗时与成败
             return LinkDiagnostics.run(this, args.optString("vid"));
         }
+        if ("get-link-route".equals(action)) {
+            // 设置页「链路检测」里显示的当前取址策略与 x-medusa 布局
+            return new JSONObject()
+                    .put("priority", PlaybackRoute.priority(this))
+                    .put("layout", PlaybackRoute.layout(this));
+        }
+        if ("set-link-route".equals(action)) {
+            // 切换后立即生效：布局同步进签名器，下一次取址就按新策略走
+            if (args.has("priority")) {
+                PlaybackRoute.setPriority(this, args.optInt("priority", PlaybackRoute.LOCAL_FIRST));
+            }
+            if (args.has("layout")) {
+                PlaybackRoute.setLayout(this, args.optInt("layout", HongguoV5.LAYOUT_OPEN_EMULATOR));
+            }
+            return true;
+        }
         if ("remote-transfer-start".equals(action)) {
             return RemoteTransfer.get(this).enqueue(args.optString("taskId"), args.optString("remoteId"));
         }
