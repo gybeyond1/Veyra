@@ -198,7 +198,7 @@ public final class Dsd implements LocalSource {
 
     private static String firstText(Element root, String... selectors) {
         for (String selector : selectors) {
-            Element hit = root.selectFirst(selector);
+            Element hit = root.select(selector).first();
             if (hit == null) continue;
             String text = clean(hit.text());
             if (!text.isEmpty()) return text;
@@ -207,7 +207,7 @@ public final class Dsd implements LocalSource {
     }
 
     private static String coverOf(Document doc) {
-        Element image = doc.selectFirst("meta[property=og:image]");
+        Element image = doc.select("meta[property=og:image]").first();
         if (image != null && !image.attr("content").trim().isEmpty()) return image.attr("content").trim();
         for (Element img : doc.select("img")) {
             for (String key : new String[]{"data-src", "data-original", "data-echo", "src"}) {
@@ -347,7 +347,7 @@ public final class Dsd implements LocalSource {
             String title = firstText(link, TITLE_NODES);
             if (title.isEmpty()) title = clean(link.attr("title"));
             if (title.isEmpty()) {
-                Element img = link.selectFirst("img");
+                Element img = link.select("img").first();
                 if (img != null) title = clean(img.attr("alt"));
             }
             if (title.isEmpty()) title = tidy(link.text());
@@ -617,8 +617,8 @@ public final class Dsd implements LocalSource {
 
         String title = vodData == null ? "" : clean(vodData.optString("vod_name", ""));
         if (title.isEmpty()) {
-            Element heading = doc.selectFirst("div.video-info h1");
-            if (heading == null) heading = doc.selectFirst("h1");
+            Element heading = doc.select("div.video-info h1").first();
+            if (heading == null) heading = doc.select("h1").first();
             title = heading == null ? "" : clean(heading.text());
         }
         if (title.isEmpty()) title = meta(doc, "og:title");
@@ -731,8 +731,8 @@ public final class Dsd implements LocalSource {
     }
 
     private static String meta(Document doc, String name) {
-        Element element = doc.selectFirst("meta[property=" + name + "]");
-        if (element == null) element = doc.selectFirst("meta[name=" + name + "]");
+        Element element = doc.select("meta[property=" + name + "]").first();
+        if (element == null) element = doc.select("meta[name=" + name + "]").first();
         return element == null ? "" : clean(element.attr("content"));
     }
 
