@@ -409,6 +409,14 @@ html.gate-previsible #login-gate{opacity:1!important;transition:none!important}
 .login-foot{text-align:center;margin-top:22px;padding-top:16px;border-top:1px solid #e7e9f1;font-size:12px;color:#9aa1b2}
 .login-foot a{color:#00bfa8;text-decoration:none}
 .login-ver{text-align:center;font-size:11px;color:#c0c6d3;margin-top:12px;letter-spacing:1px}
+@media(min-width:901px) and (max-width:1023px){
+  /* 窄桌面视口（手机"请求桌面网站"按 980px 渲染）：横向布局下 7 张写死 left 的海报会压到登录卡。
+     整组等比缩到 .8 并靠左，最右一张 p6 右缘从 558px 收回到 ~455px，稳稳待在品牌列内。 */
+  .login-stage{gap:28px}
+  .login-brand{flex:1 1 440px}
+  .login-posters{transform:scale(.78);transform-origin:left bottom;height:190px;margin-bottom:16px}
+  .login-card{flex:0 0 400px;width:400px;padding:32px 30px 24px}
+}
 @media(max-width:900px){
   /* 手机端锁死登录门自身滚动：图一已刚好铺满可视区，上滑不应再推动内容（图二） */
   #login-gate{align-items:flex-start;overflow:hidden!important;height:100dvh;-webkit-overflow-scrolling:auto}
