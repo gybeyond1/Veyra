@@ -255,7 +255,7 @@ final class SiteRepository {
     }
 
     private String cover(Element card) {
-        Element image = card.selectFirst(profile.selector("cover"));
+        Element image = card.select(profile.selector("cover")).first();
         String value = attr(image, profile.attribute("cover"));
         return value.isEmpty() ? attr(image, profile.attribute("coverFallback")) : value;
     }
@@ -266,7 +266,7 @@ final class SiteRepository {
         for (Element card : document.select(profile.selector("cards"))) {
             String id = card.attr(profile.attribute("id"));
             if (!id.matches("\\d+") || !ids.add(id)) continue;
-            Element titleNode = card.selectFirst(profile.selector("title"));
+            Element titleNode = card.select(profile.selector("title")).first();
             if (titleNode != null) titleNode = titleNode.clone();
             if (titleNode != null) titleNode.select(profile.selector("removeTitle")).remove();
             String title = text(titleNode);
@@ -276,9 +276,9 @@ final class SiteRepository {
             item.put("id", id);
             item.put("title", title);
             item.put("cover", cover(card));
-            item.put("description", text(card.selectFirst(profile.selector("description"))));
-            item.put("score", text(card.selectFirst(profile.selector("score"))));
-            item.put("episodeLabel", text(card.selectFirst(profile.selector("episodeLabel"))));
+            item.put("description", text(card.select(profile.selector("description")).first()));
+            item.put("score", text(card.select(profile.selector("score")).first()));
+            item.put("episodeLabel", text(card.select(profile.selector("episodeLabel")).first()));
             String mappedCategory = category;
             if (mappedCategory.isEmpty()) {
                 mappedCategory = profile.object("categoryMap").optString(card.attr(profile.attribute("type")));
@@ -316,7 +316,7 @@ final class SiteRepository {
     JSONObject home() throws Exception {
         Document root = page(profile.route("home"));
         JSONArray featured = new JSONArray();
-        Element heroData = root.selectFirst(profile.selector("hero"));
+        Element heroData = root.select(profile.selector("hero")).first();
         if (heroData != null) {
             try {
                 JSONArray slides = new JSONArray(heroData.data().isEmpty() ? heroData.text() : heroData.data());
@@ -343,7 +343,7 @@ final class SiteRepository {
         result.put("featured", featured);
         result.put("items", cards(root, ""));
         for (Element section : root.select(profile.selector("sections"))) {
-            String heading = text(section.selectFirst(profile.selector("sectionTitle")));
+            String heading = text(section.select(profile.selector("sectionTitle")).first());
             if (profile.object("sectionNames").optString("recommend").equals(heading)) result.put("homepageRecommend", cards(section, ""));
             if (profile.object("sectionNames").optString("newest").equals(heading)) result.put("homepageNewest", cards(section, ""));
         }
@@ -387,7 +387,7 @@ final class SiteRepository {
                 }
                 for (String slug : current) {
                     String name = slug;
-                    try { name = text(page(profile.route("tag", "slug", slug)).selectFirst(profile.selector("tagTitle"))).replaceFirst("短剧在线观看$", "").trim(); }
+                    try { name = text(page(profile.route("tag", "slug", slug)).select(profile.selector("tagTitle")).first()).replaceFirst("短剧在线观看$", "").trim(); }
                     catch (Exception ignored) { /* 新标签暂用链接名称，仍可进入列表 */ }
                     items.put(new JSONObject().put("slug", slug).put("name", name).put("group", "other"));
                 }
@@ -649,7 +649,7 @@ final class SiteRepository {
     JSONObject detail(String id) throws Exception {
         if (!id.matches("\\d+")) throw new IllegalArgumentException("无效剧集");
         Document document = page(profile.route("detail", "id", id));
-        Element node = document.selectFirst(profile.selector("content"));
+        Element node = document.select(profile.selector("content")).first();
         if (node == null) throw new IllegalStateException("未找到剧集详情");
         JSONObject data = profile.mapJson(new JSONObject(node.data().isEmpty() ? node.text() : node.data()), "content");
         if (!id.equals(String.valueOf(data.opt("id")))) throw new IllegalStateException("剧集详情不匹配");
@@ -658,7 +658,7 @@ final class SiteRepository {
         result.put("title", data.optString("title"));
         result.put("cover", data.optString("coverSrc", data.optString("posterSrc")));
         result.put("description", data.optString("description"));
-        result.put("score", text(document.selectFirst(profile.selector("detailScore"))));
+        result.put("score", text(document.select(profile.selector("detailScore")).first()));
         JSONArray tags = new JSONArray();
         JSONArray siteTags = data.optJSONArray("tags");
         for (int i = 0; siteTags != null && i < siteTags.length(); i++) {
@@ -741,7 +741,7 @@ final class SiteRepository {
         if (!id.matches("\\d+") || number < 1) throw new IllegalArgumentException("无效选集");
         String path = profile.route(number == 1 ? "episodeFirst" : "episode", "id", id, "episode", String.valueOf(number));
         Document document = page(path);
-        Element node = document.selectFirst(profile.selector("content"));
+        Element node = document.select(profile.selector("content")).first();
         if (node == null) throw new IllegalStateException("未取得播放信息");
         JSONObject data = profile.mapJson(new JSONObject(node.data().isEmpty() ? node.text() : node.data()), "content");
         String videoSrc = data.optString("videoSrc").trim();
@@ -765,7 +765,7 @@ final class SiteRepository {
         result.put("title", data.optString("title", "剧集 " + id));
         result.put("source", videoSrc);
         result.put("cover", channelizedUrl(data.optString("coverSrc", data.optString("posterSrc"))));
-        result.put("nextUrl", attr(document.selectFirst(profile.selector("next")), "href"));
+        result.put("nextUrl", attr(document.select(profile.selector("next")).first(), "href"));
         return result;
     }
 
