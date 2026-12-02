@@ -2666,17 +2666,21 @@ function diagRowHtml(item) {
 function currentDiagRoute() {
   if (diagRoute) return diagRoute;
   if (diagData && typeof diagData.priority === 'number') {
-    return { priority: diagData.priority, layout: diagData.layout || 2 };
+    return { priority: diagData.priority, layout: diagData.layout || 2, shape: diagData.shape || 1 };
   }
-  return { priority: 1, layout: 2 };
+  return { priority: 1, layout: 2, shape: 1 };
 }
 
 function diagRouteHtml() {
   const route = currentDiagRoute();
   const btn = (active, label, attrs) => `<button type="button" class="${active ? 'remote-primary' : 'remote-secondary'}" style="flex:1;min-width:128px" ${attrs}>${label}</button>`;
-  const note = route.priority === 2
+  const note = (route.priority === 2
     ? '先问后端（真实 so 签名），拿不到再回落本地；后端关掉时会自动走本地三层。'
-    : '本地签名优先，本地三层全空才问后端；关掉后端也能纯本地出片。';
+    : '本地签名优先，本地三层全空才问后端；关掉后端也能纯本地出片。')
+    + (route.shape === 2 ? ' 主接口改走 V5 主路径。'
+      : route.shape === 3 ? ' 主接口改发播放器扁平体。'
+      : ' 主接口保持原样。')
+    + ' 切换后自动重新检测。';
   return `<div class="diag-route">
     <p class="appearance-note" style="margin:10px 0 6px">取址策略（立即生效，重启保留）</p>
     <div class="remote-test-row" style="display:flex;gap:8px;flex-wrap:wrap">
@@ -2688,7 +2692,13 @@ function diagRouteHtml() {
       ${btn(route.layout === 2, '模拟器布局（openhongguo）', 'data-route-layout="2"')}
       ${btn(route.layout === 1, 'Veyra 原版', 'data-route-layout="1"')}
     </div>
-    <p class="appearance-note" style="margin:6px 0 0">${esc(note)} 切换后自动重新检测。</p>
+    <p class="appearance-note" style="margin:10px 0 6px">主接口形态（实验 · 只影响两条红点，video_tab 绿路不动）</p>
+    <div class="remote-test-row" style="display:flex;gap:8px;flex-wrap:wrap">
+      ${btn(route.shape === 1, '原样（默认）', 'data-route-shape="1"')}
+      ${btn(route.shape === 2, 'V5 主路径', 'data-route-shape="2"')}
+      ${btn(route.shape === 3, '播放器扁平体', 'data-route-shape="3"')}
+    </div>
+    <p class="appearance-note" style="margin:6px 0 0">${esc(note)}</p>
   </div>`;
 }
 
@@ -2743,6 +2753,8 @@ function ensureDiagPop() {
     if (priorityBtn) { setDiagRoute({ priority: Number(priorityBtn.dataset.routePriority) }); return; }
     const layoutBtn = event.target.closest('[data-route-layout]');
     if (layoutBtn) { setDiagRoute({ layout: Number(layoutBtn.dataset.routeLayout) }); return; }
+    const shapeBtn = event.target.closest('[data-route-shape]');
+    if (shapeBtn) { setDiagRoute({ shape: Number(shapeBtn.dataset.routeShape) }); return; }
   });
   document.body.appendChild(diagPop);
   return diagPop;
@@ -2793,7 +2805,7 @@ async function runDiagnose() {
   try {
     diagData = await api('link-diagnose', {});
     if (diagData && typeof diagData.priority === 'number') {
-      diagRoute = { priority: diagData.priority, layout: diagData.layout || 2 };
+      diagRoute = { priority: diagData.priority, layout: diagData.layout || 2, shape: diagData.shape || 1 };
     }
   } catch (error) {
     diagData = { items: [{ group: 'local', name: '检测请求失败', ok: false, ms: 0, detail: error.message }] };

@@ -6,13 +6,18 @@ import android.content.SharedPreferences;
 /**
  * 红果取址策略：设置页「链路检测」里切换，立即生效，重启后保留。
  *
- * 两档互相独立：
+ * 三个维度互相独立：
  *   priority  LOCAL_FIRST（默认）：APK 本地签名三层优先，全空才问后端兜底。
  *             BACKEND_FIRST     ：先问后端（真实 so 签名），拿不到再回落到本地三层。
  *             后端关掉/没配置时 fetchFromBackend 直接返回 null，两种策略都能纯本地跑完。
  *   layout    LAYOUT_OPEN_EMULATOR（默认）：openhongguo v0.4.1 已验证的模拟器布局
  *             （flags=0800 / Status=369 / env 无真机 device block）。
  *             LAYOUT_VEYRA：本项目 11-25 那套 36 字段真机布局，保留用于回退与 A/B。
+ *   shape     主接口 POST 的路径 / 请求体形态（只影响「本地主接口」「备用域名」两条，
+ *             video_tab GET 那条永远不变）。用于实机验证站方到底放行哪种组合：
+ *             SHAPE_LEGACY（默认）  原样，行为与 0.31.111 完全一致
+ *             SHAPE_V5_PATH        换 openhongguo 的 V5 主路径，请求体不变
+ *             SHAPE_PLAYER_FLAT    换播放器入口路径 + 扁平请求体
  *
  * 只作用于红果公开模式的播放取址；搜索/详情等接口签名固定走 Veyra 基线，不受影响。
  */
@@ -20,9 +25,15 @@ final class PlaybackRoute {
     private static final String PREFS = "chengzi-settings";
     private static final String KEY_PRIORITY = "hongguoPriority";
     private static final String KEY_LAYOUT = "hongguoMedusaLayout";
+    private static final String KEY_SHAPE = "hongguoPrimaryShape";
 
     static final int LOCAL_FIRST = 1;
     static final int BACKEND_FIRST = 2;
+
+    /** 主接口 POST 的路径 / 请求体形态，默认原样。 */
+    static final int SHAPE_LEGACY = 1;
+    static final int SHAPE_V5_PATH = 2;
+    static final int SHAPE_PLAYER_FLAT = 3;
 
     private PlaybackRoute() { }
 
@@ -57,6 +68,20 @@ final class PlaybackRoute {
                 ? HongguoV5.LAYOUT_VEYRA : HongguoV5.LAYOUT_OPEN_EMULATOR;
         prefs(context).edit().putInt(KEY_LAYOUT, chosen).apply();
         HongguoV5.setPlaybackLayout(chosen);   // 立即生效，不用重启 App
+    }
+
+    /** 主接口形态，默认原样（LEGACY），保证升级后行为不变。 */
+    static int shape(Context context) {
+        if (context == null) return SHAPE_LEGACY;
+        int value = prefs(context).getInt(KEY_SHAPE, SHAPE_LEGACY);
+        return (value == SHAPE_V5_PATH || value == SHAPE_PLAYER_FLAT) ? value : SHAPE_LEGACY;
+    }
+
+    static void setShape(Context context, int value) {
+        if (context == null) return;
+        int chosen = (value == SHAPE_V5_PATH || value == SHAPE_PLAYER_FLAT)
+                ? value : SHAPE_LEGACY;
+        prefs(context).edit().putInt(KEY_SHAPE, chosen).apply();
     }
 
     /** 冷启动把落盘的布局喂给签名器。 */

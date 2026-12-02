@@ -65,6 +65,13 @@ final class HongguoDirect {
     private static final String PLAYER_PATH = "/novel/player/multi_video_model/player/v1";
     /** 备用取址：主接口空正文时，这条 GET 仍在服务。 */
     private static final String TAB_PATH = "/reading/bookapi/video_tab/multi_video_model/v1/";
+    /* 主接口形态 A/B：本项目原来把「分组请求体」发到 player/v1（播放器入口），
+       而 openhongguo 的 V5 主接口是 /multi_video_model/v1/、播放器入口则收扁平体，
+       两边的路径与请求体形态是错配的。这两条备用形态只切换路径/请求体，
+       签名算法、query、设备身份、video_tab GET 那条绿路全部保持原样。
+       默认 SHAPE_LEGACY，升级后行为与 0.31.111 逐字节一致。 */
+    private static final String PLAYER_PATH_V5 = "/novel/player/multi_video_model/v1/";
+    private static final String PLAYER_PATH_FLAT = "/novel/player/multi_video_model/player/v1/";
     private static final String REGISTER = "https://log5-applog-lf.fqnovel.com/service/2/device_register/"
             + "?tt_data=a&cronet_version=8d40f833_2026-03-03&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1";
     private static final String REGISTER_UA = "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)";
@@ -992,18 +999,46 @@ final class HongguoDirect {
     }
 
     private static StreamInfo fetchModelFrom(String host, String vid, Device device, boolean album) throws Exception {
-        String endpoint = host + PLAYER_PATH;
         long now = System.currentTimeMillis();
         LinkedHashMap<String, String> values = playerQuery(device, now);
+        int shape = PlaybackRoute.shape(appContext);
 
         /* 分组按内容类型走：普通短剧 1004，UGC 合集 1001（PUGC）。
            合集用 1004 只会回空正文或 101000，本地取流一直卡在这一步。 */
         String group = album ? "1001" : "1004";
-        String payload = "{\"biz_param\":{\"detail_page_version\":0,\"device_level\":" + MODEL_LEVEL + ","
+        String grouped = "{\"biz_param\":{\"detail_page_version\":0,\"device_level\":" + MODEL_LEVEL + ","
                 + "\"disable_digg_stat\":false,\"disable_video_relate_book\":false,"
                 + "\"need_all_video_definition\":true,\"need_mp4_align\":false,"
                 + "\"use_os_player\":false,\"use_server_dns\":false,\"video_platform\":1024},"
                 + "\"mixed_video_id_map\":{\"" + group + "\":[\"" + vid + "\"]},\"dr_scene\":\"player\"}";
+
+        /* 主接口形态 A/B：只换路径 / 请求体，签名（按 query+body 算，不含 path）、
+           设备身份、以及 video_tab GET 那条已经能出片的绿路全都保持原样。
+           默认 SHAPE_LEGACY 走原来的组合，升级后行为完全不变。 */
+        String endpoint;
+        String payload;
+        switch (shape) {
+            case PlaybackRoute.SHAPE_V5_PATH:
+                /* 修复假设一：分组请求体本该发到 openhongguo 的 V5 主接口。 */
+                endpoint = host + PLAYER_PATH_V5;
+                payload = grouped;
+                break;
+            case PlaybackRoute.SHAPE_PLAYER_FLAT:
+                /* 修复假设二：播放器入口收扁平请求体（video_id + biz_param）。 */
+                endpoint = host + PLAYER_PATH_FLAT;
+                payload = "{\"video_id\":\"" + vid + "\",\"biz_param\":{"
+                        + "\"detail_page_version\":0,\"device_level\":1,"
+                        + "\"disable_digg_stat\":false,\"disable_video_relate_book\":false,"
+                        + "\"from_video_id\":\"\",\"need_all_video_definition\":true,"
+                        + "\"need_mp4_align\":false,\"use_os_player\":false,"
+                        + "\"use_server_dns\":false,\"video_id_type\":" + (album ? 1 : 0) + ","
+                        + "\"video_platform\":3,\"source\":0}}";
+                break;
+            default:
+                endpoint = host + PLAYER_PATH;
+                payload = grouped;
+                break;
+        }
         byte[] body = gzip(payload.getBytes(StandardCharsets.UTF_8));
 
         HongguoV5.Signed signed = HongguoV5.signPlayback(endpoint, values, body, now);
@@ -1027,8 +1062,10 @@ final class HongguoDirect {
             int length = text == null ? 0 : text.trim().length();
             boolean onlyBytevc2 = text != null && text.contains("bytevc2")
                     && !text.contains("\"h264\"") && !text.contains("\"hevc\"");
-            LAST_PROBE.set(length == 0 ? "200/0B"
-                    : "200/" + length + "B " + (onlyBytevc2 ? "仅bytevc2" : "无兼容片源"));
+            String shapeTag = shape == PlaybackRoute.SHAPE_V5_PATH ? "·V5路径"
+                    : shape == PlaybackRoute.SHAPE_PLAYER_FLAT ? "·扁平体" : "";
+            LAST_PROBE.set((length == 0 ? "200/0B"
+                    : "200/" + length + "B " + (onlyBytevc2 ? "仅bytevc2" : "无兼容片源")) + shapeTag);
         }
         return info;
     }

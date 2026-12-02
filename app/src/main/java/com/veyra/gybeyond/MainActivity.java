@@ -1425,7 +1425,8 @@ public final class MainActivity extends Activity {
             // 设置页「链路检测」里显示的当前取址策略与 x-medusa 布局
             return new JSONObject()
                     .put("priority", PlaybackRoute.priority(this))
-                    .put("layout", PlaybackRoute.layout(this));
+                    .put("layout", PlaybackRoute.layout(this))
+                    .put("shape", PlaybackRoute.shape(this));
         }
         if ("set-link-route".equals(action)) {
             // 切换后立即生效：布局同步进签名器，下一次取址就按新策略走
@@ -1434,6 +1435,9 @@ public final class MainActivity extends Activity {
             }
             if (args.has("layout")) {
                 PlaybackRoute.setLayout(this, args.optInt("layout", HongguoV5.LAYOUT_OPEN_EMULATOR));
+            }
+            if (args.has("shape")) {
+                PlaybackRoute.setShape(this, args.optInt("shape", PlaybackRoute.SHAPE_LEGACY));
             }
             return true;
         }
