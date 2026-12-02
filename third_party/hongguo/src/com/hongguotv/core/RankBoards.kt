@@ -37,8 +37,8 @@ internal object RankBoards {
     private fun rendered(document: Document, page: Int): CatalogPage? {
         val articles = document.select("article[aria-labelledby^=rank-title-]")
         if (articles.isEmpty()) return null
-        val paging = document.selectFirst("nav[aria-label=榜单分页]") ?: return null
-        val current = paging.selectFirst("[aria-current=page]")?.text()?.trim()?.toIntOrNull() ?: return null
+        val paging = document.select("nav[aria-label=榜单分页]").first() ?: return null
+        val current = paging.select("[aria-current=page]").first()?.text()?.trim()?.toIntOrNull() ?: return null
         if (current != page) return null
         val positions = linkedMapOf<String, RankPosition>()
         val items = ArrayList<Series>(articles.size)
@@ -48,12 +48,12 @@ internal object RankBoards {
             if (!ID.matches(id)) return null
             val title = article.getElementById(label)?.text()?.trim().orEmpty()
             if (title.isEmpty() || title.length > 200) return null
-            val rank = article.selectFirst("[class*=badge-number-]")?.text()?.trim()?.toIntOrNull()?.takeIf { it > 0 }
-            val heat = article.selectFirst("p[class*=metrics-]")?.text()?.trim().orEmpty()
+            val rank = article.select("[class*=badge-number-]").first()?.text()?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+            val heat = article.select("p[class*=metrics-]").first()?.text()?.trim().orEmpty()
             if (!positions.containsKey(id)) positions[id] = RankPosition(rank, heat)
             items.add(
                 Series(
-                    id, title, cleanUrl(article.selectFirst("img[src]")?.attr("src").orEmpty()), "",
+                    id, title, cleanUrl(article.select("img[src]").first()?.attr("src").orEmpty()), "",
                     heat, article.select("p[class*=categories-] > span").take(5).joinToString(" · ") { it.text().trim() }
                 )
             )
