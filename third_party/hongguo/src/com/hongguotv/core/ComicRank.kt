@@ -58,16 +58,16 @@ internal object ComicRank {
             val title=article.getElementById(heading)?.text().orEmpty()
             if(!id.matches(Regex("[0-9]{1,30}")) || title.isBlank()) return@mapNotNull null
             if(id !in positions) positions[id]=RankPosition(
-                article.selectFirst("[class*=badge-number-]")?.text()?.toIntOrNull()?.takeIf { it>0 },
-                article.selectFirst("p[class*=metrics-]")?.text().orEmpty())
-            Series(id,title,article.selectFirst("img[src]")?.attr("src").orEmpty(),
-                article.selectFirst("p[class*=description-]")?.text().orEmpty(),
-                article.selectFirst("p[class*=metrics-]")?.text().orEmpty(),
+                article.select("[class*=badge-number-]").first()?.text()?.toIntOrNull()?.takeIf { it>0 },
+                article.select("p[class*=metrics-]").first()?.text().orEmpty())
+            Series(id,title,article.select("img[src]").first()?.attr("src").orEmpty(),
+                article.select("p[class*=description-]").first()?.text().orEmpty(),
+                article.select("p[class*=metrics-]").first()?.text().orEmpty(),
                 article.select("p[class*=categories-] > span").take(5).joinToString(" · ") { it.text() })
         }.distinctBy { it.id }
         if(items.isEmpty()) throw IOException("页面没有漫剧榜单数据")
-        val paging=document.selectFirst("nav[aria-label=榜单分页]") ?: throw IOException("漫剧分页信息缺失")
-        if(paging.selectFirst("[aria-current=page]")?.text()?.toIntOrNull()!=page) throw IOException("漫剧分页信息异常")
+        val paging=document.select("nav[aria-label=榜单分页]").first() ?: throw IOException("漫剧分页信息缺失")
+        if(paging.select("[aria-current=page]").first()?.text()?.toIntOrNull()!=page) throw IOException("漫剧分页信息异常")
         val lastPage=maxOf(page,paging.select("a[href]").mapNotNull { it.attr("href").substringAfter("?page=","").substringBefore('&').toIntOrNull() }.maxOrNull() ?: page)
         return CatalogPage(items,page<minOf(lastPage,100),ComicRanking(positions,minOf(lastPage,100),route.str("updatedText")))
     }
