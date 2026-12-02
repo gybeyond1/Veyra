@@ -2134,15 +2134,21 @@ async function submitDownloadTo(target, remoteId) {
 function renderSettings() {
   content.innerHTML = `<div class="settings-page"><h1>设置</h1>
     ${window.renderAppearance ? window.renderAppearance() : ''}
+    <h2 class="settings-group">内容与播放</h2>
+    <section><button type="button" class="settings-link" data-proxy-open><span><strong>内容与网络</strong><small data-proxy-summary>${privateMode() ? '私密模式 · ' : '公开模式 · '}${esc(proxySummaryText())}</small></span>${icon('arrow')}</button></section>
+    <section><button type="button" class="settings-link" data-diagnose-open><span><strong>取址方式</strong><small data-route-summary>本地优先 · 关掉后端也能播</small></span>${icon('arrow')}</button></section>
+    <h2 class="settings-group">账号与设备</h2>
     <section><button type="button" class="settings-link" data-account-management="1"><span><strong>账号管理</strong><small>${state.account.loggedIn ? esc(state.account.username) : '登录或注册账号'}</small></span>${icon('arrow')}</button></section>
-
-    <section><button type="button" class="settings-link" data-proxy-open><span><strong>黄果网络通道</strong><small data-proxy-summary>${esc(proxySummaryText())}</small></span>${icon('arrow')}</button></section>
-    <section><button type="button" class="settings-link" data-diagnose-open><span><strong>链路检测</strong><small>测本地取址 / 后端 / 视频流各自通不通、多快</small></span>${icon('arrow')}</button></section>
     <section><button type="button" class="settings-link" data-remote-open><span><strong>远程服务器</strong><small data-remote-summary>${esc(remoteSummaryText())}</small></span>${icon('arrow')}</button></section>
+    <h2 class="settings-group">其它</h2>
     <section><button type="button" class="settings-link" data-about-open><span><strong>关于 Veyra</strong><small>项目地址 · GPL-3.0 开源</small></span>${icon('arrow')}</button></section></div>`;
   if (window.bindAppearance) window.bindAppearance();
   api('hot-update-status').then(window.hgHotUpdateStatus).catch(() => {});
   loadRemoteServers(true).catch(() => {});   // 设置页摘要要显示「已配置几台」
+  api('get-link-route', {}).then(route => {
+    const el = document.querySelector('[data-route-summary]');
+    if (el) el.textContent = route.priority === 2 ? '后端优先 · 拿不到再走本地' : '本地优先 · 关掉后端也能播';
+  }).catch(() => {});
 }
 
 const PROXY_MODE_NAMES = { 1: '仅直连', 2: '仅代理', 3: '走后端转发' };
@@ -2236,9 +2242,7 @@ function renderAccountManagement() {
           <label for="new-password">新密码</label><input id="new-password" type="password" autocomplete="new-password" required>
           <p id="password-error" class="auth-error" role="alert" hidden></p><button type="submit">确认修改</button>
         </form></section>
-      <section class="settings-account"><h2>同步与登录</h2><button type="button" data-sync-now="1">立即同步片单</button><button type="button" data-logout="1" aria-live="polite">退出登录</button></section>
-      <section class="settings-account"><h2>扫码登录其它设备</h2><p>电视、电脑、平板登录页上的二维码都能扫：扫完这台手机的账号会直接同步过去，不用敲密码。</p><button type="button" data-qr-login="1">去扫码登录</button></section>` : `<section class="settings-account"><p>登录后可同步收藏和观看历史，并管理头像与密码。</p><button type="button" data-account-action="1">登录或注册</button></section>
-      <section class="settings-account"><h2>扫码登录其它设备</h2><p>电视、电脑、平板登录页上的二维码都能扫：扫完这台手机的账号会直接同步过去，不用敲密码。</p><button type="button" data-qr-login="1">去扫码登录</button></section>`}</div>`;
+      <section class="settings-account"><h2>同步与登录</h2><button type="button" data-sync-now="1">立即同步片单</button><button type="button" data-logout="1" aria-live="polite">退出登录</button></section>` : `<section class="settings-account"><p>登录后可同步收藏和观看历史，并管理头像与密码。</p><button type="button" data-account-action="1">登录或注册</button></section>`}</div>`;
 }
 
 // v0.18.108：账号管理弹窗（复用外观弹窗 scrim/pop 结构，body 锁滚动共用 .appearance-open）
@@ -2253,10 +2257,8 @@ function buildAccountPopHtml() {
           <label for="new-password">新密码</label><input id="new-password" type="password" autocomplete="new-password" required>
           <p id="password-error" class="auth-error" role="alert" hidden></p><button type="submit">确认修改</button>
         </form></section>
-      <section class="settings-account"><h2>同步与登录</h2><button type="button" data-sync-now="1">立即同步片单</button><button type="button" data-logout="1" aria-live="polite">退出登录</button></section>
-      <section class="settings-account"><h2>扫码登录其它设备</h2><p>电视、电脑、平板登录页上的二维码都能扫：扫完这台手机的账号会直接同步过去，不用敲密码。</p><button type="button" data-qr-login="1">去扫码登录</button></section>`
-    : `<section class="settings-account"><p>登录后可同步收藏和观看历史，并管理头像与密码。</p><button type="button" data-account-action="1">登录或注册</button></section>
-      <section class="settings-account"><h2>扫码登录其它设备</h2><p>电视、电脑、平板登录页上的二维码都能扫：扫完这台手机的账号会直接同步过去，不用敲密码。</p><button type="button" data-qr-login="1">去扫码登录</button></section>`;
+      <section class="settings-account"><h2>同步与登录</h2><button type="button" data-sync-now="1">立即同步片单</button><button type="button" data-logout="1" aria-live="polite">退出登录</button></section>`
+    : `<section class="settings-account"><p>登录后可同步收藏和观看历史，并管理头像与密码。</p><button type="button" data-account-action="1">登录或注册</button></section>`;
   return `<div class="appearance-pop account-pop" role="dialog" aria-modal="true" aria-labelledby="account-title">
     <div class="appearance-head"><h2 id="account-title">账号管理</h2></div>
     ${body}</div>`;
@@ -2292,15 +2294,18 @@ function proxySummaryText() {
 }
 function updateProxySummary() {
   const el = document.querySelector('[data-proxy-summary]');
-  if (el) el.textContent = proxySummaryText();
+  if (el) el.textContent = (privateMode() ? '私密模式 · ' : '公开模式 · ') + proxySummaryText();
 }
 var proxyPop = null;
 function buildProxyPopHtml() {
   return `<div class="appearance-pop account-pop proxy-pop" role="dialog" aria-modal="true" aria-labelledby="proxy-title">
-    <div class="appearance-head"><h2 id="proxy-title">私密网络模式</h2></div>
-    <p class="appearance-note">只对私密模式生效：五个私密源都按这一档取流（仅直连 / 仅代理 / 走后端转发）。公开内容永远直连。</p>
+    <div class="appearance-head"><h2 id="proxy-title">内容与网络</h2></div>
+    <div class="ap-row diag-mode-row">
+      <span class="ap-row-title">私密模式<span class="diag-mode-sub">${privateMode() ? '正在看私密源' : '正在看红果公开内容'}</span></span>
+      <button type="button" class="ap-switch" data-private-toggle role="switch" aria-pressed="${privateMode()}" aria-label="私密模式"><i></i></button>
+    </div>
     ${privateMode() ? `<button type="button" class="site-option proxy-source-row" data-source-open><strong>内容源 · ${esc((state.privateSite && state.privateSite.name) || FIRST_SITE.name)}</strong><small>剧果 / 禁果短剧 / 黄果旧版 / 黄果 AI / 帝果</small></button>` : ''}
-    <div class="settings-storage">${privateMode() ? '<button type="button" data-return-public>返回红果（公开模式）</button>' : '<button type="button" data-enter-private>进入私密模式</button>'}</div>
+    <p class="appearance-note">私密源走下面的网络通道；公开内容永远直连。</p>
     <div class="proxy-test-row">
       <input id="proxy-address" class="settings-input" type="text" placeholder="代理地址 host:port，如 192.168.31.108:7893" value="${esc(state.proxy || '')}" autocomplete="off" aria-label="代理地址">
       <button type="button" id="proxy-test" class="proxy-test-btn">检测</button>
@@ -2674,37 +2679,12 @@ function currentDiagRoute() {
 
 function diagRouteHtml() {
   const route = currentDiagRoute();
-  const btn = (active, label, attrs) => `<button type="button" class="${active ? 'remote-primary' : 'remote-secondary'}" style="flex:1;min-width:128px" ${attrs}>${label}</button>`;
-  const note = (route.priority === 2
-    ? '先问后端（真实 so 签名），拿不到再回落本地；后端关掉时会自动走本地三层。'
-    : '本地签名优先，本地三层全空才问后端；关掉后端也能纯本地出片。')
-    + (route.shape === 2 ? ' 主接口改走 V5 主路径。'
-      : route.shape === 3 ? ' 主接口改发播放器扁平体。'
-      : ' 主接口保持原样。')
-    + ' 切换后自动重新检测。';
+  const localFirst = route.priority !== 2;
   return `<div class="diag-route">
-    <p class="appearance-note" style="margin:10px 0 6px">取址策略（立即生效，重启保留）</p>
-    <div class="remote-test-row" style="display:flex;gap:8px;flex-wrap:wrap">
-      ${btn(route.priority === 1, '本地优先 · 后端兜底', 'data-route-priority="1"')}
-      ${btn(route.priority === 2, '后端优先 · 本地兜底', 'data-route-priority="2"')}
+    <div class="ap-row diag-mode-row">
+      <span class="ap-row-title">本地优先<span class="diag-mode-sub">${localFirst ? '关掉后端也能播' : '先问后端，拿不到再走本地'}</span></span>
+      <button type="button" class="ap-switch" data-route-toggle role="switch" aria-pressed="${localFirst}" aria-label="本地优先"><i></i></button>
     </div>
-    <p class="appearance-note" style="margin:10px 0 6px">x-medusa 布局（本地签名）</p>
-    <div class="remote-test-row" style="display:flex;gap:8px;flex-wrap:wrap">
-      ${btn(route.layout === 2, '模拟器布局（openhongguo）', 'data-route-layout="2"')}
-      ${btn(route.layout === 1, 'Veyra 原版', 'data-route-layout="1"')}
-    </div>
-    <p class="appearance-note" style="margin:10px 0 6px">主接口形态（实验 · 只影响两条红点，video_tab 绿路不动）</p>
-    <div class="remote-test-row" style="display:flex;gap:8px;flex-wrap:wrap">
-      ${btn(route.shape === 1, '原样（默认）', 'data-route-shape="1"')}
-      ${btn(route.shape === 2, 'V5 主路径', 'data-route-shape="2"')}
-      ${btn(route.shape === 3, '播放器扁平体', 'data-route-shape="3"')}
-    </div>
-    <p class="appearance-note" style="margin:10px 0 6px">分集列表签名（决定后端关掉还能不能把剧集列出来）</p>
-    <div class="remote-test-row" style="display:flex;gap:8px;flex-wrap:wrap">
-      ${btn(route.detailSign !== 2, 'v5 签名（默认）', 'data-route-detail="1"')}
-      ${btn(route.detailSign === 2, '关掉，走旧路径', 'data-route-detail="2"')}
-    </div>
-    <p class="appearance-note" style="margin:6px 0 0">${esc(note)}</p>
   </div>`;
 }
 
@@ -2735,15 +2715,16 @@ function diagBodyHtml() {
 
 function renderDiagPop() {
   if (!diagPop) return;
-  const vid = diagData && diagData.vid ? diagData.vid : '';
-  const base = diagData && diagData.base ? diagData.base : '';
+  const route = currentDiagRoute();
+  const localFirst = route.priority !== 2;
   diagPop.innerHTML = `<div class="appearance-pop account-pop diag-pop" role="dialog" aria-modal="true" aria-labelledby="diag-title">
-    <div class="appearance-head"><h2 id="diag-title">链路检测</h2></div>
-    ${vid || base ? `<p class="appearance-note diag-meta">${vid ? `测试分集 ${esc(vid)}` : ''}${base ? `${vid ? ' · ' : ''}后端 ${esc(base)}` : ''}</p>` : ''}
-    <div class="remote-test-row"><button type="button" class="remote-primary" data-diag-run${diagRunning ? ' disabled' : ''}>${diagRunning ? '检测中…' : '开始检测'}</button></div>
-    ${diagRouteHtml()}
-    <div class="diag-body">${diagBodyHtml()}</div>
-    <div class="remote-actions"><button type="button" class="remote-secondary" data-diag-close>关闭</button></div>
+    <div class="appearance-head"><h2 id="diag-title">取址方式</h2></div>
+    <p class="appearance-note">本地能出片就用本地，出不了再交给后端；两个都不行才会提示故障。</p>
+    <div class="ap-row diag-mode-row">
+      <span class="ap-row-title">本地优先<span class="diag-mode-sub">${localFirst ? '关掉后端也能播' : '先问后端，拿不到再走本地'}</span></span>
+      <button type="button" class="ap-switch" data-route-toggle role="switch" aria-pressed="${localFirst}" aria-label="本地优先"><i></i></button>
+    </div>
+    <div class="remote-actions"><button type="button" class="remote-secondary" data-diag-close>完成</button></div>
   </div>`;
 }
 
@@ -2755,14 +2736,12 @@ function ensureDiagPop() {
   diagPop.addEventListener('click', event => {
     if (event.target === diagPop || event.target.closest('[data-diag-close]')) { closeDiagPop(); return; }
     if (event.target.closest('[data-diag-run]')) runDiagnose();
-    const priorityBtn = event.target.closest('[data-route-priority]');
-    if (priorityBtn) { setDiagRoute({ priority: Number(priorityBtn.dataset.routePriority) }); return; }
-    const layoutBtn = event.target.closest('[data-route-layout]');
-    if (layoutBtn) { setDiagRoute({ layout: Number(layoutBtn.dataset.routeLayout) }); return; }
-    const shapeBtn = event.target.closest('[data-route-shape]');
-    if (shapeBtn) { setDiagRoute({ shape: Number(shapeBtn.dataset.routeShape) }); return; }
-    const detailBtn = event.target.closest('[data-route-detail]');
-    if (detailBtn) { setDiagRoute({ detailSign: Number(detailBtn.dataset.routeDetail) }); return; }
+    const toggle = event.target.closest('[data-route-toggle]');
+    if (toggle) {
+      const localFirst = toggle.getAttribute('aria-pressed') !== 'true';
+      setDiagRoute({ priority: localFirst ? 1 : 2 });
+      return;
+    }
   });
   document.body.appendChild(diagPop);
   return diagPop;
@@ -2770,15 +2749,12 @@ function ensureDiagPop() {
 
 function openDiagPop() {
   ensureDiagPop();
-  diagData = null;
-  diagRunning = false;
   diagRoute = null;
   diagPop.hidden = false;
   document.body.classList.add('appearance-open');
   renderDiagPop();
   updateBackEnabled();
   api('get-link-route', {}).then(route => { diagRoute = route; renderDiagPop(); }).catch(() => {});
-  runDiagnose();   // 进弹窗直接开测，少一次点击
 }
 
 /** 切换取址策略 / x-medusa 布局：落盘 + 立即生效 + 自动重测，便于实机 A/B。 */
@@ -2789,14 +2765,13 @@ async function setDiagRoute(patch) {
   renderDiagPop();
   try {
     await api('set-link-route', patch);
-    toast('已切换，正在重新检测');
+    toast(patch.priority === 2 ? '已切换：后端优先' : '已切换：本地优先');
   } catch (error) {
     diagRoute = null;
     toast(error.message || '切换失败', true);
     renderDiagPop();
     return;
   }
-  runDiagnose();
 }
 
 function closeDiagPop() {
@@ -3290,8 +3265,16 @@ function paintEpisodeSection() {
 }
 
 function renderDetail() {
-  const data = state.detail;
+  let data = state.detail;
   if (!data) { renderSkeleton(); return; }
+  /* 详情封面兜底：v0.31.113 起分集列表改走 App v5 签名，那条接口有剧集但Often 不给封面，
+     于是详情页顶部背景就没了（首页卡片上明明有）。点进来那张卡片、按剧名记过的封面都能补上，
+     优先用卡片（就是用户刚看到的这张），其次用剧名映射。不改动 state.detail，只影响这一次渲染。 */
+  if (!data.cover) {
+    const card = state.sourceItem && String(state.sourceItem.id) === String(data.id) ? state.sourceItem.cover : '';
+    const byTitle = data.title ? loadTitleCovers().get(String(data.title)) : '';
+    if (card || byTitle) data = { ...data, cover: card || byTitle };
+  }
   const loading = state.detailLoading;
   const emptyEp = !loading && !asArray(data.episodes).filter(item => Number(item.number) > 0).length;
   window.AndroidHost?.setDetailMode?.(true);
@@ -4847,6 +4830,12 @@ async function loadMoreCategory() {
   }
 }
 
+/* 搜索框内右侧扫码：账号管理里的扫码入口已挪到这里，点一下直接起原生扫码页。 */
+document.getElementById('search-scan')?.addEventListener('click', event => {
+  event.preventDefault();
+  event.stopPropagation();
+  startQrScan();
+});
 document.getElementById('search-form').addEventListener('submit', event => {
   event.preventDefault();
   const query = searchInput.value.trim();
@@ -5802,6 +5791,13 @@ document.addEventListener('click', async event => {
     if (item) goCampaign(item);
     return;
   }
+  if (event.target.closest('[data-private-toggle]')) {
+    const sw = event.target.closest('[data-private-toggle]');
+    const turningOn = sw.getAttribute('aria-pressed') !== 'true';
+    if (turningOn) handleEnterPrivate();
+    else { try { await api('leave-private'); } catch (ignore) { } location.reload(); }
+    return;
+  }
   if (event.target.closest('[data-enter-private]')) { handleEnterPrivate(); return; }
   const publicCategory = event.target.closest('[data-public-category]');
   if (publicCategory) { goCategory(publicCategory.dataset.publicCategory); return; }
@@ -5820,7 +5816,6 @@ document.addEventListener('click', async event => {
   }
   if (event.target.closest('[data-apply-resources]')) { api('apply-hot-update').catch(error => toast(error.message, true)); return; }
   if (event.target.closest('[data-account-management]')) { openAccountPop(); return; }
-  if (event.target.closest('[data-qr-login]')) { startQrScan(); return; }
   if (event.target.closest('[data-source-open]')) {
     /* 从「网络通道」弹窗里点内容源：先把那层收掉，否则两层叠着，返回要按两次 */
     if (proxyPop && !proxyPop.hidden) closeProxyPop();
