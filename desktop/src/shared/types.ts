@@ -30,6 +30,8 @@ export interface AppSettings {
   autoMerge: boolean;
   keepEpisodes: boolean;
   lastAccount: string;
+  /** 红果取址方式：true 本地 v5 签名优先（关掉后端也能播），false 只用后端。默认 true。 */
+  playbackLocal: boolean;
 }
 
 export interface SeriesCard {

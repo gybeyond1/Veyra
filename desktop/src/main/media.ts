@@ -372,7 +372,7 @@ async function proxySegmentSession(url: string, sid: string): Promise<{ body: Bu
   if (head.startsWith('#EXTM3U')) {
     return { body: Buffer.from(rewritePlaylistSession(body.toString('utf8'), url, sid), 'utf8'), type: 'application/vnd.apple.mpegurl' };
   }
-  return { body, type: head.startsWith('\u0000') || body.subarray(0, 3).toString() === 'ID3' ? 'video/mp2t' : 'application/octet-stream' };
+  return { body, type: head.startsWith('^@') || body.subarray(0, 3).toString() === 'ID3' ? 'video/mp2t' : 'application/octet-stream' };
 }
 
 async function proxySegment(url: string, referer: string): Promise<{ body: Buffer; type: string }> {
@@ -381,7 +381,7 @@ async function proxySegment(url: string, referer: string): Promise<{ body: Buffe
   if (head.startsWith('#EXTM3U')) {
     return { body: Buffer.from(rewritePlaylist(body.toString('utf8'), url, referer), 'utf8'), type: 'application/vnd.apple.mpegurl' };
   }
-  return { body, type: head.startsWith('\u0000') || body.subarray(0, 3).toString() === 'ID3' ? 'video/mp2t' : 'application/octet-stream' };
+  return { body, type: head.startsWith('^@') || body.subarray(0, 3).toString() === 'ID3' ? 'video/mp2t' : 'application/octet-stream' };
 }
 
 /* ---------------- H.265（HEVC）兼容 ----------------
@@ -714,6 +714,46 @@ async function backendPlayDirect(server: string, seriesId: string, episode: numb
 }
 
 /** 红果单集取流：明文 mp4 直接给远端直链；m3u8 交代理；CENC 加密的先用 ffmpeg 解密封装。 */
+/**
+ * 红果取址：本地 v5 签名优先，失败回退后端。
+ * 封装成统一的 {main_url, encrypt, mode}，后面的明文/CENC 处理两种来源共用。
+ */
+async function resolvePlayDirect(seriesId: string, episode: number): Promise<{ main_url: string; encrypt: { key?: string } | null; mode: string }> {
+  const localFirst = readSettings().playbackLocal !== false;
+  const current = session();
+  const errors: string[] = [];
+
+  if (localFirst) {
+    try {
+      const local = await serverModules().local.playDirect(seriesId, episode, false);
+      if (local && local.url) {
+        return { main_url: String(local.url), encrypt: local.key ? { key: String(local.key) } : null, mode: 'local:' + (local.mode || 'v5') };
+      }
+      errors.push('本地 v5 未返回片源');
+    } catch (error) {
+      errors.push('本地 v5：' + (error instanceof Error ? error.message : String(error)));
+    }
+  }
+
+  // 后端兜底（也可能被用户在设置里设为首选）
+  if (current?.server) {
+    try {
+      const model = await backendPlayDirect(current.server, seriesId, episode);
+      return { main_url: String(model.main_url || ''), encrypt: model.encrypt || null, mode: 'backend' };
+    } catch (error) {
+      errors.push('后端：' + (error instanceof Error ? error.message : String(error)));
+    }
+  }
+
+  if (localFirst && !current?.server) {
+    throw new Error('本地签名取流失败，且未配置后端兜底：' + errors.join('；'));
+  }
+  if (!current?.server) {
+    throw new Error('红果取流要用到 Veyra 后端：请先在「设置」里填好服务器地址并登录');
+  }
+  throw new Error('取流失败：' + errors.join('；'));
+}
+
 async function hongguoStream(seriesId: string, episode: number): Promise<PlayTarget> {
   const key = `rg-${seriesId}-${episode}`;
   const known = cachedResolve(key);
@@ -723,12 +763,9 @@ async function hongguoStream(seriesId: string, episode: number): Promise<PlayTar
 
   const job = (async (): Promise<PlayTarget> => {
     const startedAt = Date.now();
-    const current = session();
-    if (!current?.server) {
-      throw new Error('红果取流要用到 Veyra 后端：请先在「设置」里填好服务器地址并登录');
-    }
-    const model = await backendPlayDirect(current.server, seriesId, episode);
+    const model = await resolvePlayDirect(seriesId, episode);
     const mainUrl = String(model.main_url || '');
+    if (!mainUrl) throw new Error('取流返回了空地址');
 
     let result: PlayTarget;
     if (!model.encrypt?.key) {
@@ -752,7 +789,7 @@ async function hongguoStream(seriesId: string, episode: number): Promise<PlayTar
     }
 
     resolvedCache.set(key, { value: result, at: Date.now() });
-    console.log(`[media] 解析完成 ${key}（${result.direct ? '远端直链' : result.file ? '本地 mp4' : 'm3u8'}，${Date.now() - startedAt}ms）`);
+    console.log(`[media] 解析完成 ${key}（${model.mode}，${result.direct ? '远端直链' : result.file ? '本地 mp4' : result.enc ? 'CENC' : 'm3u8'}，${Date.now() - startedAt}ms）`);
     return result;
   })().finally(() => streamJobs.delete(key));
 
@@ -1257,10 +1294,8 @@ export async function resolveKind(source: 'hongguo' | 'huangguo', seriesId: stri
     if (source === 'huangguo') {
       kind = 'hls';
     } else {
-      /* 红果：问后端。以前在本机调 videoDetail/videoModel，两条都依赖
-         127.0.0.1:18098 的 hongguo-fetch，桌面端没带这个服务，必然失败。 */
-      const current = session();
-      const model = current?.server ? await backendPlayDirect(current.server, seriesId, episode) : null;
+      /* 红果：本地 v5 优先、后端兜底（与播放共用同一条取址链）。 */
+      const model = await resolvePlayDirect(seriesId, episode);
       // 有 key 说明是 CENC 加密，服务端会先解成 mp4；否则看源地址后缀
       kind = model?.encrypt?.key ? 'file' : /\.m3u8(\?|$)/i.test(String(model?.main_url || '')) ? 'hls' : 'file';
     }

@@ -248,6 +248,25 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
           </section>
 
           <section className="panel">
+            <h2>红果取址方式</h2>
+            <p className="hint">本地优先用内置 v5 签名直接取播放地址，关掉后端也能播；后端优先则始终经服务器取址。本地失败会自动回退后端。</p>
+            <div className="row">
+              <div>
+                <strong>本地优先 · 关掉后端也能播</strong>
+                <p>用内置签名直连红果官方接口，失败时自动回退到后端。</p>
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={draft.playbackLocal !== false}
+                  onChange={(event) => save({ playbackLocal: event.target.checked })}
+                />
+                <span />
+              </label>
+            </div>
+          </section>
+
+          <section className="panel">
             <h2>私密网络模式</h2>
             <p className="hint">只影响私密模式，对所选内容源全部有效；公开内容永远直连。切换立即生效。</p>
             <div className="mode-group">

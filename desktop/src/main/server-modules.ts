@@ -12,7 +12,7 @@ import { fetchText } from './http';
  *  - downloader.js      多集并发下载 + ffmpeg 解密 + 合并
  * 这些文件随安装包放在 resources/server，开发时直接读仓库目录。
  */
-let cached: { hgApp: any; content: any; contentModule: any; downloader: any } | null = null;
+let cached: { hgApp: any; content: any; contentModule: any; downloader: any; local: any } | null = null;
 
 export function serverModules() {
   if (cached) return cached;
@@ -21,11 +21,14 @@ export function serverModules() {
   const hgApp = req('./hongguo-app.js');
   const contentModule = req('./hongguo-content.js');
   const downloader = req('./downloader.js');
+  // 本地 v5 取流（移植自 HongguoV5，纯 JS）：CENC key 派生直接复用 hongguo-app.js 的同源实现
+  const local = req('./hongguo-local.js');
+  local.setDeriveKey((s: string) => hgApp.deriveKey(s));
   // 红果是公开源：抓取强制直连，不吃「私密网络模式」的代理。
   // 否则用户在私密模式里选了代理，代理不通时红果首页/详情一起变空。
   const content = contentModule.createHongguoContent((url: string, timeoutMs: number) =>
     fetchText(url, timeoutMs, undefined, true),
   );
-  cached = { hgApp, content, contentModule, downloader };
+  cached = { hgApp, content, contentModule, downloader, local };
   return cached;
 }

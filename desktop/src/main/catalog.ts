@@ -8,6 +8,7 @@ import type { ContentSource } from './source';
 import { playUrl, prepare } from './media';
 import { session } from './session';
 import { userDataDir } from './paths';
+import { readSettings } from './store';
 import { fixedCategories, mergeCategories, type CategoryOption } from '../shared/siteCategories';
 
 const SITE = 'https://hongguoduanju.com';
@@ -218,26 +219,43 @@ export async function detail(source: ContentSource, id: string): Promise<SeriesD
   let vids = rawEpisodes.map((ep) => String(ep?.vid || ep?.video_id || '')).filter(Boolean);
   if (!vids.length) {
     /* 网页版只收录部分片源，UGC 合集和待播剧在网页详情里是空壳。
-       以前在本机调 hongguo-app 的 videoDetail，那条依赖 127.0.0.1:18098，
-       桌面端没有这个服务 —— 所有这类剧详情都是 0 集。改成问后端。 */
-    try {
-      const current = session();
-      if (current?.server) {
-        const detail = await requestJson<{ vids?: string[]; raw?: any; album?: boolean; unavailable?: boolean }>(
-          current.server,
-          `/api/web/hongguo/detail?id=${encodeURIComponent(seriesId)}`,
-          { timeoutMs: 30000 },
-        );
-        if (Array.isArray(detail?.vids)) vids = detail.vids.map((v: unknown) => String(v));
-        if (detail?.raw) {
-          const remote = detail.raw.detail_page || detail.raw.detailPage || {};
-          const info = remote.seriesDetail || {};
-          if (!page.series_title && info.series_name) (page as any).series_title = info.series_name;
-          if (!page.series_cover && info.series_cover) (page as any).series_cover = info.series_cover;
+       本地优先：用内置 v5 签名直连 App 的 video_detail 拿分集（关掉后端也能列出来）。
+       失败再退回后端 /api/web/hongguo/detail。 */
+    const localFirst = readSettings().playbackLocal !== false;
+    let localDone = false;
+    if (localFirst) {
+      try {
+        const local = await serverModules().local.episodeVids(seriesId);
+        if (local && Array.isArray(local.vids) && local.vids.length) {
+          vids = local.vids.map((v: unknown) => String(v));
+          localDone = true;
+          if (!page.series_title && local.title) (page as any).series_title = local.title;
+          if (!page.series_cover && local.cover) (page as any).series_cover = local.cover;
         }
+      } catch (error) {
+        console.warn('[catalog.detail] 本地 v5 分集失败', (error as Error).message);
       }
-    } catch (error) {
-      console.warn('[catalog.detail] 后端兜底失败', (error as Error).message);
+    }
+    if (!localDone) {
+      try {
+        const current = session();
+        if (current?.server) {
+          const detail = await requestJson<{ vids?: string[]; raw?: any; album?: boolean; unavailable?: boolean }>(
+            current.server,
+            `/api/web/hongguo/detail?id=${encodeURIComponent(seriesId)}`,
+            { timeoutMs: 30000 },
+          );
+          if (Array.isArray(detail?.vids)) vids = detail.vids.map((v: unknown) => String(v));
+          if (detail?.raw) {
+            const remote = detail.raw.detail_page || detail.raw.detailPage || {};
+            const info = remote.seriesDetail || {};
+            if (!page.series_title && info.series_name) (page as any).series_title = info.series_name;
+            if (!page.series_cover && info.series_cover) (page as any).series_cover = info.series_cover;
+          }
+        }
+      } catch (error) {
+        console.warn('[catalog.detail] 后端兜底失败', (error as Error).message);
+      }
     }
   }
 

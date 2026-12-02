@@ -19,6 +19,8 @@ export const defaultSettings: AppSettings = {
   autoMerge: true,
   keepEpisodes: false,
   lastAccount: '',
+  // 红果取址：本地 v5 签名优先，关掉后端也能播（旧配置缺这项时按下述逻辑补 true）
+  playbackLocal: true,
 };
 
 let cachedSettings: AppSettings | null = null;
@@ -35,6 +37,8 @@ export function readSettings(): AppSettings {
   // 旧版本没有 proxyMode，默认按「走后端转发」处理，跟手机端一致
   const mode = Number(cachedSettings.proxyMode);
   cachedSettings.proxyMode = mode === 1 || mode === 2 ? mode : 3;
+  // 旧版本没有 playbackLocal：默认本地优先。只有显式写 false 才走后端。
+  cachedSettings.playbackLocal = (stored as Record<string, unknown>).playbackLocal !== false;
   return cachedSettings;
 }
 
