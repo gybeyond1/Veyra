@@ -31,7 +31,8 @@ final class DanmakuView extends View {
         long laneFreeAt;
 
         Item(String text, long timeMS) {
-            this.text = text;
+            /* 弹幕里的 [爽] [赞] [笑哭] 等标记换成 Emoji，未识别的原样保留。 */
+            this.text = EmojiText.convert(text);
             this.timeMS = timeMS;
         }
     }
