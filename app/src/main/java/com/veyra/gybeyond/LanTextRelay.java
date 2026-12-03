@@ -44,12 +44,22 @@ final class LanTextRelay {
         void onImage(File file);
     }
 
+    /**
+     * 网页扫码登录：微信等普通扫码工具打开 /web-login 页面，输入服务器地址 + 账号 + 密码。
+     * 凭据只在这条局域网通道里传给电视，由电视端调用 account.login 落地，浏览器不碰后端、
+     * 因此不受跨域限制。回调返回给页面的提示文案（任意线程调用）。
+     */
+    interface WebLoginListener {
+        org.json.JSONObject login(String server, String username, String password) throws Exception;
+    }
+
     private static final int FIRST_PORT = 8765;
     private static final int LAST_PORT = 8784;
     private static final int MAX_TEXT = 4000;
 
     private final Listener listener;
     private final LoginListener loginListener;
+    private volatile WebLoginListener webLoginListener;
     private final String token;
     private final ExecutorService pool = Executors.newFixedThreadPool(4, runnable -> {
         Thread thread = new Thread(runnable, "veyra-relay");
@@ -83,6 +93,11 @@ final class LanTextRelay {
     void setBackgroundSink(File dir, BgListener listener) {
         this.bgDir = dir;
         this.bgListener = listener;
+    }
+
+    /** 打开网页扫码登录：/web-login 页面收到账号密码后回调这里落地。 */
+    void setWebLoginListener(WebLoginListener listener) {
+        this.webLoginListener = listener;
     }
 
     /** 换背景页面的地址（二维码就画这个）；服务没起来时为空串。 */
@@ -247,6 +262,56 @@ final class LanTextRelay {
                 clearLoginCode();
                 respond(socket, 200, "application/json; charset=utf-8", "{\"ok\":true}");
                 loginListener.onLogin(payload.optString("server", ""), accountToken, user);
+                return;
+            }
+            /*
+             * 网页扫码登录（微信等普通扫码工具的入口）：
+             * GET  /web-login?t=<token>          → 和 WebUI 同款的登录卡（服务器地址 + 账号 + 密码）
+             * POST /web-login?t=<token>&c=<code> → 电视端 account.login 落地并授权本机
+             * 与 apk 直接授权共用同一个一次性登录码 c；短信道复用，凭据不经过后端中转。
+             */
+            if ("GET".equals(method) && "/web-login".equals(path)) {
+                if (!tokenMatches(query)) {
+                    respond(socket, 403, "text/html; charset=utf-8", page("链接已失效", "<p class=\"hint\">请回到电视上重新打开登录二维码。</p>"));
+                    return;
+                }
+                respond(socket, 200, "text/html; charset=utf-8", webLoginPage(query));
+                return;
+            }
+            if ("POST".equals(method) && "/web-login".equals(path)) {
+                if (!tokenMatches(query)) {
+                    respond(socket, 403, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"token\"}");
+                    return;
+                }
+                WebLoginListener webLogin = webLoginListener;
+                if (webLogin == null) {
+                    respond(socket, 500, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"unsupported\"}");
+                    return;
+                }
+                org.json.JSONObject payload = null;
+                try {
+                    payload = new org.json.JSONObject(new String(readBody(input, contentLength), StandardCharsets.UTF_8));
+                } catch (Exception ignored) { }
+                if (payload == null) {
+                    respond(socket, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"json\"}");
+                    return;
+                }
+                String server = payload.optString("server", "").trim();
+                String username = payload.optString("username", "").trim();
+                String password = payload.optString("password", "");
+                if (username.isEmpty() || password.isEmpty()) {
+                    respond(socket, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"empty\"}");
+                    return;
+                }
+                try {
+                    org.json.JSONObject profile = webLogin.login(server, username, password);
+                    clearLoginCode();
+                    respond(socket, 200, "application/json; charset=utf-8", "{\"ok\":true,\"user\":" + profile.toString() + "}");
+                } catch (Exception error) {
+                    String message = error.getMessage() == null ? "登录失败" : error.getMessage();
+                    respond(socket, 400, "application/json; charset=utf-8",
+                            "{\"ok\":false,\"error\":" + org.json.JSONObject.quote(message) + "}");
+                }
                 return;
             }
             // 自定义背景：手机扫电视上的二维码打开这个页面，选图后 POST 原图上来。
@@ -498,6 +563,98 @@ btn.addEventListener('click',function(){
 """;
         body = body.replace("__TOKEN__", jsString(token));
         return page("Veyra 换背景", body);
+    }
+
+    /**
+     * 微信等普通扫码工具打开的同款登录页：服务器地址 + 账号 + 密码。
+     * 视觉照搬 WebUI 登录卡（浅色卡 + 青色主按钮 + veyra 品牌），手机浏览器上直接用。
+     * query 里带 t=<token>，提交时原样回传做鉴权；预填服务器地址省得手机再输一遍。
+     */
+    private String webLoginPage(String query) {
+        String token = "";
+        String server = "";
+        String device = "";
+        for (String pair : query.split("&")) {
+            int eq = pair.indexOf('=');
+            if (eq <= 0) continue;
+            String key = pair.substring(0, eq);
+            String value = pair.substring(eq + 1);
+            if ("t".equals(key)) token = value;
+            else if ("s".equals(key)) server = value;
+            else if ("n".equals(key)) device = value;
+        }
+        String head = "<h2>欢迎登录</h2>"
+                + "<p class=\"login-tip\">登录 " + escapeHtml(device.isEmpty() ? "Veyra 电视" : device)
+                + "，账号与观看记录立即同步</p>";
+        String body = """
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>登录 Veyra</title><style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;
+ background:radial-gradient(120%% 85%% at 50%% 30%%,#0b0e16 0%%,#121826 60%%,#0b0e16 100%%);
+ font:15px/1.6 -apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif}
+.card{width:100%%;max-width:400px;background:linear-gradient(155deg,#fff 0%%,#f2f4fb 100%%);
+ border-radius:22px;padding:34px 30px 24px;color:#1a1d29;
+ box-shadow:0 0 0 1.5px rgba(176,107,255,.55),0 0 26px rgba(176,107,255,.35),0 30px 80px rgba(0,0,0,.5)}
+.brand{display:flex;align-items:center;gap:10px;justify-content:center;margin-bottom:20px}
+.brand img{width:34px;height:34px;border-radius:9px}
+.brand b{font-size:20px;font-weight:900;letter-spacing:-.5px;
+ background:linear-gradient(120deg,#12e3c8,#7de2ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+.card h2{text-align:center;font-size:24px;margin:0 0 8px;color:#4a5163;font-weight:750}
+.login-tip{text-align:center;font-size:13px;color:#9aa1b2;margin:0 0 24px}
+input{width:100%%;background:#fff;border:1.5px solid #dfe3ec;color:#1a1d29;border-radius:11px;
+ padding:13px 14px;font-size:15px;outline:none;margin-bottom:12px}
+input:focus{border-color:#12e3c8}
+button{width:100%%;background:linear-gradient(120deg,#0fbfa8,#12d8c0);color:#fff;border:none;
+ border-radius:24px;padding:14px;font-size:16px;font-weight:700;cursor:pointer;margin-top:2px}
+button:disabled{opacity:.5}
+.foot{text-align:center;font-size:11px;color:#c0c6d3;margin-top:16px;letter-spacing:1px}
+.status{text-align:center;font-size:13px;min-height:18px;margin-top:8px;color:#e03b3b}
+.status.ok{color:#0f9f7a}
+.done{display:none;text-align:center;padding:10px 0}
+.done .tick{font-size:44px;color:#0fbfa8}
+</style></head><body><div class="card">
+<div class="brand"><img src="/logo.png" alt="" onerror="this.style.display='none'"><b>veyra</b></div>
+__HEAD__
+<div id="form">
+<input id="server" placeholder="服务器地址（如 192.168.1.5:8888）" autocomplete="off" spellcheck="false">
+<input id="user" placeholder="账号" autocomplete="username" spellcheck="false">
+<input type="password" id="pass" placeholder="登录密码" autocomplete="current-password">
+<button id="btn">登录并授权电视</button>
+</div>
+<div class="status" id="st"></div>
+<div class="done" id="done"><div class="tick">✓</div><h2>授权成功</h2>
+<p class="login-tip">回到电视上即可继续观看</p></div>
+<div class="foot">veyra · 局域网安全登录</div>
+</div><script>(function(){
+var tk=__TOKEN__,sv=__SERVER__,btn=document.getElementById('btn'),st=document.getElementById('st');
+document.getElementById('server').value=sv;
+function say(m,ok){st.textContent=m;st.className='status'+(ok?' ok':'')}
+btn.addEventListener('click',function(){
+  var server=document.getElementById('server').value.trim(),
+      user=document.getElementById('user').value.trim(),
+      pass=document.getElementById('pass').value;
+  if(!user||!pass){say('请填写账号和密码');return}
+  btn.disabled=true;say('正在登录…');
+  fetch('/web-login?t='+encodeURIComponent(tk),{method:'POST',
+    headers:{'Content-Type':'application/json; charset=utf-8'},
+    body:JSON.stringify({server:server,username:user,password:pass})})
+  .then(function(r){return r.json().then(function(d){return {ok:r.ok,d:d}})})
+  .then(function(x){
+    if(x.ok&&x.d.ok){say('已授权',true);document.getElementById('form').style.display='none';
+      document.getElementById('done').style.display='block';
+      document.querySelector('.login-tip').style.display='none';}
+    else{say((x.d&&x.d.error)||'登录失败，请检查地址/账号/密码');btn.disabled=false}})
+  .catch(function(){say('连不上电视，确认手机和电视在同一 Wi-Fi');btn.disabled=false})
+});
+})();</script></body></html>
+""";
+        body = body.replace("__TOKEN__", jsString(token))
+                .replace("__SERVER__", jsString(server))
+                .replace("__HEAD__", head)
+                .replace("%%", "%");   // Java 文本块里用 %% 写 CSS 百分号，这里还原成单个 %
+        return body;
     }
 
     private static String escapeHtml(String value) {
