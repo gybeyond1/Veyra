@@ -53,13 +53,43 @@
 
   <div id="toast" role="status" aria-live="polite"></div>
 
-  <div id="login" hidden>
-    <section class="login-box">
-      <h1>登录电视</h1>
-      <p id="login-tip">用手机上的 Veyra 扫下面的二维码，账号直接同步过来</p>
-      <div id="login-qr" class="login-qr" hidden></div>
-      <button id="login-retry" class="btn" type="button" data-focusable data-key="login:retry">显示二维码</button>
-    </section>
+  <!-- 登录页：照 WebUI 登录门重做（海报墙背景 + 左侧品牌 + 右侧浅色登录卡），
+       只保留「扫码登录」和「账号密码登录」两个入口，没有管理员/注册。 -->
+  <div id="login" class="login-gate" hidden>
+    <div class="login-bg" aria-hidden="true"><div class="hg-wall" id="login-wall"></div><div class="hg-shade"></div></div>
+    <div class="login-stage">
+      <section class="login-brand">
+        <div class="login-brand-logo">veyra</div>
+        <div class="login-brand-title"><h1>veyra 短剧聚合平台</h1></div>
+        <p class="login-brand-sub">汇聚多元短剧，一站式流畅观看</p>
+        <div class="login-posters" id="login-posters" aria-hidden="true"></div>
+      </section>
+      <section class="login-card">
+        <h2>欢迎登录</h2>
+        <p class="login-tip" id="login-tip">扫码进入 veyra 观看世界</p>
+        <div class="login-main" id="login-main">
+          <div class="login-scan" id="login-scan">
+            <div class="login-qr-wrap">
+              <div class="login-qr-box"><div id="login-qr"></div><span class="login-qr-logo">V</span></div>
+              <p id="qr-hint" class="qr-hint-v2">正在生成二维码…</p>
+            </div>
+            <div class="login-acts">
+              <button id="login-password" class="login-btn login-btn-primary" type="button" data-focusable data-key="login:password">账号密码登录</button>
+              <button id="login-retry" class="login-btn login-btn-outline" type="button" data-focusable data-key="login:retry">刷新二维码</button>
+            </div>
+          </div>
+          <div id="lc-password" class="lc-pane" style="display:none">
+            <input id="gate-server" type="text" placeholder="服务器地址（留空用当前配置）" autocomplete="off" spellcheck="false" data-focusable data-key="login:server">
+            <input id="gate-user" type="text" placeholder="账号" autocomplete="username" spellcheck="false" data-focusable data-key="login:user">
+            <input id="gate-pass" type="password" placeholder="登录密码" autocomplete="current-password" data-focusable data-key="login:pass">
+            <button id="gate-btn" class="lc-primary" type="button" data-focusable data-key="login:submit">登录</button>
+            <button id="lc-back" class="lc-back" type="button" data-focusable data-key="login:back">← 返回扫码</button>
+          </div>
+        </div>
+        <div id="gate-err" class="lc-err"></div>
+        <div class="login-ver">veyra · 电视端</div>
+      </section>
+    </div>
   </div>
 
   <div id="account" hidden>
