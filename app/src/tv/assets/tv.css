@@ -586,9 +586,10 @@ body.page-windowed #stage{overflow:hidden}
 .login-bg .hg-wall{position:absolute;left:-30%;top:-30%;width:160%;height:160%;
   display:grid;grid-template-columns:repeat(6,1fr);grid-template-rows:repeat(5,1fr);gap:1rem;
   transform:rotate(-13deg);transform-origin:center;opacity:.9}
-.login-bg .hg-wall i{display:block;border-radius:1rem;background:linear-gradient(135deg,#2a2f3d,#171b24)}
+.login-bg .hg-wall i{display:block;border-radius:1rem;background-color:#1d2230;
+  background-size:cover;background-position:center;background-repeat:no-repeat;opacity:.85}
 .login-bg .hg-shade{position:absolute;inset:0;
-  background:radial-gradient(120% 85% at 50% 30%,rgba(11,14,22,.4) 0%,rgba(11,14,22,.74) 55%,rgba(11,14,22,.94) 100%)}
+  background:radial-gradient(120% 85% at 50% 30%,rgba(11,14,22,.58) 0%,rgba(11,14,22,.84) 55%,rgba(11,14,22,.97) 100%)}
 .login-stage{position:relative;display:flex;align-items:center;justify-content:center;gap:7rem;
   width:100%;max-width:150rem;padding:0 6rem}
 .login-brand{flex:1 1 60rem;max-width:74rem;color:#fff}
@@ -598,7 +599,8 @@ body.page-windowed #stage{overflow:hidden}
 .login-brand-sub{font-size:2rem;color:#aab3c5;margin:1.2rem 0 3rem}
 .login-posters{position:relative;height:25rem;max-width:58rem}
 .login-posters i{position:absolute;bottom:1rem;width:11rem;height:16rem;border-radius:1.1rem;
-  background:linear-gradient(150deg,#3a4152,#1d2230);box-shadow:0 1.2rem 3rem rgba(0,0,0,.6)}
+  background-color:#1d2230;background-size:cover;background-position:center;background-repeat:no-repeat;
+  box-shadow:0 1.2rem 3rem rgba(0,0,0,.6)}
 .login-posters .p0{left:0;transform:rotate(-18deg) scale(.78);opacity:.7}
 .login-posters .p1{left:6rem;transform:rotate(-11deg) scale(.87);opacity:.84}
 .login-posters .p2{left:13rem;transform:rotate(-4deg) scale(.94);opacity:.94}
@@ -625,16 +627,18 @@ body.page-windowed #stage{overflow:hidden}
   font-size:1.8rem;font-weight:900;color:#0fbfa8;display:flex;align-items:center;justify-content:center;
   box-shadow:0 .2rem .8rem rgba(0,0,0,.12)}
 .qr-hint-v2{font-size:1.35rem;color:#8b93a5;text-align:center;line-height:1.5;margin:1rem 0 0}
-.login-acts{flex:1;display:flex;flex-direction:column;gap:1.2rem}
+.login-acts{flex:1;display:flex;flex-direction:column;gap:3.2rem}
 .login-btn{border-radius:2.4rem;padding:1.4rem 1rem;font-size:1.65rem;font-weight:700;
   text-align:center;border:.15rem solid transparent;width:100%;cursor:pointer}
 .login-btn.is-focused{box-shadow:0 0 0 .4rem var(--halo),0 0 0 .8rem var(--focus)}
 .login-btn-primary{background:linear-gradient(120deg,#0fbfa8,#12d8c0);color:#fff}
 .login-btn-outline{background:#fff;color:#3a4152;border-color:#c9cfdd}
-.lc-pane{display:flex;flex-direction:column;gap:1.2rem;width:100%}
+.lc-pane{display:flex;flex-direction:column;gap:1.6rem;width:100%}
+.gate-field{width:100%}
 .lc-pane input{width:100%;background:#fff;border:.15rem solid #dfe3ec;color:#1a1d29;
   border-radius:1.1rem;padding:1.3rem 1.4rem;font-size:1.65rem;outline:none}
-.lc-pane input.is-focused{border-color:#12e3c8;box-shadow:0 0 0 .3rem rgba(18,227,200,.25)}
+/* 焦点画在包装 div 上（input 不参与焦点导航），选中时也给 input 描边看清在哪一格 */
+.gate-field.is-focused input{border-color:#12e3c8;box-shadow:0 0 0 .3rem rgba(18,227,200,.25)}
 .lc-primary{background:linear-gradient(120deg,#0fbfa8,#12d8c0);color:#fff;border:none;
   border-radius:2.4rem;padding:1.4rem;font-size:1.7rem;font-weight:700;cursor:pointer}
 .lc-primary.is-focused{box-shadow:0 0 0 .4rem var(--halo),0 0 0 .8rem var(--focus)}
