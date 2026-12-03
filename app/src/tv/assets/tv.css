@@ -582,7 +582,10 @@ body.page-windowed #stage{overflow:hidden}
 
 /* ===== 登录门：照 WebUI 视觉（深色斜排海报墙 + 左侧品牌 + 右侧浅色卡）===== */
 .login-gate{background:#0b0e16;overflow:hidden}
-.login-bg{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+/* inset:0 是 2021 年才普及的 CSS 简写，老电视 WebView(Android5/6) 不认 ->
+   .login-bg 宽高塌成 0 -> 背景图没地方显示 -> 全黑（平板新内核正常）。
+   改回四边显式定位，跟 #login 一致，老内核必定撑满。 */
+.login-bg{position:absolute;left:0;right:0;top:0;bottom:0;width:100%;height:100%;overflow:hidden;pointer-events:none}
 /* 海报墙：用 flex + wrap，不用 grid —— TV 老内核不支持 grid，之前整墙不显示。
    30 格 6×5 斜放，每格只轻压暗，外面罩渐变蒙版，海报得看得见（用户报过全黑）。 */
 .login-bg .hg-wall{position:absolute;left:-25%;top:-35%;width:150%;height:170%;
@@ -592,7 +595,7 @@ body.page-windowed #stage{overflow:hidden}
   background-color:#242a38;background-size:cover;background-position:center;background-repeat:no-repeat;
   filter:brightness(.56) saturate(.9);box-shadow:0 .6rem 1.8rem rgba(0,0,0,.35)}
 /* 蒙版：中间半透保证左侧文字可读，边缘压暗；海报墙看得见但不抢主体 */
-.login-bg .hg-shade{position:absolute;inset:0;
+.login-bg .hg-shade{position:absolute;left:0;right:0;top:0;bottom:0;width:100%;height:100%;
   background:radial-gradient(125% 90% at 50% 35%,rgba(11,14,22,.34) 0%,rgba(11,14,22,.55) 55%,rgba(11,14,22,.78) 100%)}
 .login-stage{position:relative;display:flex;align-items:center;justify-content:center;gap:5.6rem;
   width:100%;max-width:164rem;padding:0 5rem}
