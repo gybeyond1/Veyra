@@ -1167,7 +1167,7 @@ function continueWatchingMarkup() {
   const time = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   return `<section class="continue-section"><div class="section-heading"><h2>继续观看</h2></div>
     <button type="button" class="continue-card" data-continue-id="${esc(item.id)}" aria-label="${esc(item.title)}，${finished ? '打开详情' : '继续观看'}">
-      <span class="continue-poster poster loading"><span class="poster-letter">${esc(String(item.title || '影片').slice(0, 1))}</span><img data-cover="${esc(item.cover || '')}" alt=""></span>
+      <span class="continue-poster poster loading"><span class="poster-letter">${esc(String(item.title || '影片').slice(0, 1))}</span><img data-cover="${esc(coverFor(item))}" alt=""></span>
       <span class="continue-copy"><strong>${esc(item.title || '影片')}</strong><span>已看到第 ${episode} 集${total ? ` · 共 ${total} 集` : ''}</span><span class="continue-time">${finished ? '全剧已看完' : item.completed ? '本集已看完，接着看下一集' : `上次看到 ${time}`}</span></span>
       <span class="continue-action">${icon('play')}${finished ? '详情' : item.completed ? '继续看' : '续播'}</span>
     </button></section>`;
@@ -1369,7 +1369,7 @@ function historyCard(item) {
   const episode = Number(item.episode) || 1;
   const percentage = completed ? 100 : Math.max(0, Math.min(100, item.duration ? item.position / item.duration * 100 : 0));
   return `<button type="button" class="history-card" data-history-id="${esc(item.id)}" data-history-episode="${episode}" data-history-completed="${completed}" aria-label="${esc(item.title)}，第 ${episode} 集，${completed ? '已看完，打开详情' : '继续观看'}">
-      <span class="history-poster poster loading"><span class="poster-letter">${esc(String(item.title || '影片').slice(0, 1))}</span><img data-cover="${esc(item.cover || '')}" alt=""></span><span class="history-copy"><span class="history-status">${completed ? '已看完' : '继续观看'} · 第 ${episode} 集</span>
+      <span class="history-poster poster loading"><span class="poster-letter">${esc(String(item.title || '影片').slice(0, 1))}</span><img data-cover="${esc(coverFor(item))}" alt=""></span><span class="history-copy"><span class="history-status">${completed ? '已看完' : '继续观看'} · 第 ${episode} 集</span>
       <strong>${esc(item.title || '影片')}</strong><span class="progress"><i style="width:${percentage}%"></i></span><span class="history-hint">${completed ? '打开详情选择剧集' : `已看 ${Math.floor(item.position / 60000)} 分钟`}</span></span></button>`;
 }
 
@@ -1732,8 +1732,34 @@ function rememberTitleCover(title, cover) {
   if (map.size > 400) map.delete(map.keys().next().value);   // 限容量，防 localStorage 超限
   try { localStorage.setItem(TITLE_COVERS_KEY, JSON.stringify(Object.fromEntries(map))); } catch (ignore) { }
 }
+/* 统一的封面兜底：先用自己的 cover，再按剧名找用户浏览详情时记下的封面。
+   v0.31.117：继续观看/观看历史的条目后端常不带 cover（只剩 id + 标题），
+   以前这两个卡片直接用 item.cover，空值就永远是个占位字。详情页和下载卡片
+   早就在用剧名映射兜底，这里把它们收拢到同一个函数，三处行为一致。
+   老记录若是在「记住封面」机制之前看的，映射里没有——那就只能显示占位字，
+   等用户重新点进一次详情（rememberTitleCover 写入）后自动补上。 */
+function coverFor(item) {
+  if (!item) return '';
+  if (item.cover) return item.cover;
+  const title = String(item.title || '');
+  const remembered = title ? loadTitleCovers().get(title) : '';
+  if (remembered) return remembered;
+  /* 续播是从「继续观看」直接进播放器的，没路过详情页，映射里可能还没有。
+     再从当前已加载的各列表按 id / 剧名找一次——首页、分类、搜索、片单里
+     只要这部剧露过脸就有封面。找到了顺手记下，下次启动直接命中。 */
+  const home = state.home || {};
+  const pools = [home.featured, home.homepageRecommend, home.homepageNewest,
+    home.recommend && home.recommend.items, home.newest && home.newest.items,
+    state.category && state.category.items, state.search && state.search.items,
+    state.listing && state.listing.items, state.library && state.library.bookmarks].flatMap(asArray);
+  const match = pools.find(x => x && String(x.id) === String(item.id))
+    || (title ? pools.find(x => x && String(x.title) === title) : null);
+  const found = match && match.cover ? match.cover : '';
+  if (found && title) rememberTitleCover(title, found);
+  return found;
+}
 function coverForTask(task) {
-  return task.cover || loadTitleCovers().get(String(task.title || '')) || '';
+  return coverFor(task);
 }
 
 function downloadTaskRow(task, kind) {
@@ -2451,7 +2477,7 @@ var aboutPop = null;
 function buildAboutPopHtml() {
   return `<div class="appearance-pop account-pop" role="dialog" aria-modal="true" aria-labelledby="about-title">
     <div class="appearance-head"><h2 id="about-title">关于 Veyra</h2></div>
-    <div class="about-ver">当前版本 v${esc(appVersion || '0.31.116')}</div>
+    <div class="about-ver">当前版本 v${esc(appVersion || '0.31.117')}</div>
     <p class="appearance-note">项目地址：<button type="button" class="settings-url" data-open-url="https://github.com/gybeyond1/Veyra">github.com/gybeyond1/Veyra</button> <button type="button" class="about-update-btn" data-check-update>检查更新</button></p>
     <p class="appearance-note">Veyra 基于开源项目二次开发，遵循 GPL-3.0 开源协议发布，完整源码、自建后端与 Docker 部署说明见仓库。</p>
   </div>`;
