@@ -206,7 +206,8 @@ final class CommentPanel extends LinearLayout {
         row.addView(head, new LayoutParams(-1, -2));
 
         TextView content = new TextView(getContext());
-        content.setText(item.optString("content", ""));
+        /* [爽] [赞] [笑哭] 等源站表情标记换成 Emoji，未识别的原样保留。 */
+        content.setText(EmojiText.convert(item.optString("content", "")));
         content.setTextSize(tv ? 19 : 13);
         content.setTextColor(0xFFE6E8EC);
         content.setLineSpacing(dp(tv ? 5 : 2), 1f);
