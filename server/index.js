@@ -1307,6 +1307,14 @@ app.post('/api/download/merge', requireDownloadAuth, (req, res) => {
     res.json(task);
   } catch (e) { res.status(400).json({ error: e && e.message ? e.message : '合并失败' }); }
 });
+// 扫描挂载目录里的本地视频（如 /video/<剧名>/万妖图录传 - S01E01 - 第 1 集.mp4），
+// 按剧名生成可合并的下载任务。放好文件后手机下载页下拉刷新即可看到，也可手动调此接口。
+app.post('/api/download/import-local', requireDownloadAuth, (req, res) => {
+  try {
+    const result = downloader.importLocalVideos();
+    res.json({ ok: true, ...result });
+  } catch (e) { res.status(400).json({ error: e && e.message ? e.message : '扫描本地视频失败' }); }
+});
 app.post('/api/download/retry-failed', requireDownloadAuth, (req, res) => {
   try {
     const task = downloader.retryFailedEpisodes(String(req.body.id || ''), req.actor.owner, req.actor.isAdmin);
