@@ -1732,18 +1732,34 @@ function rememberTitleCover(title, cover) {
   if (map.size > 400) map.delete(map.keys().next().value);   // 限容量，防 localStorage 超限
   try { localStorage.setItem(TITLE_COVERS_KEY, JSON.stringify(Object.fromEntries(map))); } catch (ignore) { }
 }
-/* 统一的封面兜底：先用自己的 cover，再按剧名找用户浏览详情时记下的封面。
-   v0.31.117：继续观看/观看历史的条目后端常不带 cover（只剩 id + 标题），
-   以前这两个卡片直接用 item.cover，空值就永远是个占位字。详情页和下载卡片
-   早就在用剧名映射兜底，这里把它们收拢到同一个函数，三处行为一致。
-   老记录若是在「记住封面」机制之前看的，映射里没有——那就只能显示占位字，
-   等用户重新点进一次详情（rememberTitleCover 写入）后自动补上。 */
+/* 统一的封面兜底（v0.31.118）：继续观看/观看历史/下载卡片共用。
+   顺序：按剧名记下的好封面 > 自己的 cover > 当前已加载列表按 id/剧名找。
+   v0.31.117 曾把 item.cover 放第一，本地 v5 链路后它是「非空但加载不出来」的坏 URL，
+   盖掉了剧名映射里的好封面 —— 历史/续播全是灰块。v0.31.118 把可靠来源提到前面。
+   老记录若映射里没有，等用户重新点进一次详情（rememberTitleCover 写入）后自动补上。 */
+/* 详情封面的可靠值（v0.31.118）：点进来那张卡片封面 > 按剧名记下的封面 > 传入的 cover。
+   本地 v5 链路下 detail/历史接口带回的 cover 常是「非空但加载不出来」的坏 URL，
+   不能让它盖掉用户点进来时看到的好封面。详情页渲染、记住封面、写历史都走这里，
+   三处口径一致，titleCovers 里才不会存进坏 URL。函数声明提升，放哪都能调。 */
+function reliableDetailCover(data) {
+  if (!data) return '';
+  const title = String(data.title || '');
+  const card = state.sourceItem && String(state.sourceItem.id) === String(data.id) ? state.sourceItem.cover : '';
+  const byTitle = title ? loadTitleCovers().get(title) : '';
+  return card || byTitle || data.cover || '';
+}
 function coverFor(item) {
   if (!item) return '';
-  if (item.cover) return item.cover;
   const title = String(item.title || '');
+  /* v0.31.118 修复：继续观看/观看历史里的 cover，是播放器写历史时从详情页 detail.cover
+     存下来的。本地 v5 链路后这个 URL 常是「非空但加载不出来」的坏值（签名过期/占位路径），
+     和详情页此前那个病根完全一样 —— 只要 item.cover 非空就直接返回，坏 URL 盖掉了
+     用户当初点进来那张卡片上的好封面。详情页已经在 renderDetail 里修过，这里把同样的
+     「按剧名记下的好封面优先」补到列表卡片：进详情时 rememberTitleCover 存的是列表卡片
+     封面（验证过能显示的那张），必须排在可能坏掉的 item.cover 前面。 */
   const remembered = title ? loadTitleCovers().get(title) : '';
   if (remembered) return remembered;
+  if (item.cover) return item.cover;
   /* 续播是从「继续观看」直接进播放器的，没路过详情页，映射里可能还没有。
      再从当前已加载的各列表按 id / 剧名找一次——首页、分类、搜索、片单里
      只要这部剧露过脸就有封面。找到了顺手记下，下次启动直接命中。 */
@@ -2477,7 +2493,7 @@ var aboutPop = null;
 function buildAboutPopHtml() {
   return `<div class="appearance-pop account-pop" role="dialog" aria-modal="true" aria-labelledby="about-title">
     <div class="appearance-head"><h2 id="about-title">关于 Veyra</h2></div>
-    <div class="about-ver">当前版本 v${esc(appVersion || '0.31.117')}</div>
+    <div class="about-ver">当前版本 v${esc(appVersion || '0.31.118')}</div>
     <p class="appearance-note">项目地址：<button type="button" class="settings-url" data-open-url="https://github.com/gybeyond1/Veyra">github.com/gybeyond1/Veyra</button> <button type="button" class="about-update-btn" data-check-update>检查更新</button></p>
     <p class="appearance-note">Veyra 基于开源项目二次开发，遵循 GPL-3.0 开源协议发布，完整源码、自建后端与 Docker 部署说明见仓库。</p>
   </div>`;
@@ -4586,7 +4602,7 @@ async function goDetail(id, trigger, seed) {
     // Retry in place; preserve the original source card and return destination.
     state.detailLoading = true; renderDetail();
     const token = ++routeToken;
-    try { const fresh = await api('detail', { id }); if (token === routeToken) { state.detail = keepCardFields(fresh, state.detail); state.detailLoading = false; if (state.detail && state.detail.title) rememberTitleCover(state.detail.title, state.detail.cover || ''); renderDetail(); } }
+    try { const fresh = await api('detail', { id }); if (token === routeToken) { state.detail = keepCardFields(fresh, state.detail); state.detailLoading = false; if (state.detail && state.detail.title) rememberTitleCover(state.detail.title, reliableDetailCover(state.detail)); renderDetail(); } }
     catch (error) { if (token === routeToken) { state.detailLoading = false; renderError(error, 'detail'); } }
     return;
   }
@@ -4627,7 +4643,7 @@ async function goDetail(id, trigger, seed) {
   state.epGroup = 0; state.epPickerOpen = false; state.detailProducer = null;
   setRoute('detail'); state.detail = { ...state.sourceItem }; state.detailLoading = true; state.bookmarked = false;
   // title→cover 记录：NAS 老任务后端没存封面，下载列表渲染时按剧名兜底
-  if (state.detail && state.detail.title) rememberTitleCover(state.detail.title, state.detail.cover || '');
+  if (state.detail && state.detail.title) rememberTitleCover(state.detail.title, reliableDetailCover(state.detail));
   scroll.scrollTop = 0;
   updateCompact();
   renderDetail();
@@ -4810,6 +4826,15 @@ async function openPlayer(episode = 1, restart = false) {
   const detail = state.detail;
   if (!detail) return;
   const item = { ...state.sourceItem, ...detail };
+  /* v0.31.118 修复：播放器 saveProgress 会把 item.cover 原样写进观看历史。
+     {...sourceItem, ...detail} 里 detail.cover 排最后，而本地 v5 链路下它常是
+     「非空但加载不出来」的坏 URL —— 于是刚看过的剧，历史/继续观看就存了坏封面，
+     后来只能是灰块。这里把封面换成可靠来源：点进来那张卡片封面 > 按剧名记下的封面，
+     两者都没有才退回 detail.cover。源头干净了，历史才不会继续被写坏。 */
+  const reliableCover = (state.sourceItem && state.sourceItem.cover)
+    || (item.title ? loadTitleCovers().get(String(item.title)) : '')
+    || detail.cover;
+  item.cover = reliableCover;
   const queue = state.sourceQueue.length ? [...state.sourceQueue] : [item];
   if (!queue.some(candidate => candidate.id === item.id)) queue.unshift(item);
   const index = queue.findIndex(candidate => candidate.id === item.id);
