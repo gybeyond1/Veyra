@@ -982,6 +982,19 @@ public final class MainActivity extends Activity {
                     (server, tokenValue, user) -> runOnUiThread(() -> adoptScannedSession(server, tokenValue, user)));
             // 扫码换背景：手机把原图整张传上来，这里解码压缩成 data URL 再交给页面
             textRelay.setBackgroundSink(new java.io.File(getCacheDir(), "tv-bg-upload"), this::adoptBackgroundImage);
+            /* 网页扫码登录：微信等普通扫码工具打开 /web-login，输服务器地址+账号密码。
+               凭据只走这条局域网通道，由电视端调 account.login 落地；成功后照常刷新登录态。 */
+            textRelay.setWebLoginListener((server, username, password) -> {
+                JSONObject profile = account.login(username, password, server);
+                runOnUiThread(() -> {
+                    if (isDestroyed() || webView == null) return;
+                    webView.evaluateJavascript("window.hgTvLogin && window.hgTvLogin(true)", null);
+                });
+                deviceRegistered = false;
+                remotesRestored = false;
+                restoreAccountRemotes();
+                return profile;
+            });
             textRelay.start();
         } catch (Exception error) {
             Log.w(TAG, "扫码输入服务启动失败", error);
@@ -2049,9 +2062,15 @@ public final class MainActivity extends Activity {
             return info.toString();
         }
 
+        /** 当前配置的后端地址，塞进网页登录页做预填（电视连的就是这个，手机不用再猜）。 */
+        private String accountBaseUrl() {
+            try { return account == null ? "" : account.baseUrl(); }
+            catch (Exception ignored) { return ""; }
+        }
+
         /**
          * 电视端登录二维码：返回局域网地址 + 一次性码（5 分钟）。
-         * 手机扫这个码之后，把会话 POST 回 http://host:port/login?t=...
+         * 二维码内容是 http 链接，Veyra apk 扫了直接授权、微信等扫码工具扫了打开网页登录。
          * 4 分钟内重复调用复用同一个码，避免页面重渲染就让二维码跳变。
          */
         @JavascriptInterface public String tvLoginInfo() {
@@ -2069,14 +2088,26 @@ public final class MainActivity extends Activity {
                     activeLoginCodeAt = now;
                     relay.issueLoginCode(activeLoginCode, 5 * 60_000L);
                 }
+                String name = tvLabel();
+                /*
+                 * 二维码内容用 http 局域网链接：Veyra apk 扫到能识别并直接授权，
+                 * 微信等普通扫码工具扫到也能打开 /web-login 网页输服务器地址+账号密码。
+                 * 一个码同时服务两类扫码工具。前端拿 appUrl 画二维码，deepLink 仅供兼容老逻辑。
+                 */
+                String appUrl = "http://" + relay.address() + ":" + relay.port()
+                        + "/web-login?t=" + relay.token() + "&c=" + activeLoginCode
+                        + "&n=" + Uri.encode(name) + "&s=" + Uri.encode(accountBaseUrl());
                 info.put("ready", true)
-                        .put("url", "veyra://tv-login?h=" + relay.address() + "&p=" + relay.port()
+                        .put("url", appUrl)
+                        .put("appUrl", appUrl)
+                        .put("deepLink", "veyra://tv-login?h=" + relay.address() + "&p=" + relay.port()
                                 + "&t=" + relay.token() + "&c=" + activeLoginCode
-                                + "&n=" + Uri.encode(tvLabel()))
+                                + "&n=" + Uri.encode(name))
                         .put("code", activeLoginCode)
                         .put("host", relay.address())
                         .put("port", relay.port())
-                        .put("name", tvLabel())
+                        .put("name", name)
+                        .put("server", accountBaseUrl())
                         .put("expiresIn", Math.max(0, 300 - (now - activeLoginCodeAt) / 1000));
             } catch (Exception ignored) { }
             return info.toString();
