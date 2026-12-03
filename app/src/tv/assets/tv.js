@@ -3667,6 +3667,12 @@ window.veyraTvKey = function (code) {
           return;
         }
       }
+      /* 登录页账号密码输入框：OK 进输入态，把方向键交还系统软键盘 */
+      if (focused.tagName === 'INPUT' && focused.closest && focused.closest('#login')) {
+        try { window.AndroidHost.setTvCapture(false); } catch (error) { }
+        try { focused.focus({ preventScroll: true }); } catch (error) { try { focused.focus(); } catch (e2) { } }
+        return;
+      }
       focused.click();
     }
   }
@@ -3862,6 +3868,9 @@ document.addEventListener('click', function (event) {
   if (target.closest('#tv-update-later')) { closeUpdatePanel(); return; }
 
   if (target.closest('#login-retry')) { showLoginQr(); return; }
+  if (target.closest('#login-password')) { setLoginPane('password'); return; }
+  if (target.closest('#lc-back')) { setLoginPane('scan'); return; }
+  if (target.closest('#gate-btn')) { submitLogin(); return; }
 
   /* 卡片组：先展开这一组，不直接进详情 */
   var grp = target.closest('[data-grp]');
@@ -3912,29 +3921,107 @@ function setAccount(profile) {
 
 function showLoginQr() {
   var box = document.getElementById('login-qr');
-  var tip = document.getElementById('login-tip');
-  var retry = document.getElementById('login-retry');
+  var hint = document.getElementById('qr-hint');
   var info = null;
   try { info = JSON.parse(window.AndroidHost.tvLoginInfo()); } catch (error) { }
   if (!info || !info.ready) {
-    box.hidden = true;
-    retry.hidden = false;
-    tip.textContent = '局域网没起来：确认电视和手机连在同一个 Wi-Fi，然后按 OK 重试';
+    box.innerHTML = '';
+    hint.textContent = '局域网没起来：确认电视和手机连在同一个 Wi-Fi，然后按 OK 重试';
     return;
   }
   try {
+    /* 二维码是 http 局域网链接：Veyra apk 扫了直接授权，微信等扫码工具扫了
+       打开网页输服务器地址+账号密码。appUrl 是原生给的新链接，url 兜底老字段。 */
+    var url = info.appUrl || info.url;
     var qr = window.qrcode(0, 'M');
-    qr.addData(info.url);
+    qr.addData(url);
     qr.make();
     box.innerHTML = qr.createSvgTag({ cellSize: 4, margin: 1, scalable: true });
-    box.hidden = false;
-    retry.hidden = true;
-    tip.textContent = '用手机 Veyra → 我的 → 账号管理 → 去扫码登录（' + info.host + ':' + info.port + '）';
+    hint.textContent = 'Veyra 扫码直接授权 · 微信扫码打开网页登录';
   } catch (error) {
-    box.hidden = true;
-    retry.hidden = false;
-    tip.textContent = '二维码生成失败，按 OK 重试';
+    box.innerHTML = '';
+    hint.textContent = '二维码生成失败，按 OK 刷新';
   }
+}
+
+/* ===== 登录页：扫码 / 账号密码 两个入口 ===== */
+/* 海报墙：用 CSS 渐变块铺满，视觉上还原 WebUI 那面压暗的短剧墙。
+   登录门不依赖网络，纯装饰，不拉真实封面（避免为登录多等一次请求）。 */
+function paintLoginWall() {
+  var wall = document.getElementById('login-wall');
+  var posters = document.getElementById('login-posters');
+  if (wall && !wall.firstChild) {
+    var cells = '';
+    for (var i = 0; i < 30; i++) cells += '<i></i>';
+    wall.innerHTML = cells;
+  }
+  if (posters && !posters.firstChild) {
+    var stack = '';
+    for (var p = 0; p < 7; p++) stack += '<i class="p' + p + '"></i>';
+    posters.innerHTML = stack;
+  }
+}
+
+function enterLogin() {
+  paintLoginWall();
+  setLoginPane('scan');
+  loginLayer.hidden = false;
+  state.focusKey = 'login:password';
+  restoreFocus();
+}
+
+function setLoginPane(mode) {
+  var scan = document.getElementById('login-scan');
+  var form = document.getElementById('lc-password');
+  var tip = document.getElementById('login-tip');
+  var err = document.getElementById('gate-err');
+  if (!scan || !form) return;
+  if (err) err.textContent = '';
+  if (mode === 'password') {
+    scan.style.display = 'none';
+    form.style.display = 'flex';
+    if (tip) tip.textContent = '输入服务器的账号密码登录';
+    var serverField = document.getElementById('gate-server');
+    if (serverField && !serverField.value) {
+      try {
+        var info = JSON.parse(window.AndroidHost.tvLoginInfo());
+        if (info && info.server) serverField.value = info.server;
+      } catch (error) { }
+    }
+    var first = document.getElementById('gate-user');
+    if (first) focusElement(first, false);
+  } else {
+    form.style.display = 'none';
+    scan.style.display = 'flex';
+    if (tip) tip.textContent = '扫码进入 veyra 观看世界';
+    showLoginQr();
+    var retry = document.getElementById('login-retry');
+    if (retry) focusElement(retry, false);
+  }
+}
+
+function submitLogin() {
+  var user = document.getElementById('gate-user');
+  var pass = document.getElementById('gate-pass');
+  var server = document.getElementById('gate-server');
+  var err = document.getElementById('gate-err');
+  var btn = document.getElementById('gate-btn');
+  var username = user ? user.value.trim() : '';
+  var password = pass ? pass.value : '';
+  var serverUrl = server ? server.value.trim() : '';
+  if (!username || !password) {
+    if (err) err.textContent = '请填写账号和密码';
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (err) err.textContent = '正在登录…';
+  api('login', { username: username, password: password, server: serverUrl }).then(function (profile) {
+    if (profile && profile.loggedIn === false) throw new Error((profile && profile.error) || '登录失败');
+    window.hgTvLogin && window.hgTvLogin(true);
+  }).catch(function (error) {
+    if (btn) btn.disabled = false;
+    if (err) err.textContent = error && error.message ? error.message : '登录失败，请检查服务器地址/账号/密码';
+  });
 }
 
 window.hgTvLogin = function (ok) {
@@ -4462,10 +4549,7 @@ function logout() {
     setActiveNav('home');
     renderHome();
     loadFeed(state.feedId || categoryList()[0][0], true, false);
-    loginLayer.hidden = false;
-    showLoginQr();
-    state.focusKey = 'login:retry';
-    restoreFocus();
+    enterLogin();
   }).catch(function (error) { toast(error.message || '退出失败', true); });
 }
 
@@ -4560,10 +4644,7 @@ function boot() {
     }
     go('home');
     if (!results[1] || !results[1].loggedIn) {
-      loginLayer.hidden = false;
-      showLoginQr();
-      state.focusKey = 'login:retry';
-      restoreFocus();
+      enterLogin();
     } else {
       loadLibrary();
     }
