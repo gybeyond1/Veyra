@@ -149,7 +149,7 @@ public final class MainActivity extends Activity {
        网页 veyraExitInput() 把焦点还给包装层并恢复 tvCapture。 */
     private volatile boolean imeVisible = false;
     private int lastUsableHeight = 0;
-    private ViewTreeObserver.OnGlobalLayoutListener imeExitListener = null;
+    private android.view.ViewTreeObserver.OnGlobalLayoutListener imeExitListener = null;
     private LanTextRelay textRelay;
     /** 电视端退出确认弹窗（只在返回键落到首页时出现）。 */
     private android.app.Dialog exitDialog;
