@@ -2123,6 +2123,17 @@ public final class MainActivity extends Activity {
             return tvLoginInfo();
         }
 
+        /** 登录页「刷新二维码」：强制作废旧码、生成新的一次性码。返回结构和 tvLoginInfo 一致。 */
+        @JavascriptInterface public String refreshLoginCode() {
+            LanTextRelay relay = textRelay;
+            if (relay != null && relay.port() != 0) {
+                activeLoginCode = "";
+                activeLoginCodeAt = 0L;
+                relay.clearLoginCode();
+            }
+            return tvLoginInfo();
+        }
+
         /** 手机端：打开扫码页，扫另一台设备（电视 / 电脑 / 手机 / 平板）上的登录二维码，把本机账号授权过去。 */
         @JavascriptInterface public void startQrScan() {
             runOnUiThread(() -> {
