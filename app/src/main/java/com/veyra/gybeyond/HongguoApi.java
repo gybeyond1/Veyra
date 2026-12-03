@@ -742,7 +742,10 @@ final class HongguoApi {
         values.put("iid", who[1]);
         values.put("device_id", who[0]);
         long now = System.currentTimeMillis();
-        HongguoV5.Signed signed = HongguoV5.signPlayback(COMMENT + episodeId + "/v1/", values, body, now);
+        /* 评论 / 弹幕用专用签名：固定真机布局，不跟播放的模拟器布局走。
+           0.31.110 时代这里和播放共用 signPlayback（当时是真机布局）能正常加载；
+           本地链路把播放切到模拟器布局后评论区开始拒绝签名，故拆出来走原版布局。 */
+        HongguoV5.Signed signed = HongguoV5.signComments(COMMENT + episodeId + "/v1/", values, body, now);
         Request.Builder builder = new Request.Builder().url(signed.url)
                 .header("User-Agent", "com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)")
                 .header("Accept", "application/json")
