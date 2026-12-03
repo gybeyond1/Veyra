@@ -66,11 +66,13 @@
               <button id="login-retry" class="login-btn login-btn-outline" type="button" data-focusable data-key="login:retry">刷新二维码</button>
             </div>
           </div>
-          <!-- 账号密码态 -->
+          <!-- 账号密码态：data-focusable 放在包装 div 上（和搜索框同款）。
+               input 自己不带 data-focusable，否则焦点系统一选中就 el.focus() 弹键盘，
+               typing=true 把所有方向键吃掉，上下就切不动字段了。OK 时才 focus 弹键盘。 -->
           <div id="lc-password" class="lc-pane" style="display:none">
-            <input id="gate-server" type="text" placeholder="服务器地址（留空用当前配置）" autocomplete="off" spellcheck="false" data-focusable data-key="login:server">
-            <input id="gate-user" type="text" placeholder="账号" autocomplete="username" spellcheck="false" data-focusable data-key="login:user">
-            <input id="gate-pass" type="password" placeholder="登录密码" autocomplete="current-password" data-focusable data-key="login:pass">
+            <div class="gate-field" data-focusable data-key="login:server"><input id="gate-server" type="text" placeholder="服务器地址（留空用当前配置）" autocomplete="off" spellcheck="false"></div>
+            <div class="gate-field" data-focusable data-key="login:user"><input id="gate-user" type="text" placeholder="账号" autocomplete="username" spellcheck="false"></div>
+            <div class="gate-field" data-focusable data-key="login:pass"><input id="gate-pass" type="password" placeholder="登录密码" autocomplete="current-password"></div>
             <button id="gate-btn" class="lc-primary" type="button" data-focusable data-key="login:submit">登录</button>
             <button id="lc-back" class="lc-back" type="button" data-focusable data-key="login:back">← 返回扫码</button>
           </div>
