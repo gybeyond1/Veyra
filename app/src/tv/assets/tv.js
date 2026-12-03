@@ -4037,6 +4037,12 @@ function enterLogin() {
   paintLoginWall();
   /* 登录卡现在是二维码 + 三输入框并排常显，不再有扫码/密码两态切换 */
   loginLayer.hidden = false;
+  /* 关键：submitLogin() 登录成功前置 gate-btn.disabled=true，而登录成功/退出登录
+     都没恢复。disabled 的按钮会被 focusables() 的 `if (el.disabled) continue` 踢出
+     焦点列表 -> loginSeq 走到 pass 就断 -> 只能三输入框来回切、登录/刷新选不中。
+     进登录页是唯一入口，这里强制复位，保证按钮永远可聚焦。 */
+  var gateBtn = document.getElementById('gate-btn');
+  if (gateBtn) { gateBtn.disabled = false; gateBtn.textContent = '登录'; }
   setLoginPane('scan');
   state.focusKey = 'login:user';
   restoreFocus();
@@ -4080,6 +4086,9 @@ function setLoginPane(mode) {
      不再按扫码/密码切换显示（切换按钮已按用户要求删除）。 */
   var err = document.getElementById('gate-err');
   if (err) err.textContent = '';
+  /* 双保险：任何进入登录面板的路径都把登录按钮恢复为可聚焦（见 enterLogin 注释） */
+  var btn = document.getElementById('gate-btn');
+  if (btn) { btn.disabled = false; btn.textContent = '登录'; }
   var serverField = document.getElementById('gate-server');
   if (serverField && !serverField.value) {
     try {
