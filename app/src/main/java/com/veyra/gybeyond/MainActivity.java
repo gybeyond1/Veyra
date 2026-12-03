@@ -154,6 +154,7 @@ public final class MainActivity extends Activity {
        光标卡住、上下切不动）。这里从原生检测布局高度变化判断软键盘收起，主动回调
        网页 veyraExitInput() 把焦点还给包装层并恢复 tvCapture。 */
     private volatile boolean imeVisible = false;
+    private long lastImeExitNotify = 0L;
     private int lastUsableHeight = 0;
     private android.view.ViewTreeObserver.OnGlobalLayoutListener imeExitListener = null;
     private LanTextRelay textRelay;
@@ -1251,12 +1252,19 @@ public final class MainActivity extends Activity {
                     if (screen <= 0) return;
                     /* 键盘占掉超过 18% 高度算弹出；这个阈值对全面屏/带导航栏的盒子都留了余量 */
                     boolean showing = (screen - usable) > screen * 0.18;
+                    /* 软键盘弹出/收起的瞬间 WebView 高度会连续抖动好几帧，
+                       每次都 evaluateJavascript 会让登录页那张全屏背景图跟着反复重绘，
+                       输入切换就「很卡」。这里只在状态真的翻转、且与上次通知间隔
+                       足够长时才回调一次；同一轮抖动里的重复变化直接吞掉。 */
                     if (showing != imeVisible) {
                         imeVisible = showing;
                         if (!showing) {
-                            /* 键盘刚收起：回到 TV 焦点导航 */
-                            webView.evaluateJavascript(
-                                "(function(){window.veyraExitInput && window.veyraExitInput();})()", null);
+                            long now = android.os.SystemClock.uptimeMillis();
+                            if (now - lastImeExitNotify > 350) {
+                                lastImeExitNotify = now;
+                                webView.evaluateJavascript(
+                                    "(function(){window.veyraExitInput && window.veyraExitInput();})()", null);
+                            }
                         }
                     }
                     lastUsableHeight = usable;
