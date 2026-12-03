@@ -142,6 +142,14 @@ public final class MainActivity extends Activity {
     // tvCapture 为 true 时方向键/确认键由页面接管（遥控导航），输入框聚焦时页面会临时关掉。
     private String deviceType = DeviceProfile.PHONE;
     private volatile boolean tvCapture = true;
+    /* 软键盘可见性：输入框聚焦时页面会 setTvCapture(false) 把方向键交还系统 IME；
+       但收键盘的第一次返回往往被 IME 自己吞掉，网页 hgBack 收不到、input 不 blur，
+       tvCapture 一直 false → 方向键再也回不到 TV 焦点系统（输完账号/密码按返回
+       光标卡住、上下切不动）。这里从原生检测布局高度变化判断软键盘收起，主动回调
+       网页 veyraExitInput() 把焦点还给包装层并恢复 tvCapture。 */
+    private volatile boolean imeVisible = false;
+    private int lastUsableHeight = 0;
+    private ViewTreeObserver.OnGlobalLayoutListener imeExitListener = null;
     private LanTextRelay textRelay;
     /** 电视端退出确认弹窗（只在返回键落到首页时出现）。 */
     private android.app.Dialog exitDialog;
@@ -352,6 +360,7 @@ public final class MainActivity extends Activity {
         root.addView(webView, new FrameLayout.LayoutParams(-1, -1));
         buildSplash();
         setContentView(root);
+        installImeExitWatcher();
         /* 电视端必须自己接管返回。manifest 里开了 enableOnBackInvokedCallback，
            targetSdk 36 下系统不再调用 onBackPressed；而 tv.js 从头到尾没调过
            setBackEnabled，回调也就一直没注册。结果 BACK 落到系统默认行为，
@@ -1216,6 +1225,42 @@ public final class MainActivity extends Activity {
     /** Shift 单按当返回：按下时先记一笔，期间按了别的键就作废，抬起时才触发。 */
     private boolean shiftArmed = false;
 
+    /**
+     * 软键盘收起侦听（只电视端装）。
+     * 原理：键盘弹出时可见高度会明显小于 root 高度；收起时恢复。从"可见→收起"
+     * 的那一刻，主动让网页退出输入态（input blur + 恢复 tvCapture），
+     * 不依赖返回键事件——那一下通常被输入法吞掉，网页收不到。
+     */
+    private void installImeExitWatcher() {
+        if (!liteBuild() || root == null || webView == null) return;
+        imeExitListener = new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+            @Override public void onGlobalLayout() {
+                if (isDestroyed() || webView == null || root == null) return;
+                try {
+                    android.graphics.Rect visible = new android.graphics.Rect();
+                    root.getWindowVisibleDisplayFrame(visible);
+                    int usable = visible.height();
+                    int screen = root.getHeight() > 0 ? root.getHeight() : root.getRootView().getHeight();
+                    if (screen <= 0) return;
+                    /* 键盘占掉超过 18% 高度算弹出；这个阈值对全面屏/带导航栏的盒子都留了余量 */
+                    boolean showing = (screen - usable) > screen * 0.18;
+                    if (showing != imeVisible) {
+                        imeVisible = showing;
+                        if (!showing) {
+                            /* 键盘刚收起：回到 TV 焦点导航 */
+                            webView.evaluateJavascript(
+                                "(function(){window.veyraExitInput && window.veyraExitInput();})()", null);
+                        }
+                    }
+                    lastUsableHeight = usable;
+                } catch (Throwable ignored) {
+                    /* 布局监听里任何异常都不能影响主流程 */
+                }
+            }
+        };
+        root.getViewTreeObserver().addOnGlobalLayoutListener(imeExitListener);
+    }
+
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         /* 返回类按键必须在 tvCapture 之前处理：页面里输入框一聚焦就会
            setTvCapture(false) 暂停按键接管，ESC 于是漏到系统手里，表现就是直接退桌面。 */
@@ -1272,6 +1317,10 @@ public final class MainActivity extends Activity {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         }
         hotHandler.removeCallbacksAndMessages(null);
+        if (imeExitListener != null && root != null) {
+            try { root.getViewTreeObserver().removeOnGlobalLayoutListener(imeExitListener); } catch (Throwable ignored) { }
+            imeExitListener = null;
+        }
         if (textRelay != null) { textRelay.stop(); textRelay = null; }
         requests.shutdownNow();
         localRequests.shutdownNow();

@@ -59,7 +59,6 @@
     <div class="login-bg" aria-hidden="true"><div class="hg-wall" id="login-wall"></div><div class="hg-shade"></div></div>
     <div class="login-stage">
       <section class="login-brand">
-        <div class="login-brand-logo">veyra</div>
         <div class="login-brand-title">
           <img id="brand-logo-img" class="brand-logo-img" alt="Veyra">
           <h1>veyra 短剧聚合平台</h1>
@@ -75,28 +74,21 @@
       </section>
       <section class="login-card">
         <h2>欢迎登录</h2>
-        <p class="login-tip" id="login-tip">扫码进入 veyra 观看世界</p>
+        <p class="login-tip" id="login-tip">扫码授权或用账号密码登录</p>
         <div class="login-main" id="login-main">
-          <!-- 扫码态：二维码（下方单独「刷新二维码」） + 账号密码入口 -->
           <div class="login-scan" id="login-scan">
             <div class="login-qr-wrap">
               <div class="login-qr-box"><div id="login-qr"></div><img id="login-qr-logo" class="login-qr-logo" alt=""></div>
               <p id="qr-hint" class="qr-hint-v2">正在生成二维码…</p>
               <button id="login-retry" class="login-retry-mini" type="button" data-focusable data-key="login:retry">↻ 刷新二维码</button>
             </div>
-            <div class="login-acts">
-              <button id="login-password" class="login-btn login-btn-primary" type="button" data-focusable data-key="login:password">账号密码登录</button>
+            <!-- 账号密码：去掉切换按钮，三输入框 + 登录按钮直出，和二维码并排 -->
+            <div id="lc-password" class="lc-pane">
+              <div class="gate-field" data-focusable data-key="login:server"><input id="gate-server" type="text" placeholder="服务器地址（留空用当前配置）" autocomplete="off" spellcheck="false"></div>
+              <div class="gate-field" data-focusable data-key="login:user"><input id="gate-user" type="text" placeholder="账号" autocomplete="username" spellcheck="false"></div>
+              <div class="gate-field" data-focusable data-key="login:pass"><input id="gate-pass" type="password" placeholder="登录密码" autocomplete="current-password"></div>
+              <button id="gate-btn" class="lc-primary" type="button" data-focusable data-key="login:submit">登录</button>
             </div>
-          </div>
-          <!-- 账号密码态：data-focusable 放在包装 div 上（和搜索框同款）。
-               input 自己不带 data-focusable，否则焦点系统一选中就 el.focus() 弹键盘，
-               typing=true 把所有方向键吃掉，上下就切不动字段了。OK 时才 focus 弹键盘。 -->
-          <div id="lc-password" class="lc-pane" style="display:none">
-            <div class="gate-field" data-focusable data-key="login:server"><input id="gate-server" type="text" placeholder="服务器地址（留空用当前配置）" autocomplete="off" spellcheck="false"></div>
-            <div class="gate-field" data-focusable data-key="login:user"><input id="gate-user" type="text" placeholder="账号" autocomplete="username" spellcheck="false"></div>
-            <div class="gate-field" data-focusable data-key="login:pass"><input id="gate-pass" type="password" placeholder="登录密码" autocomplete="current-password"></div>
-            <button id="gate-btn" class="lc-primary" type="button" data-focusable data-key="login:submit">登录</button>
-            <button id="lc-back" class="lc-back" type="button" data-focusable data-key="login:back">← 返回扫码</button>
           </div>
         </div>
         <div id="gate-err" class="lc-err"></div>

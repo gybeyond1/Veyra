@@ -3882,8 +3882,6 @@ document.addEventListener('click', function (event) {
   if (target.closest('#tv-update-later')) { closeUpdatePanel(); return; }
 
   if (target.closest('#login-retry')) { showLoginQr(true); toast('二维码已刷新', false); return; }
-  if (target.closest('#login-password')) { setLoginPane('password'); return; }
-  if (target.closest('#lc-back')) { setLoginPane('scan'); return; }
   if (target.closest('#gate-btn')) { submitLogin(); return; }
 
   /* 卡片组：先展开这一组，不直接进详情 */
@@ -4003,11 +4001,29 @@ function paintLoginWall() {
 
 function enterLogin() {
   paintLoginWall();
-  setLoginPane('scan');
+  /* 登录卡现在是二维码 + 三输入框并排常显，不再有扫码/密码两态切换 */
   loginLayer.hidden = false;
-  state.focusKey = 'login:password';
+  setLoginPane('scan');
+  state.focusKey = 'login:user';
   restoreFocus();
 }
+
+/* 原生在软键盘收起时回调：把输入框的 DOM 焦点还回包装 .gate-field，
+   setTvCapture(true) 让方向键重新被 TV 焦点系统接管。
+   解决「输完密码按返回，光标卡在最后一个字后面、上下切不到登录按钮」——
+   根因是第一次返回被系统输入法吞掉（只收键盘），网页的 hgBack 根本收不到，
+   input 一直 focused、tvCapture 一直 false，方向键压根没转给页面。
+   现在由原生层检测软键盘收起直接调这里，不依赖按键事件。 */
+window.veyraExitInput = function () {
+  var active = document.activeElement;
+  if (active && active.tagName === 'INPUT') {
+    var wrap = active.parentNode && active.parentNode.classList && active.parentNode.classList.contains('gate-field')
+      ? active.parentNode : null;
+    try { active.blur(); } catch (error) { }
+    if (wrap && !loginLayer.hidden) focusElement(wrap, false);
+  }
+  try { window.AndroidHost.setTvCapture(true); } catch (error) { }
+};
 
 /* 登录表单输入框：失焦（按返回 / 点别处）后把方向键控制权还给 TV 焦点系统；
    回车直接提交。只绑一次，onblur 在输入态结束时触发。 */
@@ -4026,35 +4042,19 @@ function bindGateInputs() {
 }
 
 function setLoginPane(mode) {
-  var scan = document.getElementById('login-scan');
-  var form = document.getElementById('lc-password');
-  var tip = document.getElementById('login-tip');
+  /* 登录卡统一态：二维码 + 服务器/账号/密码三框 + 登录按钮全部常显并排，
+     不再按扫码/密码切换显示（切换按钮已按用户要求删除）。 */
   var err = document.getElementById('gate-err');
-  if (!scan || !form) return;
   if (err) err.textContent = '';
-  if (mode === 'password') {
-    scan.style.display = 'none';
-    form.style.display = 'flex';
-    if (tip) tip.textContent = '输入服务器的账号密码登录';
-    var serverField = document.getElementById('gate-server');
-    if (serverField && !serverField.value) {
-      try {
-        var info = JSON.parse(window.AndroidHost.tvLoginInfo());
-        if (info && info.server) serverField.value = info.server;
-      } catch (error) { }
-    }
-    bindGateInputs();
-    var first = document.getElementById('gate-user');
-    var field = first && first.parentNode;
-    if (field) focusElement(field, false);
-  } else {
-    form.style.display = 'none';
-    scan.style.display = 'flex';
-    if (tip) tip.textContent = '扫码进入 veyra 观看世界';
-    showLoginQr();
-    var retry = document.getElementById('login-retry');
-    if (retry) focusElement(retry, false);
+  var serverField = document.getElementById('gate-server');
+  if (serverField && !serverField.value) {
+    try {
+      var info = JSON.parse(window.AndroidHost.tvLoginInfo());
+      if (info && info.server) serverField.value = info.server;
+    } catch (error) { }
   }
+  bindGateInputs();
+  showLoginQr();
 }
 
 function submitLogin() {
