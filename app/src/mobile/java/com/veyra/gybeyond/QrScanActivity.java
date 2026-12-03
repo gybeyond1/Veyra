@@ -70,10 +70,12 @@ import javax.net.ssl.X509TrustManager;
  * 自己推了两版矩阵都不对。PreviewView 内部用 PreviewTransformation 统一处理传感器朝向、
  * 屏幕方向、镜像和裁剪，是 CameraX 团队在大量机型上校准过的逻辑，比自己推公式靠谱。
  *
- * 二维码内容由 MainActivity.tvLoginInfo() 生成：
- *   veyra://tv-login?h=192.168.1.5&p=8765&t=<relay token>&c=<一次性码>&n=<设备名>
+ * 二维码内容由 MainActivity.tvLoginInfo() 生成，两种都能扫：
+ *   新格式（微信等普通扫码工具也能打开网页）：
+ *     http://192.168.1.5:8765/web-login?t=<relay token>&c=<一次性码>&n=<设备名>&s=<后端地址>
+ *   老格式深链：veyra://tv-login?h=&p=&t=&c=&n=&s=
  * 扫到之后先弹确认框，用户点「允许登录」才 POST 到那台设备的 <scheme>://h:p/login?t=…。
- * scheme 由二维码里的 s= 指定（https 部署必须为 https，否则连不上），缺省 http 兼容老码。
+ * 新格式回传协议按链接自身的 http/https 走；老格式由 s= 指定，缺省 http。
  */
 public class QrScanActivity extends Activity implements LifecycleOwner {
     private static final String TAG = "VeyraQrScan";
@@ -751,13 +753,34 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
 
         static TvLogin parse(String text) {
             Uri uri = Uri.parse(text.trim());
-            if (!"veyra".equals(uri.getScheme()) || !"tv-login".equals(uri.getHost()))
+            String scheme, host, port, token, code, name;
+            if ("veyra".equals(uri.getScheme()) && "tv-login".equals(uri.getHost())) {
+                // 老格式深链：veyra://tv-login?h=&p=&t=&c=&n=&s=
+                host = uri.getQueryParameter("h");
+                port = uri.getQueryParameter("p");
+                token = uri.getQueryParameter("t");
+                code = uri.getQueryParameter("c");
+                name = uri.getQueryParameter("n");
+                scheme = uri.getQueryParameter("s");
+                if (!"https".equals(scheme)) scheme = "http";
+            } else if ("http".equals(uri.getScheme()) || "https".equals(uri.getScheme())) {
+                /*
+                 * 新格式：电视二维码改成 http 局域网链接，微信等扫码工具也能打开网页。
+                 * http://host:port/web-login?t=<relay token>&c=<登录码>&n=<设备名>&s=<后端地址>
+                 * apk 扫到它时走直接授权：host/port 从 URL 取，t/c 就是 relay token + 登录码。
+                 * s= 这里是后端地址，不是回传协议 —— 回传协议仍按本链接的 scheme 走。
+                 */
+                scheme = uri.getScheme();
+                host = uri.getHost();
+                port = String.valueOf(uri.getPort());
+                token = uri.getQueryParameter("t");
+                code = uri.getQueryParameter("c");
+                name = uri.getQueryParameter("n");
+            } else {
                 throw new IllegalArgumentException("这不是 Veyra 登录码");
-            String host = uri.getQueryParameter("h");
-            String port = uri.getQueryParameter("p");
-            String token = uri.getQueryParameter("t");
-            String code = uri.getQueryParameter("c");
-            if (host == null || port == null || token == null || code == null)
+            }
+            if (host == null || port == null || token == null || code == null
+                    || port.isEmpty() || "0".equals(port) || "-1".equals(port))
                 throw new IllegalArgumentException("登录码不完整，请刷新二维码");
             int portNumber;
             try {
@@ -765,10 +788,6 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
             } catch (NumberFormatException error) {
                 throw new IllegalArgumentException("登录码里的端口不对，请刷新二维码");
             }
-            // s=https 时回传走 https；老码没有 s= 就默认 http，保持兼容。
-            String scheme = uri.getQueryParameter("s");
-            if (!"https".equals(scheme)) scheme = "http";
-            String name = uri.getQueryParameter("n");
             if (name == null || name.trim().isEmpty()) name = host;
             return new TvLogin(host, portNumber, scheme, token, code, name.trim());
         }
