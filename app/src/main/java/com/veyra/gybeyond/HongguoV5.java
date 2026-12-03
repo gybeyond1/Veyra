@@ -1120,4 +1120,34 @@ final class HongguoV5 {
         }
         throw new IllegalStateException("无法生成播放签名");
     }
+
+    /**
+     * 评论 / 弹幕专用签名：固定走「真机布局」(LAYOUT_VEYRA)，和取址布局开关彻底解耦。
+     *
+     * 背景：评论、弹幕接口（commentapi）在 0.31.110 及以前和播放共用 signPlayback()，
+     * 那时它还是真机布局。v0.31.113 起本地链路把播放签名默认切成 open-emulator
+     * 模拟器布局（播放能通，用户验证过），但评论区服务不认模拟器布局的 helios/medusa，
+     * 结果弹幕、评论全部加载不出来 —— 这就是「本地链路后弹幕评论没了」的根因。
+     *
+     * 这里把评论签名单独固化成 0.31.110 的 signPlayback 原样（helios(ts) 用原版 LICENSE、
+     * medusa 走原版真机布局、branch 判定），这样无论设置页选哪种取址布局，评论弹幕都
+     * 走当初能通的那套，不再被播放布局牵连。
+     */
+    static Signed signComments(String base, LinkedHashMap<String, String> values, byte[] body, long now) {
+        int ts = (int) (now / 1000);
+        for (int offset = 0; offset <= 1023; offset++) {
+            long ticket = now + offset;
+            LinkedHashMap<String, String> all = new LinkedHashMap<>(values);
+            all.put("_rticket", String.valueOf(ticket));
+            String query = encodeQuery(all);
+            if (branch(query, body, ts) != 0) continue;
+            String url = base + "?" + query;
+            LinkedHashMap<String, String> headers = new LinkedHashMap<>();
+            headers.put("x-khronos", String.valueOf(ts));
+            headers.put("x-helios", helios(ts));
+            headers.put("x-medusa", medusa(url, body, ts, all));
+            return new Signed(url, headers);
+        }
+        throw new IllegalStateException("无法生成评论签名");
+    }
 }
