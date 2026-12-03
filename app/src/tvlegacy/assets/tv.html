@@ -79,9 +79,9 @@
             </div>
           </div>
           <div id="lc-password" class="lc-pane" style="display:none">
-            <input id="gate-server" type="text" placeholder="服务器地址（留空用当前配置）" autocomplete="off" spellcheck="false" data-focusable data-key="login:server">
-            <input id="gate-user" type="text" placeholder="账号" autocomplete="username" spellcheck="false" data-focusable data-key="login:user">
-            <input id="gate-pass" type="password" placeholder="登录密码" autocomplete="current-password" data-focusable data-key="login:pass">
+            <div class="gate-field" data-focusable data-key="login:server"><input id="gate-server" type="text" placeholder="服务器地址（留空用当前配置）" autocomplete="off" spellcheck="false"></div>
+            <div class="gate-field" data-focusable data-key="login:user"><input id="gate-user" type="text" placeholder="账号" autocomplete="username" spellcheck="false"></div>
+            <div class="gate-field" data-focusable data-key="login:pass"><input id="gate-pass" type="password" placeholder="登录密码" autocomplete="current-password"></div>
             <button id="gate-btn" class="lc-primary" type="button" data-focusable data-key="login:submit">登录</button>
             <button id="lc-back" class="lc-back" type="button" data-focusable data-key="login:back">← 返回扫码</button>
           </div>
