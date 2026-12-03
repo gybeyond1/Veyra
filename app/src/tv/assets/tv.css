@@ -642,13 +642,17 @@ body.page-windowed #stage{overflow:hidden}
   color:#0fbfa8;font-size:1.4rem;font-weight:600;cursor:pointer;padding:.6rem 1.2rem;border-radius:1rem}
 .login-retry-mini.is-focused{background:rgba(15,191,168,.10);outline:.2rem solid var(--focus)}
 .lc-pane{display:flex;flex-direction:column;gap:1.4rem;flex:1;min-width:0}
-.gate-field{width:100%}
+/* 老 TV 内核 flex 列会把子项压缩：登录按钮一旦被压到 height<2，
+   focusables() 的 box.height<2 过滤就会把它踢出焦点列表 —— 怎么按都选不中。
+   显式 flex-shrink:0 + min-height 钉住，保证它永远在焦点列表里。 */
+.gate-field{width:100%;flex:0 0 auto}
 .lc-pane input{width:100%;background:#fff;border:.15rem solid #dfe3ec;color:#1a1d29;
   border-radius:1.1rem;padding:1.2rem 1.4rem;font-size:1.6rem;outline:none}
 /* 焦点画在包装 div 上（input 不参与焦点导航），选中时也给 input 描边看清在哪一格 */
 .gate-field.is-focused input{border-color:#12e3c8;box-shadow:0 0 0 .3rem rgba(18,227,200,.25)}
 .lc-primary{background:linear-gradient(120deg,#0fbfa8,#12d8c0);color:#fff;border:none;
-  border-radius:2.4rem;padding:1.3rem;font-size:1.7rem;font-weight:700;cursor:pointer;margin-top:.4rem}
+  border-radius:2.4rem;padding:1.3rem;font-size:1.7rem;font-weight:700;cursor:pointer;margin-top:.4rem;
+  flex:0 0 auto;min-height:5.2rem}
 .lc-primary.is-focused{box-shadow:0 0 0 .4rem var(--halo),0 0 0 .8rem var(--focus)}
 .lc-err{color:#e03b3b;font-size:1.5rem;min-height:1.8rem;text-align:center;margin-top:.6rem}
 .login-ver{text-align:center;font-size:1.3rem;color:#c0c6d3;margin-top:1rem;letter-spacing:.1rem}
