@@ -60,24 +60,37 @@
     <div class="login-stage">
       <section class="login-brand">
         <div class="login-brand-logo">veyra</div>
-        <div class="login-brand-title"><h1>veyra 短剧聚合平台</h1></div>
+        <div class="login-brand-title">
+          <img id="brand-logo-img" class="brand-logo-img" alt="Veyra">
+          <h1>veyra 短剧聚合平台</h1>
+        </div>
         <p class="login-brand-sub">汇聚多元短剧，一站式流畅观看</p>
         <div class="login-posters" id="login-posters" aria-hidden="true"></div>
+        <div class="login-feats">
+          <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M8 5v14"/></svg>海量短剧</span>
+          <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="18" cy="17" r="2"/></svg>智能聚合</span>
+          <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>极速播放</span>
+        </div>
+        <p class="login-brand-desc">veyra 为用户提供短剧内容聚合、分类浏览与快速播放服务，打造统一的沉浸式观看入口。</p>
       </section>
       <section class="login-card">
         <h2>欢迎登录</h2>
         <p class="login-tip" id="login-tip">扫码进入 veyra 观看世界</p>
         <div class="login-main" id="login-main">
+          <!-- 扫码态：二维码（下方单独「刷新二维码」） + 账号密码入口 -->
           <div class="login-scan" id="login-scan">
             <div class="login-qr-wrap">
-              <div class="login-qr-box"><div id="login-qr"></div><span class="login-qr-logo">V</span></div>
+              <div class="login-qr-box"><div id="login-qr"></div><img id="login-qr-logo" class="login-qr-logo" alt=""></div>
               <p id="qr-hint" class="qr-hint-v2">正在生成二维码…</p>
+              <button id="login-retry" class="login-retry-mini" type="button" data-focusable data-key="login:retry">↻ 刷新二维码</button>
             </div>
             <div class="login-acts">
               <button id="login-password" class="login-btn login-btn-primary" type="button" data-focusable data-key="login:password">账号密码登录</button>
-              <button id="login-retry" class="login-btn login-btn-outline" type="button" data-focusable data-key="login:retry">刷新二维码</button>
             </div>
           </div>
+          <!-- 账号密码态：data-focusable 放在包装 div 上（和搜索框同款）。
+               input 自己不带 data-focusable，否则焦点系统一选中就 el.focus() 弹键盘，
+               typing=true 把所有方向键吃掉，上下就切不动字段了。OK 时才 focus 弹键盘。 -->
           <div id="lc-password" class="lc-pane" style="display:none">
             <div class="gate-field" data-focusable data-key="login:server"><input id="gate-server" type="text" placeholder="服务器地址（留空用当前配置）" autocomplete="off" spellcheck="false"></div>
             <div class="gate-field" data-focusable data-key="login:user"><input id="gate-user" type="text" placeholder="账号" autocomplete="username" spellcheck="false"></div>

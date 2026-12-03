@@ -580,54 +580,67 @@ body.page-windowed #stage{overflow:hidden}
 }
 #account{z-index:28;background:rgba(6,8,10,.96)}
 
-/* ===== 登录门：照 WebUI 视觉（深色海报墙 + 左侧品牌 + 右侧浅色卡）===== */
+/* ===== 登录门：照 WebUI 视觉（深色斜排海报墙 + 左侧品牌 + 右侧浅色卡）===== */
 .login-gate{background:#0b0e16;overflow:hidden}
 .login-bg{position:absolute;inset:0;overflow:hidden;pointer-events:none}
+/* 6×5 整齐网格斜放，每格自己压暗，和 WebUI 的 .hg-poster 一致 */
 .login-bg .hg-wall{position:absolute;left:-30%;top:-30%;width:160%;height:160%;
   display:grid;grid-template-columns:repeat(6,1fr);grid-template-rows:repeat(5,1fr);gap:1rem;
   transform:rotate(-13deg);transform-origin:center;opacity:.9}
-.login-bg .hg-wall i{display:block;border-radius:1rem;background-color:#1d2230;
-  background-size:cover;background-position:center;background-repeat:no-repeat;opacity:.85}
+.login-bg .hg-wall i{display:block;border-radius:.9rem;background-color:#1d2230;
+  background-size:cover;background-position:center;background-repeat:no-repeat;
+  filter:brightness(.42) saturate(.8);box-shadow:0 .6rem 1.8rem rgba(0,0,0,.45)}
 .login-bg .hg-shade{position:absolute;inset:0;
-  background:radial-gradient(120% 85% at 50% 30%,rgba(11,14,22,.58) 0%,rgba(11,14,22,.84) 55%,rgba(11,14,22,.97) 100%)}
-.login-stage{position:relative;display:flex;align-items:center;justify-content:center;gap:7rem;
-  width:100%;max-width:150rem;padding:0 6rem}
-.login-brand{flex:1 1 60rem;max-width:74rem;color:#fff}
-.login-brand-logo{font-size:3rem;font-weight:900;letter-spacing:-.1rem;margin-bottom:4rem;
+  background:radial-gradient(120% 85% at 50% 30%,rgba(11,14,22,.42) 0%,rgba(11,14,22,.72) 55%,rgba(11,14,22,.92) 100%)}
+.login-stage{position:relative;display:flex;align-items:center;justify-content:center;gap:5.6rem;
+  width:100%;max-width:156rem;padding:0 5rem}
+.login-brand{flex:1 1 60rem;max-width:76rem;color:#fff}
+.login-brand-logo{font-size:3rem;font-weight:900;letter-spacing:-.1rem;margin-bottom:3.4rem;
   background:linear-gradient(120deg,#12e3c8,#7de2ff);-webkit-background-clip:text;background-clip:text;color:transparent}
-.login-brand-title h1{font-size:5rem;line-height:1.15;margin:0;font-weight:850;letter-spacing:-.1rem}
-.login-brand-sub{font-size:2rem;color:#aab3c5;margin:1.2rem 0 3rem}
-.login-posters{position:relative;height:25rem;max-width:58rem}
-.login-posters i{position:absolute;bottom:1rem;width:11rem;height:16rem;border-radius:1.1rem;
-  background-color:#1d2230;background-size:cover;background-position:center;background-repeat:no-repeat;
-  box-shadow:0 1.2rem 3rem rgba(0,0,0,.6)}
-.login-posters .p0{left:0;transform:rotate(-18deg) scale(.78);opacity:.7}
-.login-posters .p1{left:6rem;transform:rotate(-11deg) scale(.87);opacity:.84}
-.login-posters .p2{left:13rem;transform:rotate(-4deg) scale(.94);opacity:.94}
-.login-posters .p3{left:20rem;bottom:1.2rem;width:11.5rem;height:17rem;transform:rotate(2deg);
-  box-shadow:0 0 0 .2rem rgba(18,227,200,.5),0 1.8rem 4rem rgba(0,0,0,.7)}
-.login-posters .p4{left:28rem;transform:rotate(9deg) scale(.94);opacity:.94}
-.login-posters .p5{left:35rem;transform:rotate(16deg) scale(.85);opacity:.84}
-.login-posters .p6{left:42rem;transform:rotate(22deg) scale(.76);opacity:.7}
+.login-brand-title{display:flex;align-items:center;gap:1.4rem;margin-bottom:1.2rem}
+.login-brand-title .brand-logo-img{width:4.4rem;height:4.4rem;flex:none;border-radius:1.1rem;
+  object-fit:contain;box-shadow:0 .6rem 1.8rem rgba(0,0,0,.4)}
+.login-brand-title h1{font-size:4.4rem;line-height:1.15;margin:0;font-weight:850;letter-spacing:-.1rem}
+.login-brand-sub{font-size:1.7rem;color:#aab3c5;margin:0 0 2.2rem}
+.login-posters{position:relative;height:25rem;max-width:58rem;margin:0 auto 2.2rem}
+.login-posters i{position:absolute;bottom:.6rem;width:10.8rem;height:16.2rem;border-radius:1.1rem;
+  background-color:#222;background-size:cover;background-position:center;background-repeat:no-repeat;
+  transform-origin:bottom center;box-shadow:0 1.2rem 3rem rgba(0,0,0,.6);
+  filter:brightness(1.15) saturate(1.05)}
+.login-posters .p0{left:.4rem;transform:rotate(-18deg) scale(.78);opacity:.72;z-index:1}
+.login-posters .p1{left:6.2rem;transform:rotate(-11deg) scale(.87);opacity:.84;z-index:2}
+.login-posters .p2{left:12.6rem;transform:rotate(-4deg) scale(.94);opacity:.94;z-index:3}
+.login-posters .p3{left:19.6rem;bottom:.8rem;width:11.4rem;height:17.2rem;transform:rotate(2deg);z-index:6;
+  box-shadow:0 0 0 .2rem rgba(18,227,200,.5),0 1.8rem 4rem rgba(0,0,0,.7);border-radius:1.2rem}
+.login-posters .p4{left:26.8rem;transform:rotate(9deg) scale(.94);opacity:.94;z-index:5}
+.login-posters .p5{left:33.6rem;transform:rotate(16deg) scale(.85);opacity:.84;z-index:4}
+.login-posters .p6{left:40rem;transform:rotate(22deg) scale(.76);opacity:.7;z-index:3}
+.login-feats{display:flex;gap:2.6rem;margin-bottom:2rem;flex-wrap:wrap}
+.login-feat{display:flex;align-items:center;gap:.8rem;font-size:1.5rem;color:#dbe2ef;font-weight:600}
+.login-feat svg{width:2.2rem;height:2.2rem;color:#12e3c8}
+.login-brand-desc{font-size:1.3rem;line-height:1.9;color:#7f8aa0;max-width:44rem;margin:0}
 
 /* 右侧浅色登录卡 */
-.login-card{flex:0 0 52rem;width:52rem;padding:4rem 4rem 2.8rem;color:#1a1d29;
+.login-card{flex:0 0 52rem;width:52rem;padding:4rem 3.8rem 2.8rem;color:#1a1d29;
   background:linear-gradient(155deg,#fff 0%,#f2f4fb 100%);border-radius:2.2rem;
   box-shadow:0 0 0 .15rem rgba(176,107,255,.55),0 0 2.6rem rgba(176,107,255,.35),0 3rem 8rem rgba(0,0,0,.5)}
 .login-card h2{text-align:center;font-size:2.9rem;margin:0 0 .8rem;color:#4a5163;font-weight:750}
 .login-card .login-tip{text-align:center;font-size:1.5rem;color:#9aa1b2;margin:0 0 2.4rem}
 .login-main{display:flex;align-items:center;justify-content:center;min-height:27rem;width:100%}
-.login-scan{display:flex;gap:2.2rem;align-items:center;width:100%}
+.login-scan{display:flex;gap:3.4rem;align-items:center;width:100%}
 .login-qr-wrap{width:19rem;flex:none;text-align:center}
 .login-qr-box{width:19rem;height:19rem;background:#fff;border-radius:1.2rem;padding:.8rem;
   box-shadow:0 .6rem 2rem rgba(20,24,40,.12);position:relative}
 .login-qr-box>div:first-child svg{display:block;width:100%;height:100%}
 .login-qr-logo{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
   width:3.6rem;height:3.6rem;border-radius:.9rem;background:#fff;padding:.3rem;
-  font-size:1.8rem;font-weight:900;color:#0fbfa8;display:flex;align-items:center;justify-content:center;
   box-shadow:0 .2rem .8rem rgba(0,0,0,.12)}
 .qr-hint-v2{font-size:1.35rem;color:#8b93a5;text-align:center;line-height:1.5;margin:1rem 0 0}
-.login-acts{flex:1;display:flex;flex-direction:column;gap:3.2rem}
+/* 刷新二维码：从原来的按钮组里挪到二维码下方，和「账号密码登录」主按钮彻底分开 */
+.login-retry-mini{display:inline-block;margin:1.4rem auto 0;background:none;border:none;
+  color:#0fbfa8;font-size:1.4rem;font-weight:600;cursor:pointer;padding:.6rem 1.2rem;border-radius:1rem}
+.login-retry-mini.is-focused{background:rgba(15,191,168,.10);outline:.2rem solid var(--focus)}
+.login-acts{flex:1;display:flex;flex-direction:column;gap:2rem}
 .login-btn{border-radius:2.4rem;padding:1.4rem 1rem;font-size:1.65rem;font-weight:700;
   text-align:center;border:.15rem solid transparent;width:100%;cursor:pointer}
 .login-btn.is-focused{box-shadow:0 0 0 .4rem var(--halo),0 0 0 .8rem var(--focus)}
