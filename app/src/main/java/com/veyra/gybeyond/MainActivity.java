@@ -67,6 +67,12 @@ public final class MainActivity extends Activity {
     /* 4 条太紧：打开详情时 detail + 收藏状态 + 观看进度 + 片单同时进来就占满了，
        任何一条慢一点，后面的全排队。6 条既能并行又不至于把手机网络挤死。 */
     private final ExecutorService requests = Executors.newFixedThreadPool(6);
+    /* 后台自动网络任务（账号同步、设备心跳轮询、热更新检查、远程配置恢复）专用池。
+       这些请求会打用户的后端，后端合并/忙碌时每个要占住线程 8~12 秒（读超时）。
+       以前它们和前端 api('home')/api('library') 共用 requests 池，后端一卡就把
+       6 个线程占满，纯本地的界面请求只能排队 —— 表现就是「后端卡连切底栏都卡」。
+       分流到独立池后，后端再慢也只堵这里，前台交互专用 requests 池不受影响。 */
+    private final ExecutorService backendRequests = Executors.newFixedThreadPool(3);
     private final ExecutorService localRequests = Executors.newSingleThreadExecutor();
     /* 封面单独一条池：一屏 20 多张，2 个线程就是两路串行，每张境外 CDN 300ms~3s，
        24 张排下来要十几秒 —— 用户看到的就是「封面一张一张往外蹦」。8 路和 OkHttp
@@ -314,6 +320,7 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         com.hongguotv.core.AppContext.init(this);
+        HongguoRepository.setContext(this);   // 公开源封面磁盘缓存要用应用上下文
         installCrashLogger();
         // 形态是编译期常量：电视包恒为 tv，手机包按最小宽度分 phone / tablet。
         // 这里不再有任何探测或多重兜底 —— 包是分开打的，形态没有"猜错"的余地。
@@ -500,7 +507,7 @@ public final class MainActivity extends Activity {
     }
 
     private void checkHotUpdates() {
-        requests.execute(() -> {
+        backendRequests.execute(() -> {
             try {
                 JSONObject status = hotUpdates.check(false);
                 runOnUiThread(() -> {
@@ -634,7 +641,7 @@ public final class MainActivity extends Activity {
             applyPendingResources();
             checkHotUpdates();
         }
-        if (account != null && account.isLoggedIn()) requests.execute(() -> {
+        if (account != null && account.isLoggedIn()) backendRequests.execute(() -> {
             try {
                 account.sync();
                 runOnUiThread(() -> webView.evaluateJavascript("window.hgCloudSynced && window.hgCloudSynced()", null));
@@ -685,7 +692,7 @@ public final class MainActivity extends Activity {
         if (account == null || !account.isLoggedIn()) return;
         if (deviceLink == null) deviceLink = new DeviceLink(this, account);
         final DeviceLink link = deviceLink;
-        requests.execute(() -> {
+        backendRequests.execute(() -> {
             try {
                 if (!deviceRegistered) {
                     link.register();
@@ -1323,6 +1330,7 @@ public final class MainActivity extends Activity {
         }
         if (textRelay != null) { textRelay.stop(); textRelay = null; }
         requests.shutdownNow();
+        backendRequests.shutdownNow();
         localRequests.shutdownNow();
         coverRequests.shutdownNow();
         if (webView != null) {
@@ -1924,7 +1932,7 @@ public final class MainActivity extends Activity {
             }
             case "bookmark": {
                 boolean saved = store.toggleBookmark(args);
-                if (account.isLoggedIn()) requests.execute(() -> {
+                if (account.isLoggedIn()) backendRequests.execute(() -> {
                     try { account.sync(); } catch (Exception error) { Log.w(TAG, "收藏稍后同步", error); }
                 });
                 return saved;
@@ -1933,8 +1941,8 @@ public final class MainActivity extends Activity {
             case "get-progress": return store.getProgress(args.optString("id"), args.optInt("episode", 1));
             // 详情页「继续播放」：取这部剧最近一次看到哪集、哪一秒
             case "latest-progress": return store.latestProgress(args.optString("id"));
-            case "clear-history": store.clearHistory(); if (account.isLoggedIn()) requests.execute(() -> { try { account.sync(); } catch (Exception ignored) { } }); return true;
-            case "clear-bookmarks": store.clearBookmarks(); if (account.isLoggedIn()) requests.execute(() -> { try { account.sync(); } catch (Exception ignored) { } }); return true;
+            case "clear-history": store.clearHistory(); if (account.isLoggedIn()) backendRequests.execute(() -> { try { account.sync(); } catch (Exception ignored) { } }); return true;
+            case "clear-bookmarks": store.clearBookmarks(); if (account.isLoggedIn()) backendRequests.execute(() -> { try { account.sync(); } catch (Exception ignored) { } }); return true;
             case "clear-content-cache": store.clearCache(); repository.clearCovers(); return true;
             case "copy-text": {
                 String text = args.optString("text", "");
@@ -2290,7 +2298,7 @@ public final class MainActivity extends Activity {
      */
     private void restoreAccountRemotes() {
         if (account == null || !account.isLoggedIn()) return;
-        requests.execute(() -> {
+        backendRequests.execute(() -> {
             try {
                 boolean changed = RemoteStore.restoreFromAccount(this, account.restoreRemotes());
                 remotesRestored = true;
@@ -2310,7 +2318,7 @@ public final class MainActivity extends Activity {
         remotesRestored = false;
         runOnUiThread(this::startDeviceLoop);
         restoreAccountRemotes();
-        requests.execute(() -> {
+        backendRequests.execute(() -> {
             try {
                 account.sync();
                 runOnUiThread(() -> webView.evaluateJavascript("window.hgCloudSynced && window.hgCloudSynced()", null));
@@ -2325,7 +2333,7 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshAccountSilently(AccountService service, String userId) {
-        requests.execute(() -> {
+        backendRequests.execute(() -> {
             try {
                 JSONObject refreshed = service.refreshProfile();
                 if (!service.isLoggedIn() || !userId.equals(service.userId()) || !userId.equals(refreshed.optString("userId"))) return;

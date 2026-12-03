@@ -897,13 +897,22 @@ function applyBannerPalette(image) {
 function coverKey(url) {
   try { return new URL(url).pathname; } catch { return String(url).split('?')[0]; }
 }
-function getCover(url) {
-  const key = coverKey(url);
+function getCover(url, w = 0) {
+  /* 缓存 key 必须带宽度：同一张海报在网格(300)、详情(640)、轮播(960) 各要一份不同尺寸，
+     不带 w 会串尺寸。原生 CoverShrink 会按 w 降采样，跨桥接的 base64 体积骤降 ——
+     手机端以前从不传 w，一屏几十张原图 base64 同时堆在内存里，是卡顿/闪退的主因。 */
+  const key = coverKey(url) + '@' + w;
   if (coverRequests.has(key)) return coverRequests.get(key);
-  const request = api('cover', { url }).catch(error => { coverRequests.delete(key); throw error; });
+  const request = api('cover', w > 0 ? { url, w } : { url }).catch(error => { coverRequests.delete(key); throw error; });
   coverRequests.set(key, request);
   if (coverRequests.size > 80) coverRequests.delete(coverRequests.keys().next().value);
   return request;
+}
+/* 按图片用途给目标宽度：轮播大图 960、详情海报 640、其余网格小图 300。 */
+function coverWidthFor(image) {
+  if (image.classList.contains('hero-image') || image.closest('.hero-slide,.category-spotlight')) return 960;
+  if (image.closest('.detail-art')) return 640;
+  return 300;
 }
 async function loadCoverInto(image) {
   const url = image.dataset.cover;
@@ -919,10 +928,11 @@ async function loadCoverInto(image) {
   }
   image.dataset.loading = '1';
   const poster = image.closest('.poster');
+  const coverW = coverWidthFor(image);
   try {
     let data;
-    try { data = await getCover(url); }
-    catch { await new Promise(resolve => setTimeout(resolve, 450)); data = await getCover(url); }
+    try { data = await getCover(url, coverW); }
+    catch { await new Promise(resolve => setTimeout(resolve, 450)); data = await getCover(url, coverW); }
     if (!image.isConnected || image.dataset.cover !== url) return;
     await new Promise((resolve, reject) => {
       image.onload = () => { image.onload = image.onerror = null; resolve(); };
@@ -936,7 +946,7 @@ async function loadCoverInto(image) {
     delete image.dataset.retryAfter;
     if (image.classList.contains('hero-image')) applyBannerPalette(image);
   } catch (error) {
-    coverRequests.delete(coverKey(url));
+    coverRequests.delete(coverKey(url) + '@' + coverW);
     if (image.isConnected) {
       image.removeAttribute('src');
       poster?.classList.remove('loading');
@@ -1120,7 +1130,7 @@ async function changeBanner(targetIndex, direction, automatic = false) {
   let incoming = null;
   try {
     const item = slides[targetIndex];
-    const data = item.kind === 'campaign' ? campaignArtwork(item) : await getCover(item.cover);
+    const data = item.kind === 'campaign' ? campaignArtwork(item) : await getCover(item.cover, 960);
     const template = document.createElement('template');
     template.innerHTML = route === 'category' ? categorySlide(item, targetIndex, slides.length) : heroSlide(item, targetIndex, slides.length);
     incoming = template.content.firstElementChild;
@@ -1228,7 +1238,7 @@ function renderHome() {
       <div class="home-continue">${continueWatchingMarkup()}</div>
       ${sections}</div>`;
   hydrateImages();
-  slides.forEach(item => { if (item.cover) getCover(item.cover).catch(() => {}); });
+  slides.forEach(item => { if (item.cover) getCover(item.cover, 960).catch(() => {}); });
   scheduleBannerAuto();
   window.__bingeUpdateChrome && window.__bingeUpdateChrome();
 }
@@ -5037,6 +5047,7 @@ let touching = false;   // 手指是否仍按在屏幕上：切页轨道的兜�
 // 目标页 DOM 缓存：key -> 节点克隆。滑动提交后写入，命中即免骨架。
 const swipePageCache = new Map();
 let swipePrefetchBusy = false;
+let prefetchRetryTimer = 0;
 // swipeSaveGuard： adopting 窗口内禁止 swipeSaveCurrent（见下方说明）
 // swipeAdopting： 告诉下一次 go*()“目标页 DOM 已经就位，别再渲染一遍”
 let swipeSaveGuard = false;
@@ -5114,6 +5125,16 @@ async function swipePrefetch(keyOrFn, prepare, render) {
 
 async function swipePrefetchAll() {
   if (swipePrefetchBusy || document.hidden || state.route === 'detail') return;
+  /* 网络繁忙降级：前台还有一堆封面/数据在途时不再后台预取其它底栏页。
+     后端合并、上游卡的时候，预取会和前台抢线程池、抢内存（每页克隆完整 DOM + 预解码
+     24 张海报），把本来就卡的界面拖到闪退。前台在途请求清零后再补预取，用户体验不受影响。 */
+  if (coverRequests.size > 8) {
+    if (!prefetchRetryTimer) prefetchRetryTimer = setTimeout(() => {
+      prefetchRetryTimer = 0;
+      swipePrefetchAll().catch(() => { });
+    }, 2500);
+    return;
+  }
   const homeJob = ['home', async () => {
     // 私密首页的数据是我们自己按「两个源站分类」拼的，本地快照就是它的缓存：
     // 不用再去问后端那个已经不再用于渲染的 /home（慢，而且形态对不上）
@@ -6331,9 +6352,9 @@ function heroBuildPartner(ht, dir) {
   ht.hero.appendChild(node);
   const img = node.querySelector('img');
   if (img) {
-    getCover(item.cover).then(src => { if (ht.partner === node && src) img.src = src; }).catch(() => { });
+    getCover(item.cover, 960).then(src => { if (ht.partner === node && src) img.src = src; }).catch(() => { });
     if (item.kind !== 'campaign' && state.route === 'home') {
-      getCover(item.cover).then(() => { if (ht.partner === node) applyBannerPalette(img); }).catch(() => { });
+      getCover(item.cover, 960).then(() => { if (ht.partner === node) applyBannerPalette(img); }).catch(() => { });
     }
   }
   ht.partner = node; ht.partnerDir = dir;
@@ -6880,7 +6901,7 @@ function updateBingePoster(info) {
   img.removeAttribute('src');
   if (!cover) return;
   img.alt = (info.title || '当前剧集') + ' 海报';
-  getCover(cover).then(src => {
+  getCover(cover, 640).then(src => {
     if (!isCurrent()) return;
     img.onload = () => { if (isCurrent()) box.hidden = false; };
     img.onerror = () => { if (isCurrent()) { box.hidden = true; img.removeAttribute('src'); } };

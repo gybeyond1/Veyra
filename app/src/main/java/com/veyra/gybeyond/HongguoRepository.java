@@ -25,6 +25,13 @@ final class HongguoRepository {
      * 拿到的是带新签名参数的新 URL，HongguoPlayback 池里按旧 URL 预热好的实例直接作废。
      * 表现就是「刚看过这一集，退出去再点进来还是要等」。
      */
+    /* 封面磁盘缓存用的应用上下文：在 MainActivity.onCreate 里设置一次（进程级）。
+       HongguoDirect.context() 在本工程里从未 init，拿不到 Context，所以单独存一份。 */
+    private static volatile android.content.Context appContext;
+    static void setContext(android.content.Context context) {
+        if (context != null) appContext = context.getApplicationContext();
+    }
+
     private static final LruCache<String, Detail> details = new LruCache<>(32);
     /** 各层详情分别拿到几集（只给空态诊断用，不进正常页面）。 */
     private static final java.util.Map<String, String> detailNotes =
@@ -519,6 +526,20 @@ final class HongguoRepository {
 
     String coverData(String url) throws Exception {
         if (!url.startsWith("https://")) throw new IllegalArgumentException("无效封面地址");
+        /* 磁盘缓存：以前每次都从红果图床重下原图（最大 5MB）再转 base64 跨桥接，
+           一屏几十张海报同时下载 + 大字符串堆在主线程，是卡顿和 OOM 闪退的主因。
+           私密源（SiteRepository）早就有磁盘缓存，公开源一直裸奔 —— 这里补上。
+           缓存只按 URL 路径存原图，缩放（CoverShrink.fit）仍由调用端按 w 决定。 */
+        java.io.File cacheFile = coverCacheFile(url);
+        if (cacheFile != null && cacheFile.isFile()) {
+            try {
+                byte[] cached = java.nio.file.Files.readAllBytes(cacheFile.toPath());
+                if (cached.length > 0) {
+                    cacheFile.setLastModified(System.currentTimeMillis());
+                    return "data:" + sniffImage(cached) + ";base64," + Base64.encodeToString(cached, Base64.NO_WRAP);
+                }
+            } catch (Throwable ignore) { /* 缓存坏了就重下 */ }
+        }
         /* 红果图床（*.byteimg.com）对纯 UA 的裸请求偶尔回 403，带上站点 Referer 更稳；
            其它域名的图带 Referer 也不敏感。 */
         Request request = new Request.Builder().url(url)
@@ -532,7 +553,41 @@ final class HongguoRepository {
             String type = response.header("Content-Type", "");
             String mime = type.isEmpty() ? sniffImage(bytes) : type.split(";")[0];
             if (!mime.startsWith("image/")) throw new IllegalStateException("封面不是图片");
+            if (cacheFile != null) {
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(cacheFile)) { out.write(bytes); }
+                catch (Throwable ignore) { /* 写缓存失败不影响本次显示 */ }
+                trimCoverCache(cacheFile.getParentFile());
+            }
             return "data:" + mime + ";base64," + Base64.encodeToString(bytes, Base64.NO_WRAP);
+        }
+    }
+
+    /** 缓存无上限会越攒越多：超过 300 张时按修改时间删掉最旧的一批，别让它反过来拖慢启动。 */
+    private static void trimCoverCache(java.io.File dir) {
+        if (dir == null) return;
+        java.io.File[] files = dir.listFiles();
+        if (files == null || files.length <= 300) return;
+        java.util.Arrays.sort(files, (a, b) -> Long.compare(a.lastModified(), b.lastModified()));
+        int remove = files.length - 240;   // 留 240，一次删掉多一批，免得每张都触发清理
+        for (int i = 0; i < remove; i++) {
+            try { files[i].delete(); } catch (Throwable ignore) { }
+        }
+    }
+
+    /** 封面磁盘缓存路径：app cache/covers/<sha256前缀>.img；拿不到 Context 时返回 null（退化为不缓存）。 */
+    private static java.io.File coverCacheFile(String url) {
+        android.content.Context ctx = appContext;
+        if (ctx == null) return null;
+        java.io.File dir = new java.io.File(ctx.getCacheDir(), "hg-covers");
+        if (!dir.isDirectory() && !dir.mkdirs()) return null;
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] hash = md.digest(url.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            StringBuilder key = new StringBuilder();
+            for (int i = 0; i < 16; i++) key.append(String.format("%02x", hash[i] & 0xff));
+            return new java.io.File(dir, key + ".img");
+        } catch (Throwable error) {
+            return null;
         }
     }
 
