@@ -2223,15 +2223,30 @@ function importLocalVideos() {
     const now = Date.now();
     const old = tasks[id];
     const episodes = files.map(x => ({ index: x.index, url: '', key: '', _ok: true }));
+
+    // 重扫绝不能覆盖已有任务的运行时状态（status/progress/output/error）。
+    // 原因：mergeStage 持有 tasks[id] 这个对象引用在逐阶段写进度；以前这里每次扫描都
+    // new 一个新对象整个替换 tasks[id] 并写死 status='ready'，于是：
+    //   ① 合并中途被扫到 → status 被打回 ready，前端进度消失、又显示「合并」按钮，
+    //      但旧对象仍在后台跑转码（用户看到的现象）；
+    //   ② 已 done 的成片被扫到 → 状态被刷回「待合并」，已合并成果在 UI 上丢失。
+    // 正确做法：已有任务只原地刷新文件清单/标题/时间，保留其它一切状态，且不替换对象引用。
+    if (old) {
+      old.episodes = episodes;
+      old.title = title;
+      old.updatedAt = now;
+      continue;
+    }
+
     const task = {
-      id, source: '', title, seriesId: (old && old.seriesId) || '',
-      cover: (old && old.cover) || '',
+      id, source: '', title, seriesId: '',
+      cover: '',
       episodes, status: 'ready', owner: '',
-      output: (old && old.output) || (fs.existsSync(path.join(dir, title + '.mp4')) ? path.join(dir, title + '.mp4') : ''),
+      output: (fs.existsSync(path.join(dir, title + '.mp4')) ? path.join(dir, title + '.mp4') : ''),
       failedEpisodes: [], localImport: true, localSeason: 0, localDir: dir,
       progress: { phase: 'ready', episode: files.length, total: files.length, percent: 100,
         detail: `本地 ${files.length} 集，可就地合并` },
-      createdAt: (old && old.createdAt) || now, updatedAt: now, error: '',
+      createdAt: now, updatedAt: now, error: '',
     };
     tasks[id] = task;
     imported.push(task);
