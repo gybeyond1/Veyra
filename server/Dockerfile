@@ -9,9 +9,23 @@ FROM node:22-bookworm-slim
 
 # 下载/合并依赖：ffmpeg（concat 合并 + ffprobe 编码探测）；
 # curl：proxy-fetch.js 抓取底层 + 入口脚本探测签名服务是否就绪。
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg curl ca-certificates \
+#
+# 2026-12-04：分集合并的 HEVC 转码优先走 VAAPI 核显（N100 实测 ~90fps，
+# 比 libx265 veryfast 的 5-6fps 快一个数量级；QSV 因 legacy libmfx 在 i915+iHD 上
+# 建不了 MFX session 不可用，故走 VAAPI）。驱动 intel-media-va-driver-non-free
+# 在 Debian 的 non-free 区，必须先把源从 main 扩到含 non-free/non-free-firmware，
+# 否则 apt 装不到驱动、重建镜像后 VAAPI 静默失效退回软编。
+RUN sed -i '/^Components:/s/main$/main contrib non-free non-free-firmware/' \
+      /etc/apt/sources.list.d/debian.sources \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+      ffmpeg curl ca-certificates \
+      intel-media-va-driver-non-free vainfo \
     && rm -rf /var/lib/apt/lists/*
+
+# 固定用 iHD 驱动（避免误加载老的 i965）；容器有 /dev/dri 直通时才生效，
+# 无核显环境 VAAPI 探测会失败并自动回退 libx265，不影响其它部署。
+ENV LIBVA_DRIVER_NAME=iHD
 
 # 播放签名服务：JRE + 应用目录（含 libmetasec_ml.so）。
 COPY --from=signer /opt/java/openjdk /opt/java/openjdk

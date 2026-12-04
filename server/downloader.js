@@ -874,10 +874,19 @@ async function mergeEpisodes(episodeFiles, outputPath, workDir, report) {
       // 编码方向照多数派：多数派 hevc 走硬件优先列表，绝大多数场景是 x264
       if (vT.codec === 'hevc') {
         const enc = (await hevcEncoderList())[0] || 'libx265';
-        // QSV 入口要 nv12：在 filter 链末尾补 format=nv12（放 pf 之后、编码之前）
-        const vfFilters = enc === 'hevc_qsv' ? [...filters, 'format=nv12'] : filters;
+        /* VAAPI/QSV 入口 requires：VAAPI 必须 format=nv12,hwupload 把软件帧上传成硬件帧；
+         * QSV 只要 format=nv12。都在 filter 链末尾、编码之前补。 */
+        const vfFilters = enc === 'hevc_vaapi' ? [...filters, 'format=nv12', 'hwupload']
+          : enc === 'hevc_qsv' ? [...filters, 'format=nv12'] : filters;
+        /* VAAPI 的 -init_hw_device 是全局选项，必须放在第一个 -i 之前。
+         * args 里的 -i 已在上面 push，这里 unshift 到最前；记录插入数供回退时移除。 */
+        let preOpts = 0;
+        if (enc === 'hevc_vaapi') {
+          args.unshift('-init_hw_device', 'vaapi=va:/dev/dri/renderD128');
+          preOpts = 2;
+        }
         const encArgs = mergeHevcEncoderArgs(enc, vT);
-        videoSeg = { start: args.length, vf: vfFilters.join(','), encArgs, enc };
+        videoSeg = { start: args.length, vf: vfFilters.join(','), encArgs, enc, preOpts };
         args.push('-vf', videoSeg.vf, ...encArgs);
       } else {
         const fallback = String(vT.pixFmt).includes('10') ? 'high10' : 'high';
@@ -916,9 +925,12 @@ async function mergeEpisodes(episodeFiles, outputPath, workDir, report) {
       if (videoSeg && videoSeg.enc !== 'libx265') {
         console.warn(`[merge] 第 ${i + 1} 集 ${videoSeg.enc} 编码失败，回退 libx265 重编: ${e.message}`);
         const fbArgs = mergeHevcEncoderArgs('libx265', vT);
-        // 去掉 format=nv12（libx265 用多数派 pixFmt）；把这段参数整段替换
-        const fbVf = videoSeg.vf.split(',').filter(x => x !== 'format=nv12').join(',');
+        /* 回退到软件编码：vf 链里 VAAPI 的 hwupload / QSV 的 format=nv12 都要去掉，
+         * libx265 吃普通软件帧并用多数派 pixFmt。先替换视频段（用原 start），
+         * 再移除开头前置的 -init_hw_device（顺序不能反，否则 start 会前移错位）。 */
+        const fbVf = videoSeg.vf.split(',').filter(x => x !== 'format=nv12' && x !== 'hwupload').join(',');
         args.splice(videoSeg.start, 2 + videoSeg.encArgs.length, '-vf', fbVf, ...fbArgs);
+        if (videoSeg.preOpts) args.splice(0, videoSeg.preOpts);
         try { fs.rmSync(cooked, { force: true }); } catch { /* ignore */ }
         await runFFmpeg(args);
         console.log(`[merge] 第 ${i + 1} 集 libx265 回退成功`);
@@ -1400,8 +1412,12 @@ function cleanupHg(segFiles, keyFiles, mapFile) {
   if (mapFile) { try { fs.rmSync(mapFile, { force: true }); } catch { } }
 }
 
-/** 探测可用 HEVC 编码器：优先核显 QSV / NVENC（NAS 上快一个数量级），
- *  再 libx265，都没有就退到 libkvazaar（部分 ffmpeg 构建带它不带 x265）。 */
+/** 探测可用 HEVC 编码器：优先 VAAPI（Intel/AMD 核显通杀，N100 实测 ~90fps，
+ *  比 libx265 veryfast 的 5-6fps 快一个数量级），其次 QSV / NVENC，
+ *  再 libx265，都没有就退到 libkvazaar（部分 ffmpeg 构建带它不带 x265）。
+ *  QSV 放 VAAPI 之后：Debian 12 的 ffmpeg5 带 legacy libmfx，在 i915+iHD 组合上
+ *  建不了 MFX session（实测 Error initializing an internal MFX session: unsupported），
+ *  改造要 oneVPL+ffmpeg7 不值当；VAAPI 直接走 libva，兼容性更好。 */
 let hevcEncoders = null;
 let hevcEncodersPromise = null;
 async function hevcEncoderList() {
@@ -1411,20 +1427,30 @@ async function hevcEncoderList() {
     const out = await runCapture('ffmpeg', ['-hide_banner', '-encoders'], { timeoutMs: 20_000 });
     const txt = String(out.stdout || '');
     const list = [];
-    /* 设备节点存在 ≠ 真能编码：QSV 常见「/dev/dri 在、encoders 有 hevc_qsv，
-     * 但 mfx 初始化失败（Error initializing an internal MFX session）」。
-     * 这里对每个硬件编码器做一次 0.5 秒真编探测，通过才纳入候选；
+    /* 设备节点存在 ≠ 真能编码：每次硬件探测都跑一次 0.5 秒真编，通过才纳入候选。
      * 探测走 runCapture（异步，不阻塞事件循环），结果随列表一起缓存，只跑一次。
-     * 否则分集转码每集都要「先试硬件失败→再回退软件」，白浪费 N 次探测。 */
-    const probe = async (args) => {
-      const r = await runCapture('ffmpeg', ['-hide_banner', '-v', 'error', '-f', 'lavfi',
+     * 否则分集转码每集都要「先试硬件失败→再回退软件」，白浪费 N 次探测。
+     * preArgs 是全局选项（如 -init_hw_device），必须放在第一个 -i 之前。 */
+    const probe = async (args, preArgs = []) => {
+      const r = await runCapture('ffmpeg', ['-hide_banner', '-v', 'error', ...preArgs, '-f', 'lavfi',
         '-i', 'testsrc2=s=320x180:d=0.5', ...args, '-f', 'null', '-'], { timeoutMs: 30_000 });
       return !r.error && r.status === 0;
     };
-    if (/hevc_qsv/.test(txt)) {
+    let hasDri = false;
+    try { hasDri = fs.existsSync('/dev/dri/renderD128'); } catch { }
+    /* VAAPI 探测必须带 format=nv12,hwupload：hevc_vaapi 只吃 VAAPI 硬件帧，
+     * 少了这步会报「Impossible to convert between the formats」，被误判为不可用。
+     * -init_hw_device 是全局选项，走 preArgs 放在 -i 之前。 */
+    if (hasDri && /hevc_vaapi/.test(txt)) {
       try {
-        if (fs.existsSync('/dev/dri/renderD128')
-          && await probe(['-c:v', 'hevc_qsv', '-global_quality', '24'])) list.push('hevc_qsv');
+        if (await probe(['-vf', 'format=nv12,hwupload', '-c:v', 'hevc_vaapi', '-qp', '24'],
+          ['-init_hw_device', 'vaapi=va:/dev/dri/renderD128'])) list.push('hevc_vaapi');
+      } catch { /* 探测异常视为不可用 */ }
+    }
+    /* QSV 仅在 VAAPI 不可用时才探：本批环境 QSV 必然失败，不白等这一次真编。 */
+    if (!list.length && hasDri && /hevc_qsv/.test(txt)) {
+      try {
+        if (await probe(['-c:v', 'hevc_qsv', '-global_quality', '24'])) list.push('hevc_qsv');
       } catch { /* 探测异常视为不可用 */ }
     }
     if (/hevc_nvenc/.test(txt)) {
@@ -1467,6 +1493,12 @@ function hevcEncoderArgs(enc) {
  *  enc 由 hevcEncoderList() 给出，已做过真编探测，第一个就是最快的可用编码器。 */
 function mergeHevcEncoderArgs(enc, vT) {
   const pix = vT.pixFmt || 'yuv420p';
+  if (enc === 'hevc_vaapi') {
+    /* VAAPI 只认 -qp（0-52），没有 -preset/-crf/-global_quality/-look_ahead，
+     * 误传直接报错。输入须经 format=nv12,hwupload 上传为硬件帧（在 vfFilters 里做）。
+     * profile main=1（8bit yuv420p），tag hev1 保持 concat 混拼 seek 不乱码。 */
+    return ['-c:v', 'hevc_vaapi', '-qp', '24', '-profile:v', 'main', '-tag:v', 'hev1'];
+  }
   if (enc === 'hevc_qsv') {
     // QSV 入口必须 nv12；look_ahead 关闭省时；g/bf 保证 seek 响应
     return ['-c:v', 'hevc_qsv', '-preset', 'medium', '-global_quality', '21',
