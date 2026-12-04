@@ -6130,9 +6130,12 @@ document.addEventListener('click', async event => {
     askMergeChoice('合并', '把这部剧的分集拼成一个整季文件。合并后分集要保留吗？')
       .then(choice => {
         if (!choice) return;
+        // 立即把卡片切成「合并中 0%」并启动轮询：后端合并/转 H265 可能要几分钟，
+        // 不能等接口返回才显示进度（秒合时用户只看到「已完成」，以为没反应）。
+        showMergeInProgress(id);
         return api(action, { id, keepEpisodes: choice.keepEpisodes })
           .then(() => { toast(choice.keepEpisodes ? '已开始合并（保留分集）' : '已开始合并（不保留分集）'); refreshCurrentDownloads(); })
-          .catch(error => toast(error.message, true));
+          .catch(error => { refreshCurrentDownloads(); toast(error.message, true); });
       });
     return;
   }
@@ -6172,6 +6175,26 @@ function removeDownloadRow(kind, id) {
 function refreshCurrentDownloads() {
   if (state.route === 'library' && state.libraryTab === 'downloads') renderLibraryDownloads();
   else if (state.route === 'downloads') refreshDownloads(routeToken, true);
+}
+/** 点合并后立刻把对应卡片显示成「合并中 0%」，并强制启动 2s 轮询。
+ *  这样即使后端秒合、或正在转 H265 要几分钟，用户也马上看到进度反馈。 */
+function showMergeInProgress(id) {
+  const card = document.querySelector(`[data-dl-merge][data-dl-id="${CSS.escape(String(id))}"]`);
+  const task = card && card.closest('.download-task');
+  if (task) {
+    const status = task.querySelector('.dl-status');
+    if (status) { status.textContent = '合并中'; status.classList.add('is-running'); }
+    const track = task.querySelector('.download-track i');
+    if (track) track.style.width = '0%';
+    const meta = task.querySelector('.download-task-meta');
+    if (meta) meta.insertAdjacentHTML('beforeend', ' · 合并中 0%');
+  }
+  if (!downloadsTimer && state.route === 'downloads') {
+    downloadsTimer = setInterval(() => {
+      if (state.route === 'downloads') refreshDownloads(routeToken, true);
+      else stopDownloadsTimer();
+    }, 1500);
+  }
 }
   if (event.target.closest('[data-choose-avatar]')) { api('choose-avatar').catch(error => toast(error.message, true)); return; }
   if (event.target.closest('[data-account-action]')) {

@@ -197,8 +197,11 @@ function touch(task) { task.updatedAt = Date.now(); storeDirty = true; scheduleF
 function sanitizeName(name) {
   return String(name || '').replace(/[\\/:*?"<>|\r\n\t]/g, '_').replace(/\s+/g, ' ').trim().slice(0, 80) || '未命名';
 }
-/** 任务目录：<下载目录>/<剧名>/，分集与合并产物都在剧名文件夹下（用户可见、好整理）。 */
+/** 任务目录：<下载目录>/<剧名>/，分集与合并产物都在剧名文件夹下（用户可见、好整理）。
+ *  本地导入任务例外：就地合并 —— 直接返回用户放文件的那个文件夹（localDir），
+ *  不再另建「剧名」目录、不建硬链接，产物也生成在原文件夹里。 */
 function taskDir(t) {
+  if (t && t.localImport && t.localDir) return t.localDir;
   return safeJoin(DOWNLOAD_DIR, sanitizeName(t && t.title));
 }
 /** 分集文件名：第01集.mp4（与手机端命名一致） */
@@ -972,6 +975,9 @@ const HUANGGUO_CODEC = String(process.env.VEYRA_HUANGGUO_CODEC || 'hevc').toLowe
  * H.264 分集转一遍，1080p 一集约 70-90MB、720p 约 45-55MB。
  * VEYRA_TRANSCODE_HEVC=0 关闭；CRF/预设可调。 */
 const TRANSCODE_HEVC = process.env.VEYRA_TRANSCODE_HEVC !== '0';
+/* 合并成片也转 H.265（默认开）：H.264 太占空间，成片是整季大文件，省得更多。
+ * VEYRA_MERGE_H265=0 关闭；编码器/CRF 复用上面的 hevcEncoderList + TRANSCODE_CRF。 */
+const MERGE_H265 = process.env.VEYRA_MERGE_H265 !== '0';
 const TRANSCODE_CRF = Math.max(16, Math.min(32, parseInt(process.env.VEYRA_TRANSCODE_CRF || '23', 10) || 23));
 const TRANSCODE_PRESET = process.env.VEYRA_TRANSCODE_PRESET || 'fast';
 
@@ -1323,7 +1329,8 @@ function cleanupHg(segFiles, keyFiles, mapFile) {
   if (mapFile) { try { fs.rmSync(mapFile, { force: true }); } catch { } }
 }
 
-/** 探测可用 HEVC 编码器：优先核显 QSV / NVENC（NAS 上快一个数量级），没有就 libx265 软编。 */
+/** 探测可用 HEVC 编码器：优先核显 QSV / NVENC（NAS 上快一个数量级），
+ *  再 libx265，都没有就退到 libkvazaar（部分 ffmpeg 构建带它不带 x265）。 */
 let hevcEncoders = null;
 function hevcEncoderList() {
   if (hevcEncoders) return hevcEncoders;
@@ -1333,6 +1340,7 @@ function hevcEncoderList() {
   try { if (fs.existsSync('/dev/dri/renderD128') && /hevc_qsv/.test(txt)) list.push('hevc_qsv'); } catch { }
   try { if (fs.existsSync('/dev/nvidia0') && /hevc_nvenc/.test(txt)) list.push('hevc_nvenc'); } catch { }
   if (/libx265/.test(txt)) list.push('libx265');
+  if (/libkvazaar/.test(txt)) list.push('libkvazaar');
   if (!list.length) list.push('libx265');
   hevcEncoders = list;
   return list;
@@ -1345,6 +1353,10 @@ function hevcEncoderArgs(enc) {
   }
   if (enc === 'hevc_nvenc') {
     return ['-c:v', 'hevc_nvenc', '-preset', 'p4', '-cq', String(TRANSCODE_CRF),
+      '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'];
+  }
+  if (enc === 'libkvazaar') {
+    return ['-c:v', 'libkvazaar', '-preset', 'ultrafast', '-qp', String(TRANSCODE_CRF),
       '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'];
   }
   return ['-c:v', 'libx265', '-preset', TRANSCODE_PRESET, '-crf', String(TRANSCODE_CRF),
@@ -1734,14 +1746,24 @@ async function runTask(task) {
 /** 扫描目录里已下载的全部分集（第NN集.mp4），按真实集号升序返回。
  *  为什么要扫目录而不是用 task.episodes：用户是分批下的（今天 1/3/5/7，明天 2/4/6/8），
  *  第二次点合并时必须把上一次下的集一起合进去，只认本次任务的 episodes 会丢集。 */
-function collectEpisodeFiles(dir) {
+function collectEpisodeFiles(dir, parser) {
   const out = [];
   let names = [];
   try { names = fs.readdirSync(dir); } catch { return out; }
   for (const name of names) {
-    const m = /^第(\d+)集\.mp4$/.exec(name);
-    if (!m) continue;
-    const index = Number(m[1]);
+    if (!/\.(mp4|m4v|mkv|ts|mov)$/i.test(name)) continue;
+    let index = 0;
+    if (parser) {
+      // 本地导入：按真实文件名解析集号（如「万妖图录传 - S01E01 - 第 1 集.mp4」），
+      // 同时跳过合并产物与中间目录，避免把成片当成一集再拼进去。
+      const parsed = parser(name);
+      if (!parsed) continue;
+      index = parsed.index;
+    } else {
+      const m = /^第(\d+)集\.mp4$/.exec(name);
+      if (!m) continue;
+      index = Number(m[1]);
+    }
     if (!Number.isInteger(index) || index <= 0) continue;
     const file = safeJoin(dir, name);
     let size = 0;
@@ -1755,8 +1777,12 @@ function collectEpisodeFiles(dir) {
 
 /** 合并阶段（runTask 拆分）：合并分集 -> 单文件，成功后清理中间文件（分集按 KEEP_EPISODES 决定保留） */
 async function mergeStage(task, dir, workDir) {
-  // 以目录里实际存在的分集为准（含以前批次下载的），缺集不阻断，只提示
-  const found = collectEpisodeFiles(dir);
+  // 以目录里实际存在的分集为准（含以前批次下载的），缺集不阻断，只提示。
+  // 本地导入任务：就地合并，按真实文件名解析集号（目录里没有「第NN集.mp4」这种标准名）。
+  const localParser = task.localImport
+    ? (name => parseLocalVideoName(name, path.basename(dir)))
+    : null;
+  const found = localParser ? collectEpisodeFiles(dir, localParser) : collectEpisodeFiles(dir);
   if (found.length === 0) throw new Error('没有可合并的分集');
   const maxIdx = found[found.length - 1].index;
   const haveSet = new Set(found.map(x => x.index));
@@ -1795,12 +1821,10 @@ async function mergeStage(task, dir, workDir) {
         const episodeFile = k.endsWith('.mp4') || k.endsWith('.enc');
         // 选择保留分集时只留下每集的 mp4/enc，中间文件照样清掉
         if (episodeFile && keepEpisodes) continue;
-        /* 本地导入任务：目录里既有我生成的「第NN集.mp4」硬链接，也有用户放进来时
-           的原始文件（如「万妖图录传 - S01E01 - 第 1 集.mp4」）。只能删标准分集名
-           的硬链接和中间文件，绝不能连用户原始文件一起删 —— 那是用户仅存的片源。 */
+        /* 本地导入任务：就地合并，目录里全是用户放进来的原始片源 —— 一个都不能删，
+           无论合并对话框选「保留」还是「删除分集」。只清 ffmpeg 中间目录/清单文件。 */
         if (task.localImport) {
-          const isStdEpisode = /^第\s*\d+\s*集(?:_\d+)?\.(mp4|enc)$/i.test(k);
-          if (isStdEpisode || k === '.merge-work' || k.endsWith('.ffconcat')) {
+          if (k === '.merge-work' || k.endsWith('.ffconcat')) {
             fs.rmSync(safeJoin(dir, k), { recursive: true, force: true });
           }
           continue;
@@ -1811,6 +1835,23 @@ async function mergeStage(task, dir, workDir) {
       }
     }
   } catch { /* ignore */ }
+
+  // 合并产物统一转 H.265/HEVC 省空间：复用现成的编码器探测（libx265/核显/NVENC），
+  // 已是 HEVC 或转完没变小就自动保留原文件，转码失败也不影响已合并的成片。
+  let h265Note = '';
+  if (MERGE_H265) {
+    try {
+      task.progress.percent = 98;
+      task.progress.detail = '合并产物转 H.265（省空间，可能几分钟）';
+      touch(task);
+      const changed = await transcodeToHevc(outputPath, '合并成片');
+      h265Note = changed ? '成片已转 H.265' : '成片保持原编码';
+    } catch (e) {
+      h265Note = 'H.265 转码跳过';
+      console.warn(`[merge] 成片 H.265 转码跳过:`, e && e.message ? e.message : e);
+    }
+  }
+
   delete task._keepEpisodes;
   task.status = 'done';
   task.output = outputPath;
@@ -1819,11 +1860,11 @@ async function mergeStage(task, dir, workDir) {
     episode: found.length,
     total: Math.max(task.episodes.length, found.length),
     percent: 100,
-    detail: summary && summary.text
+    detail: (summary && summary.text
       ? `完成（${found.length} 集${missingText}；${summary.text}；${summary.aligned
         ? `${summary.aligned}/${summary.total} 集已按目标参数统一后合并`
         : '全部剧集参数一致，无损合并'}）`
-      : '完成',
+      : '完成') + (h265Note ? `；${h265Note}` : ''),
   };
   touch(task);
   flushStore(true);
@@ -2046,15 +2087,13 @@ function status() {
 }
 
 /* ============================================================================
- * 本地视频导入（扫描 /video 挂载目录）
+ * 本地视频导入（扫描 <下载目录>/本地合并，就地合并）
  *
- * 用户把已有的短剧文件直接放进挂载目录（如 /video/万妖图录传/万妖图录传 - S01E01 - 第 1 集.mp4），
- * 希望它们像普通下载任务一样出现在「我的下载」里，并用现有合并引擎合并成整剧。
- * 下载列表只认任务记录、合并只认 taskDir 下的「第NN集.mp4」，所以这里做两件事：
- *   1) 解析文件名 → 剧名 + 集号，按剧名分组；
- *   2) 在 <下载目录>/<剧名>/ 下把源文件硬链接成标准「第NN集.mp4」，再注册一个 ready 任务。
- * 硬链接不复制数据、不改动用户原文件（合并后删的是链接，原文件仍在）。
- * 稳定 id = local_<sha256(剧名)>，重复扫描幂等，不会刷出一堆重复任务。
+ * 用户把已有的短剧文件夹直接放进 <下载目录>/本地合并（如 /video/本地合并/第一季/第1集.mp4...），
+ * 每个「直接子文件夹」就是一个任务单元（一季/一部剧）。下载列表里显示这个文件夹名，
+ * 点合并时直接在【原文件夹里】把里面的视频拼成 <文件夹名>.mp4 —— 不另建目录、不建硬链接、
+ * 不复制、不删除用户原文件。产物生成在原文件夹里，就地可取。
+ * 稳定 id = localdir_<sha256(文件夹绝对路径)>，重复扫描幂等，不会刷重复任务。
  * ==========================================================================*/
 const LOCAL_RE = [
   // 万妖图录传 - S01E01 - 第 1 集.mp4  /  万妖图录传 - 第 1 集.mp4
@@ -2063,183 +2102,108 @@ const LOCAL_RE = [
   /^(.+?)\s*S\d+E(\d+)/i,
   // 万妖图录传 第01集.mp4（无连字符）
   /^(.+?)\s+第\s*(\d+)\s*集/i,
+  // 第01集.mp4 / 01.mp4 / E01.mp4（纯集号）—— 文件夹名当剧名
+  /^(?:第\s*)?(\d{1,4})(?:\s*集)?$/i,
+  /^E(\d{1,4})$/i,
 ];
-/** 从文件夹名 Season N / 第N季，或文件名 SxxEyy 提取季号；都没有返回 0（单季剧）。
- *  文件夹名优先：国产剧文件名常每季都写 S01E01（集号重置），只有文件夹 Season N 才是真季号。 */
-function parseSeason(base, folderName) {
-  const folder = String(folderName || '').trim();
-  if (folder) {
-    const fm = /(?:Season|season|SEASON)\s*(\d{1,2})/.exec(folder)
-      || /第\s*(\d{1,2})\s*季/.exec(folder)
-      || /\bS(\d{1,2})\b/i.exec(folder);
-    if (fm) return Number(fm[1]);
-  }
-  const se = /S(\d{1,2})\s*E\d{1,4}/i.exec(base);
-  if (se) return Number(se[1]);
-  return 0;
-}
-/** 解析单个文件名 → { title, season, index }；无法解析返回 null。 */
-function parseLocalVideoName(name, folderName) {
+/** 从文件名解析集号（就地合并用）：优先各种「第N集/Eyy」，最后兜底文件名里的数字。 */
+function parseLocalEpisodeIndex(name) {
   const base = String(name || '').replace(/\.(mp4|m4v|mkv|ts|mov)$/i, '').trim();
-  const season = parseSeason(base, folderName);
   for (const re of LOCAL_RE) {
     const m = re.exec(base);
     if (!m) continue;
-    let title = String(m[1] || '').trim().replace(/\s*-\s*$/, '').trim();
-    const index = Number(m[2]);
-    if (!title) title = String(folderName || '').trim();
-    if (!title || !Number.isInteger(index) || index <= 0) continue;
-    return { title: sanitizeName(title), season, index };
+    // 带剧名的正则集号在 m[2]；纯集号正则在 m[1]
+    const raw = m[2] != null ? m[2] : m[1];
+    const index = Number(raw);
+    if (Number.isInteger(index) && index > 0) return index;
   }
-  // 「第 1 集.mp4」这种没有剧名的：用所在文件夹名当剧名
-  const m2 = /^第\s*(\d+)\s*集$/i.exec(base);
-  if (m2 && folderName) {
-    const index = Number(m2[1]);
-    if (Number.isInteger(index) && index > 0) return { title: sanitizeName(folderName), season, index };
-  }
-  return null;
+  return 0;
+}
+/** 解析单个文件名 → { title, season, index }（保留兼容，供 collect/外部调用）。 */
+function parseLocalVideoName(name, folderName) {
+  const index = parseLocalEpisodeIndex(name);
+  if (!index) return null;
+  return { title: sanitizeName(folderName || '本地剧集'), season: 0, index };
 }
 
-/** 在剧名目录里把源文件接成标准「第NN集.mp4」（硬链接优先，失败退回复制）。返回是否就位。 */
-function linkEpisode(srcFile, dir, index) {
-  const dest = safeJoin(dir, epName(index));
-  let srcStat;
-  try { srcStat = fs.statSync(srcFile); } catch { return false; }
-  let destStat = null;
-  try { destStat = fs.statSync(dest); } catch { /* 不存在 */ }
-  // 目标已存在且大小一致：视为已就位（重复扫描 / 源目标同路径）
-  if (destStat && destStat.size === srcStat.size) return true;
-  try {
-    if (destStat) fs.rmSync(dest, { force: true });
-    fs.linkSync(srcFile, dest);              // 同分区硬链接，零拷贝
-  } catch {
-    try { fs.copyFileSync(srcFile, dest); }  // exFAT/NTFS 等不支持硬链接 → 复制
-    catch { return false; }
-  }
-  return true;
-}
-
-/**
- * 扫描挂载目录，把符合命名的本地视频导入成可合并的下载任务。
- * @returns {{scanned:number, imported:number, titles:string[]}}
- */
+/** 扫描 <下载目录>/本地合并 的每个直接子文件夹，就地注册成可合并任务。 */
 function importLocalVideos() {
   ensureDirs();
-  const root = path.resolve(DOWNLOAD_DIR);
-  const groups = new Map();  // "title|season" -> { title, season, eps: Map<index, srcFile> }
-
+  // 扫描根固定为「本地合并」子目录，可用 VEYRA_LOCAL_MERGE_DIR 覆盖（相对下载目录或绝对路径）
+  const configured = process.env.VEYRA_LOCAL_MERGE_DIR || '本地合并';
+  const root = path.isAbsolute(configured) ? path.resolve(configured) : path.resolve(DOWNLOAD_DIR, configured);
   let scanned = 0;
-  const walk = (dir, isRoot) => {
-    let entries = [];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-    for (const ent of entries) {
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) {
-        if (ent.name === '.merge-work' || ent.name.startsWith('.')) continue;
-        // 任务目录也要进去扫：用户可能分批往同一剧集目录里追加新集。
-        // 自扫防护放在文件层（跳过标准「第NN集.mp4」链接与合并产物），不整体跳过目录。
-        walk(full, false);
-      } else if (ent.isFile() && /\.(mp4|m4v|mkv|ts|mov)$/i.test(ent.name)) {
-        // 合并产物「剧名.mp4」（与文件夹名同名）跳过
-        if (!isRoot && ent.name.replace(/\.(mp4|m4v|mkv|ts|mov)$/i, '').trim() === sanitizeName(path.basename(dir))) continue;
-        // 标准「第NN集.mp4」：只跳过我自己生成的硬链接（nlink>1，源文件还在别处），
-        // 用户原本就按标准命名放的独立文件（nlink=1）照常导入 —— 兼容「第N集.mp4」命名。
-        if (/^第\s*\d+\s*集(?:_\d+)?\.(mp4|m4v|mkv|ts|mov)$/i.test(ent.name)) {
-          try { if (fs.statSync(full).nlink > 1) continue; } catch { continue; }
-        }
-        scanned++;
-        const folder = isRoot ? '' : path.basename(dir);
-        const parsed = parseLocalVideoName(ent.name, folder);
-        if (!parsed) continue;
-        // 合并产物（剧名.mp4，无集号）不会被上面解析出 index，天然跳过
-        // 按「剧名 + 季」分组：不同季拆成不同任务，不再混成一部
-        const groupKey = parsed.title + '|S' + parsed.season;
-        if (!groups.has(groupKey)) groups.set(groupKey, { title: parsed.title, season: parsed.season, eps: new Map() });
-        const g = groups.get(groupKey).eps;
-        // 同一集有多个候选：取文件更大的（画质更全），避免「第1集」和「第1集(1)」打架
-        const prev = g.get(parsed.index);
-        try {
-          if (!prev || fs.statSync(full).size > fs.statSync(prev).size) g.set(parsed.index, full);
-        } catch { if (!prev) g.set(parsed.index, full); }
-      }
-    }
-  };
-  walk(root, true);
-
-  // 旧版「所有季混成一部」的任务：删之前先把封面按剧名留下，拆季后可继承，不丢封面。
-  const legacyCovers = {};
-  for (const t of Object.values(tasks)) {
-    if (t && t.localImport && t.localSeason == null && t.cover) {
-      legacyCovers[String(t.title).replace(/\s*第\d+季$/, '')] = t.cover;
-    }
-  }
-
   const imported = [];
   const titles = [];
-  for (const [groupKey, grp] of groups) {
-    const epMap = grp.eps;
-    if (epMap.size === 0) continue;
-    const season = grp.season;
-    const baseTitle = grp.title;
-    // 拆分后的显示标题带季号：「万妖图录传 第3季」，下载列表里一眼能分清是哪一季
-    const showTitle = season > 0 ? `${baseTitle} 第${season}季` : baseTitle;
-    const indices = [...epMap.keys()].sort((a, b) => a - b);
-    // taskDir 接收「任务对象」（内部取 t.title），传字符串会取到 undefined → 落到「未命名」目录。
-    // 用带季号的 showTitle：每季独立目录，避免不同季的「第01集.mp4」互相覆盖。
-    const dir = taskDir({ title: showTitle });
-    try { fs.mkdirSync(dir, { recursive: true }); } catch { continue; }
-    const episodes = [];
-    let okCount = 0;
-    for (const index of indices) {
-      if (!linkEpisode(epMap.get(index), dir, index)) continue;
-      okCount++;
-      episodes.push({ index, url: '', key: '', _ok: true });
+
+  let subdirs = [];
+  try { subdirs = fs.readdirSync(root, { withFileTypes: true }); } catch { return { scanned, imported: 0, titles }; }
+
+  for (const ent of subdirs) {
+    if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+    const dir = path.join(root, ent.name);
+    const title = sanitizeName(ent.name);
+    const files = [];
+    for (const f of fs.readdirSync(dir)) {
+      if (f.startsWith('.')) continue;
+      if (!/\.(mp4|m4v|mkv|ts|mov)$/i.test(f)) continue;
+      if (f.replace(/\.(mp4|m4v|mkv|ts|mov)$/i, '').trim() === title) continue; // 跳过合并产物
+      const idx = parseLocalEpisodeIndex(f);
+      if (!idx) continue;
+      const full = path.join(dir, f);
+      let size = 0;
+      try { size = fs.statSync(full).size; } catch { continue; }
+      if (size <= 0) continue;
+      scanned++;
+      const prev = files.find(x => x.index === idx);
+      if (!prev || size > prev.size) {
+        if (prev) { files.splice(files.indexOf(prev), 1); }
+        files.push({ index: idx, file: full, size });
+      }
     }
-    if (!episodes.length) continue;
-    // id 用 groupKey（剧名+季），每季独立且稳定幂等
-    const id = 'local_' + crypto.createHash('sha256').update(groupKey).digest('hex').slice(0, 16);
+    if (!files.length) continue;
+    files.sort((a, b) => a.index - b.index);
+
+    // 幂等 id：子文件夹绝对路径的哈希
+    const id = 'localdir_' + crypto.createHash('sha256').update(dir).digest('hex').slice(0, 16);
     const now = Date.now();
-    // 已存在同 id 的本地任务：更新分集快照，保留用户的封面等字段（幂等）
     const old = tasks[id];
+    const episodes = files.map(x => ({ index: x.index, url: '', key: '', _ok: true }));
     const task = {
-      id, source: '', title: showTitle, seriesId: (old && old.seriesId) || '',
-      cover: (old && old.cover) || legacyCovers[baseTitle] || '',
+      id, source: '', title, seriesId: (old && old.seriesId) || '',
+      cover: (old && old.cover) || '',
       episodes, status: 'ready', owner: '',
-      output: (old && old.output) || '',
-      failedEpisodes: [], localImport: true, localSeason: season,
-      progress: { phase: 'ready', episode: okCount, total: episodes.length, percent: 100,
-        detail: `本地 第${season || 1}季 ${okCount} 集，可合并` },
+      output: (old && old.output) || (fs.existsSync(path.join(dir, title + '.mp4')) ? path.join(dir, title + '.mp4') : ''),
+      failedEpisodes: [], localImport: true, localSeason: 0, localDir: dir,
+      progress: { phase: 'ready', episode: files.length, total: files.length, percent: 100,
+        detail: `本地 ${files.length} 集，可就地合并` },
       createdAt: (old && old.createdAt) || now, updatedAt: now, error: '',
     };
     tasks[id] = task;
     imported.push(task);
-    titles.push(showTitle);
+    titles.push(title);
   }
 
-  // 清理旧版混季任务（无 localSeason 标记）：删任务记录 + 它生成的分集硬链接/合并产物，
-  // 避免下载列表里还挂着那个 209 集的旧任务。源文件（用户放进来的 mp4）nlink=1，不动。
+  // 清理旧版本地导入任务（localdir_ 之外、或已不存在的旧目录）：只删任务记录，
+  // 绝不删用户放进来的原文件；旧版我生成的硬链接（nlink>1）顺手清掉。
   let purged = 0;
   for (const [id, t] of Object.entries(tasks)) {
-    if (!t || !t.localImport || t.localSeason != null) continue;
-    const oldDir = taskDir(t);
+    if (!t || !t.localImport) continue;
+    if (id.startsWith('localdir_') && t.localDir && fs.existsSync(t.localDir)) continue; // 仍有效
+    const oldDir = t.localDir || taskDir(t);
     try {
       if (fs.existsSync(oldDir)) {
         for (const k of fs.readdirSync(oldDir)) {
           const fp = path.join(oldDir, k);
-          const isStd = /^第\s*\d+\s*集(?:_\d+)?\.(mp4|m4v|mkv|ts|mov)$/i.test(k);
-          const isMerged = k === sanitizeName(t.title) + '.mp4';
-          try {
-            if (isStd && fs.statSync(fp).nlink > 1) fs.rmSync(fp, { force: true }); // 只删我生成的硬链接
-            else if (isMerged) fs.rmSync(fp, { force: true });                      // 合并产物
-          } catch { /* 跳过 */ }
+          const isStd = /^第\s*\d+\s*集(?:_\d+)?\.(mp4|enc)$/i.test(k);
+          try { if (isStd && fs.statSync(fp).nlink > 1) fs.rmSync(fp, { force: true }); } catch { /* 跳过 */ }
         }
-        try { if (fs.readdirSync(oldDir).length === 0) fs.rmdirSync(oldDir); } catch { /* 非空保留 */ }
       }
     } catch { /* 清理失败不影响主流程 */ }
     delete tasks[id];
     purged++;
   }
-  if (purged) console.log(`[downloader] 已清理 ${purged} 个旧版混季本地任务`);
+  if (purged) console.log(`[downloader] 已清理 ${purged} 个失效的旧本地任务`);
   if (imported.length || purged) flushStore(true);
   return { scanned, imported: imported.length, titles };
 }
@@ -2264,4 +2228,4 @@ if (LOCAL_SCAN_MS > 0) {
   if (scanTimer.unref) scanTimer.unref();   // 不阻止进程退出（测试/关闭时干净退出）
 }
 
-module.exports = { createTask, listTasks, getTask, getRawTask, taskDirOf, patchTask, deleteTask, mergeTask, retryFailedEpisodes, status, setDownloadDir, setConcurrency, setMergeOptions, mergeEpisodes, epName, safeJoin, collectEpisodeFiles, setSeriesResolver, importLocalVideos };
+module.exports = { createTask, listTasks, getTask, getRawTask, taskDirOf, patchTask, deleteTask, mergeTask, retryFailedEpisodes, status, setDownloadDir, setConcurrency, setMergeOptions, mergeEpisodes, epName, safeJoin, collectEpisodeFiles, setSeriesResolver, importLocalVideos, parseLocalEpisodeIndex };

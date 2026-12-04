@@ -1277,7 +1277,8 @@ app.get('/api/download/files/:id/:index', requireDownloadAuth, (req, res) => {
     if (!t) return res.status(404).json({ error: '任务不存在' });
     const idx = parseInt(req.params.index, 10);
     if (idx === 0) {
-      // index=0：拉取 NAS 合并产物（<title>_全N集.mp4，任务目录内唯一非分集 mp4）
+      // index=0：拉取 NAS 合并产物。优先用任务记录的 output 路径（本地导入任务产物就在原文件夹）。
+      if (t.output && require('fs').existsSync(t.output)) return res.sendFile(t.output);
       const dir = downloader.taskDirOf(t);
       /* 分集可能被系统撞名成「第16集_1793285687971.mp4」，也算分集，
        * 否则会被当成合并产物发出去，播到一半就断。 */
@@ -1293,7 +1294,13 @@ app.get('/api/download/files/:id/:index', requireDownloadAuth, (req, res) => {
       if (idx >= 1 && idx <= nums.length) epNo = nums[idx - 1];
       else return res.status(400).json({ error: '集数非法' });
     }
-    const f = downloader.safeJoin(downloader.taskDirOf(t), downloader.epName(epNo));
+    let f = downloader.safeJoin(downloader.taskDirOf(t), downloader.epName(epNo));
+    // 本地导入任务：单集是用户原始文件名，按集号从原文件夹里现找
+    if (t.localImport && t.localDir && !require('fs').existsSync(f)) {
+      const hit = require('fs').readdirSync(t.localDir).find(k =>
+        k.endsWith('.mp4') && downloader.parseLocalEpisodeIndex(k) === epNo);
+      if (hit) f = downloader.safeJoin(t.localDir, hit);
+    }
     if (!require('fs').existsSync(f)) return res.status(404).json({ error: `第 ${epNo} 集文件不存在` });
     res.sendFile(f);
   } catch (e) { res.status(400).json({ error: e.message }); }
