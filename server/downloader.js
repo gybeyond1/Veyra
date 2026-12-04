@@ -821,8 +821,9 @@ async function mergeEpisodes(episodeFiles, outputPath, workDir, report) {
       prepared[i] = episodeFiles[i];
       continue;
     }
-    // 断点续传：已处理的集直接复用（文件名带 fix5，旧版本残留的处理结果不再复用）
-    const cooked = safeJoin(workDir, `ep${String(i + 1).padStart(3, '0')}-fix5.mp4`);
+    // 断点续传：已处理的集直接复用。fix 标记每次缩放逻辑变更时递增，让旧版本生成的
+    // 中间文件自动失效（fix5=旧 scale 写法，会把小分辨率集缩成小块+黑边；fix6=本次修复）。
+    const cooked = safeJoin(workDir, `ep${String(i + 1).padStart(3, '0')}-fix6.mp4`);
     if (fs.existsSync(cooked) && fs.statSync(cooked).size > 1024) { prepared[i] = cooked; continue; }
     const action = step.video ? '按多数派转码视频+音轨'
       : step.silence ? '补静音音轨'
@@ -855,8 +856,14 @@ async function mergeEpisodes(episodeFiles, outputPath, workDir, report) {
     if (step.video) {
       const filters = ['setpts=PTS-STARTPTS'];
       if (vT.width && vT.height) {
-        // 比多数派大的缩到多数派尺寸，小的等比例放大后补齐边（不同分辨率的集拼一起会花屏）
-        filters.push(`scale=w='min(iw,${vT.width})':h='min(ih,${vT.height})':force_original_aspect_ratio=decrease`);
+        /* 统一到多数派画布：大缩、小放，等比例填满一边再补边（不同分辨率的集拼一起会花屏）。
+         * 旧写法 scale=w='min(iw,W)':h='min(ih,H)' + force_original_aspect_ratio=decrease
+         * 有一个隐蔽 bug：min(iw,W) 让「比多数派小的集」永远不会被放大，只按原尺寸 pad 到
+         * W×H 画布，结果画面缩在中间一小块、四周大黑边，还因为 crf18 重编码整块黑边导致体积暴增。
+         * 用户实战：多数派 1280x720，某几集 640x360，转码后画面缩成小块且文件反而变大。
+         * 新写法不设 min 上限，scale 会把任意尺寸等比例放大/缩小到刚好填满 W×H 的一边，
+         * 再 pad 居中；SAR 交给 force_original_aspect_ratio 处理，最后 setsar=1 归一化。 */
+        filters.push(`scale=${vT.width}:${vT.height}:force_original_aspect_ratio=decrease:flags=lanczos`);
         filters.push(`pad=${vT.width}:${vT.height}:(ow-iw)/2:(oh-ih)/2`);
       }
       filters.push('setsar=1');
@@ -2235,6 +2242,14 @@ function importLocalVideos() {
       old.episodes = episodes;
       old.title = title;
       old.updatedAt = now;
+      // 成片被用户删掉（例如这轮转坏了想重做）→ 状态回退到 ready，允许重新点合并。
+      // 否则任务永远停在 done、前端没有「重新合并」入口，用户无法用修复后的逻辑重做。
+      if (old.status === 'done' && old.output && !fs.existsSync(old.output)) {
+        old.status = 'ready';
+        old.output = '';
+        old.progress = { phase: 'ready', episode: files.length, total: files.length,
+          percent: 100, detail: `本地 ${files.length} 集，可就地合并` };
+      }
       continue;
     }
 
