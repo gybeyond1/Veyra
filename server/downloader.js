@@ -2064,9 +2064,24 @@ const LOCAL_RE = [
   // 万妖图录传 第01集.mp4（无连字符）
   /^(.+?)\s+第\s*(\d+)\s*集/i,
 ];
-/** 解析单个文件名 → { title, index }；无法解析返回 null。 */
+/** 从文件夹名 Season N / 第N季，或文件名 SxxEyy 提取季号；都没有返回 0（单季剧）。
+ *  文件夹名优先：国产剧文件名常每季都写 S01E01（集号重置），只有文件夹 Season N 才是真季号。 */
+function parseSeason(base, folderName) {
+  const folder = String(folderName || '').trim();
+  if (folder) {
+    const fm = /(?:Season|season|SEASON)\s*(\d{1,2})/.exec(folder)
+      || /第\s*(\d{1,2})\s*季/.exec(folder)
+      || /\bS(\d{1,2})\b/i.exec(folder);
+    if (fm) return Number(fm[1]);
+  }
+  const se = /S(\d{1,2})\s*E\d{1,4}/i.exec(base);
+  if (se) return Number(se[1]);
+  return 0;
+}
+/** 解析单个文件名 → { title, season, index }；无法解析返回 null。 */
 function parseLocalVideoName(name, folderName) {
   const base = String(name || '').replace(/\.(mp4|m4v|mkv|ts|mov)$/i, '').trim();
+  const season = parseSeason(base, folderName);
   for (const re of LOCAL_RE) {
     const m = re.exec(base);
     if (!m) continue;
@@ -2074,13 +2089,13 @@ function parseLocalVideoName(name, folderName) {
     const index = Number(m[2]);
     if (!title) title = String(folderName || '').trim();
     if (!title || !Number.isInteger(index) || index <= 0) continue;
-    return { title: sanitizeName(title), index };
+    return { title: sanitizeName(title), season, index };
   }
   // 「第 1 集.mp4」这种没有剧名的：用所在文件夹名当剧名
   const m2 = /^第\s*(\d+)\s*集$/i.exec(base);
   if (m2 && folderName) {
     const index = Number(m2[1]);
-    if (Number.isInteger(index) && index > 0) return { title: sanitizeName(folderName), index };
+    if (Number.isInteger(index) && index > 0) return { title: sanitizeName(folderName), season, index };
   }
   return null;
 }
@@ -2111,7 +2126,7 @@ function linkEpisode(srcFile, dir, index) {
 function importLocalVideos() {
   ensureDirs();
   const root = path.resolve(DOWNLOAD_DIR);
-  const groups = new Map();  // title -> Map<index, srcFile>
+  const groups = new Map();  // "title|season" -> { title, season, eps: Map<index, srcFile> }
 
   let scanned = 0;
   const walk = (dir, isRoot) => {
@@ -2137,8 +2152,10 @@ function importLocalVideos() {
         const parsed = parseLocalVideoName(ent.name, folder);
         if (!parsed) continue;
         // 合并产物（剧名.mp4，无集号）不会被上面解析出 index，天然跳过
-        if (!groups.has(parsed.title)) groups.set(parsed.title, new Map());
-        const g = groups.get(parsed.title);
+        // 按「剧名 + 季」分组：不同季拆成不同任务，不再混成一部
+        const groupKey = parsed.title + '|S' + parsed.season;
+        if (!groups.has(groupKey)) groups.set(groupKey, { title: parsed.title, season: parsed.season, eps: new Map() });
+        const g = groups.get(groupKey).eps;
         // 同一集有多个候选：取文件更大的（画质更全），避免「第1集」和「第1集(1)」打架
         const prev = g.get(parsed.index);
         try {
@@ -2149,13 +2166,27 @@ function importLocalVideos() {
   };
   walk(root, true);
 
+  // 旧版「所有季混成一部」的任务：删之前先把封面按剧名留下，拆季后可继承，不丢封面。
+  const legacyCovers = {};
+  for (const t of Object.values(tasks)) {
+    if (t && t.localImport && t.localSeason == null && t.cover) {
+      legacyCovers[String(t.title).replace(/\s*第\d+季$/, '')] = t.cover;
+    }
+  }
+
   const imported = [];
   const titles = [];
-  for (const [title, epMap] of groups) {
+  for (const [groupKey, grp] of groups) {
+    const epMap = grp.eps;
     if (epMap.size === 0) continue;
+    const season = grp.season;
+    const baseTitle = grp.title;
+    // 拆分后的显示标题带季号：「万妖图录传 第3季」，下载列表里一眼能分清是哪一季
+    const showTitle = season > 0 ? `${baseTitle} 第${season}季` : baseTitle;
     const indices = [...epMap.keys()].sort((a, b) => a - b);
-    // taskDir 接收的是「任务对象」（内部取 t.title），不是剧名字符串 —— 传字符串会取到 undefined → 落到「未命名」目录。
-    const dir = taskDir({ title });
+    // taskDir 接收「任务对象」（内部取 t.title），传字符串会取到 undefined → 落到「未命名」目录。
+    // 用带季号的 showTitle：每季独立目录，避免不同季的「第01集.mp4」互相覆盖。
+    const dir = taskDir({ title: showTitle });
     try { fs.mkdirSync(dir, { recursive: true }); } catch { continue; }
     const episodes = [];
     let okCount = 0;
@@ -2165,25 +2196,51 @@ function importLocalVideos() {
       episodes.push({ index, url: '', key: '', _ok: true });
     }
     if (!episodes.length) continue;
-    const id = 'local_' + crypto.createHash('sha256').update(title).digest('hex').slice(0, 16);
+    // id 用 groupKey（剧名+季），每季独立且稳定幂等
+    const id = 'local_' + crypto.createHash('sha256').update(groupKey).digest('hex').slice(0, 16);
     const now = Date.now();
     // 已存在同 id 的本地任务：更新分集快照，保留用户的封面等字段（幂等）
     const old = tasks[id];
     const task = {
-      id, source: '', title, seriesId: (old && old.seriesId) || '',
-      cover: (old && old.cover) || '',
+      id, source: '', title: showTitle, seriesId: (old && old.seriesId) || '',
+      cover: (old && old.cover) || legacyCovers[baseTitle] || '',
       episodes, status: 'ready', owner: '',
       output: (old && old.output) || '',
-      failedEpisodes: [], localImport: true,
+      failedEpisodes: [], localImport: true, localSeason: season,
       progress: { phase: 'ready', episode: okCount, total: episodes.length, percent: 100,
-        detail: `本地 ${okCount} 集，可合并` },
+        detail: `本地 第${season || 1}季 ${okCount} 集，可合并` },
       createdAt: (old && old.createdAt) || now, updatedAt: now, error: '',
     };
     tasks[id] = task;
     imported.push(task);
-    titles.push(title);
+    titles.push(showTitle);
   }
-  if (imported.length) flushStore(true);
+
+  // 清理旧版混季任务（无 localSeason 标记）：删任务记录 + 它生成的分集硬链接/合并产物，
+  // 避免下载列表里还挂着那个 209 集的旧任务。源文件（用户放进来的 mp4）nlink=1，不动。
+  let purged = 0;
+  for (const [id, t] of Object.entries(tasks)) {
+    if (!t || !t.localImport || t.localSeason != null) continue;
+    const oldDir = taskDir(t);
+    try {
+      if (fs.existsSync(oldDir)) {
+        for (const k of fs.readdirSync(oldDir)) {
+          const fp = path.join(oldDir, k);
+          const isStd = /^第\s*\d+\s*集(?:_\d+)?\.(mp4|m4v|mkv|ts|mov)$/i.test(k);
+          const isMerged = k === sanitizeName(t.title) + '.mp4';
+          try {
+            if (isStd && fs.statSync(fp).nlink > 1) fs.rmSync(fp, { force: true }); // 只删我生成的硬链接
+            else if (isMerged) fs.rmSync(fp, { force: true });                      // 合并产物
+          } catch { /* 跳过 */ }
+        }
+        try { if (fs.readdirSync(oldDir).length === 0) fs.rmdirSync(oldDir); } catch { /* 非空保留 */ }
+      }
+    } catch { /* 清理失败不影响主流程 */ }
+    delete tasks[id];
+    purged++;
+  }
+  if (purged) console.log(`[downloader] 已清理 ${purged} 个旧版混季本地任务`);
+  if (imported.length || purged) flushStore(true);
   return { scanned, imported: imported.length, titles };
 }
 
