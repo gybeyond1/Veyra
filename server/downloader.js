@@ -853,6 +853,9 @@ async function mergeEpisodes(episodeFiles, outputPath, workDir, report) {
 
     args.push('-map', '0:v:0', '-sn', '-dn', '-map_metadata', '-1', '-c:v', 'copy');
 
+    /* 视频编码参数段：记录起止位置，硬件编码失败时整段 splice 回退成 libx265 重编。
+     * 只在这集确实要转视频时填充；h264 场景不涉及硬件，留空。 */
+    let videoSeg = null;
     if (step.video) {
       const filters = ['setpts=PTS-STARTPTS'];
       if (vT.width && vT.height) {
@@ -868,14 +871,19 @@ async function mergeEpisodes(episodeFiles, outputPath, workDir, report) {
       }
       filters.push('setsar=1');
       if (vT.frameRate) filters.push(`fps=${vT.frameRateRaw || vT.frameRate}`);
-      args.push('-vf', filters.join(','));
-      // 编码方向照多数派：多数派 hevc 就统一 x265，绝大多数场景是 x264
+      // 编码方向照多数派：多数派 hevc 走硬件优先列表，绝大多数场景是 x264
       if (vT.codec === 'hevc') {
-        args.push('-c:v', 'libx265', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', vT.pixFmt, '-tag:v', 'hev1');
+        const enc = (await hevcEncoderList())[0] || 'libx265';
+        // QSV 入口要 nv12：在 filter 链末尾补 format=nv12（放 pf 之后、编码之前）
+        const vfFilters = enc === 'hevc_qsv' ? [...filters, 'format=nv12'] : filters;
+        const encArgs = mergeHevcEncoderArgs(enc, vT);
+        videoSeg = { start: args.length, vf: vfFilters.join(','), encArgs, enc };
+        args.push('-vf', videoSeg.vf, ...encArgs);
       } else {
         const fallback = String(vT.pixFmt).includes('10') ? 'high10' : 'high';
         const profile = H264_PROFILES[String(vT.profile || '').toLowerCase()] || fallback;
-        args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-profile:v', profile, '-pix_fmt', vT.pixFmt);
+        args.push('-vf', filters.join(','),
+          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '18', '-profile:v', profile, '-pix_fmt', vT.pixFmt);
       }
     }
 
@@ -898,7 +906,26 @@ async function mergeEpisodes(episodeFiles, outputPath, workDir, report) {
     if ((step.video || step.audio || silence || cut) && info.duration > 0) args.push('-t', String(info.duration));
     args.push('-max_muxing_queue_size', '4096');
     args.push('-video_track_timescale', String(plan.timescale), '-avoid_negative_ts', 'make_zero', '-f', 'mp4', '-y', cooked);
-    await runFFmpeg(args);
+    try {
+      await runFFmpeg(args);
+    } catch (e) {
+      /* 硬件编码器（QSV/NVENC）偶发失败：驱动、分辨率、GOP 参数都可能踩坑。
+       * 真编探测用的是 320x180 小图，通过不代表 1080p 一定成。这里把这段视频参数
+       * 回退成 libx265 重编一遍——保住这一集，而不是让整季合并 failed。
+       * 只回退一次：libx265 再失败就照常抛错。 */
+      if (videoSeg && videoSeg.enc !== 'libx265') {
+        console.warn(`[merge] 第 ${i + 1} 集 ${videoSeg.enc} 编码失败，回退 libx265 重编: ${e.message}`);
+        const fbArgs = mergeHevcEncoderArgs('libx265', vT);
+        // 去掉 format=nv12（libx265 用多数派 pixFmt）；把这段参数整段替换
+        const fbVf = videoSeg.vf.split(',').filter(x => x !== 'format=nv12').join(',');
+        args.splice(videoSeg.start, 2 + videoSeg.encArgs.length, '-vf', fbVf, ...fbArgs);
+        try { fs.rmSync(cooked, { force: true }); } catch { /* ignore */ }
+        await runFFmpeg(args);
+        console.log(`[merge] 第 ${i + 1} 集 libx265 回退成功`);
+      } else {
+        throw e;
+      }
+    }
     prepared[i] = cooked;
   }
   // concat 合并（统一 timescale + in-band SPS/PPS(avc3)，播放器 seek 到任意段不乱码；对照 juku-backend）
@@ -1384,11 +1411,33 @@ async function hevcEncoderList() {
     const out = await runCapture('ffmpeg', ['-hide_banner', '-encoders'], { timeoutMs: 20_000 });
     const txt = String(out.stdout || '');
     const list = [];
-    try { if (fs.existsSync('/dev/dri/renderD128') && /hevc_qsv/.test(txt)) list.push('hevc_qsv'); } catch { }
-    try { if (fs.existsSync('/dev/nvidia0') && /hevc_nvenc/.test(txt)) list.push('hevc_nvenc'); } catch { }
+    /* 设备节点存在 ≠ 真能编码：QSV 常见「/dev/dri 在、encoders 有 hevc_qsv，
+     * 但 mfx 初始化失败（Error initializing an internal MFX session）」。
+     * 这里对每个硬件编码器做一次 0.5 秒真编探测，通过才纳入候选；
+     * 探测走 runCapture（异步，不阻塞事件循环），结果随列表一起缓存，只跑一次。
+     * 否则分集转码每集都要「先试硬件失败→再回退软件」，白浪费 N 次探测。 */
+    const probe = async (args) => {
+      const r = await runCapture('ffmpeg', ['-hide_banner', '-v', 'error', '-f', 'lavfi',
+        '-i', 'testsrc2=s=320x180:d=0.5', ...args, '-f', 'null', '-'], { timeoutMs: 30_000 });
+      return !r.error && r.status === 0;
+    };
+    if (/hevc_qsv/.test(txt)) {
+      try {
+        if (fs.existsSync('/dev/dri/renderD128')
+          && await probe(['-c:v', 'hevc_qsv', '-global_quality', '24'])) list.push('hevc_qsv');
+      } catch { /* 探测异常视为不可用 */ }
+    }
+    if (/hevc_nvenc/.test(txt)) {
+      try {
+        if (fs.existsSync('/dev/nvidia0')
+          && await probe(['-c:v', 'hevc_nvenc', '-cq', '24'])) list.push('hevc_nvenc');
+      } catch { /* 探测异常视为不可用 */ }
+    }
     if (/libx265/.test(txt)) list.push('libx265');
     if (/libkvazaar/.test(txt)) list.push('libkvazaar');
     if (!list.length) list.push('libx265');
+    if (list[0] !== 'libx265') console.log(`[hevc] 硬件编码可用：${list.join(' → ')}（回退顺序）`);
+    else console.log('[hevc] 仅软件编码可用：libx265');
     return list;
   })();
   try { hevcEncoders = await hevcEncodersPromise; return hevcEncoders; }
@@ -1410,6 +1459,28 @@ function hevcEncoderArgs(enc) {
   }
   return ['-c:v', 'libx265', '-preset', TRANSCODE_PRESET, '-crf', String(TRANSCODE_CRF),
     '-pix_fmt', 'yuv420p', '-x265-params', 'log-level=error', '-tag:v', 'hvc1'];
+}
+
+/** 分集合并阶段（mergeEpisodes）的 HEVC 编码参数：硬件优先、失败回退 libx265。
+ *  与成片转码的 hevcEncoderArgs 分开——这里 tag 必须是 hev1（in-band 参数集，
+ *  concat 混拼 seek 不乱码），pix_fmt 跟多数派 vT，crf 用固定的 21（合并画质口径）。
+ *  enc 由 hevcEncoderList() 给出，已做过真编探测，第一个就是最快的可用编码器。 */
+function mergeHevcEncoderArgs(enc, vT) {
+  const pix = vT.pixFmt || 'yuv420p';
+  if (enc === 'hevc_qsv') {
+    // QSV 入口必须 nv12；look_ahead 关闭省时；g/bf 保证 seek 响应
+    return ['-c:v', 'hevc_qsv', '-preset', 'medium', '-global_quality', '21',
+      '-look_ahead', '0', '-g', '60', '-bf', '3', '-pix_fmt', 'nv12', '-tag:v', 'hev1'];
+  }
+  if (enc === 'hevc_nvenc') {
+    return ['-c:v', 'hevc_nvenc', '-preset', 'p4', '-cq', '21',
+      '-pix_fmt', 'yuv420p', '-tag:v', 'hev1'];
+  }
+  if (enc === 'libkvazaar') {
+    return ['-c:v', 'libkvazaar', '-preset', 'ultrafast', '-qp', '21',
+      '-pix_fmt', 'yuv420p', '-tag:v', 'hev1'];
+  }
+  return ['-c:v', 'libx265', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', pix, '-tag:v', 'hev1'];
 }
 
 /** 转一集到 HEVC。已是 HEVC 直接跳过；转完更大则保留原文件。
