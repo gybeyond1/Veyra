@@ -812,6 +812,20 @@ async function mergeEpisodes(episodeFiles, outputPath, workDir, report) {
     console.log(`[merge] ${work}/${infos.length} 集需处理（其中 ${drift.length} 集参数与多数派有差异）`);
   }
 
+  /* 是否启用硬件编码：只看「需要转视频」的集占比，不看音频处理。
+   * 只有过半集要转视频时，硬件加速省下的时间才大于混编治理成本；
+   * 否则多数集是 -c:v copy 的源片，少数集走硬件会与源片混编坏片。
+   * 阈值 0.5：0.3~0.6 可调。 */
+  const needVideoCount = plan.steps.filter(s => s.video).length;
+  const hwRatio = needVideoCount / Math.max(1, plan.steps.length);
+  const hwFailedFlag = safeJoin(workDir, '.hw-failed');
+  let hwDisabledByFailure = false;
+  try { hwDisabledByFailure = fs.existsSync(hwFailedFlag); } catch { /* ignore */ }
+  const allowHardware = hwRatio >= 0.5 && !hwDisabledByFailure;
+  console.log(`[merge] 需转视频 ${needVideoCount}/${plan.steps.length} (${(hwRatio * 100).toFixed(0)}%) → `
+    + (hwDisabledByFailure ? '上次硬件编码失败过，本次锁定 libx265'
+      : allowHardware ? '过半需转，启用硬件优先' : '少数需转，锁定 libx265 避免与源片混编'));
+
   const prepared = new Array(episodeFiles.length);
 
   for (let i = 0; i < episodeFiles.length; i++) {
@@ -873,7 +887,7 @@ async function mergeEpisodes(episodeFiles, outputPath, workDir, report) {
       if (vT.frameRate) filters.push(`fps=${vT.frameRateRaw || vT.frameRate}`);
       // 编码方向照多数派：多数派 hevc 走硬件优先列表，绝大多数场景是 x264
       if (vT.codec === 'hevc') {
-        const enc = (await hevcEncoderList())[0] || 'libx265';
+        const enc = (await hevcEncoderList({ allowHardware }))[0] || 'libx265';
         /* VAAPI/QSV 入口 requires：VAAPI 必须 format=nv12,hwupload 把软件帧上传成硬件帧；
          * QSV 只要 format=nv12。都在 filter 链末尾、编码之前补。 */
         const vfFilters = enc === 'hevc_vaapi' ? [...filters, 'format=nv12', 'hwupload']
@@ -918,22 +932,28 @@ async function mergeEpisodes(episodeFiles, outputPath, workDir, report) {
     try {
       await runFFmpeg(args);
     } catch (e) {
-      /* 硬件编码器（QSV/NVENC）偶发失败：驱动、分辨率、GOP 参数都可能踩坑。
-       * 真编探测用的是 320x180 小图，通过不代表 1080p 一定成。这里把这段视频参数
-       * 回退成 libx265 重编一遍——保住这一集，而不是让整季合并 failed。
-       * 只回退一次：libx265 再失败就照常抛错。 */
+      /* 硬件编码器单集失败：绝不能只让这一集回退 libx265。
+       * 之前版本这么做，但 concat 是 -c:v copy 直拼，硬件产物与 x265 产物的 SPS/POC
+       * 结构不同，混编后解码报 No ref lists in the SPS / POC 错乱，成片花屏卡顿。
+       * 真机实测：vaapi+vaapi、x265+x265 都无错，唯 vaapi+x265 混编坏片。
+       * 因此这里直接抛错让整季 failed，宁可不出片也不出坏片（符合"绝不静默出片"）。
+       * 注：本季 allowHardware=false 走 libx265，不会进这个分支；硬件仅在过半集
+       * 需转码时启用，那种场景若要自动降级需整季重跑（后续再完善）。 */
       if (videoSeg && videoSeg.enc !== 'libx265') {
-        console.warn(`[merge] 第 ${i + 1} 集 ${videoSeg.enc} 编码失败，回退 libx265 重编: ${e.message}`);
-        const fbArgs = mergeHevcEncoderArgs('libx265', vT);
-        /* 回退到软件编码：vf 链里 VAAPI 的 hwupload / QSV 的 format=nv12 都要去掉，
-         * libx265 吃普通软件帧并用多数派 pixFmt。先替换视频段（用原 start），
-         * 再移除开头前置的 -init_hw_device（顺序不能反，否则 start 会前移错位）。 */
-        const fbVf = videoSeg.vf.split(',').filter(x => x !== 'format=nv12' && x !== 'hwupload').join(',');
-        args.splice(videoSeg.start, 2 + videoSeg.encArgs.length, '-vf', fbVf, ...fbArgs);
-        if (videoSeg.preOpts) args.splice(0, videoSeg.preOpts);
         try { fs.rmSync(cooked, { force: true }); } catch { /* ignore */ }
-        await runFFmpeg(args);
-        console.log(`[merge] 第 ${i + 1} 集 libx265 回退成功`);
+        /* 写降级标记：下次重跑强制锁 libx265，避免再次踩硬件失败。
+         * 同时删掉本季已生成的硬件 fix6 产物，否则重跑会复用它们造成混编。 */
+        try { fs.writeFileSync(hwFailedFlag, String(Date.now())); } catch { /* ignore */ }
+        try {
+          for (const f of fs.readdirSync(workDir)) {
+            if (/^ep\d+-fix6\.mp4$/.test(f)) {
+              const fp = safeJoin(workDir, f);
+              try { fs.rmSync(fp, { force: true }); } catch { /* ignore */ }
+            }
+          }
+        } catch { /* ignore */ }
+        throw new Error(`第 ${i + 1} 集 ${videoSeg.enc} 硬件编码失败（${e.message}）；`
+          + '硬件产物与软件产物不能混编，已清理硬件缓存并标记降级，请重跑（本次将锁定 libx265）');
       } else {
         throw e;
       }
@@ -1420,7 +1440,12 @@ function cleanupHg(segFiles, keyFiles, mapFile) {
  *  改造要 oneVPL+ffmpeg7 不值当；VAAPI 直接走 libva，兼容性更好。 */
 let hevcEncoders = null;
 let hevcEncodersPromise = null;
-async function hevcEncoderList() {
+async function hevcEncoderList(opt = {}) {
+  /* allowHardware=false：分集合并里「只有少数集要转码」的场景。此时大部分集是
+   * -c:v copy 的源片（x265），少数集若走 VAAPI 会与源片混编，concat 后解码报
+   * No ref lists in the SPS / POC 错乱。硬件加速在这种场景零收益、纯风险，
+   * 直接锁 libx265，连探测都不跑。成片转 H.265 那处不传 opt，行为不变。 */
+  if (opt.allowHardware === false) return ['libx265'];
   if (hevcEncoders) return hevcEncoders;
   if (hevcEncodersPromise) return hevcEncodersPromise;
   hevcEncodersPromise = (async () => {
@@ -1512,7 +1537,10 @@ function mergeHevcEncoderArgs(enc, vT) {
     return ['-c:v', 'libkvazaar', '-preset', 'ultrafast', '-qp', '21',
       '-pix_fmt', 'yuv420p', '-tag:v', 'hev1'];
   }
-  return ['-c:v', 'libx265', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', pix, '-tag:v', 'hev1'];
+  /* 分集 x265 用 ultrafast：放大素材（720p→1080p）无真实细节，ultrafast 画质无可见差异，
+   * 但比 veryfast 快约 2 倍（真机 60s 片段 163s vs 333s），且实测体积反而更小。
+   * 成片转码的 hevcEncoderArgs 仍用 TRANSCODE_PRESET，不受这里影响。 */
+  return ['-c:v', 'libx265', '-preset', 'ultrafast', '-crf', '21', '-pix_fmt', pix, '-tag:v', 'hev1'];
 }
 
 /** 转一集到 HEVC。已是 HEVC 直接跳过；转完更大则保留原文件。
