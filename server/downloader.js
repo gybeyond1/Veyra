@@ -17,7 +17,7 @@ const path = require('path');
 const os = require('os');
 const http = require('http');
 const https = require('https');
-const { spawnSync, spawn } = require('child_process');
+const { spawn } = require('child_process');
 const hgApp = require('./hongguo-app');
 
 /* 站方 2026-11-24 之后换了一套匿名设备的判定：刚注册的设备头几次取流一律回
@@ -319,11 +319,48 @@ async function downloadWithFallback(urls, destPath, headers, progressCb, signal)
 }
 
 // ---- 合并（对照 juku-backend media_merge.go / media_merge_plan.go 完整移植）----
-function probeFile(file) {
-  const out = spawnSync('ffprobe', ['-v', 'error', '-show_data', '-show_entries',
+/**
+ * 异步采集一个命令的 stdout/stderr —— 语义对齐 spawnSync，但不阻塞 Node 事件循环。
+ * 合并期间用 spawnSync 探测会让整个后端的 HTTP 请求（api/me、心跳等）排队卡住，
+ * 手机端又把它们放在 contentReady 必经闸里，于是后端一合并手机端就白屏。改异步后
+ * 探测交给子进程，事件循环继续转，合并和 API 各走各的。
+ * resolve({ status, stdout, stderr, error })，status 为退出码，error 为启动/超时异常。
+ */
+function runCapture(cmd, args, opts = {}) {
+  return new Promise(resolve => {
+    const { timeoutMs = 60_000, maxBuffer = 8 * 1024 * 1024 } = opts;
+    let proc;
+    try { proc = spawn(cmd, args); }
+    catch (error) { resolve({ status: -1, stdout: '', stderr: '', error }); return; }
+    let stdout = '', stderr = '', done = false, timer = null;
+    const finish = (status, error) => {
+      if (done) return;
+      done = true;
+      if (timer) clearTimeout(timer);
+      resolve({ status, stdout, stderr, error });
+    };
+    timer = setTimeout(() => {
+      try { proc.kill('SIGKILL'); } catch { /* ignore */ }
+      finish(-1, new Error(`命令超时 ${timeoutMs}ms`));
+    }, timeoutMs);
+    if (proc.stdout) proc.stdout.on('data', d => {
+      stdout += d.toString();
+      if (stdout.length > maxBuffer) stdout = stdout.slice(-maxBuffer);
+    });
+    if (proc.stderr) proc.stderr.on('data', d => {
+      stderr += d.toString();
+      if (stderr.length > maxBuffer) stderr = stderr.slice(-maxBuffer);
+    });
+    proc.on('error', e => finish(-1, e));
+    proc.on('close', code => finish(code == null ? -1 : code, null));
+  });
+}
+
+async function probeFile(file) {
+  const out = await runCapture('ffprobe', ['-v', 'error', '-show_data', '-show_entries',
     'stream=index,codec_type,codec_name,width,height,profile,sample_rate,channels,channel_layout,duration,start_time,time_base,pix_fmt,codec_tag_string,r_frame_rate,avg_frame_rate,sample_aspect_ratio,bits_per_raw_sample,field_order,sample_fmt,bits_per_sample,extradata',
-    '-of', 'json', file], { encoding: 'utf8', timeout: 60_000 });
-  if (out.status !== 0) throw new Error('ffprobe 探测失败: ' + (out.stderr || '').slice(0, 300));
+    '-of', 'json', file], { timeoutMs: 60_000 });
+  if (out.error || out.status !== 0) throw new Error('ffprobe 探测失败: ' + (out.error?.message || out.stderr || '').slice(0, 300));
   const parsed = JSON.parse(out.stdout);
   const video = (parsed.streams || []).find(s => s.codec_type === 'video');
   const audio = (parsed.streams || []).find(s => s.codec_type === 'audio');
@@ -471,9 +508,9 @@ function audioKey(info) {
  * 音频全解码体检：只解音轨、输出到 null，统计真正的解码错误。
  * ffmpeg -v error 时 stderr 只剩错误行，正常文件是空的。
  */
-function decodeErrors(file, selector) {
-  const out = spawnSync('ffmpeg', ['-v', 'error', '-nostdin', '-i', file, '-map', selector, '-f', 'null', '-'],
-    { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
+async function decodeErrors(file, selector) {
+  const out = await runCapture('ffmpeg', ['-v', 'error', '-nostdin', '-i', file, '-map', selector, '-f', 'null', '-'],
+    { timeoutMs: AUDIT_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
   if (out.error) return { errors: 1, sample: String(out.error.message || out.error).slice(0, 200) };
   const lines = String(out.stderr || '').split('\n').map(s => s.trim()).filter(Boolean);
   // 只认真正的解码/封装错误；时间戳不单调这类"提示"不算（很多正常片源也有）
@@ -493,11 +530,11 @@ function decodeErrors(file, selector) {
  * 整轨一次性编码的产物这里应当是 0。用固定帧长的中位数做基准，
  * 只认「比半个帧长还短」的间隔，避免把正常的抖动算成接缝。
  */
-function seamStats(file) {
-  const out = spawnSync('ffprobe', ['-v', 'error', '-select_streams', 'a:0',
+async function seamStats(file) {
+  const out = await runCapture('ffprobe', ['-v', 'error', '-select_streams', 'a:0',
     '-show_entries', 'packet=pts_time', '-of', 'csv=p=0', file],
-    { encoding: 'utf8', timeout: AUDIT_TIMEOUT_MS, maxBuffer: 96 * 1024 * 1024 });
-  if (out.status !== 0) return { total: 0, seams: 0, dup: 0, frameDur: 0 };
+    { timeoutMs: AUDIT_TIMEOUT_MS, maxBuffer: 96 * 1024 * 1024 });
+  if (out.error || out.status !== 0) return { total: 0, seams: 0, dup: 0, frameDur: 0 };
   const pts = [];
   for (const line of String(out.stdout || '').split('\n')) {
     const v = Number(line.trim());
@@ -523,17 +560,17 @@ function seamStats(file) {
 }
 
 /** 合并产物体检：参数是否落到目标值 + 音频能不能完整解码。 */
-function auditOutput(file, targetSR, targetCh, expectAudio) {
+async function auditOutput(file, targetSR, targetCh, expectAudio) {
   let info = null;
-  try { info = probeFile(file); } catch (e) { return { audioErrors: 1, sample: '产物无法解析: ' + e.message, problems: [], text: '' }; }
+  try { info = await probeFile(file); } catch (e) { return { audioErrors: 1, sample: '产物无法解析: ' + e.message, problems: [], text: '' }; }
   const problems = [];
   if (expectAudio && !info.audioCodec) problems.push('产物里没有音轨');
   if (expectAudio && info.audioCodec) {
     if (targetSR && info.sampleRate && Number(info.sampleRate) !== Number(targetSR)) problems.push(`采样率 ${info.sampleRate}≠${targetSR}`);
     if (targetCh && info.channels && Number(info.channels) !== Number(targetCh)) problems.push(`声道 ${info.channels}≠${targetCh}`);
   }
-  const health = expectAudio ? decodeErrors(file, '0:a:0?') : { errors: 0, sample: '' };
-  const seam = expectAudio && info.audioCodec ? seamStats(file) : { total: 0, seams: 0, dup: 0, frameDur: 0 };
+  const health = expectAudio ? await decodeErrors(file, '0:a:0?') : { errors: 0, sample: '' };
+  const seam = expectAudio && info.audioCodec ? await seamStats(file) : { total: 0, seams: 0, dup: 0, frameDur: 0 };
   const audioErrors = health.errors + problems.filter(p => p === '产物里没有音轨').length;
   const text = [info.videoCodec ? info.videoCodec.toUpperCase() : '视频?',
     info.audioCodec ? `${info.audioCodec.toUpperCase()} ${info.sampleRate || '?'}Hz ${info.channels || '?'}ch` : '无音轨'].join(' + ');
@@ -735,12 +772,12 @@ async function mergeEpisodes(episodeFiles, outputPath, workDir, report) {
   const corrupt = [];
   for (let i = 0; i < episodeFiles.length; i++) {
     report(Math.round(i * 5 / episodeFiles.length), `检测分集编码 ${i + 1}/${episodeFiles.length}`);
-    try { infos.push(probeFile(episodeFiles[i])); }
+    try { infos.push(await probeFile(episodeFiles[i])); }
     catch (e) { throw new Error(`第 ${i + 1} 集编码检测失败: ${e.message}`); }
     // 逐集听一遍音轨：分片下载残缺会留下"能封装但解不出来"的坏帧，
     // 这种集直接 -c:a copy 过去就是满耳朵噪音，必须当集就抓出来。
     if (AUDIT_AUDIO && infos[i].audioCodec) {
-      const health = decodeErrors(episodeFiles[i], '0:a:0?');
+      const health = await decodeErrors(episodeFiles[i], '0:a:0?');
       if (health.errors > 0) {
         infos[i].audioErrors = health.errors;
         corrupt.push(`第${i + 1}集(${health.errors}处)`);
@@ -908,7 +945,7 @@ async function mergeEpisodes(episodeFiles, outputPath, workDir, report) {
   // ---- 产物体检：音频解不干净就整轨重编码再合一次，绝不再静默出片 ----
   const expectAudio = aT.present;
   report(96, '校验合并产物音轨');
-  let audit = auditOutput(outputPath, aT.sampleRate, aT.channels, expectAudio);
+  let audit = await auditOutput(outputPath, aT.sampleRate, aT.channels, expectAudio);
   if (audit.audioErrors > 0 && expectAudio) {
     console.warn(`[merge] 产物音频校验未通过（${audit.audioErrors} 处）：${audit.sample}`);
     report(97, `音轨校验未通过（${audit.audioErrors} 处），整轨重编码后再合一次`);
@@ -922,7 +959,7 @@ async function mergeEpisodes(episodeFiles, outputPath, workDir, report) {
     else if (vT.codec === 'hevc') retryArgs.push('-tag:v', 'hev1');
     retryArgs.push('-y', outputPath);
     await runFFmpeg(retryArgs);
-    audit = auditOutput(outputPath, aT.sampleRate, aT.channels, expectAudio);
+    audit = await auditOutput(outputPath, aT.sampleRate, aT.channels, expectAudio);
   }
   if (audit.audioErrors > 0) {
     throw new Error(`合并产物音频有 ${audit.audioErrors} 处解码错误`
@@ -1332,18 +1369,23 @@ function cleanupHg(segFiles, keyFiles, mapFile) {
 /** 探测可用 HEVC 编码器：优先核显 QSV / NVENC（NAS 上快一个数量级），
  *  再 libx265，都没有就退到 libkvazaar（部分 ffmpeg 构建带它不带 x265）。 */
 let hevcEncoders = null;
-function hevcEncoderList() {
+let hevcEncodersPromise = null;
+async function hevcEncoderList() {
   if (hevcEncoders) return hevcEncoders;
-  const out = spawnSync('ffmpeg', ['-hide_banner', '-encoders'], { encoding: 'utf8', timeout: 20_000 });
-  const txt = String(out.stdout || '');
-  const list = [];
-  try { if (fs.existsSync('/dev/dri/renderD128') && /hevc_qsv/.test(txt)) list.push('hevc_qsv'); } catch { }
-  try { if (fs.existsSync('/dev/nvidia0') && /hevc_nvenc/.test(txt)) list.push('hevc_nvenc'); } catch { }
-  if (/libx265/.test(txt)) list.push('libx265');
-  if (/libkvazaar/.test(txt)) list.push('libkvazaar');
-  if (!list.length) list.push('libx265');
-  hevcEncoders = list;
-  return list;
+  if (hevcEncodersPromise) return hevcEncodersPromise;
+  hevcEncodersPromise = (async () => {
+    const out = await runCapture('ffmpeg', ['-hide_banner', '-encoders'], { timeoutMs: 20_000 });
+    const txt = String(out.stdout || '');
+    const list = [];
+    try { if (fs.existsSync('/dev/dri/renderD128') && /hevc_qsv/.test(txt)) list.push('hevc_qsv'); } catch { }
+    try { if (fs.existsSync('/dev/nvidia0') && /hevc_nvenc/.test(txt)) list.push('hevc_nvenc'); } catch { }
+    if (/libx265/.test(txt)) list.push('libx265');
+    if (/libkvazaar/.test(txt)) list.push('libkvazaar');
+    if (!list.length) list.push('libx265');
+    return list;
+  })();
+  try { hevcEncoders = await hevcEncodersPromise; return hevcEncoders; }
+  finally { hevcEncodersPromise = null; }
 }
 
 function hevcEncoderArgs(enc) {
@@ -1367,7 +1409,7 @@ function hevcEncoderArgs(enc) {
  *  返回 true=已替换，false=跳过/失败（原文件原样保留，调用方无需处理）。 */
 async function transcodeToHevc(file, label) {
   let info;
-  try { info = probeFile(file); } catch (e) {
+  try { info = await probeFile(file); } catch (e) {
     console.log(`[transcode] ${label} 探测失败，跳过: ${e.message}`);
     return false;
   }
@@ -1379,11 +1421,11 @@ async function transcodeToHevc(file, label) {
   const head = ['-hide_banner', '-nostdin', '-y', '-i', file, '-map', '0:v:0', '-map', '0:a:0?', '-sn', '-dn'];
   const tail = [...(audioCopy ? ['-c:a', 'copy'] : ['-c:a', 'aac', '-b:a', '128k']),
     '-movflags', '+faststart', '-f', 'mp4', tmp];
-  for (const enc of hevcEncoderList()) {
+  for (const enc of await hevcEncoderList()) {
     fs.rmSync(tmp, { force: true });
     try {
       await runFFmpeg([...head, ...hevcEncoderArgs(enc), ...tail]);
-      const after = probeFile(tmp);
+      const after = await probeFile(tmp);
       if (dur && Math.abs((Number(after.duration) || 0) - dur) > 3)
         throw new Error(`时长异常 ${after.duration}s（源 ${dur}s）`);
       const size = fs.statSync(tmp).size;
@@ -2074,14 +2116,26 @@ function ensureDirs() {
     DOWNLOAD_DIR = resolved;
   }
 }
+/* ffmpeg/ffprobe 版本探测结果缓存：/api/health 会被高频轮询，
+ * 之前每次都 spawnSync('ffmpeg -version') 同步阻塞事件循环。改成启动后探测一次，
+ * 之后只读缓存；探测本身放到后台异步，不占启动/请求路径。 */
+let toolStatus = { ffmpeg: false, ffprobe: false };
+function _probeToolStatus() {
+  Promise.all([
+    runCapture('ffmpeg', ['-version'], { timeoutMs: 10_000 }),
+    runCapture('ffprobe', ['-version'], { timeoutMs: 10_000 }),
+  ]).then(([ffmpeg, ffprobe]) => {
+    toolStatus = { ffmpeg: !ffmpeg.error && ffmpeg.status === 0, ffprobe: !ffprobe.error && ffprobe.status === 0 };
+  }).catch(() => { /* 探测失败保持 false，不影响主流程 */ });
+}
+_probeToolStatus();
+
 function status() {
   ensureDirs();
-  const ffmpeg = spawnSync('ffmpeg', ['-version'], { encoding: 'utf8', timeout: 10_000 });
-  const ffprobe = spawnSync('ffprobe', ['-version'], { encoding: 'utf8', timeout: 10_000 });
   return {
     downloadDir: DOWNLOAD_DIR,
     writable: (() => { try { fs.accessSync(DOWNLOAD_DIR, fs.constants.W_OK); return true; } catch { return false; } })(),
-    ffmpeg: ffmpeg.status === 0, ffprobe: ffprobe.status === 0,
+    ffmpeg: toolStatus.ffmpeg, ffprobe: toolStatus.ffprobe,
     tasks: Object.keys(tasks).length,
   };
 }

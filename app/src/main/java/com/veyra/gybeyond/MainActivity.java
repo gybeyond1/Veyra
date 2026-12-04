@@ -1364,8 +1364,12 @@ public final class MainActivity extends Activity {
         if ("tv-bg-load".equals(action)) return TvBackground.dataUrl(this);
         if ("tv-bg-clear".equals(action)) { TvBackground.clear(this); return true; }
         if ("content-status".equals(action)) {
-            // 解锁状态跟账号走：先强制拉服务端最新（角色/解锁标记），避免本地缓存陈旧导致误判
-            account.refreshProfileNow();
+            /* 这里以前同步调 account.refreshProfileNow()（GET api/me，读超时 20s）。
+               而 JS 端 contentReady 依赖本 action，它是所有 api 的必经闸门：后端合并/宕机时
+               api/me 卡住，contentReady 就不 resolve，首页/剧场/AI/封面/本地缓存全部排队白屏。
+               角色和解锁标记本来就存在本地 SharedPreferences，直接读即可秒返回；
+               账号资料由 api('account') 触发的 refreshAccountSilently 后台刷新，刷新完经
+               hgAccountRefreshed 回填，不阻塞内容加载。进私密模式时 enter-private 仍强制拉最新。 */
             JSONObject status = mode.status();
             String role = account.role();
             boolean priv = "admin".equals(role) || "vip".equals(role);
