@@ -15,16 +15,20 @@ FROM node:22-bookworm-slim
 # 建不了 MFX session 不可用，故走 VAAPI）。驱动 intel-media-va-driver-non-free
 # 在 Debian 的 non-free 区，必须先把源从 main 扩到含 non-free/non-free-firmware，
 # 否则 apt 装不到驱动、重建镜像后 VAAPI 静默失效退回软编。
+# Intel iHD 驱动只有 amd64 包，arm64 源里没有；双架构构建时 arm64 会
+# E: Unable to locate package。用 apt-cache 判断包存在才装：amd64 装上 VAAPI
+# 可用，arm64 跳过走软编回退。不依赖 TARGETARCH（本地构建该变量为空）。
 RUN sed -i '/^Components:/s/main$/main contrib non-free non-free-firmware/' \
       /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
-    && apt-get install -y --no-install-recommends \
-      ffmpeg curl ca-certificates \
-      intel-media-va-driver-non-free vainfo \
+    && apt-get install -y --no-install-recommends ffmpeg curl ca-certificates vainfo \
+    && if apt-cache show intel-media-va-driver-non-free >/dev/null 2>&1; then \
+         apt-get install -y --no-install-recommends intel-media-va-driver-non-free; \
+       else echo '[veyra] no intel-media-va-driver for this arch, VAAPI will fallback to libx265'; fi \
     && rm -rf /var/lib/apt/lists/*
 
 # 固定用 iHD 驱动（避免误加载老的 i965）；容器有 /dev/dri 直通时才生效，
-# 无核显环境 VAAPI 探测会失败并自动回退 libx265，不影响其它部署。
+# 无核显/无该驱动环境 VAAPI 探测会失败并自动回退 libx265，不影响其它部署。
 ENV LIBVA_DRIVER_NAME=iHD
 
 # 播放签名服务：JRE + 应用目录（含 libmetasec_ml.so）。
