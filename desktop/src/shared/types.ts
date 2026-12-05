@@ -73,6 +73,26 @@ export interface SeriesDetail {
   category?: string;
 }
 
+/** 相关作品卡片（和移动端同结构） */
+export interface RelatedItem {
+  id: string;
+  title: string;
+  cover: string;
+  episodeLabel?: string;
+  score?: string;
+  author?: string;
+  mediaId?: string;
+}
+/** 制作方资料 */
+export interface ProducerInfo {
+  name: string;
+  mediaId: string;
+}
+export interface ProducerWorks {
+  items: RelatedItem[];
+  hasMore: boolean;
+}
+
 /** 红果分集评论（只读） */
 export interface CommentItem {
   id: string;
@@ -256,6 +276,10 @@ export interface Api {
     nextMS: number;
     durationMS: number;
   }>;
+  /** 制作方 / 相关作品：本地签名直连，对齐手机端 */
+  'catalog.producer': (payload: { id: string }) => Promise<ProducerInfo | null>;
+  'catalog.related': (payload: { id: string }) => Promise<RelatedItem[]>;
+  'catalog.producerWorks': (payload: { name: string; mediaId: string; page?: number }) => Promise<ProducerWorks>;
 
   'source.state': () => Promise<SourceState>;
   'source.enter': (payload: { code: string }) => Promise<SourceState>;

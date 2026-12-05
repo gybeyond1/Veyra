@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CategoryPayload, HomePayload, SeriesDetail, SeriesCard, CommentItem, DanmakuItem } from '../shared/types';
+import type { CategoryPayload, HomePayload, SeriesDetail, SeriesCard, CommentItem, DanmakuItem, RelatedItem, ProducerInfo, ProducerWorks } from '../shared/types';
 import { serverModules } from './server-modules';
 import { fetchText, requestJson } from './http';
 import * as privateSource from './private/index';
@@ -324,30 +324,63 @@ export async function comments(seriesId: string, vid: string, cursor = ''): Prom
   items: CommentItem[]; nextCursor: string; hasMore: boolean; total: number;
 }> {
   const empty = { items: [] as CommentItem[], nextCursor: '', hasMore: false, total: 0 };
+  let firstError = '';
   try {
     const local = await serverModules().local.comments(seriesId, vid, cursor);
     if (local) return local;
-  } catch { /* 本地失败走后端 */ }
+  } catch (e) { firstError = (e as Error)?.message || '本地签名失败'; }
   const current = session();
-  if (!current?.server) return empty;
+  if (!current?.server) {
+    // 没有后端兜底，把本地的真实原因抛给 UI，别让人对着空列表猜
+    throw new Error(`本机取数失败${firstError ? `（${firstError}）` : ''}，且未配置后端`);
+  }
   try {
     const q = `series=${encodeURIComponent(seriesId)}&episode=${encodeURIComponent(vid)}&cursor=${encodeURIComponent(cursor)}`;
     return await requestJson<typeof empty>(current.server, `/api/web/hongguo/comments?${q}`, { timeoutMs: 20000 });
-  } catch { return empty; }
+  } catch (e) {
+    throw new Error(`本机${firstError ? `（${firstError}）` : '失败'}、后端也失败：${(e as Error)?.message || '网络错误'}`);
+  }
 }
 
 export async function danmaku(seriesId: string, vid: string, start: number, duration: number): Promise<{
   items: DanmakuItem[]; nextMS: number; durationMS: number;
 }> {
   const empty = { items: [] as DanmakuItem[], nextMS: duration, durationMS: duration };
+  let firstError = '';
   try {
     const local = await serverModules().local.danmaku(seriesId, vid, start, duration);
     if (local) return local;
-  } catch { /* 本地失败走后端 */ }
+  } catch (e) { firstError = (e as Error)?.message || '本地签名失败'; }
   const current = session();
-  if (!current?.server) return empty;
+  if (!current?.server) {
+    throw new Error(`本机取数失败${firstError ? `（${firstError}）` : ''}，且未配置后端`);
+  }
   try {
     const q = `series=${encodeURIComponent(seriesId)}&episode=${encodeURIComponent(vid)}&start=${Math.floor(start)}&duration=${Math.floor(duration)}`;
     return await requestJson<typeof empty>(current.server, `/api/web/hongguo/danmaku?${q}`, { timeoutMs: 20000 });
-  } catch { return empty; }
+  } catch (e) {
+    throw new Error(`本机${firstError ? `（${firstError}）` : '失败'}、后端也失败：${(e as Error)?.message || '网络错误'}`);
+  }
+}
+
+/* ---------------- 制作方 / 相关作品：本地签名，对齐手机端逻辑 ---------------- */
+/** 制作方资料（作者名 + mediaId），私密源返回 null */
+export async function producer(id: string): Promise<ProducerInfo | null> {
+  try {
+    return (await serverModules().local.producer(id)) || null;
+  } catch { return null; }
+}
+/** 相关作品列表，失败返回空（不阻塞详情页） */
+export async function related(id: string): Promise<RelatedItem[]> {
+  try {
+    const items = await serverModules().local.related(id);
+    return Array.isArray(items) ? items : [];
+  } catch { return []; }
+}
+/** 制作方名下作品：搜索 + 核对 mediaId，失败返回空 */
+export async function producerWorks(name: string, mediaId: string, page = 1): Promise<ProducerWorks> {
+  try {
+    const res = await serverModules().local.producerWorks(name, mediaId, page);
+    return { items: Array.isArray(res?.items) ? res.items : [], hasMore: Boolean(res?.hasMore) };
+  } catch { return { items: [], hasMore: false }; }
 }

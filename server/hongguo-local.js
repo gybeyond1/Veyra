@@ -87,6 +87,23 @@ function post(url, headers, body, timeoutMs = 20000, diag) {
   });
 }
 
+/** GET 请求（制作方/相关作品接口用），带 gzip 解压与超时 */
+function getText(url, headers, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(new URL(url), { headers, timeout: timeoutMs }, res => {
+      const chunks = [];
+      res.on('data', c => chunks.push(c));
+      res.on('end', () => {
+        let buf = Buffer.concat(chunks);
+        if ((res.headers['content-encoding'] || '').includes('gzip')) { try { buf = zlib.gunzipSync(buf); } catch (e) { } }
+        if (res.statusCode < 200 || res.statusCode >= 300) return resolve(null);
+        resolve(buf.toString('utf8') || null);
+      });
+    });
+    req.on('error', reject);
+    req.on('timeout', () => req.destroy(new Error('请求超时')));
+  });
+}
 function gzip(buf) { return zlib.gzipSync(buf); }
 function firstUrl(row) {
   const main = String(row.main_url || '');
@@ -465,4 +482,151 @@ async function danmaku(seriesId, episodeId, start, duration) {
   return { items, nextMS: end, durationMS: duration };
 }
 
-module.exports = { playDirect, episodeVids, setDeriveKey, comments, danmaku, HOSTS };
+/* ---------------- 制作方 / 相关作品：对齐手机端 HongguoApi，全本地签名 ---------------- */
+const EXTRA_HOSTS = [
+  'https://api5-normal-sinfonlinec.fqnovel.com',
+  'https://api5-normal-hl.fqnovel.com',
+  'https://api5-normal-lf.fqnovel.com',
+];
+function extraValues(bookId, from) {
+  const v = { ...V5.DEVICE };
+  for (const k of ['version_code', 'manifest_version_code', 'update_version_code', 'pv_player']) v[k] = '72232';
+  v.version_name = '7.2.2.32';
+  v.iid = IID;
+  v.device_id = DEVICE_ID;
+  if (bookId) v.book_id = String(bookId);
+  if (from) v.from = from;
+  return v;
+}
+/** 制作方：multi-detail 批量详情里取 author / media_id（与手机端同接口同签名） */
+async function producer(seriesId) {
+  const values = extraValues(seriesId, '');
+  values.book_type = '2';
+  for (const host of EXTRA_HOSTS) {
+    try {
+      const signed = V5.sign(host + '/reading/bookapi/multi-detail/v1/', values, null, Date.now());
+      const headers = { ...signed.headers, 'User-Agent': V5.APP_UA, 'Accept': 'application/json' };
+      const text = await getText(signed.url, headers);
+      if (!text) continue;
+      const root = JSON.parse(text);
+      if (Number(root.code ?? -1) !== 0) continue;
+      const rows = Array.isArray(root.data) ? root.data : [];
+      const row = rows.find(r => String(r && r.book_id) === String(seriesId)) || rows[0];
+      const name = String((row && row.author) || '').trim();
+      if (!name) continue;
+      const media = String((row && row.media_id) || '');
+      return { name, mediaId: /^[1-9][0-9]{0,29}$/.test(media) ? media : '' };
+    } catch (e) { /* 换域名 */ }
+  }
+  return null;
+}
+/** 相关作品：plan 接口的「相关作品」格（show_type 547），解析成卡片列表 */
+async function related(seriesId) {
+  const values = extraValues(seriesId, 'detail_page_more_related');
+  Object.assign(values, {
+    scene: '10', new_search_middle_page: 'false', bookstore_tab_type: '0',
+    query_history_removed: 'false', user_is_login: '0', bookstore_tab: '0',
+    search_middle_page_version: '0', pad_column_detail: '0', hot_word_exchange: 'false',
+    device_level: '3', limit: '0', offset: '0', is_horizontal_screen: 'false',
+    reader_single_col_from_ip_strategy: 'false',
+  });
+  for (const host of EXTRA_HOSTS) {
+    try {
+      const signed = V5.sign(host + '/reading/bookapi/plan/v:version/', values, null, Date.now());
+      const headers = { ...signed.headers, 'User-Agent': V5.APP_UA, 'Accept': 'application/json' };
+      const text = await getText(signed.url, headers);
+      if (!text) continue;
+      const root = JSON.parse(text);
+      if (Number(root.code ?? -1) !== 0) continue;
+      const cells = Array.isArray(root.data) ? root.data : [];
+      const seen = new Set();
+      const items = [];
+      const collect = (cell, strict) => {
+        if (!cell || (strict && Number(cell.show_type) !== 547 && !/相关|更多推荐/.test(String(cell.cell_name || '')))) return;
+        const rows = Array.isArray(cell.video_data) ? cell.video_data : [];
+        for (const row of rows) {
+          const id = String((row && (row.series_id || row.book_id)) || '');
+          const title = String((row && row.title) || '').trim();
+          if (!/^\d+$/.test(id) || !title || seen.has(id) || id === String(seriesId)) continue;
+          seen.add(id);
+          items.push({
+            id, title,
+            cover: String(row.cover || row.horiz_cover || ''),
+            episodeLabel: row.episode_cnt ? `全 ${row.episode_cnt} 集` : '',
+            score: String(row.score || ''),
+          });
+        }
+      };
+      cells.forEach(c => collect(c, true));
+      if (!items.length) cells.forEach(c => collect(c, false));
+      if (items.length) return items;
+    } catch (e) { /* 换域名 */ }
+  }
+  return [];
+}
+/** 制作方作品：搜索制作方名字，逐条用 multi-detail 核对 media_id 相同才算同一个制作方 */
+async function producerWorks(name, mediaId, page = 1) {
+  if (!name) return { items: [], hasMore: false };
+  const values = extraValues('', '');
+  Object.assign(values, {
+    keyword: String(name), scene: '10', offset: String((Math.max(1, page) - 1) * 20),
+    limit: '20', user_is_login: '0', search_channel: 'normal_search',
+  });
+  const candidates = [];
+  for (const host of [HOSTS[0], HOSTS[2]]) {
+    try {
+      const signed = V5.sign(host + '/reading/bookapi/search/tab/v', values, null, Date.now());
+      const headers = { ...signed.headers, 'User-Agent': V5.APP_UA, 'Accept': 'application/json' };
+      const text = await getText(signed.url, headers);
+      if (!text) continue;
+      const root = JSON.parse(text);
+      const rows = JSON.stringify(root).match(/"series_id":"(\d+)"[^{}]{0,600}?"title":"([^"]+)"/g) || [];
+      for (const m of rows) {
+        const id = (m.match(/"series_id":"(\d+)"/) || [])[1];
+        const title = (m.match(/"title":"([^"]+)"/) || [])[1];
+        if (id && title && !candidates.some(c => c.id === id)) candidates.push({ id, title });
+      }
+      if (candidates.length) break;
+    } catch (e) { /* 换域名 */ }
+  }
+  if (!candidates.length) return { items: [], hasMore: false };
+  // 核对署名：批量 multi-detail（每 20 个一批），有 mediaId 就比 id，没有就比名字
+  const ids = candidates.slice(0, 20).map(c => c.id);
+  const credits = await creditsFor(ids);
+  const items = candidates.filter(c => {
+    const credit = credits[c.id];
+    if (!credit) return false;
+    if (mediaId && credit.mediaId) return credit.mediaId === mediaId;
+    return credit.name === name;
+  }).map(c => ({
+    id: c.id, title: c.title,
+    cover: credits[c.id].cover || '',
+    author: credits[c.id].name || name,
+  }));
+  return { items, hasMore: candidates.length >= 20 };
+}
+async function creditsFor(ids) {
+  const out = {};
+  const values = extraValues(ids.join(','), '');
+  values.book_type = '2';
+  for (const host of [EXTRA_HOSTS[0]]) {
+    try {
+      const signed = V5.sign(host + '/reading/bookapi/multi-detail/v1/', values, null, Date.now());
+      const headers = { ...signed.headers, 'User-Agent': V5.APP_UA, 'Accept': 'application/json' };
+      const text = await getText(signed.url, headers);
+      if (!text) continue;
+      const root = JSON.parse(text);
+      const rows = Array.isArray(root.data) ? root.data : [];
+      for (const r of rows) {
+        out[String(r.book_id)] = {
+          name: String(r.author || ''),
+          mediaId: String(r.media_id || ''),
+          cover: String(r.cover || r.horiz_cover || ''),
+        };
+      }
+    } catch (e) { /* 忽略 */ }
+  }
+  return out;
+}
+
+module.exports = { playDirect, episodeVids, setDeriveKey, comments, danmaku, producer, related, producerWorks, HOSTS };

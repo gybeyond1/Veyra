@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AppSettings, DownloadTask, RemoteTask, SessionState } from '@shared/types';
 import { call, errorText } from './api';
 import TopBar from './components/TopBar';
@@ -61,6 +61,32 @@ export default function App() {
   /** 头像在左下角，点开是设置弹窗 */
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
+  /** 列表页滚动位置记忆：从详情/播放返回时回到「从哪里进的」，不回到顶部 */
+  const mainRef = useRef<HTMLElement>(null);
+  const scrollPos = useRef<Record<string, number>>({ home: 0, library: 0 });
+  const prevView = useRef<View>('home');
+
+  // 从详情/播放返回列表页时，恢复离开前的滚动位置（搜索/切源不恢复，保持顶部）
+  useLayoutEffect(() => {
+    const wasDeep = prevView.current === 'detail' || prevView.current === 'player';
+    const nowList = view === 'home' || view === 'library';
+    if (wasDeep && nowList) {
+      const target = scrollPos.current[view] || 0;
+      // 双 rAF + 短延时：等列表卡片（含同步缓存）挂载、撑起高度再滚，否则滚不动
+      let timer = 0;
+      let raf = 0;
+      const apply = () => {
+        raf = window.requestAnimationFrame(() => {
+          mainRef.current?.scrollTo({ top: target });
+          timer = window.setTimeout(() => mainRef.current?.scrollTo({ top: target }), 120);
+        });
+      };
+      raf = window.requestAnimationFrame(apply);
+      prevView.current = view;
+      return () => { window.cancelAnimationFrame(raf); window.clearTimeout(timer); };
+    }
+    prevView.current = view;
+  }, [view]);
 
   const notify = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
     setToast({ text, tone });
@@ -164,6 +190,10 @@ export default function App() {
   }, [notify, refreshTasks, source]);
 
   const openDetail = useCallback((id: string, fallback?: DetailFallback) => {
+    // 离开列表前先记下滚动位置，返回时好回到这里
+    if (view === 'home' || view === 'library') {
+      scrollPos.current[view] = mainRef.current?.scrollTop || 0;
+    }
     setDetailId(id);
     setDetailFallback(fallback || null);
     setBackView(view === 'library' ? 'library' : 'home');
@@ -307,7 +337,14 @@ export default function App() {
         />
       )}
 
-      <main className={`main${showBar ? ' with-bar' : ''}`}>
+      <main
+        ref={mainRef}
+        className={`main${showBar ? ' with-bar' : ''}`}
+        onScroll={(event) => {
+          const v = view === 'home' || view === 'library' ? view : prevView.current;
+          if (v === 'home' || v === 'library') scrollPos.current[v] = (event.currentTarget as HTMLElement).scrollTop;
+        }}
+      >
         {view === 'home' && (
           <HomePage
             key={sourceKey}
@@ -349,6 +386,7 @@ export default function App() {
             onBack={() => setView(backView)}
             onDownloaded={refreshTasks}
             onPlay={(episode, cover) => play(detailId, episode, detailFallback?.title || '', cover || detailFallback?.cover || '')}
+            onOpenRelated={(rid, fb) => openDetail(rid, fb)}
             notify={notify}
           />
         )}

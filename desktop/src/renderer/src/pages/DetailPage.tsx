@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import type { AppSettings, DownloadDispatchResult, DownloadTarget, SeriesDetail } from '@shared/types';
+import type { AppSettings, DownloadDispatchResult, DownloadTarget, SeriesDetail, RelatedItem, ProducerInfo } from '@shared/types';
 import { call, errorText } from '../api';
 import Cover from '../components/Cover';
 import { pickCover, rememberCover } from '../titleCover';
@@ -19,7 +19,57 @@ interface Props {
   onBack: () => void;
   onDownloaded: () => void;
   onPlay: (episode: number, cover?: string) => void;
+  /** 点相关作品/制作方作品，进另一部剧的详情（走同一套返回栈） */
+  onOpenRelated: (id: string, fallback: DetailFallback) => void;
   notify: (text: string, tone?: 'info' | 'error') => void;
+}
+
+/** 制作方作品弹窗：拉取同制作方的其他作品（本地签名核对 mediaId） */
+function ProducerWorksModal({ producer, onClose, onOpen }: {
+  producer: ProducerInfo;
+  onClose: () => void;
+  onOpen: (id: string, fallback: DetailFallback) => void;
+}) {
+  const [items, setItems] = useState<RelatedItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    call<{ items: RelatedItem[] }>('catalog.producerWorks', { name: producer.name, mediaId: producer.mediaId, page })
+      .then((res) => { if (alive && Array.isArray(res?.items)) setItems((cur) => (page === 1 ? res.items : [...cur, ...res.items])); })
+      .catch(() => undefined)
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [producer.name, producer.mediaId, page]);
+  return (
+    <div className="pw-mask" onClick={onClose}>
+      <div className="pw-panel" onClick={(e) => e.stopPropagation()}>
+        <div className="pw-head">
+          <h3>{producer.name} 的作品</h3>
+          <button type="button" className="ghost" onClick={onClose}>关闭</button>
+        </div>
+        <div className="pw-grid">
+          {items.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="related-card"
+              onClick={() => onOpen(item.id, { title: item.title, cover: item.cover, description: item.author ? `制作方：${item.author}` : '' })}
+            >
+              <Cover src={item.cover} alt={item.title} />
+              <span className="related-title">{item.title}</span>
+              {item.episodeLabel && <span className="related-sub">{item.episodeLabel}</span>}
+            </button>
+          ))}
+          {!loading && items.length === 0 && <p className="comments-tip">暂时没有找到这位制作方的其他作品</p>}
+        </div>
+        <button type="button" className="ghost pw-more" disabled={loading} onClick={() => setPage((p) => p + 1)}>
+          {loading ? '加载中…' : '加载更多'}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -28,7 +78,7 @@ interface Props {
  *  - 只有点了「下载」才进入选集模式，这时才有勾选框和全选；
  *  - 下载按钮只有一个，不会一进来就把全部集数默认选上。
  */
-export default function DetailPage({ id, source, fallback, settings, onBack, onDownloaded, onPlay, notify }: Props) {
+export default function DetailPage({ id, source, fallback, settings, onBack, onDownloaded, onPlay, onOpenRelated, notify }: Props) {
   const [detail, setDetail] = useState<SeriesDetail | null>(null);
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -39,6 +89,10 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
   /** 下载到哪儿：本机 / NAS / 某台设备 / 远程存储 */
   const [targets, setTargets] = useState<DownloadTarget[]>([]);
   const [target, setTarget] = useState('local');
+  /** 制作方 + 相关作品：主详情出完后异步填，失败就隐藏，不阻塞播放/选集 */
+  const [producer, setProducer] = useState<ProducerInfo | null>(null);
+  const [related, setRelated] = useState<RelatedItem[]>([]);
+  const [producerOpen, setProducerOpen] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -57,6 +111,19 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
       alive = false;
     };
   }, [id, source, attempt]);
+
+  // 制作方 + 相关作品：主详情加载完后各自异步拉，私密源不渲染（对齐移动端）
+  useEffect(() => {
+    if (source !== 'hongguo' || !detail?.id) return;
+    let alive = true;
+    call<ProducerInfo | null>('catalog.producer', { id: detail.id })
+      .then((p) => { if (alive && p?.name) setProducer(p); })
+      .catch(() => undefined);
+    call<RelatedItem[]>('catalog.related', { id: detail.id })
+      .then((items) => { if (alive && Array.isArray(items)) setRelated(items); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [detail?.id, source]);
 
   // 封面兜底链：记住的好封面（列表卡片） > 详情接口封面 > 点进来时带的那张。
   // 本地 v5 详情接口常返回「非空但加载不出来」的坏 URL，不能让它盖掉列表里的好封面。
@@ -169,6 +236,11 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
             {[detail?.score ? `评分 ${detail.score}` : '', detail?.episodeLabel || fallback?.episodeLabel || '']
               .filter(Boolean)
               .join(' · ')}
+            {producer && (
+              <button type="button" className="detail-producer-chip" onClick={() => setProducerOpen(true)}>
+                制作方 · {producer.name} ›
+              </button>
+            )}
           </p>
           {detail?.tags && detail.tags.length > 0 && (
             <div className="chips">
@@ -268,6 +340,37 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
           ))}
         </div>
       </section>
+
+      {/* 相关作品：对齐移动端，主详情之后异步填充 */}
+      {related.length > 0 && (
+        <section className="detail-section">
+          <header className="section-head"><h2>相关作品</h2></header>
+          <div className="detail-related-grid">
+            {related.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="related-card"
+                onClick={() => onOpenRelated(item.id, { title: item.title, cover: item.cover, episodeLabel: item.episodeLabel })}
+              >
+                <Cover src={item.cover} alt={item.title} />
+                <span className="related-title">{item.title}</span>
+                <span className="related-sub">
+                  {[item.score ? `评分 ${item.score}` : '', item.episodeLabel].filter(Boolean).join(' · ')}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {producerOpen && producer && (
+        <ProducerWorksModal
+          producer={producer}
+          onClose={() => setProducerOpen(false)}
+          onOpen={(rid, fb) => { setProducerOpen(false); onOpenRelated(rid, fb); }}
+        />
+      )}
     </div>
   );
 }

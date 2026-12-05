@@ -206,6 +206,11 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
     catalog.comments(payload.series, payload.episode, payload.cursor || ''),
   'catalog.danmaku': (payload: { series: string; episode: string; start: number; duration: number }) =>
     catalog.danmaku(payload.series, payload.episode, Number(payload.start) || 0, Number(payload.duration) || 0),
+  // 制作方 / 相关作品：本地签名直连，不依赖后端
+  'catalog.producer': (payload: { id: string }) => catalog.producer(payload.id),
+  'catalog.related': (payload: { id: string }) => catalog.related(payload.id),
+  'catalog.producerWorks': (payload: { name: string; mediaId: string; page?: number }) =>
+    catalog.producerWorks(payload.name, payload.mediaId || '', Number(payload.page) || 1),
 
   'source.state': () => source.state(),
   'source.enter': (payload: { code: string }) => source.enterPrivate(payload.code),

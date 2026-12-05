@@ -46,10 +46,8 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   const wheelAt = useRef(0);
   /** 加密集：地址秒回但首帧还要等，loading 遮罩先别撤 */
   const holdLoading = useRef(false);
-  /** 加密集的远端直链 + 密钥：说明这集是边下边解的，首帧出来后拿它去后台落一份完整文件 */
+  /** 加密集的远端直链 + 密钥：说明这集是边下边解的（首帧要靠它留遮罩） */
   const decryptRef = useRef<{ url: string; key: string } | null>(null);
-  /** 整集落盘、换成本地文件后给个短提示，让人知道现在能拖进度了 */
-  const [cachedTip, setCachedTip] = useState(false);
 
   /* ---- 弹幕 / 评论：完全独立于播放链路，拿不到数据也不影响播放 ---- */
   /** 本剧各集的 vid，评论/弹幕接口要用它当 group_id（不是集号） */
@@ -59,6 +57,14 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   const [danmaku, setDanmaku] = useState<DanmakuItem[]>([]);
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
+  /** 弹幕/评论取数失败的真实原因（本地签名/网络），显示出来而不是静默空屏 */
+  const [danmakuError, setDanmakuError] = useState('');
+  const [commentsError, setCommentsError] = useState('');
+  /** 已拉取弹幕覆盖到的毫秒时间点：播到窗口末尾就接着拉下一段，弹幕不会断 */
+  const danmakuUntil = useRef(0);
+  const danmakuFetching = useRef(false);
+  /** 每条弹幕首次进入画面的播放秒数：据此算一次固定 animationDelay，之后不再变 */
+  const danmakuBorn = useRef<Map<string, number>>(new Map());
   /** 当前视频时间（秒），弹幕按时间轴挂载；只在弹幕开启时更新，避免每 250ms 全量重渲染 */
   const [playTime, setPlayTime] = useState(0);
   /** 只有红果在线内容才有弹幕评论；本地文件/其它设备/私密源不显示入口 */
@@ -106,7 +112,6 @@ export default function PlayerPage({ source, id, episode, title, cover, position
     setError('');
     setUrl('');
     decryptRef.current = null;
-    setCachedTip(false);
     holdLoading.current = false;
 
     // 别的设备上的成品：本机能解 H.265 就原样播（零转码、可随意拖进度）；
@@ -186,41 +191,11 @@ export default function PlayerPage({ source, id, episode, title, cover, position
     video.addEventListener('loadeddata', onReady);
 
     /**
-     * 先流式出画面，再在后台把这一集完整落成 mp4。
-     * 落好之后把同一路视频的源换成本地文件（带 Range），从这一刻起进度条能往前拖、
-     * 时长也不再是 ∞。换源时把当前播放位置带过去，画面不会跳回开头。
+     * 对齐手机端：一路 stream 从头播到尾，中途不换源。
+     * 以前播到 8 秒会把 src 切成本地 mp4，切的那一下必卡，还容易把 ended 事件弄丢
+     * （换源后新的媒体还没注册监听）。手机端 ExoPlayer 就是边下边缓存、从不切源，
+     * 所以那么流畅。想拖动进度：看完一次后本地已有完整文件，下次进来直接是 file 可拖。
      */
-    let swapping = false;
-    let cacheTimer = 0;
-    const startCache = () => {
-      if (swapping || !decryptRef.current || localTaskId || remoteUrl) return;
-      swapping = true;
-      void call<{ url: string } | null>('player.cacheEpisode', { source, id, episode, hevc: hevcOk })
-        .then((result) => {
-          if (!alive || !result?.url) return;
-          const at = video.currentTime;
-          const playing = !video.paused;
-          video.src = result.url;
-          video.addEventListener(
-            'loadedmetadata',
-            () => {
-              if (!alive) return;
-              if (Number.isFinite(video.duration) && at > 0 && at < video.duration - 1) video.currentTime = at;
-              if (playing) void video.play().catch(() => undefined);
-              setCachedTip(true);
-              window.setTimeout(() => setCachedTip(false), 6000);
-            },
-            { once: true },
-          );
-        })
-        .catch(() => undefined);
-    };
-    // 首帧出来先别急着抢带宽：等开头那段缓冲稳住再去后台拉整集
-    const kickCache = () => {
-      if (cacheTimer || swapping) return;
-      cacheTimer = window.setTimeout(startCache, 8000);
-    };
-    video.addEventListener('loadeddata', kickCache);
 
     // 远端成品如是 H.265：有声音、进度在走，但 videoWidth 永远是 0。
     // 这里一旦发现「能播但没画面」，就切到媒体服务的转码版重来一次。
@@ -250,20 +225,31 @@ export default function PlayerPage({ source, id, episode, title, cover, position
       if (video.currentTime > 5) localStorage.setItem(`pos:${source}:${id}:${episode}`, String(video.currentTime));
     };
     const timer = window.setInterval(save, 5000);
-    const onEnded = () => {
+    let advanced = false;
+    const goNext = () => {
+      if (advanced) return;
+      advanced = true;
       save();
-      const next = (list.length ? list : episodes || []).find((number) => number > episode);
+      const numbers = list.length ? list : episodes || [];
+      const idx = numbers.indexOf(episode);
+      // 优先按集数顺序取下一集；没有列表时用集号+1 兜底，保证「播完跳下一集」一定生效
+      const next = (idx >= 0 ? numbers[idx + 1] : undefined) ?? (numbers.length ? undefined : episode + 1);
       if (next) onEpisode(next);
     };
-    video.addEventListener('ended', onEnded);
+    video.addEventListener('ended', goNext);
+    // 保险：有些机器 stream 播到末尾不派发 ended，这里detect「卡在末尾」补一次
+    const onProgress = () => {
+      if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+      if (video.currentTime >= video.duration - 0.6 && !video.paused) goNext();
+    };
+    video.addEventListener('timeupdate', onProgress);
 
     return () => {
       alive = false;
       window.clearInterval(timer);
-      video.removeEventListener('ended', onEnded);
+      video.removeEventListener('ended', goNext);
+      video.removeEventListener('timeupdate', onProgress);
       video.removeEventListener('loadeddata', onReady);
-      video.removeEventListener('loadeddata', kickCache);
-      window.clearTimeout(cacheTimer);
       video.removeEventListener('loadeddata', checkPicture);
       video.removeEventListener('error', onPictureError);
       if (hls) hls.destroy();
@@ -273,45 +259,85 @@ export default function PlayerPage({ source, id, episode, title, cover, position
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, kind, source, id, episode, remoteUrl, remoteFallback]);
 
-  /* ---- 弹幕：开启后按当前时间点分段拉，命中后端缓存就秒回；关后端/无 vid 静默跳过 ---- */
   const vid = vidsRef.current[episode - 1] || '';
+
+  /* ---- 弹幕：一次拉整集，播到覆盖末尾再续拉，绝不再「飘两下就没」 ---- */
   useEffect(() => {
     if (!canSocial || !danmakuOn || !vid) return;
     let alive = true;
-    // 一次拉 3 分钟的弹幕，按当前时间起点取，避免整集上万条一次灌进来
-    call<{ items: DanmakuItem[] }>('catalog.danmaku', { series: id, episode: vid, start: Math.floor(playTime), duration: 180000 })
-      .then((data) => { if (alive && Array.isArray(data?.items)) setDanmaku(data.items); })
-      .catch(() => { if (alive) setDanmaku([]); });
+    setDanmaku([]);
+    danmakuUntil.current = 0;
+    danmakuBorn.current.clear();
+    setDanmakuError('');
     return () => { alive = false; };
-    // 只在开关/换集时拉，不跟着 playTime 每一帧跑
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canSocial, danmakuOn, vid, id, episode]);
 
-  /* ---- 评论：抽屉打开时拉一次，失败给出说明，不阻断播放 ---- */
+  // 拉取一段弹幕（从 from 毫秒起，覆盖到整集末尾），追加去重；失败把原因显示出来
+  const fetchDanmaku = (from: number) => {
+    if (!vid || danmakuFetching.current) return;
+    danmakuFetching.current = true;
+    // 一次要 30 分钟，足够盖住绝大多数剧集；返回多少由接口决定，播到末尾再续拉
+    call<{ items: DanmakuItem[]; nextMS?: number; durationMS?: number }>(
+      'catalog.danmaku', { series: id, episode: vid, start: Math.floor(from / 1000), duration: 1800000 },
+    )
+      .then((data) => {
+        if (!Array.isArray(data?.items)) { setDanmakuError('弹幕接口没返回数据'); return; }
+        setDanmakuError('');
+        setDanmaku((current) => {
+          const merged = [...current];
+          const seen = new Set(merged.map((d) => d.id));
+          for (const d of data.items) if (!seen.has(d.id)) { merged.push(d); seen.add(d.id); }
+          merged.sort((a, b) => a.timeMS - b.timeMS);
+          return merged;
+        });
+        const until = typeof data.nextMS === 'number' && data.nextMS > from ? data.nextMS : from + 1800000;
+        danmakuUntil.current = until;
+      })
+      .catch((issue) => {
+        setDanmakuError(`弹幕取数失败：${errorText(issue)}`);
+      })
+      .finally(() => { danmakuFetching.current = false; });
+  };
+
+  /* ---- 评论：抽屉打开时拉一次，失败显示真实原因，不阻断播放 ---- */
   useEffect(() => {
     if (!canSocial || !commentsOpen || !vid) return;
     let alive = true;
     setCommentsLoading(true);
+    setCommentsError('');
     call<{ items: CommentItem[] }>('catalog.comments', { series: id, episode: vid })
-      .then((data) => { if (alive && Array.isArray(data?.items)) setComments(data.items); })
-      .catch(() => { if (alive) setComments([]); })
+      .then((data) => {
+        if (!alive) return;
+        if (Array.isArray(data?.items)) setComments(data.items);
+        else setCommentsError('评论接口没返回数据');
+      })
+      .catch((issue) => { if (alive) setCommentsError(`评论取数失败：${errorText(issue)}`); })
       .finally(() => { if (alive) setCommentsLoading(false); });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canSocial, commentsOpen, vid, id, episode]);
 
-  /** 视频播放时更新弹幕时间轴（开了弹幕才订阅，省性能） */
+  /** 视频播放时更新弹幕时间轴；首次拉一次，播到覆盖末尾前再续拉下一段 */
   useEffect(() => {
     const video = videoRef.current;
-    if (!video || !danmakuOn) return;
-    const tick = () => setPlayTime(video.currentTime);
+    if (!video || !danmakuOn || !vid) return;
+    const tick = () => {
+      setPlayTime(video.currentTime);
+      const ms = video.currentTime * 1000;
+      if (danmakuUntil.current === 0) fetchDanmaku(0);
+      else if (ms > danmakuUntil.current - 45000) fetchDanmaku(danmakuUntil.current);
+    };
     video.addEventListener('timeupdate', tick);
     return () => video.removeEventListener('timeupdate', tick);
-  }, [danmakuOn, url]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [danmakuOn, url, vid, id]);
 
-  /** 当前时间点 ±3 秒内的弹幕才挂载（动画 3.2s，出屏即卸） */
+  /**
+   * 挂载窗口要盖住「提前出现 + 整段动画」：弹幕在自己的时间点开始飘，动画 3.2s，
+   * 所以已飘过的要留到 +3.5s 才卸，否则会飘到一半凭空消失；播放进度往前走会持续补新弹幕。
+   */
   const liveDanmaku = useMemo(
-    () => (danmakuOn ? danmaku.filter((d) => d.timeMS / 1000 >= playTime - 0.2 && d.timeMS / 1000 <= playTime + 3).slice(0, 40) : []),
+    () => (danmakuOn ? danmaku.filter((d) => d.timeMS / 1000 >= playTime - 3.5 && d.timeMS / 1000 <= playTime + 3).slice(0, 40) : []),
     [danmakuOn, danmaku, playTime],
   );
 
@@ -352,38 +378,6 @@ export default function PlayerPage({ source, id, episode, title, cover, position
                 : `第 ${episode} 集${source === 'huangguo' ? ' · 私密模式' : ''}`}
           </p>
         </div>
-        <div className="player-nav">
-          {canSocial && (
-            <>
-              <button
-                type="button"
-                className={`ghost social-toggle${danmakuOn ? ' active' : ''}`}
-                onClick={() => setDanmakuOn((value) => !value)}
-                title={danmakuOn ? '关闭弹幕' : '开启弹幕'}
-              >
-                弹幕{danmakuOn ? '开' : '关'}
-              </button>
-              <button
-                type="button"
-                className={`ghost social-toggle${commentsOpen ? ' active' : ''}`}
-                onClick={() => setCommentsOpen((value) => !value)}
-                title="查看评论"
-              >
-                评论
-              </button>
-            </>
-          )}
-          {!localTaskId && !remoteUrl && (
-            <>
-              <button type="button" className="ghost" disabled={!prev} onClick={() => prev && onEpisode(prev)}>
-                上一集
-              </button>
-              <button type="button" className="ghost" disabled={!next} onClick={() => next && onEpisode(next)}>
-                下一集
-              </button>
-            </>
-          )}
-        </div>
       </header>
 
       <div className="player-stage">
@@ -401,18 +395,61 @@ export default function PlayerPage({ source, id, episode, title, cover, position
             {/* 时间轴弹幕：贴视频上层飘，pointer-events:none 不挡播放控制 */}
             {canSocial && danmakuOn && liveDanmaku.length > 0 && (
               <div className="danmaku-layer" aria-hidden="true">
-                {liveDanmaku.map((d, i) => (
-                  <span
-                    key={d.id + '-' + i}
-                    className="danmaku-item"
-                    style={{ top: `${6 + (i % 8) * 10}%`, animationDelay: `${Math.max(0, (d.timeMS / 1000 - playTime))}s` }}
-                  >
-                    {d.text}
-                  </span>
-                ))}
+                {liveDanmaku.map((d) => {
+                  // 轨道和 key 都按 id 稳定：playTime 每 250ms 变，用数组下标会让同一条弹幕
+                  // 反复重建 DOM、动画从头开始，看起来就是「一直飘那几条、别的出不来」。
+                  let hash = 0;
+                  for (let k = 0; k < d.id.length; k++) hash = (hash * 31 + d.id.charCodeAt(k)) | 0;
+                  if (!danmakuBorn.current.has(d.id)) danmakuBorn.current.set(d.id, playTime);
+                  const born = danmakuBorn.current.get(d.id)!;
+                  // 相对首次出现时刻的延迟：首次就到点(0)，晚于进窗口的按时间差延后
+                  const delay = Math.max(0, d.timeMS / 1000 - born);
+                  return (
+                    <span
+                      key={d.id}
+                      className="danmaku-item"
+                      style={{ top: `${6 + (Math.abs(hash) % 8) * 10}%`, animationDelay: `${delay}s` }}
+                    >
+                      {d.text}
+                    </span>
+                  );
+                })}
               </div>
             )}
-            {cachedTip && !error && <div className="player-tip">已缓存到本机，现在可以拖动进度条了</div>}
+            {/* 控制条：弹幕/评论/上一集/下一集跟播放控件挨在一起，不再放顶部标题栏 */}
+            <div className="player-social-bar">
+              {canSocial && (
+                <>
+                  <button
+                    type="button"
+                    className={`soc-btn${danmakuOn ? ' on' : ''}`}
+                    onClick={() => setDanmakuOn((value) => !value)}
+                    title={danmakuOn ? '关闭弹幕' : '开启弹幕'}
+                  >
+                    弹幕{danmakuOn ? '开' : '关'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`soc-btn${commentsOpen ? ' on' : ''}`}
+                    onClick={() => setCommentsOpen((value) => !value)}
+                    title="查看评论"
+                  >
+                    评论
+                  </button>
+                </>
+              )}
+              {!localTaskId && !remoteUrl && (
+                <>
+                  <button type="button" className="soc-btn" disabled={!prev} onClick={() => prev && onEpisode(prev)}>
+                    ‹ 上一集
+                  </button>
+                  <button type="button" className="soc-btn" disabled={!next} onClick={() => next && onEpisode(next)}>
+                    下一集 ›
+                  </button>
+                </>
+              )}
+            </div>
+            {danmakuError && danmakuOn && <div className="social-error">{danmakuError}</div>}
             {/* 首帧没出来前铺一张模糊放大的封面填满播放器，加载好直接播；不再显示秒数倒计时 */}
             {loading && (
               <div className="player-loading">
@@ -442,7 +479,22 @@ export default function PlayerPage({ source, id, episode, title, cover, position
             </div>
             <div className="comments-body">
               {commentsLoading && <p className="comments-tip">正在获取评论…</p>}
-              {!commentsLoading && comments.length === 0 && <p className="comments-tip">这一集暂时没有评论</p>}
+              {!!commentsError && (
+                <div className="comments-tip">
+                  <p>{commentsError}</p>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => {
+                      setCommentsOpen(false);
+                      window.setTimeout(() => setCommentsOpen(true), 0);
+                    }}
+                  >
+                    重试
+                  </button>
+                </div>
+              )}
+              {!commentsLoading && !commentsError && comments.length === 0 && <p className="comments-tip">这一集暂时没有评论</p>}
               {comments.map((c) => (
                 <div className="comment-row" key={c.id}>
                   <div className="comment-avatar">
