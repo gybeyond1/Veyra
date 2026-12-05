@@ -1,5 +1,5 @@
 import { request } from './private/http';
-import { requestJson } from './http';
+import { fetchBinary, requestJson } from './http';
 import { session } from './session';
 import { readSettings } from './store';
 import { normalizeSite } from './private/sites';
@@ -178,6 +178,8 @@ function buffer(pathname: string, timeoutMs = 25000): Promise<Buffer> {
 export async function backendCover(siteId: string, target: string, timeoutMs = 25000): Promise<Buffer> {
   const id = encodeURIComponent(siteId || site());
   const encoded = encodeURIComponent(target);
+  // 红果公开封面走专用接口（带 Referer + 魔数校验 + 缓存），不走私密源那条解密链。
+  if (id === 'hongguo') return hongguoCover(target, timeoutMs);
   try {
     return await buffer(`/api/sources/${id}/cover?url=${encoded}`, timeoutMs);
   } catch (error) {
@@ -185,6 +187,42 @@ export async function backendCover(siteId: string, target: string, timeoutMs = 2
     if (status === 503) throw error;
     return buffer(`/api/sources/${id}/cover?redirect=1&url=${encoded}`, timeoutMs);
   }
+}
+
+/** 红果公开封面：后端取字节（图床带 Referer + 魔数校验），失败抛错由路由层兜底。 */
+export async function hongguoCover(target: string, timeoutMs = 12000): Promise<Buffer> {
+  const current = session();
+  if (!current?.server) throw new Error('未配置后端');
+  const url = `${current.server.replace(/\/$/, '')}/api/web/hongguo/cover?url=${encodeURIComponent(target)}`;
+  const body = await fetchBinary(url, timeoutMs);
+  if (!body || body.length < 12) throw new Error('封面返回为空');
+  const ok = (body[0] === 0xff && body[1] === 0xd8) ||
+    (body[0] === 0x89 && body[1] === 0x50 && body[2] === 0x4e && body[3] === 0x47) ||
+    (body[0] === 0x47 && body[1] === 0x49 && body[2] === 0x46) ||
+    (body[0] === 0x52 && body[1] === 0x49 && body[8] === 0x57 && body[9] === 0x45 && body[10] === 0x42 && body[11] === 0x50);
+  if (!ok) throw new Error('封面返回的不是图片');
+  return body;
+}
+
+export interface CommentItem {
+  id: string; author: string; avatar: string; content: string; created: number; likes: number;
+}
+export interface DanmakuItem { id: string; text: string; timeMS: number; }
+
+/** 分集评论（后端签名请求，真机布局）。 */
+export async function comments(series: string, episode: string, cursor = ''): Promise<{ items: CommentItem[]; nextCursor: string; hasMore: boolean; total: number }> {
+  const current = session();
+  if (!current?.server) throw new Error('未配置后端');
+  const q = `series=${encodeURIComponent(series)}&episode=${encodeURIComponent(episode)}&cursor=${encodeURIComponent(cursor)}`;
+  return requestJson(current.server, `/api/web/hongguo/comments?${q}`, { timeoutMs: 20000 });
+}
+
+/** 时间轴弹幕（后端签名请求，真机布局）。 */
+export async function danmaku(series: string, episode: string, start: number, duration: number): Promise<{ items: DanmakuItem[]; nextMS: number; durationMS: number }> {
+  const current = session();
+  if (!current?.server) throw new Error('未配置后端');
+  const q = `series=${encodeURIComponent(series)}&episode=${encodeURIComponent(episode)}&start=${Math.max(0, Math.floor(start))}&duration=${Math.floor(duration)}`;
+  return requestJson(current.server, `/api/web/hongguo/danmaku?${q}`, { timeoutMs: 20000 });
 }
 
 export async function sources(): Promise<{ id: string; name: string; description?: string }[]> {

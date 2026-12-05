@@ -20,6 +20,8 @@ interface PlayerState {
   id: string;
   episode: number;
   title: string;
+  /** 首帧出来前铺满播放器的封面（模糊放大裁剪），加载好直接播 */
+  cover?: string;
   position?: number;
   /** 本地已下载任务：直接播合并成品，不再走在线解析 */
   localTaskId?: string;
@@ -134,6 +136,7 @@ export default function App() {
           source?: string;
           seriesId?: string;
           title?: string;
+          cover?: string;
           episode?: number;
           position?: number;
         };
@@ -147,6 +150,7 @@ export default function App() {
           id: payload.seriesId,
           episode: Number(payload.episode) || 1,
           title: String(payload.title || '手机投屏'),
+          cover: String(payload.cover || ''),
           position: Number(payload.position) || 0,
         });
         setView('player');
@@ -174,8 +178,8 @@ export default function App() {
   const clearSearch = useCallback(() => setKeyword(''), []);
 
   const play = useCallback(
-    (id: string, episode: number, title: string) => {
-      setPlayer({ source, id, episode, title });
+    (id: string, episode: number, title: string, cover = '') => {
+      setPlayer({ source, id, episode, title, cover });
       setView('player');
     },
     [source],
@@ -344,7 +348,7 @@ export default function App() {
             settings={settings}
             onBack={() => setView(backView)}
             onDownloaded={refreshTasks}
-            onPlay={(episode) => play(detailId, episode, detailFallback?.title || '')}
+            onPlay={(episode, cover) => play(detailId, episode, detailFallback?.title || '', cover || detailFallback?.cover || '')}
             notify={notify}
           />
         )}
@@ -354,6 +358,8 @@ export default function App() {
             id={player.id}
             episode={player.episode}
             title={player.title}
+            cover={player.cover}
+            seriesId={player.id}
             position={player.position}
             localTaskId={player.localTaskId}
             remoteUrl={player.remoteUrl}

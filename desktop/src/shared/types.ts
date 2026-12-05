@@ -73,6 +73,23 @@ export interface SeriesDetail {
   category?: string;
 }
 
+/** 红果分集评论（只读） */
+export interface CommentItem {
+  id: string;
+  author: string;
+  avatar: string;
+  content: string;
+  created: number;
+  likes: number;
+}
+
+/** 红果时间轴弹幕：timeMS 是这条弹幕在片中的位置（毫秒） */
+export interface DanmakuItem {
+  id: string;
+  text: string;
+  timeMS: number;
+}
+
 export interface DownloadEpisode {
   index: number;
   url?: string;
@@ -225,6 +242,19 @@ export interface Api {
     url: string;
     kind: 'hls' | 'file' | 'stream';
     decrypt?: { url: string; key: string };
+  }>;
+
+  /** 红果分集评论 / 时间轴弹幕（后端真机布局签名，只读） */
+  'catalog.comments': (payload: { series: string; episode: string; cursor?: string }) => Promise<{
+    items: CommentItem[];
+    nextCursor: string;
+    hasMore: boolean;
+    total: number;
+  }>;
+  'catalog.danmaku': (payload: { series: string; episode: string; start: number; duration: number }) => Promise<{
+    items: DanmakuItem[];
+    nextMS: number;
+    durationMS: number;
   }>;
 
   'source.state': () => Promise<SourceState>;

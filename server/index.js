@@ -30,6 +30,7 @@ const http = require('http');
 const https = require('https');
 const downloader = require('./downloader');
 const hgApp = require('./hongguo-app');
+const hgV5 = require('./hongguo-v5');
 const { createHongguoContent } = require('./hongguo-content');
 const { createDeviceHub } = require('./device-hub');
 const { createStorages } = require('./storages');
@@ -522,6 +523,166 @@ app.get('/api/web/hongguo/category', async (req, res) => {
 });
 app.get('/api/web/hongguo/tags', async (_req, res) => {
   try { res.json(await hgCatalog.tags()); } catch (e) { sendHongguoError(res, e); }
+});
+
+// 红果封面代理：桌面端红果公开封面也走这台后端取字节（带 Referer + 缓存），
+// 绕开「本地 v5 返回的封面 URL 非空但加载不出来」的坏链。封面是公开图，无需签名。
+// 和 /api/sources/:site/cover 一样返回原始图片字节，前端 <img> 直接指过来即可。
+app.get('/api/web/hongguo/cover', (req, res) => {
+  const target = String(req.query.url || '').trim();
+  let parsed;
+  try { parsed = new URL(target); } catch { return res.status(400).json({ error: '无效封面地址' }); }
+  if (!/^https?:$/i.test(parsed.protocol)) return res.status(400).json({ error: '封面地址协议不支持' });
+  const headers = {
+    'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
+    'Referer': `https://hongguoduanju.com/`, 'Accept': 'image/avif,image/webp,image/*,*/*;q=0.8',
+  };
+  proxyFetch.requestThroughProxy(target, backendProxy, {
+    headers, timeout: 12000, maxBytes: 12 * 1024 * 1024, redirects: 5,
+  }, (err, result) => {
+    if (err) return res.status(502).json({ error: String(err.message || err) });
+    if (result.status < 200 || result.status >= 300)
+      return res.status(502).json({ error: '图床返回 ' + result.status });
+    const body = result.body;
+    // 魔数校验：别把图床的 403 HTML 当图片发出去（那正是桌面端此前显示灰块的原因）
+    const isImg = (body.length > 12) && (
+      (body[0] === 0xff && body[1] === 0xd8) ||
+      (body[0] === 0x89 && body[1] === 0x50 && body[2] === 0x4e && body[3] === 0x47) ||
+      (body[0] === 0x47 && body[1] === 0x49 && body[2] === 0x46) ||
+      (body[0] === 0x52 && body[1] === 0x49 && body[8] === 0x57 && body[9] === 0x45 && body[10] === 0x42 && body[11] === 0x50)
+    );
+    if (!isImg) return res.status(502).json({ error: '图床返回的不是图片' });
+    let type = 'image/jpeg';
+    if (body[0] === 0x89) type = 'image/png';
+    else if (body[0] === 0x47) type = 'image/gif';
+    else if (body[0] === 0x52) type = 'image/webp';
+    res.writeHead(200, {
+      'Content-Type': type, 'Content-Length': body.length,
+      'Cache-Control': 'public, max-age=86400', 'Access-Control-Allow-Origin': '*',
+    });
+    res.end(body);
+  });
+});
+
+// 评论 / 弹幕签名请求：(对齐手机端 HongguoApi.readComments)
+// 用真机布局签名(hgV5.sign)，和播放取址布局彻底解耦 —— 这是「本地链路后弹幕评论没了」的根因修复。
+function redbookComments(group_id, series_id, payload, source, channel, done) {
+  const who = hgApp.currentDevice();
+  const values = { ...hgV5.DEVICE, device_id: who.device_id, iid: who.iid };
+  for (const key of ['version_code', 'manifest_version_code', 'update_version_code', 'pv_player']) values[key] = '74332';
+  values['version_name'] = '7.4.3.32';
+  // 注意：body 必须传「字符串」给 proxyFetch（它对非字符串会 JSON.stringify，Buffer 会被
+  // 写成 {"type":"Buffer","data":[...]} 导致请求体和签名/stub 对不上）。签名和 stub 仍用 Buffer 字节。
+  const bodyText = JSON.stringify(payload);
+  const body = Buffer.from(bodyText, 'utf8');
+  // 必须用 signPlayback + 真机布局：它用带 _rticket 的 all 当 medusa identity（和 Java
+  // signComments 的 medusa(url, body, ts, all) 一致）；普通 sign() 内部硬编码 DEVICE(71332)，
+  // 版本对不上会导致评论区拒签 —— 这正是「本地链路后弹幕评论没了」的根因。
+  const signed = hgV5.signPlayback(
+    'https://api5-normal-sinfonlineb.fqnovel.com/novel/commentapi/comment/list/' + encodeURIComponent(group_id) + '/v1/',
+    values, body, Date.now(), { layout: hgV5.LAYOUT_VEYRA },
+  );
+  const headers = {
+    ...signed.headers,
+    'User-Agent': 'com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)',
+    'Accept': 'application/json',
+    'Content-Type': 'application/json; charset=utf-8',
+    'Comment-Source': String(source),
+    'Server-Channel': String(channel),
+    'x-ss-stub': hgV5.hexText(hgV5.md5(body)).toUpperCase(),
+  };
+  proxyFetch.requestThroughProxy(signed.url, backendProxy, {
+    method: 'POST', headers, body: bodyText, timeout: 20000, maxBytes: 8 * 1024 * 1024, redirects: 3,
+  }, done);
+}
+
+// 分集评论：只读，20 条一页，服务端 cursor 续读。
+app.get('/api/web/hongguo/comments', (req, res) => {
+  const series = String(req.query.series || '').trim();
+  const episode = String(req.query.episode || '').trim();
+  const cursor = String(req.query.cursor || '').trim();
+  if (!series || !episode) return res.status(400).json({ error: '缺少 series / episode' });
+  const payload = {
+    comment_source: 4, server_channel: 18, group_id: episode, group_type: 30,
+    comment_type: 4, sort: 1, need_count: true, count: 20, cursor,
+    aid: 8662, compliance_status: 0,
+    business_param: { book_id: series, req_type: 0 },
+  };
+  redbookComments(episode, series, payload, 4, 18, (err, result) => {
+    if (err) return res.status(502).json({ error: String(err.message || err) });
+    let root;
+    try { root = JSON.parse(result.body.toString('utf8')); }
+    catch { return res.status(502).json({ error: '评论返回格式错误' }); }
+    if (root.code !== 0) return res.status(502).json({ error: '评论接口返回 ' + root.code });
+    const data = root.data || {};
+    const info = data.common_list_info || {};
+    const items = (data.data_list || []).map(w => w && w.comment).filter(Boolean).filter(c => {
+      const common = c.common || {};
+      return Number(common.status ?? -1) === 1;
+    }).map(c => {
+      const common = c.common || {};
+      const content = common.content || {};
+      const base = ((common.user_info || {}).base_info) || {};
+      const stats = c.statistics || {};
+      return {
+        id: String(c.comment_id || ''),
+        author: String(base.user_name || ''),
+        avatar: /^https:/.test(String(base.user_avatar || '')) ? base.user_avatar : '',
+        content: String(content.text || '').trim().slice(0, 2000),
+        created: Number(common.create_timestamp || 0),
+        likes: Number(stats.digg_count ?? stats.like_count ?? common.digg_count ?? 0),
+      };
+    }).filter(x => x.id && x.content);
+    const next = String(info.cursor || '');
+    const more = Boolean(info.has_more) && next && next !== cursor;
+    res.json({ items, nextCursor: more ? next : '', hasMore: Boolean(more), total: Number(info.total || items.length) });
+  });
+});
+
+// 时间轴弹幕：按 30 秒一段向后取，每条带 offset_time（毫秒）。没有弹幕的剧返回空列表。
+app.get('/api/web/hongguo/danmaku', (req, res) => {
+  const series = String(req.query.series || '').trim();
+  const episode = String(req.query.episode || '').trim();
+  const start = Math.max(0, Number(req.query.start) || 0);
+  let duration = Number(req.query.duration) || 0;
+  if (duration <= start) duration = start + 60000;
+  if (!series || !episode) return res.status(400).json({ error: '缺少 series / episode' });
+  const payload = {
+    comment_source: 601, server_channel: 1000, group_id: episode, group_type: 30,
+    comment_type: 20, sort: 1, count: 90, cursor: '', aid: 8662, compliance_status: 0,
+    business_param: {
+      book_id: series, start_offset_time: start, playlet_item_duration: duration,
+      need_danmaku_guide_type: [1, 3, 4, 2],
+    },
+  };
+  redbookComments(episode, series, payload, 601, 1000, (err, result) => {
+    if (err) return res.status(502).json({ error: String(err.message || err) });
+    let root;
+    try { root = JSON.parse(result.body.toString('utf8')); }
+    catch { return res.status(502).json({ error: '弹幕返回格式错误' }); }
+    if (root.code !== 0) return res.status(502).json({ error: '弹幕接口返回 ' + root.code });
+    const data = root.data || {};
+    const extra = data.extra || {};
+    let next = Number(extra.next_query_danmaku_list_time || duration);
+    if (next <= start) next = duration;
+    const end = Math.min(next, duration);
+    const seenDm = new Set();
+    const items = (data.data_list || []).map(w => w && w.comment).filter(Boolean).filter(c => {
+      const common = c.common || {};
+      return Number(common.status ?? -1) === 1; // 与 Java：删掉的弹幕不显示
+    }).map(c => {
+      const common = c.common || {};
+      const expand = c.expand || {};
+      const content = common.content || {};
+      const time = Number(expand.offset_time ?? -1);
+      return {
+        id: String(c.comment_id || ''),
+        text: String(content.text || '').replace(/[\u0000-\u001f\u2028\u2029]/g, ' ').trim(),
+        timeMS: time,
+      };
+    }).filter(x => x.id && x.text && x.timeMS >= start && x.timeMS < end && !seenDm.has(x.id) && seenDm.add(x.id)).slice(0, 90);
+    res.json({ items, nextMS: end, durationMS: duration });
+  });
 });
 
 // 取流要的是数字 episode_id（详情页给的是 v0xxx 形式的 vid），这里统一换算。

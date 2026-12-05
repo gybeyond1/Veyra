@@ -19,6 +19,7 @@ import * as catalog from './catalog';
 import * as privateSource from './private/index';
 import * as downloads from './downloads';
 import * as remote from './remote';
+import * as remoteSite from './remote-site';
 import * as qrlogin from './qrlogin';
 import * as source from './source';
 import * as update from './update';
@@ -200,6 +201,11 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
     catalog.detail(source.requireSource(payload?.source), payload.id),
   'catalog.play': (payload: { source?: string; id: string; episode: number; hevc?: boolean }) =>
     catalog.play(source.requireSource(payload?.source), payload.id, payload.episode, payload?.hevc === true),
+  // 红果评论 / 弹幕：公开接口，series 用剧集 id、episode 用详情页给的 vid（v0xxx），由后端签名取。
+  'catalog.comments': (payload: { series: string; episode: string; cursor?: string }) =>
+    remoteSite.comments(payload.series, payload.episode, payload.cursor || ''),
+  'catalog.danmaku': (payload: { series: string; episode: string; start: number; duration: number }) =>
+    remoteSite.danmaku(payload.series, payload.episode, Number(payload.start) || 0, Number(payload.duration) || 0),
 
   'source.state': () => source.state(),
   'source.enter': (payload: { code: string }) => source.enterPrivate(payload.code),

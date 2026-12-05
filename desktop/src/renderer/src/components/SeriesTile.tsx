@@ -1,5 +1,6 @@
 import type { SeriesCard } from '@shared/types';
 import Cover from './Cover';
+import { rememberCover } from '../titleCover';
 
 interface Props {
   item: SeriesCard;
@@ -11,14 +12,16 @@ export default function SeriesTile({ item, onOpen }: Props) {
     <button
       type="button"
       className="tile"
-      onClick={() =>
+      onClick={() => {
+        // 列表卡片封面是另一条链取来的好封面，先记下：详情/历史/收藏的坏 URL 都靠它兜底
+        rememberCover(item.title, item.cover, item.id);
         onOpen(item.id, {
           title: item.title,
           cover: item.cover,
           description: item.description,
           episodeLabel: item.episodeCount ? `全 ${item.episodeCount} 集` : '',
-        })
-      }
+        });
+      }}
       title={item.title}
     >
       <div className="tile-art">

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { DownloadTask, RemoteTask } from '@shared/types';
 import { call, errorText } from '../api';
 import Cover from '../components/Cover';
+import { pickCover } from '../titleCover';
 
 interface Props {
   tasks: DownloadTask[];
@@ -97,7 +98,7 @@ export default function DownloadsPage({ tasks, remote, onRefresh, onPlay, onPlay
                     if (finished && (event.key === 'Enter' || event.key === ' ')) onPlay(task);
                   }}
                 >
-                  <Cover src={task.cover} alt={task.title} />
+                  <Cover src={pickCover(task.cover, task.title, task.seriesId)} alt={task.title} />
                   {percent < 100 && (
                     <div className="tile-progress">
                       <i style={{ width: `${Math.max(2, percent)}%` }} />
@@ -188,7 +189,7 @@ export default function DownloadsPage({ tasks, remote, onRefresh, onPlay, onPlay
                     if (playable && (event.key === 'Enter' || event.key === ' ')) onPlayRemote(task);
                   }}
                 >
-                  <Cover src={task.cover} alt={task.title} />
+                  <Cover src={pickCover(task.cover, task.title, task.remoteId)} alt={task.title} />
                   {/* 进度和合并都发生在对方设备上，这里不画进度条，只报状态 */}
                   <span className="tile-badge">{STATUS_TEXT[task.status] || task.status || '—'}</span>
                   <span className="tile-more" title={where}>

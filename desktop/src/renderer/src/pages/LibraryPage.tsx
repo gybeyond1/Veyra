@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { DownloadTask, RemoteTask, SeriesCard } from '@shared/types';
 import { call, errorText } from '../api';
 import Cover from '../components/Cover';
+import { pickCover } from '../titleCover';
 import DownloadsPage from './DownloadsPage';
 
 interface Props {
@@ -137,10 +138,12 @@ export default function LibraryPage({ source, onOpen, onBack, tasks, remote, onR
         <div className="grid">
           {items.map((item) => {
             const hint = progressText(item);
+            // 观看历史/收藏的 cover 是播放器写记录时存的，本地 v5 链下常是坏 URL；
+            // 优先用列表卡片时记住的那张好封面（和手机端同一套兜底）。
             const card: SeriesCard = {
               id: item.id,
               title: item.title,
-              cover: item.cover || '',
+              cover: pickCover(item.cover || '', item.title, item.id),
               episodeCount: item.episodeCount || 0,
             };
             return (

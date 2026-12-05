@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { AppSettings, DownloadDispatchResult, DownloadTarget, SeriesDetail } from '@shared/types';
 import { call, errorText } from '../api';
 import Cover from '../components/Cover';
+import { pickCover, rememberCover } from '../titleCover';
 
 export interface DetailFallback {
   title: string;
@@ -17,7 +18,7 @@ interface Props {
   settings: AppSettings | null;
   onBack: () => void;
   onDownloaded: () => void;
-  onPlay: (episode: number) => void;
+  onPlay: (episode: number, cover?: string) => void;
   notify: (text: string, tone?: 'info' | 'error') => void;
 }
 
@@ -57,9 +58,14 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
     };
   }, [id, source, attempt]);
 
-  // 详情接口没给封面时，用列表卡片带过来的那张，别显示空图
-  const cover = detail?.cover || fallback?.cover || '';
+  // 封面兜底链：记住的好封面（列表卡片） > 详情接口封面 > 点进来时带的那张。
+  // 本地 v5 详情接口常返回「非空但加载不出来」的坏 URL，不能让它盖掉列表里的好封面。
   const title = detail?.title || fallback?.title || '加载中…';
+  const cover = pickCover(
+    fallback?.cover || detail?.cover || '',
+    title,
+    id,
+  );
   const episodes = detail?.episodes || [];
   const allSelected = episodes.length > 0 && selected.size === episodes.length;
 
@@ -145,6 +151,10 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
 
   return (
     <div className="page detail-page">
+      {/* 背景：同一张封面模糊放大填满，盖住留白又不喧宾夺主 */}
+      {cover && (
+        <div className="detail-backdrop" aria-hidden="true" style={{ backgroundImage: `url("${cover.replace(/"/g, '%22')}")` }} />
+      )}
       <button type="button" className="ghost back" onClick={onBack}>
         ← 返回
       </button>
@@ -175,7 +185,7 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
               type="button"
               className="primary big"
               disabled={!episodes.length}
-              onClick={() => onPlay(episodes[0])}
+              onClick={() => onPlay(episodes[0], cover)}
             >
               立即播放
             </button>
@@ -249,7 +259,7 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
               type="button"
               className={`ep${selecting ? ' selectable' : ''}${selected.has(number) ? ' active' : ''}`}
               title={selecting ? (selected.has(number) ? '取消选中这一集' : '选中这一集') : `播放第 ${number} 集`}
-              onClick={() => (selecting ? toggle(number) : onPlay(number))}
+              onClick={() => (selecting ? toggle(number) : onPlay(number, cover))}
             >
               {selecting && <span className="ep-box">{selected.has(number) ? '✓' : ''}</span>}
               <span className="ep-num">{number}</span>
