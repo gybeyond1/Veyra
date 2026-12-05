@@ -80,6 +80,27 @@ function requireOnline(): { server: string; token: string } {
 }
 
 /**
+ * 同步到手机的封面必须是站外原始 URL，不能是本机的 /cover/hongguo?url=… 代理地址。
+ * 原因：手机端拿 cover 域名判断记录归属（LedgerSplit.siteOfCover），127.0.0.1 认不出来
+ * 就把记录丢进 orphan 不显示（播放记录“没同步”）；而且手机访问 127.0.0.1 是它自己，
+ * 图片也加载不出来（新收藏的没封面）。这里把代理地址解回原始 http(s) URL。
+ */
+function originalCoverForSync(cover: unknown): string {
+  const value = String(cover || '');
+  if (!value) return '';
+  try {
+    if (/\/cover\//i.test(value)) {
+      const u = new URL(value, 'http://127.0.0.1');
+      const inner = u.searchParams.get('url') || '';
+      if (/^https?:\/\//i.test(inner)) return inner;
+    }
+  } catch { /* 解析失败按下面兜底 */ }
+  // 其它形态的本机地址一律不落库，避免同步出去变成手机端的坏地址
+  if (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(value)) return '';
+  return /^https?:\/\//i.test(value) ? value : '';
+}
+
+/**
  * 读写观看历史 / 收藏：桌面端和手机端共用后端的片单快照。
  * 流程是「拉整包 → 本地改一条 → 推整包」，和手机端 LWW 逻辑一致。
  * 桌面端统一写 hongguo 这一份（sync.push 也是写死 hongguo），不碰私密源那张表。
@@ -357,7 +378,9 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
     return { ok: !!result?.synced, at: Number(result?.updatedAt) || Date.now() };
   },
 
-  // 观看历史：拉整包 → 写 progress[id:episode] → 推整包。锁在最近一条，避免并发写互相覆盖。
+  // 观看历史：拉整包 → 写 progress[id:episode] + history[裸id] → 推整包。
+  // 两个键都要写：progress 是桌面端/电视端读的格式，history 才是手机端同步（AccountService.merge）
+  // 认的字段——只写 progress 时，手机端合并 history 读不到，表现就是「播放记录没同步」。
   'library.record': async (payload: {
     id: string; episode: number; position: number; duration: number;
     title: string; cover?: string; episodeCount?: number; completed?: boolean;
@@ -368,8 +391,10 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
     libraryWriteChain = libraryWriteChain.then(async () => {
       const lib = await readLibraryPayload();
       const progress = (lib.progress && typeof lib.progress === 'object') ? lib.progress : {};
+      const history = (lib.history && typeof lib.history === 'object') ? lib.history : {};
       const key = `${payload.id}:${payload.episode}`;
-      progress[key] = {
+      // progress 是桌面端自己读的：cover 保留本机代理地址（HEIC 经本机转 JPEG，桌面能显示）
+      const record = {
         id: payload.id,
         episode: Number(payload.episode),
         episodeCount: Number(payload.episodeCount) || 0,
@@ -380,7 +405,14 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
         completed: Boolean(payload.completed),
         updatedAt: Date.now(),
       };
+      progress[key] = record;
+      // history 是手机端同步读的：cover 必须是站外原始 URL，否则手机端 127.0.0.1 打不开、
+      // 且 LedgerSplit 认不出来源。按裸剧 id 存，同剧只留 updatedAt 最大的那集。
+      const syncRecord = { ...record, cover: originalCoverForSync(payload.cover) };
+      const prev = history[payload.id];
+      if (!prev || Number(prev.updatedAt || 0) <= syncRecord.updatedAt) history[payload.id] = syncRecord;
       lib.progress = progress;
+      lib.history = history;
       await writeLibraryPayload(lib);
     }).catch(() => undefined);
     await libraryWriteChain;
@@ -412,7 +444,7 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
         bookmarks[key] = {
           id: key,
           title: String(payload.title || ''),
-          cover: String(payload.cover || ''),
+          cover: originalCoverForSync(payload.cover),
           description: String(payload.description || ''),
           addedAt: Date.now(),
         };

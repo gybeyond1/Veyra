@@ -33,9 +33,14 @@ interface LibraryItem {
 
 function toCards(bucket: Record<string, LibraryItem> | undefined, sortedBy: 'addedAt' | 'updatedAt'): LibraryItem[] {
   if (!bucket) return [];
-  return Object.values(bucket)
-    .filter((item) => item && item.id && item.title)
-    .sort((a, b) => (Number(b[sortedBy]) || 0) - (Number(a[sortedBy]) || 0));
+  // progress 的 key 是「剧id:集数」，同一部剧会有多条；按剧 id 只留最新一条，和手机端历史一致。
+  const latest = new Map<string, LibraryItem>();
+  for (const item of Object.values(bucket)) {
+    if (!item || !item.id || !item.title) continue;
+    const prev = latest.get(item.id);
+    if (!prev || (Number(item[sortedBy]) || 0) > (Number(prev[sortedBy]) || 0)) latest.set(item.id, item);
+  }
+  return [...latest.values()].sort((a, b) => (Number(b[sortedBy]) || 0) - (Number(a[sortedBy]) || 0));
 }
 
 function progressText(item: LibraryItem): string {
@@ -65,7 +70,10 @@ export default function LibraryPage({ source, onOpen, onBack, tasks, remote, onR
         const payload = data?.payload || {};
         setSiteName(String(data?.siteName || ''));
         setBookmarks(toCards(payload.bookmarks, 'addedAt'));
-        setHistory(toCards(payload.history || payload.progress, 'updatedAt'));
+        // 红果源优先读 progress：里面的 cover 是本机能转 JPEG 的代理地址，桌面才显示得出封面；
+        // history 那份是给手机端同步的原始 HEIC URL，桌面 <img> 直接显示不出来。
+        // 私密源云端只有 history，仍回退到它。
+        setHistory(toCards(source === 'hongguo' ? (payload.progress || payload.history) : (payload.history || payload.progress), 'updatedAt'));
         setError('');
       })
       .catch((issue) => alive && setError(errorText(issue)))
