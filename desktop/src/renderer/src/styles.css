@@ -2015,6 +2015,12 @@ input::placeholder {
   display: flex;
   gap: 8px;
 }
+/* 弹幕开关 / 评论入口：开启时高亮，和上一集/下一集区分开 */
+.player-nav .social-toggle.active {
+  color: #fff;
+  border-color: var(--accent, #ffd23f);
+  background: rgba(255, 210, 63, 0.16);
+}
 .player-stage {
   position: relative;
   background: #000;

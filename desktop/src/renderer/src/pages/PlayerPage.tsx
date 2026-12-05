@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { call, errorText } from '../api';
 import { pickCover } from '../titleCover';
+import type { CommentItem, DanmakuItem } from '@shared/types';
 
 interface Props {
   source: 'hongguo' | 'huangguo';
@@ -50,6 +51,19 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   /** 整集落盘、换成本地文件后给个短提示，让人知道现在能拖进度了 */
   const [cachedTip, setCachedTip] = useState(false);
 
+  /* ---- 弹幕 / 评论：完全独立于播放链路，拿不到数据也不影响播放 ---- */
+  /** 本剧各集的 vid，评论/弹幕接口要用它当 group_id（不是集号） */
+  const vidsRef = useRef<string[]>([]);
+  const [danmakuOn, setDanmakuOn] = useState(false);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [danmaku, setDanmaku] = useState<DanmakuItem[]>([]);
+  const [comments, setComments] = useState<CommentItem[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  /** 当前视频时间（秒），弹幕按时间轴挂载；只在弹幕开启时更新，避免每 250ms 全量重渲染 */
+  const [playTime, setPlayTime] = useState(0);
+  /** 只有红果在线内容才有弹幕评论；本地文件/其它设备/私密源不显示入口 */
+  const canSocial = source === 'hongguo' && !localTaskId && !remoteUrl;
+
   /**
    * 这台机器的 Chromium 能不能直接解 H.265。
    * Electron 内置的 Chromium 不带 HEVC 解码器，Windows 上只有系统装了 HEVC 扩展、
@@ -68,20 +82,23 @@ export default function PlayerPage({ source, id, episode, title, cover, position
     }
   }, []);
 
-  // 没从详情页带集数过来（例如手机投屏）时，自己拉一次，保证「下一集」可用
+  // 没从详情页带集数过来（例如手机投屏）时，自己拉一次，保证「下一集」可用；
+  // 顺便把 vids 记下来给弹幕/评论用（拿不到就算了，不影响播放）
   useEffect(() => {
-    if (localTaskId || remoteUrl || (episodes && episodes.length)) return;
+    if (localTaskId || remoteUrl) return;
     let alive = true;
-    call<{ episodes: number[] }>('catalog.detail', { id, source })
+    call<{ episodes: number[]; vids?: string[] }>('catalog.detail', { id, source })
       .then((data) => {
-        if (alive && Array.isArray(data?.episodes)) setList(data.episodes);
+        if (!alive) return;
+        if (Array.isArray(data?.episodes) && data.episodes.length && !(episodes && episodes.length)) setList(data.episodes);
+        if (Array.isArray(data?.vids)) vidsRef.current = data.vids;
       })
       .catch(() => undefined);
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, source, localTaskId]);
+  }, [id, source, localTaskId, episode]);
 
   useEffect(() => {
     let alive = true;
@@ -256,6 +273,48 @@ export default function PlayerPage({ source, id, episode, title, cover, position
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, kind, source, id, episode, remoteUrl, remoteFallback]);
 
+  /* ---- 弹幕：开启后按当前时间点分段拉，命中后端缓存就秒回；关后端/无 vid 静默跳过 ---- */
+  const vid = vidsRef.current[episode - 1] || '';
+  useEffect(() => {
+    if (!canSocial || !danmakuOn || !vid) return;
+    let alive = true;
+    // 一次拉 3 分钟的弹幕，按当前时间起点取，避免整集上万条一次灌进来
+    call<{ items: DanmakuItem[] }>('catalog.danmaku', { series: id, episode: vid, start: Math.floor(playTime), duration: 180000 })
+      .then((data) => { if (alive && Array.isArray(data?.items)) setDanmaku(data.items); })
+      .catch(() => { if (alive) setDanmaku([]); });
+    return () => { alive = false; };
+    // 只在开关/换集时拉，不跟着 playTime 每一帧跑
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canSocial, danmakuOn, vid, id, episode]);
+
+  /* ---- 评论：抽屉打开时拉一次，失败给出说明，不阻断播放 ---- */
+  useEffect(() => {
+    if (!canSocial || !commentsOpen || !vid) return;
+    let alive = true;
+    setCommentsLoading(true);
+    call<{ items: CommentItem[] }>('catalog.comments', { series: id, episode: vid })
+      .then((data) => { if (alive && Array.isArray(data?.items)) setComments(data.items); })
+      .catch(() => { if (alive) setComments([]); })
+      .finally(() => { if (alive) setCommentsLoading(false); });
+    return () => { alive = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canSocial, commentsOpen, vid, id, episode]);
+
+  /** 视频播放时更新弹幕时间轴（开了弹幕才订阅，省性能） */
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !danmakuOn) return;
+    const tick = () => setPlayTime(video.currentTime);
+    video.addEventListener('timeupdate', tick);
+    return () => video.removeEventListener('timeupdate', tick);
+  }, [danmakuOn, url]);
+
+  /** 当前时间点 ±3 秒内的弹幕才挂载（动画 3.2s，出屏即卸） */
+  const liveDanmaku = useMemo(
+    () => (danmakuOn ? danmaku.filter((d) => d.timeMS / 1000 >= playTime - 0.2 && d.timeMS / 1000 <= playTime + 3).slice(0, 40) : []),
+    [danmakuOn, danmaku, playTime],
+  );
+
   const numbers = list.length ? list : episodes || [];
   const index = numbers.indexOf(episode);
   const next = index >= 0 ? numbers[index + 1] : undefined;
@@ -294,6 +353,26 @@ export default function PlayerPage({ source, id, episode, title, cover, position
           </p>
         </div>
         <div className="player-nav">
+          {canSocial && (
+            <>
+              <button
+                type="button"
+                className={`ghost social-toggle${danmakuOn ? ' active' : ''}`}
+                onClick={() => setDanmakuOn((value) => !value)}
+                title={danmakuOn ? '关闭弹幕' : '开启弹幕'}
+              >
+                弹幕{danmakuOn ? '开' : '关'}
+              </button>
+              <button
+                type="button"
+                className={`ghost social-toggle${commentsOpen ? ' active' : ''}`}
+                onClick={() => setCommentsOpen((value) => !value)}
+                title="查看评论"
+              >
+                评论
+              </button>
+            </>
+          )}
           {!localTaskId && !remoteUrl && (
             <>
               <button type="button" className="ghost" disabled={!prev} onClick={() => prev && onEpisode(prev)}>
@@ -319,6 +398,20 @@ export default function PlayerPage({ source, id, episode, title, cover, position
         ) : (
           <>
             <video ref={videoRef} controls playsInline preload="auto" />
+            {/* 时间轴弹幕：贴视频上层飘，pointer-events:none 不挡播放控制 */}
+            {canSocial && danmakuOn && liveDanmaku.length > 0 && (
+              <div className="danmaku-layer" aria-hidden="true">
+                {liveDanmaku.map((d, i) => (
+                  <span
+                    key={d.id + '-' + i}
+                    className="danmaku-item"
+                    style={{ top: `${6 + (i % 8) * 10}%`, animationDelay: `${Math.max(0, (d.timeMS / 1000 - playTime))}s` }}
+                  >
+                    {d.text}
+                  </span>
+                ))}
+              </div>
+            )}
             {cachedTip && !error && <div className="player-tip">已缓存到本机，现在可以拖动进度条了</div>}
             {/* 首帧没出来前铺一张模糊放大的封面填满播放器，加载好直接播；不再显示秒数倒计时 */}
             {loading && (
@@ -338,8 +431,37 @@ export default function PlayerPage({ source, id, episode, title, cover, position
         )}
       </div>
 
+      {/* 评论抽屉：右侧滑入。只有红果在线内容、点了评论才挂载。 */}
+      {canSocial && commentsOpen && (
+        <>
+          <div className="comments-mask" onClick={() => setCommentsOpen(false)} />
+          <aside className="comments-panel">
+            <div className="comments-head">
+              <h3>本集评论</h3>
+              <button type="button" className="ghost" onClick={() => setCommentsOpen(false)}>关闭</button>
+            </div>
+            <div className="comments-body">
+              {commentsLoading && <p className="comments-tip">正在获取评论…</p>}
+              {!commentsLoading && comments.length === 0 && <p className="comments-tip">这一集暂时没有评论</p>}
+              {comments.map((c) => (
+                <div className="comment-row" key={c.id}>
+                  <div className="comment-avatar">
+                    {c.avatar && <img src={c.avatar} alt="" />}
+                  </div>
+                  <div className="comment-main">
+                    <div className="comment-author">{c.author || '网友'}</div>
+                    <div className="comment-text">{c.content}</div>
+                    {c.likes > 0 && <div className="comment-likes">♡ {c.likes}</div>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </aside>
+        </>
+      )}
+
       <p className="player-hint">
-        在线播放由本机解析；滚轮上下可以切换上一集 / 下一集。已下载的剧集在「我的 · 下载」里点「播放本地」，速度更快也不吃网络。
+        在线播放由本机解析；滚轮上下可以切换上一集 / 下一集。弹幕和评论本机直接取，不需要后端。已下载的剧集在「我的 · 下载」里点「播放本地」，速度更快也不吃网络。
       </p>
     </div>
   );

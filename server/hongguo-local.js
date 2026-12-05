@@ -59,7 +59,7 @@ function detailValues() {
 }
 
 /** 发一个 POST（body 可为 gzip 后的 Buffer），自动解压响应。返回文本或 null（含 200/0B）。 */
-function post(url, headers, body, timeoutMs = 20000) {
+function post(url, headers, body, timeoutMs = 20000, diag) {
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const req = https.request(u, {
@@ -73,12 +73,15 @@ function post(url, headers, body, timeoutMs = 20000) {
           try { buf = zlib.gunzipSync(buf); } catch (e) { /* 保留原样 */ }
         }
         const text = buf.toString('utf8');
+        // 诊断：把每个域名的真实 HTTP 状态与响应体大小留下，别再吞掉
+        const preview = text && text[0] === '{' ? '' : text.slice(0, 40).replace(/\s+/g, ' ');
+        if (diag) diag.push(`HTTP${res.statusCode}/${buf.length}B${preview ? '[' + preview + ']' : ''}`);
         if (res.statusCode < 200 || res.statusCode >= 300) return resolve(null);
         resolve(text.length ? text : null);
       });
     });
-    req.on('error', reject);
-    req.on('timeout', () => req.destroy(new Error('请求超时')));
+    req.on('error', (e) => { if (diag) diag.push('网络:' + (e.code || e.message)); reject(e); });
+    req.on('timeout', () => { if (diag) diag.push(`超时${Math.round(timeoutMs / 1000)}s`); req.destroy(new Error('请求超时')); });
     req.write(body);
     req.end();
   });
@@ -162,7 +165,7 @@ function parsePlay(text, vid) {
 }
 
 /** 尝试一种 shape 的播放取址，成功返回 {url,key,quality}，失败返回 null。 */
-async function fetchPlayerShape(host, vid, album, shape, now) {
+async function fetchPlayerShape(host, vid, album, shape, now, diag) {
   const values = playerQuery(now);
   const group = album ? '1001' : '1004';
   const grouped = '{"biz_param":{"detail_page_version":0,"device_level":' + MODEL_LEVEL + ','
@@ -196,8 +199,10 @@ async function fetchPlayerShape(host, vid, album, shape, now) {
     'x-reading-request': now + '-' + Math.abs(Math.floor(Math.random() * 1000000000)),
     'x-xs-from-web': '0',
   };
-  const text = await post(signed.url, headers, body);
-  return parsePlay(text, vid);
+  const text = await post(signed.url, headers, body, 20000, diag);
+  const got = parsePlay(text, vid);
+  if (diag && !got) diag.push('响应里没有可用片源(可能版本/签名被拒)');
+  return got;
 }
 
 /** video_tab GET 兜底：手机端已验证能出片的绿路。 */
@@ -216,7 +221,7 @@ function tabQuery(vid, now) {
   return values;
 }
 
-async function fetchTab(vid, now) {
+async function fetchTab(vid, now, diag) {
   const host = HOSTS[0];
   const values = tabQuery(vid, now);
   const endpoint = host + TAB_PATH;
@@ -241,11 +246,12 @@ async function fetchTab(vid, now) {
         let buf = Buffer.concat(chunks);
         if ((res.headers['content-encoding'] || '').includes('gzip')) { try { buf = zlib.gunzipSync(buf); } catch (e) { } }
         const text = buf.toString('utf8');
+        if (diag) diag.push(`tab HTTP${res.statusCode}/${buf.length}B`);
         resolve(parsePlay(text.length ? text : null, vid));
       });
     });
-    req.on('error', reject);
-    req.on('timeout', () => req.destroy(new Error('请求超时')));
+    req.on('error', (e) => { if (diag) diag.push('tab网络:' + (e.code || e.message)); reject(e); });
+    req.on('timeout', () => { if (diag) diag.push('tab超时20s'); req.destroy(new Error('请求超时')); });
   });
 }
 
@@ -261,20 +267,25 @@ async function playDirect(seriesId, episode, album, opts = {}) {
   }
   if (!vid) throw new Error('本地取流定位不到 vid（分集列表没返回）');
   const now = Date.now();
+  const diag = [`vid=${vid}`];
   const shapes = ['legacy', 'v5path', 'flat'];
   for (const shape of shapes) {
     for (const host of HOSTS) {
+      const step = [];
       try {
-        const got = await fetchPlayerShape(host, vid, album, shape, now);
+        const got = await fetchPlayerShape(host, vid, album, shape, now, step);
         if (got && got.url) return { ...got, vid, mode: `v5-${shape}·${host.includes('sinfonlinea') ? 'a' : host.includes('sinfonlinec') ? 'c' : 'b'}` };
-      } catch (e) { /* 换下一个 */ }
+      } catch (e) { step.push(e instanceof Error ? e.message : String(e)); }
+      diag.push(`${shape}/${host.includes('sinfonlinea') ? 'a' : host.includes('sinfonlinec') ? 'c' : 'b'}:${step.join(',') || '空'}`);
     }
   }
+  const tabStep = [];
   try {
-    const tab = await fetchTab(vid, now);
+    const tab = await fetchTab(vid, now, tabStep);
     if (tab && tab.url) return { ...tab, vid, mode: 'v5-video_tab' };
-  } catch (e) { /* 兜底也失败 */ }
-  throw new Error('本地 v5 取流失败：三接口形态与 video_tab 均无可用片源');
+  } catch (e) { tabStep.push(e instanceof Error ? e.message : String(e)); }
+  diag.push(`video_tab:${tabStep.join(',') || '无片源'}`);
+  throw new Error('本地 v5 取流失败 → ' + diag.join(' | '));
 }
 
 /** 分集列表：v5 签名 video_detail/v1（三域名 + 播放布局两轮）→ {vids, album, title, cover, episodeCnt}。 */
@@ -282,8 +293,10 @@ async function episodeVids(seriesId, opts = {}) {
   const payload = Buffer.from(JSON.stringify({ series_id: String(seriesId) }), 'utf8');
   const values = detailValues();
   const now = Date.now();
+  const diag = [];
   // 第一轮：全套签名
   for (const host of HOSTS) {
+    const step = [];
     try {
       const signed = V5.sign(host + DETAIL_PATH, values, payload, now);
       const headers = {
@@ -292,13 +305,16 @@ async function episodeVids(seriesId, opts = {}) {
         'Content-Type': 'application/json; charset=UTF-8',
         'x-ss-stub': V5.hexText(V5.md5(payload)).toUpperCase(),
       };
-      const text = await post(signed.url, headers, payload);
+      const text = await post(signed.url, headers, payload, 20000, step);
       const parsed = parseDetail(text, seriesId);
       if (parsed) return parsed;
-    } catch (e) { /* next */ }
+      if (!step.length) step.push('响应无分集正文');
+    } catch (e) { step.push(e instanceof Error ? e.message : String(e)); }
+    diag.push(`sign/${host.includes('sinfonlinea') ? 'a' : host.includes('sinfonlinec') ? 'c' : 'b'}:${step.join(',')}`);
   }
   // 第二轮：模拟器布局播放签名
   for (const host of HOSTS) {
+    const step = [];
     try {
       const signed = V5.signPlayback(host + DETAIL_PATH, values, payload, now);
       const headers = {
@@ -308,12 +324,14 @@ async function episodeVids(seriesId, opts = {}) {
         'x-ss-stub': V5.hexText(V5.md5(payload)).toUpperCase(),
         'sdk-version': '2', 'x-xs-from-web': '0',
       };
-      const text = await post(signed.url, headers, payload);
+      const text = await post(signed.url, headers, payload, 20000, step);
       const parsed = parseDetail(text, seriesId);
       if (parsed) return parsed;
-    } catch (e) { /* next */ }
+      if (!step.length) step.push('响应无分集正文');
+    } catch (e) { step.push(e instanceof Error ? e.message : String(e)); }
+    diag.push(`playback/${host.includes('sinfonlinea') ? 'a' : host.includes('sinfonlinec') ? 'c' : 'b'}:${step.join(',')}`);
   }
-  throw new Error('本地 v5 分集列表失败：三域名均无正文');
+  throw new Error('本地 v5 分集列表失败 → ' + diag.join(' | '));
 }
 
 function parseDetail(text, seriesId) {
@@ -340,4 +358,111 @@ function parseDetail(text, seriesId) {
   };
 }
 
-module.exports = { playDirect, episodeVids, setDeriveKey, HOSTS };
+/* ==================== 评论 / 时间轴弹幕（本地直连，不依赖后端） ====================
+ * 与手机端 HongguoApi.readComments / 后端 redbookComments 同一条签名链：
+ * 真机布局 signPlayback(url, values, body, now, {layout: LAYOUT_VEYRA}) + x-ss-stub。
+ * 桌面端这里本机直连，关掉后端也能看到评论和弹幕。
+ */
+const COMMENT_HOST = 'https://api5-normal-sinfonlineb.fqnovel.com';
+const COMMENT_PATH = '/novel/commentapi/comment/list/';
+const COMMENT_UA = 'com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)';
+
+function commentValues() {
+  const values = { ...V5.DEVICE };
+  values.device_id = DEVICE_ID;
+  values.iid = IID;
+  for (const key of ['version_code', 'manifest_version_code', 'update_version_code', 'pv_player']) values[key] = '74332';
+  values.version_name = '7.4.3.32';
+  return values;
+}
+
+/** 发一次评论/弹幕签名请求，返回解析后的 JSON 或 null。 */
+async function commentRequest(episodeId, payload, source, channel, timeoutMs = 20000) {
+  const endpoint = COMMENT_HOST + COMMENT_PATH + encodeURIComponent(episodeId) + '/v1/';
+  const bodyText = JSON.stringify(payload); // 必须字符串：签名与 stub 用字节，请求体也按字节发
+  const body = Buffer.from(bodyText, 'utf8');
+  const signed = V5.signPlayback(endpoint, commentValues(), body, Date.now(), { layout: V5.LAYOUT_VEYRA });
+  const headers = {
+    ...signed.headers,
+    'User-Agent': COMMENT_UA, 'Accept': 'application/json',
+    'Content-Type': 'application/json; charset=utf-8',
+    'Comment-Source': String(source), 'Server-Channel': String(channel),
+    'x-ss-stub': V5.hexText(V5.md5(body)).toUpperCase(),
+  };
+  const text = await post(signed.url, headers, body, timeoutMs);
+  if (!text) return null;
+  try { return JSON.parse(text); } catch (e) { return null; }
+}
+
+/** 分集评论：只读 20 条/页。返回 {items, nextCursor, hasMore, total}。 */
+async function comments(seriesId, episodeId, cursor = '') {
+  const payload = {
+    comment_source: 4, server_channel: 18, group_id: String(episodeId), group_type: 30,
+    comment_type: 4, sort: 1, need_count: true, count: 20, cursor: String(cursor || ''),
+    aid: 8662, compliance_status: 0,
+    business_param: { book_id: String(seriesId), req_type: 0 },
+  };
+  const root = await commentRequest(episodeId, payload, 4, 18);
+  if (!root || Number(root.code ?? 0) !== 0) return { items: [], nextCursor: '', hasMore: false, total: 0 };
+  const data = root.data || {};
+  const info = data.common_list_info || {};
+  const items = (data.data_list || []).map(w => w && w.comment).filter(Boolean).filter(c => {
+    const common = c.common || {};
+    return Number(common.status ?? -1) === 1;
+  }).map(c => {
+    const common = c.common || {};
+    const content = common.content || {};
+    const base = ((common.user_info || {}).base_info) || {};
+    const stats = c.statistics || {};
+    return {
+      id: String(c.comment_id || ''),
+      author: String(base.user_name || ''),
+      avatar: /^https:/.test(String(base.user_avatar || '')) ? base.user_avatar : '',
+      content: String(content.text || '').trim().slice(0, 2000),
+      created: Number(common.create_timestamp || 0),
+      likes: Number(stats.digg_count ?? stats.like_count ?? common.digg_count ?? 0),
+    };
+  }).filter(x => x.id && x.content);
+  const next = String(info.cursor || '');
+  const more = Boolean(info.has_more) && next && next !== cursor;
+  return { items, nextCursor: more ? next : '', hasMore: Boolean(more), total: Number(info.total || items.length) };
+}
+
+/** 时间轴弹幕：按 [start,duration) 取一段，每条带 timeMS（毫秒）。 */
+async function danmaku(seriesId, episodeId, start, duration) {
+  start = Math.max(0, Number(start) || 0);
+  duration = Number(duration) || 0;
+  if (duration <= start) duration = start + 60000;
+  const payload = {
+    comment_source: 601, server_channel: 1000, group_id: String(episodeId), group_type: 30,
+    comment_type: 20, sort: 1, count: 90, cursor: '', aid: 8662, compliance_status: 0,
+    business_param: {
+      book_id: String(seriesId), start_offset_time: start, playlet_item_duration: duration,
+      need_danmaku_guide_type: [1, 3, 4, 2],
+    },
+  };
+  const root = await commentRequest(episodeId, payload, 601, 1000);
+  if (!root || Number(root.code ?? 0) !== 0) return { items: [], nextMS: duration, durationMS: duration };
+  const data = root.data || {};
+  const extra = data.extra || {};
+  let next = Number(extra.next_query_danmaku_list_time || duration);
+  if (next <= start) next = duration;
+  const end = Math.min(next, duration);
+  const seen = new Set();
+  const items = (data.data_list || []).map(w => w && w.comment).filter(Boolean).filter(c => {
+    const common = c.common || {};
+    return Number(common.status ?? -1) === 1;
+  }).map(c => {
+    const common = c.common || {};
+    const expand = c.expand || {};
+    const content = common.content || {};
+    return {
+      id: String(c.comment_id || ''),
+      text: String(content.text || '').replace(/[\u0000-\u001f\u2028\u2029]/g, ' ').trim(),
+      timeMS: Number(expand.offset_time ?? -1),
+    };
+  }).filter(x => x.id && x.text && x.timeMS >= start && x.timeMS < end && !seen.has(x.id) && seen.add(x.id)).slice(0, 90);
+  return { items, nextMS: end, durationMS: duration };
+}
+
+module.exports = { playDirect, episodeVids, setDeriveKey, comments, danmaku, HOSTS };

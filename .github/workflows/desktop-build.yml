@@ -34,11 +34,22 @@ jobs:
           # 时不时整片 504，整条桌面流水线就卡在这一步。走 npmmirror 的同名目录。
           FFMPEG_BINARIES_URL: https://registry.npmmirror.com/-/binary/ffmpeg-static
 
+      # 版本号必须跟 tag 走：以前只有手动触发才注入，push tag 时 desktop/package.json
+      # 一直是写死的 0.31.109，导致每个 release 的 exe 都叫 0.31.109、用户看不出装的是哪版，
+      # 应用内更新比对也跟着失效。现在打 tag 用 tag 版本号，手动触发用输入版本号。
       - name: 版本号
-        if: github.event.inputs.version != ''
         working-directory: desktop
         shell: bash
-        run: npm version "${{ github.event.inputs.version }}" --no-git-tag-version --allow-same-version
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VER="${{ github.event.inputs.version }}"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          fi
+          if [ -n "$VER" ]; then
+            echo "注入桌面端版本号: $VER"
+            npm version "$VER" --no-git-tag-version --allow-same-version
+          fi
 
       - name: 类型检查
         working-directory: desktop

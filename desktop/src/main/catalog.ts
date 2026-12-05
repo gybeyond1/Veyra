@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CategoryPayload, HomePayload, SeriesDetail, SeriesCard } from '../shared/types';
+import type { CategoryPayload, HomePayload, SeriesDetail, SeriesCard, CommentItem, DanmakuItem } from '../shared/types';
 import { serverModules } from './server-modules';
 import { fetchText, requestJson } from './http';
 import * as privateSource from './private/index';
@@ -314,4 +314,40 @@ export async function play(
   const prepared = await prepare(source, id, number, needH264);
   const url = playUrl(source, id, number, needH264, prepared.kind === 'stream');
   return { url, kind: prepared.kind, decrypt: prepared.enc };
+}
+
+/* ---------------- 红果评论 / 弹幕：本地签名优先，后端兜底 ----------------
+ * 与取流同源：桌面端自带签名链（hongguo-local.js），关掉后端也能看评论弹幕。
+ * 只有本地这条彻底失败、且配置了后端时才走后端，失败都返回空列表，绝不阻断播放。
+ */
+export async function comments(seriesId: string, vid: string, cursor = ''): Promise<{
+  items: CommentItem[]; nextCursor: string; hasMore: boolean; total: number;
+}> {
+  const empty = { items: [] as CommentItem[], nextCursor: '', hasMore: false, total: 0 };
+  try {
+    const local = await serverModules().local.comments(seriesId, vid, cursor);
+    if (local) return local;
+  } catch { /* 本地失败走后端 */ }
+  const current = session();
+  if (!current?.server) return empty;
+  try {
+    const q = `series=${encodeURIComponent(seriesId)}&episode=${encodeURIComponent(vid)}&cursor=${encodeURIComponent(cursor)}`;
+    return await requestJson<typeof empty>(current.server, `/api/web/hongguo/comments?${q}`, { timeoutMs: 20000 });
+  } catch { return empty; }
+}
+
+export async function danmaku(seriesId: string, vid: string, start: number, duration: number): Promise<{
+  items: DanmakuItem[]; nextMS: number; durationMS: number;
+}> {
+  const empty = { items: [] as DanmakuItem[], nextMS: duration, durationMS: duration };
+  try {
+    const local = await serverModules().local.danmaku(seriesId, vid, start, duration);
+    if (local) return local;
+  } catch { /* 本地失败走后端 */ }
+  const current = session();
+  if (!current?.server) return empty;
+  try {
+    const q = `series=${encodeURIComponent(seriesId)}&episode=${encodeURIComponent(vid)}&start=${Math.floor(start)}&duration=${Math.floor(duration)}`;
+    return await requestJson<typeof empty>(current.server, `/api/web/hongguo/danmaku?${q}`, { timeoutMs: 20000 });
+  } catch { return empty; }
 }
