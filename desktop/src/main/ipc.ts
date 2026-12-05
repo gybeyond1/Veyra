@@ -32,6 +32,8 @@ import { deviceName, ffmpegAvailable, isDev, lanAddress, serverDir, userDataDir 
 let mainWindow: BrowserWindow | null = null;
 let progressTimer: NodeJS.Timeout | null = null;
 let lastProgressSignature = '';
+/** 片单写操作串行链：pull→改→push 必须排队，否则并发会互相覆盖历史/收藏 */
+let libraryWriteChain: Promise<void> = Promise.resolve();
 
 export function bindWindow(win: BrowserWindow): void {
   mainWindow = win;
@@ -75,6 +77,24 @@ function requireOnline(): { server: string; token: string } {
   const current = session();
   if (!current) throw new Error('请先登录账号');
   return { server: current.server, token: current.token };
+}
+
+/**
+ * 读写观看历史 / 收藏：桌面端和手机端共用后端的片单快照。
+ * 流程是「拉整包 → 本地改一条 → 推整包」，和手机端 LWW 逻辑一致。
+ * 桌面端统一写 hongguo 这一份（sync.push 也是写死 hongguo），不碰私密源那张表。
+ */
+async function readLibraryPayload(): Promise<Record<string, any>> {
+  const { server, token } = requireOnline();
+  const data = await requestJson<{ payload?: Record<string, any> }>(server, '/api/library?source=hongguo', { token });
+  return data?.payload && typeof data.payload === 'object' ? data.payload : {};
+}
+async function writeLibraryPayload(payload: Record<string, any>): Promise<void> {
+  const { server, token } = requireOnline();
+  await requestJson(server, '/api/library', {
+    method: 'PUT', token,
+    body: { source: 'hongguo', payload },
+  });
 }
 
 function settings(): AppSettings {
@@ -335,6 +355,74 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
       body: { source: 'hongguo', payload: payload.library },
     });
     return { ok: !!result?.synced, at: Number(result?.updatedAt) || Date.now() };
+  },
+
+  // 观看历史：拉整包 → 写 progress[id:episode] → 推整包。锁在最近一条，避免并发写互相覆盖。
+  'library.record': async (payload: {
+    id: string; episode: number; position: number; duration: number;
+    title: string; cover?: string; episodeCount?: number; completed?: boolean;
+  }) => {
+    if (!payload?.id || !Number.isFinite(payload.episode) || payload.episode < 1) return { ok: false };
+    if (!(Number(payload.duration) > 0)) return { ok: false };
+    // 串行化：同一时刻只允许一次 pull→改→push，否则并发写会丢记录
+    libraryWriteChain = libraryWriteChain.then(async () => {
+      const lib = await readLibraryPayload();
+      const progress = (lib.progress && typeof lib.progress === 'object') ? lib.progress : {};
+      const key = `${payload.id}:${payload.episode}`;
+      progress[key] = {
+        id: payload.id,
+        episode: Number(payload.episode),
+        episodeCount: Number(payload.episodeCount) || 0,
+        title: String(payload.title || ''),
+        cover: String(payload.cover || ''),
+        position: Math.max(0, Math.min(Number(payload.position) || 0, Number(payload.duration))),
+        duration: Number(payload.duration),
+        completed: Boolean(payload.completed),
+        updatedAt: Date.now(),
+      };
+      lib.progress = progress;
+      await writeLibraryPayload(lib);
+    }).catch(() => undefined);
+    await libraryWriteChain;
+    return { ok: true };
+  },
+
+  'library.bookmarkState': async (payload: { id: string }) => {
+    if (!payload?.id) return { bookmarked: false };
+    try {
+      const lib = await readLibraryPayload();
+      const bookmarks = (lib.bookmarks && typeof lib.bookmarks === 'object') ? lib.bookmarks : {};
+      return { bookmarked: Object.prototype.hasOwnProperty.call(bookmarks, String(payload.id)) };
+    } catch {
+      return { bookmarked: false };
+    }
+  },
+
+  'library.bookmarkToggle': async (payload: { id: string; title: string; cover?: string; description?: string }) => {
+    if (!payload?.id) return { bookmarked: false };
+    let result = false;
+    libraryWriteChain = libraryWriteChain.then(async () => {
+      const lib = await readLibraryPayload();
+      const bookmarks = (lib.bookmarks && typeof lib.bookmarks === 'object') ? lib.bookmarks : {};
+      const key = String(payload.id);
+      if (Object.prototype.hasOwnProperty.call(bookmarks, key)) {
+        delete bookmarks[key];
+        result = false;
+      } else {
+        bookmarks[key] = {
+          id: key,
+          title: String(payload.title || ''),
+          cover: String(payload.cover || ''),
+          description: String(payload.description || ''),
+          addedAt: Date.now(),
+        };
+        result = true;
+      }
+      lib.bookmarks = bookmarks;
+      await writeLibraryPayload(lib);
+    }).catch(() => undefined);
+    await libraryWriteChain;
+    return { bookmarked: result };
   },
 };
 

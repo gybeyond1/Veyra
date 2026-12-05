@@ -93,8 +93,12 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
   const [producer, setProducer] = useState<ProducerInfo | null>(null);
   const [related, setRelated] = useState<RelatedItem[]>([]);
   const [producerOpen, setProducerOpen] = useState(false);
-  /** 选集分组：每 20 集一组，避免几百集一次铺开把相关作品顶到看不见（对齐电视端） */
+  /** 收藏状态：进入详情时查一次，点击切换后立即回显，失败给提示（对齐手机端收藏同步） */
+  const [bookmarked, setBookmarked] = useState(false);
+  const [bookmarkBusy, setBookmarkBusy] = useState(false);
+  /** 选集分组：电脑端每 30 集一组，避免几百集一次铺开把相关作品顶到看不见（对齐电视端） */
   const [epGroup, setEpGroup] = useState(0);
+  const EP_PER_GROUP = 30;
 
   useEffect(() => {
     let alive = true;
@@ -126,6 +130,32 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
       .catch(() => undefined);
     return () => { alive = false; };
   }, [detail?.id, source]);
+
+  // 收藏状态：主详情就绪后查一次（未登录/关后端时保持未收藏，不报错）
+  useEffect(() => {
+    if (!id) return;
+    let alive = true;
+    call<{ bookmarked: boolean }>('library.bookmarkState', { id })
+      .then((res) => { if (alive) setBookmarked(Boolean(res?.bookmarked)); })
+      .catch(() => { if (alive) setBookmarked(false); });
+    return () => { alive = false; };
+  }, [id]);
+
+  const toggleBookmark = async () => {
+    if (bookmarkBusy) return;
+    setBookmarkBusy(true);
+    try {
+      const res = await call<{ bookmarked: boolean }>('library.bookmarkToggle', {
+        id, title, cover, description: detail?.description || fallback?.description || '',
+      });
+      setBookmarked(Boolean(res?.bookmarked));
+      notify(res?.bookmarked ? '已加入收藏（多端同步）' : '已取消收藏');
+    } catch (issue) {
+      notify(`收藏失败：${errorText(issue)}`, 'error');
+    } finally {
+      setBookmarkBusy(false);
+    }
+  };
 
   // 封面兜底链：记住的好封面（列表卡片） > 详情接口封面 > 点进来时带的那张。
   // 本地 v5 详情接口常返回「非空但加载不出来」的坏 URL，不能让它盖掉列表里的好封面。
@@ -194,9 +224,21 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
   }
 
   if (loading) {
+    // 点进详情不再显示丑陋的灰色骨架：直接用列表带过来的封面模糊铺满，
+    // 和详情页正式加载完的背景一致，看起来就是「瞬间进入」而不是重新加载。
+    const loadingCover = pickCover(fallback?.cover || '', title, id);
     return (
-      <div className="page">
-        <div className="detail-skeleton" />
+      <div className="page detail-page detail-loading">
+        {loadingCover && (
+          <div className="detail-backdrop" aria-hidden="true" style={{ backgroundImage: `url("${loadingCover.replace(/"/g, '%22')}")` }} />
+        )}
+        <div className="detail-loading-inner">
+          {loadingCover && <div className="detail-loading-cover" style={{ backgroundImage: `url("${loadingCover.replace(/"/g, '%22')}")` }} />}
+          <div className="detail-loading-text">
+            <h1>{fallback?.title || '正在打开…'}</h1>
+            <p>正在整理剧集…</p>
+          </div>
+        </div>
       </div>
     );
   }
@@ -271,6 +313,15 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
             >
               {selecting ? '取消下载' : '下载'}
             </button>
+            <button
+              type="button"
+              className={`ghost big detail-bookmark${bookmarked ? ' on' : ''}`}
+              disabled={bookmarkBusy}
+              onClick={() => void toggleBookmark()}
+              title={bookmarked ? '取消收藏' : '收藏（多端同步）'}
+            >
+              {bookmarked ? '★ 已收藏' : '☆ 收藏'}
+            </button>
           </div>
           <p className="detail-path">
             保存到：{targets.find((item) => item.key === target)?.hint || settings?.downloadDir || '默认下载目录'}
@@ -282,16 +333,16 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
         <header className="section-head">
           <h2>选集</h2>
           <div className="ep-tools">
-            {episodes.length > 20 && (
+            {episodes.length > EP_PER_GROUP && (
               <select
                 className="ep-group-select"
                 value={epGroup}
                 onChange={(e) => setEpGroup(Number(e.target.value))}
                 aria-label="选集分组"
               >
-                {Array.from({ length: Math.ceil(episodes.length / 20) }, (_, i) => i).map((i) => (
+                {Array.from({ length: Math.ceil(episodes.length / EP_PER_GROUP) }, (_, i) => i).map((i) => (
                   <option key={i} value={i}>
-                    第 {i * 20 + 1}-{Math.min((i + 1) * 20, episodes.length)} 集
+                    第 {i * EP_PER_GROUP + 1}-{Math.min((i + 1) * EP_PER_GROUP, episodes.length)} 集
                   </option>
                 ))}
               </select>
@@ -341,7 +392,7 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
         )}
 
         <div className="ep-grid">
-          {episodes.slice(epGroup * 20, epGroup * 20 + 20).map((number) => (
+          {episodes.slice(epGroup * EP_PER_GROUP, epGroup * EP_PER_GROUP + EP_PER_GROUP).map((number) => (
             <button
               key={number}
               type="button"
@@ -355,13 +406,6 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
             </button>
           ))}
         </div>
-        {episodes.length > 20 && (
-          <div className="ep-group-nav">
-            <button type="button" className="ghost" disabled={epGroup === 0} onClick={() => setEpGroup((g) => Math.max(0, g - 1))}>上一组</button>
-            <span>第 {epGroup + 1} / {Math.ceil(episodes.length / 20)} 组</span>
-            <button type="button" className="ghost" disabled={epGroup >= Math.ceil(episodes.length / 20) - 1} onClick={() => setEpGroup((g) => Math.min(Math.ceil(episodes.length / 20) - 1, g + 1))}>下一组</button>
-          </div>
-        )}
       </section>
 
       {/* 相关作品：对齐移动端，主详情之后异步填充 */}

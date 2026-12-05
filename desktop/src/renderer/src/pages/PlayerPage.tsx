@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import Hls from 'hls.js';
 import { call, errorText } from '../api';
 import { pickCover } from '../titleCover';
@@ -66,6 +65,8 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   const danmakuFetching = useRef(false);
   /** 每条弹幕首次进入画面的播放秒数：据此算一次固定 animationDelay，之后不再变 */
   const danmakuBorn = useRef<Map<string, number>>(new Map());
+  /** 每条弹幕 id 分配到的轨道（0-5），一旦分配就固定，避免重排导致跳轨/重叠 */
+  const danmakuLane = useRef<Map<string, number>>(new Map());
   /** 当前视频时间（秒），弹幕按时间轴挂载；只在弹幕开启时更新，避免每 250ms 全量重渲染 */
   const [playTime, setPlayTime] = useState(0);
   /** 只有红果在线内容才有弹幕评论；本地文件/其它设备/私密源不显示入口 */
@@ -284,6 +285,17 @@ export default function PlayerPage({ source, id, episode, title, cover, position
 
     const save = () => {
       if (video.currentTime > 5) localStorage.setItem(`pos:${source}:${id}:${episode}`, String(video.currentTime));
+      // 对齐手机端：红果在线内容边播边写观看历史（pull→改→push，未登录/关后端时静默失败）
+      if (canSocial && Number.isFinite(video.duration) && video.duration > 0 && video.currentTime > 2) {
+        void call('library.record', {
+          id, episode,
+          position: Math.floor(video.currentTime * 1000),
+          duration: Math.floor(video.duration * 1000),
+          title, cover: cover || '',
+          episodeCount: (list.length ? list : episodes || []).length,
+          completed: video.currentTime >= video.duration - 1,
+        }).catch(() => undefined);
+      }
     };
     const timer = window.setInterval(save, 5000);
     let advanced = false;
@@ -401,13 +413,36 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   }, [danmakuOn, url, vid, id]);
 
   /**
-   * 动画放慢到 9s，挂载窗口跟着放宽：只提前 0.6s 挂上（delay 很小、几乎立即飘），
-   * 飘过的留到 9.2s 才卸，保证每条都能从头飘到尾、也不会飘到一半消失。
+   * 弹幕轨道分配：按出现时间先后给每条弹幕安排一条「空闲」轨道。
+   * 一条弹幕从出现到飘出屏幕约 9 秒，这期间它占用的轨道不能再塞新弹幕，
+   * 否则两条会在同一高度重叠。轨道一旦分配就固定（存 ref），保证动画不跳。
+   * 只提前 0.4s 挂上、飘过后留到 9.3s 才卸，保证每条完整飘出、离屏不突然消失。
    */
-  const liveDanmaku = useMemo(
-    () => (danmakuOn ? danmaku.filter((d) => d.timeMS / 1000 >= playTime - 9.2 && d.timeMS / 1000 <= playTime + 0.6).slice(0, 60) : []),
-    [danmakuOn, danmaku, playTime],
-  );
+  const liveDanmaku = useMemo(() => {
+    if (!danmakuOn) return [];
+    const window = danmaku.filter((d) => d.timeMS / 1000 >= playTime - 9.3 && d.timeMS / 1000 <= playTime + 0.4);
+    // 每条轨道上一条弹幕出现的秒数；-99 表示空闲
+    const laneFreeAt = [-99, -99, -99, -99, -99, -99];
+    const result: { d: DanmakuItem; born: number; lane: number }[] = [];
+    for (const d of window) {
+      const appear = d.timeMS / 1000;
+      let lane = danmakuLane.current.get(d.id);
+      if (lane === undefined) {
+        // 找一条在 appear 时刻已经空出来的轨道（上一条飘满 9s 走人）
+        let pick = laneFreeAt.findIndex((freeAt) => freeAt <= appear - 9);
+        if (pick < 0) {
+          // 6 条都在忙：挑最早空出来的那条，宁可挤一点也不堆在同一条
+          pick = laneFreeAt.indexOf(Math.min(...laneFreeAt));
+        }
+        lane = pick;
+        danmakuLane.current.set(d.id, lane);
+      }
+      laneFreeAt[lane] = appear;
+      if (!danmakuBorn.current.has(d.id)) danmakuBorn.current.set(d.id, playTime);
+      result.push({ d, born: danmakuBorn.current.get(d.id)!, lane });
+    }
+    return result.slice(-40);
+  }, [danmakuOn, danmaku, playTime]);
 
   const numbers = list.length ? list : episodes || [];
   const index = numbers.indexOf(episode);
@@ -537,25 +572,22 @@ export default function PlayerPage({ source, id, episode, title, cover, position
           </div>
         ) : (
           <>
-            <video ref={videoRef} playsInline preload="auto" controlsList="nodownload noplaybackrate" disablePictureInPicture />
+            {/* 注意：不能加 disablePictureInPicture，否则下面自绘的画中画按钮点了没反应 */}
+            <video ref={videoRef} playsInline preload="auto" controlsList="nodownload noplaybackrate" />
             {/* 时间轴弹幕：只在画面顶部 1/3 飘，pointer-events:none 不挡播放控制 */}
             {canSocial && danmakuOn && liveDanmaku.length > 0 && (
               <div className="danmaku-layer" aria-hidden="true">
-                {liveDanmaku.map((d) => {
-                  // 轨道和 key 都按 id 稳定：playTime 每 250ms 变，用数组下标会让同一条弹幕
-                  // 反复重建 DOM、动画从头开始，看起来就是「一直飘那几条、别的出不来」。
-                  let hash = 0;
-                  for (let k = 0; k < d.id.length; k++) hash = (hash * 31 + d.id.charCodeAt(k)) | 0;
-                  if (!danmakuBorn.current.has(d.id)) danmakuBorn.current.set(d.id, playTime);
-                  const born = danmakuBorn.current.get(d.id)!;
-                  // 相对首次出现时刻的延迟：首次就到点(0)，晚于进窗口的按时间差延后
-                  const delay = Math.max(0, d.timeMS / 1000 - born);
-                  // 顶部 1/3：6% 起、6 条轨道、每条间隔 4.5% → 最高 28.5%；横向错开减少重叠
+                {liveDanmaku.map(({ d, born, lane }) => {
+                  // animation-delay 允许为负：负值 = 动画已经飘了这么久。
+                  // 这样「开启弹幕时那些已过时间点的弹幕」会直接出现在屏幕对应位置，
+                  // 而不是全被 clamp 成 0 一起从右边挤出来（那正是重叠+卡顿的根源）。
+                  const delay = d.timeMS / 1000 - born;
+                  // 顶部 1/3：6% 起、6 条轨道、每条间隔 5% → 最高 31%；轨道由 lane 固定，不再重叠
                   return (
                     <span
                       key={d.id}
                       className="danmaku-item"
-                      style={{ top: `${6 + (Math.abs(hash) % 6) * 4.5}%`, left: `${100 + (Math.abs(hash >> 3) % 5) * 10}%`, animationDelay: `${delay}s` }}
+                      style={{ top: `${6 + lane * 5}%`, animationDelay: `${delay}s` }}
                     >
                       {d.text}
                     </span>
@@ -584,8 +616,12 @@ export default function PlayerPage({ source, id, episode, title, cover, position
                 </button>
                 {!localTaskId && !remoteUrl && (
                   <>
-                    <button type="button" className="pc-btn" disabled={!prev} onClick={() => prev && onEpisode(prev)} title="上一集">⏮</button>
-                    <button type="button" className="pc-btn" disabled={!next} onClick={() => next && onEpisode(next)} title="下一集">⏭</button>
+                    <button type="button" className="pc-btn" disabled={!prev} onClick={() => prev && onEpisode(prev)} title="上一集">
+                      <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M6 5h2v14H6zM19 5v14l-11-7z" /></svg>
+                    </button>
+                    <button type="button" className="pc-btn" disabled={!next} onClick={() => next && onEpisode(next)} title="下一集">
+                      <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M16 5h2v14h-2zM5 5v14l11-7z" /></svg>
+                    </button>
                   </>
                 )}
                 <span className="pc-time">{fmtTime(curTime)} <i>/</i> {totalTime > 0 ? fmtTime(totalTime) : '--:--'}</span>
@@ -608,7 +644,12 @@ export default function PlayerPage({ source, id, episode, title, cover, position
                     </div>
                   )}
                 </div>
-                <button type="button" className={`pc-btn${isPip ? ' on' : ''}`} onClick={() => void togglePip()} title="画中画">▣</button>
+                <button type="button" className={`pc-btn${isPip ? ' on' : ''}`} onClick={() => void togglePip()} title="画中画">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <rect x="2.5" y="4.5" width="19" height="15" rx="2" />
+                    <rect x="11.5" y="11.5" width="8" height="6" rx="1" fill="currentColor" stroke="none" />
+                  </svg>
+                </button>
                 <div className="pc-vol">
                   <button type="button" className="pc-btn" onClick={toggleMute} title={muted ? '取消静音' : '静音'}>{muted || volume === 0 ? '🔇' : '🔊'}</button>
                   <input
@@ -640,54 +681,52 @@ export default function PlayerPage({ source, id, episode, title, cover, position
                 </div>
               </div>
             )}
+            {/* 评论抽屉：贴在播放器画面右侧滑入，遮罩只盖播放器本身，不影响标题栏和页面其它部分 */}
+            {canSocial && commentsOpen && (
+              <>
+                <div className="comments-mask" onClick={() => setCommentsOpen(false)} />
+                <aside className="comments-panel">
+                  <div className="comments-head">
+                    <h3>本集评论</h3>
+                    <button type="button" className="ghost" onClick={() => setCommentsOpen(false)}>关闭</button>
+                  </div>
+                  <div className="comments-body">
+                    {commentsLoading && <p className="comments-tip">正在获取评论…</p>}
+                    {!!commentsError && (
+                      <div className="comments-tip">
+                        <p>{commentsError}</p>
+                        <button
+                          type="button"
+                          className="ghost"
+                          onClick={() => {
+                            setCommentsOpen(false);
+                            window.setTimeout(() => setCommentsOpen(true), 0);
+                          }}
+                        >
+                          重试
+                        </button>
+                      </div>
+                    )}
+                    {!commentsLoading && !commentsError && comments.length === 0 && <p className="comments-tip">这一集暂时没有评论</p>}
+                    {comments.map((c) => (
+                      <div className="comment-row" key={c.id}>
+                        <div className="comment-avatar">
+                          {c.avatar && <img src={c.avatar} alt="" />}
+                        </div>
+                        <div className="comment-main">
+                          <div className="comment-author">{c.author || '网友'}</div>
+                          <div className="comment-text">{c.content}</div>
+                          {c.likes > 0 && <div className="comment-likes">♡ {c.likes}</div>}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </aside>
+              </>
+            )}
           </>
         )}
       </div>
-
-      {/* 评论抽屉：Portal 挂到 body，避开 .page 的 transform 导致的 fixed 定位错乱（否则会跑到画面底部）。右侧滑入。 */}
-      {canSocial && commentsOpen && createPortal(
-        <>
-          <div className="comments-mask" onClick={() => setCommentsOpen(false)} />
-          <aside className="comments-panel">
-            <div className="comments-head">
-              <h3>本集评论</h3>
-              <button type="button" className="ghost" onClick={() => setCommentsOpen(false)}>关闭</button>
-            </div>
-            <div className="comments-body">
-              {commentsLoading && <p className="comments-tip">正在获取评论…</p>}
-              {!!commentsError && (
-                <div className="comments-tip">
-                  <p>{commentsError}</p>
-                  <button
-                    type="button"
-                    className="ghost"
-                    onClick={() => {
-                      setCommentsOpen(false);
-                      window.setTimeout(() => setCommentsOpen(true), 0);
-                    }}
-                  >
-                    重试
-                  </button>
-                </div>
-              )}
-              {!commentsLoading && !commentsError && comments.length === 0 && <p className="comments-tip">这一集暂时没有评论</p>}
-              {comments.map((c) => (
-                <div className="comment-row" key={c.id}>
-                  <div className="comment-avatar">
-                    {c.avatar && <img src={c.avatar} alt="" />}
-                  </div>
-                  <div className="comment-main">
-                    <div className="comment-author">{c.author || '网友'}</div>
-                    <div className="comment-text">{c.content}</div>
-                    {c.likes > 0 && <div className="comment-likes">♡ {c.likes}</div>}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </aside>
-        </>,
-        document.body,
-      )}
 
       <p className="player-hint">
         在线播放由本机解析；滚轮上下可以切换上一集 / 下一集。弹幕和评论本机直接取，不需要后端。已下载的剧集在「我的 · 下载」里点「播放本地」，速度更快也不吃网络。

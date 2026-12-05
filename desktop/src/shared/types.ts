@@ -313,6 +313,16 @@ export interface Api {
 
   'sync.pull': (payload?: { source?: 'hongguo' | 'huangguo' }) => Promise<{ payload: Record<string, unknown>; site?: string; siteName?: string }>;
   'sync.push': (payload: { library: Record<string, unknown> }) => Promise<{ ok: boolean; at: number }>;
+
+  /** 写一条观看进度（pull→改 progress→push），对齐手机端字段，跨端同步 */
+  'library.record': (payload: {
+    id: string; episode: number; position: number; duration: number;
+    title: string; cover?: string; episodeCount?: number; completed?: boolean;
+  }) => Promise<{ ok: boolean }>;
+  /** 查收藏状态 */
+  'library.bookmarkState': (payload: { id: string }) => Promise<{ bookmarked: boolean }>;
+  /** 切换收藏（返回切换后的状态） */
+  'library.bookmarkToggle': (payload: { id: string; title: string; cover?: string; description?: string }) => Promise<{ bookmarked: boolean }>;
 }
 
 export type ApiName = keyof Api;

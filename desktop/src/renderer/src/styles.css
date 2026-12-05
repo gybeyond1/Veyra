@@ -1317,6 +1317,13 @@ input::placeholder {
 }
 .detail-producer-chip:hover { background: rgba(243, 198, 105, 0.2); }
 
+/* 详情页收藏按钮：和手机端一致，收藏后高亮金色 */
+.detail-bookmark.on {
+  color: var(--gold, #f3c669);
+  border-color: rgba(243, 198, 105, 0.5);
+  background: rgba(243, 198, 105, 0.12);
+}
+
 /* 相关作品网格（对齐移动端） */
 .detail-section { margin-top: 26px; }
 .detail-related-grid {
@@ -1398,13 +1405,38 @@ input::placeholder {
   color: #5f6976;
   font-size: 12px;
 }
-.detail-skeleton {
-  height: 420px;
-  border-radius: var(--radius);
-  background: linear-gradient(100deg, var(--panel) 20%, #1e2631 40%, var(--panel) 60%);
-  background-size: 220% 100%;
-  animation: shimmer 1.3s linear infinite;
+/* 进详情不再显示灰色骨架：直接用封面模糊铺满，像瞬间进入 */
+.detail-loading {
+  min-height: 100%;
+  justify-content: center;
 }
+.detail-loading-inner {
+  position: relative;
+  z-index: 1;
+  width: min(960px, 100%);
+  margin: 0 auto;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: var(--panel);
+}
+.detail-loading-cover {
+  position: absolute;
+  inset: 0;
+  background-size: cover;
+  background-position: center;
+  filter: blur(4px) saturate(1.1) brightness(0.72);
+  transform: scale(1.08);
+}
+.detail-loading-text {
+  position: absolute;
+  inset: auto 0 0 0;
+  z-index: 1;
+  padding: 24px 28px;
+  background: linear-gradient(to top, rgba(6, 9, 14, 0.9), transparent);
+}
+.detail-loading-text h1 { margin: 0 0 6px; font-size: 26px; }
+.detail-loading-text p { margin: 0; color: var(--muted); font-size: 14px; }
 
 .episodes {
   display: flex;
@@ -2392,6 +2424,11 @@ input::placeholder {
   font-size: 12.5px;
   cursor: pointer;
 }
+/* 原生下拉的选项在深色主题下常是白底浅字、看不清，显式给高对比 */
+.ep-group-select option {
+  background: #141a22;
+  color: #eef2f8;
+}
 .ep-group-nav {
   display: flex;
   align-items: center;
@@ -2698,18 +2735,19 @@ input::placeholder {
 }
 .detail-backdrop {
   position: absolute;
-  inset: -24px -24px auto -24px;
-  height: 420px;
+  inset: 0;
+  min-height: 100%;
   z-index: 0;
   background-size: cover;
-  background-position: center 30%;
+  background-position: center 20%;
   background-repeat: no-repeat;
   /* 对齐电视端：默认模糊只有 3–6px，海报依然看得清是「哪部剧」，不是一团色块 */
-  filter: blur(6px) saturate(1.15) brightness(0.72);
-  transform: scale(1.08);
-  opacity: 0.9;
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
+  filter: blur(5px) saturate(1.15) brightness(0.6);
+  transform: scale(1.06);
+  opacity: 0.92;
+  /* 全屏铺满，只在很靠下的位置淡出，避免下半部出现突兀的纯色断层 */
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 78%, transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 78%, transparent 100%);
   pointer-events: none;
 }
 
@@ -2759,7 +2797,9 @@ input::placeholder {
   font-size: clamp(15px, 2vw, 22px);
   color: #fff;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9), 0 0 2px rgba(0, 0, 0, 0.8);
-  /* 放慢到 9s：飘得慢才看得清；挂载窗口在 PlayerPage 里同步放宽到 ±9s */
+  /* 放慢到 9s：飘得慢才看得清；挂载窗口在 PlayerPage 里同步放宽到 ±9s
+     will-change 让浏览器提前用合成层做位移，飘出屏幕不卡顿 */
+  will-change: transform;
   animation: danmaku-fly 9s linear forwards;
 }
 @keyframes danmaku-fly {
@@ -2819,18 +2859,20 @@ input::placeholder {
   color: var(--gold, #f3c669);
 }
 
-/* 评论抽屉：从右侧滑入，盖一层遮罩 */
+/* 评论抽屉：贴在播放器画面内右侧滑入，遮罩只盖播放器，不盖标题栏/页面 */
 .comments-mask {
-  position: fixed;
+  position: absolute;
   inset: 0;
-  z-index: 50;
-  background: rgba(0, 0, 0, 0.5);
-  display: flex;
-  justify-content: flex-end;
+  z-index: 7;
+  background: rgba(0, 0, 0, 0.42);
 }
 .comments-panel {
-  width: min(420px, 92vw);
-  height: 100%;
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 8;
+  width: min(380px, 78%);
   display: flex;
   flex-direction: column;
   background: #121821;
