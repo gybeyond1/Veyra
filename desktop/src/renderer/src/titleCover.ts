@@ -6,8 +6,8 @@
  * 搜索）里的封面来自另一条链，是能显示的。进详情、看历史、点收藏时，一律优先用
  * 这里记住的那张好封面，坏 URL 只能垫底。
  *
- * 桌面端所有封面已经改走本机 /cover/hongguo 代理，绝大多数坏链能救回；这一层是
- * 最后一道保险：连代理都取不到图时，至少还有用户当初点进来时看到的那张。
+ * 这一层是最后一道保险：详情/历史接口返回坏链时，至少还有用户当初在列表里
+ * 点进来时看到的那张好封面。封面本身直连原始 URL，不经过任何代理。
  */
 
 const KEY = 'veyra.titleCovers.v1';
@@ -42,10 +42,9 @@ function keyOf(title: string, id?: string): string {
 }
 
 /**
- * 把本机 /cover 代理地址还原成站外原始 URL。
- * 列表卡片的 cover 已经过 catalog.ts 的代理（http://127.0.0.1:<随机port>/cover/hongguo?url=…），
- * port 每次启动都变，直接存进 localStorage 重启后就废了。这里只存原始站外地址，
- * 而列表卡片那张原始地址本身就是能直连显示的（坏的只有详情/历史接口那条链）。
+ * 归一化封面地址：只存站外原始 URL。
+ * 兼容历史遗留的本机代理地址（http://127.0.0.1:<随机port>/cover/hongguo?url=…）——
+ * port 每次启动都变，直接存进 localStorage 重启后就废了，这里解出里面的原始地址。
  */
 function toOriginal(cover: string): string {
   const value = String(cover || '');

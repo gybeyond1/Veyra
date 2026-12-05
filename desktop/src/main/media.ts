@@ -1143,11 +1143,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
            */
           if (viaBackend && current) {
             const base = current.server.endsWith('/') ? current.server : `${current.server}/`;
-            // 红果公开封面有专用代理接口（带 Referer + 魔数校验），不走私密源那条解密链
-            const backendPath = site === 'hongguo'
-              ? `/api/web/hongguo/cover?url=${encodeURIComponent(target)}`
-              : `/api/sources/${encodeURIComponent(site)}/cover?url=${encodeURIComponent(target)}`;
-            const backend = new URL(backendPath, base);
+            const backend = new URL(`/api/sources/${encodeURIComponent(site)}/cover?url=${encodeURIComponent(target)}`, base);
             res.writeHead(302, { Location: backend.toString(), 'Cache-Control': 'no-store' });
             res.end();
             return;

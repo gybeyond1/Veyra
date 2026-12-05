@@ -10,13 +10,6 @@ import { session } from './session';
 import { userDataDir } from './paths';
 import { readSettings } from './store';
 import { fixedCategories, mergeCategories, type CategoryOption } from '../shared/siteCategories';
-import { coverProxyUrl } from './media';
-
-/** 红果公开封面统一走本机 /cover/hongguo 代理：带 Referer + 后端取字节 + 磁盘缓存，
- *  绕开本地 v5 详情/历史链返回的「非空但加载不出来」的坏封面 URL。 */
-function proxyCover(url: string): string {
-  return coverProxyUrl('hongguo', String(url || ''));
-}
 
 const SITE = 'https://hongguoduanju.com';
 
@@ -25,7 +18,7 @@ function toCard(raw: any): SeriesCard | null {
   return {
     id: String(raw.id),
     title: String(raw.title),
-    cover: proxyCover(String(raw.cover || '')),
+    cover: String(raw.cover || ''),
     description: String(raw.description || ''),
     badge: raw.badge ? String(raw.badge) : '',
     episodeCount: Number(raw.episodeCount) || 0,
@@ -270,14 +263,13 @@ export async function detail(source: ContentSource, id: string): Promise<SeriesD
     ? rawEpisodes.map((ep, index) => Number(ep?.number || ep?.index || index + 1))
     : vids.map((_, index) => index + 1);
 
-  const coverRaw = String(page.series_cover || video.series_cover || '');
-  // 本地 v5 详情常返回「非空但加载不出来」的坏封面：统一走本机代理（带 Referer + 后端取字节 +
-  // 缓存）能救回一大批。若这次连 cover 都没有，退回上次缓存的详情封面（它已是代理地址，不再二次代理），
-  // 别让已经显示过的封面突然消失。
-  let cover = coverRaw.startsWith('http') ? proxyCover(coverRaw) : coverRaw;
+  // 封面别走代理：本地 v5 详情返回的封面若是坏链，代理去取也是坏的，只会白白拖慢整页。
+  // 渲染层已有 titleCover「记住列表卡片好封面」兜底，这里老老实实回原始地址即可。
+  // 详情接口这次没给封面时，退回上次成功解析过的封面，别让已经显示过的封面突然消失。
+  let cover = String(page.series_cover || video.series_cover || '');
   if (!cover) {
     const prior = readCache<SeriesDetail>(`detail:${source}:${id}`);
-    if (prior?.cover) cover = prior.cover;
+    if (prior?.cover && /^https?:\/\//i.test(prior.cover)) cover = prior.cover;
   }
   const payload: SeriesDetail = {
     id: seriesId,

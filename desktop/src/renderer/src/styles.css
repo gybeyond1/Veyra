@@ -2433,11 +2433,16 @@ input::placeholder {
   position: relative;
   isolation: isolate;
 }
+/* 所有正文内容浮到背景之上：backdrop 用 z-index:0，别用 -1（会沉到页面背景下面看不见） */
+.detail-page > *:not(.detail-backdrop) {
+  position: relative;
+  z-index: 1;
+}
 .detail-backdrop {
   position: absolute;
   inset: -24px -24px auto -24px;
   height: 420px;
-  z-index: -1;
+  z-index: 0;
   background-size: cover;
   background-position: center 30%;
   background-repeat: no-repeat;
