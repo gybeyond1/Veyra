@@ -3594,6 +3594,14 @@ window.hgTvCast = function (cmd) {
   api('detail', { id: id }).then(function (data) {
     if (!data) throw new Error('没有取到剧集信息');
     if (state.route !== 'detail') return;
+    /* 投屏进详情和点卡片进详情（openDetail）唯一的区别就是没有那张已解密的卡片可 seed。
+     * 但手机投屏指令里带了 cover（PlayerActivity 把 currentItem.cover 一起推过来），
+     * 用它盖掉详情接口那张「非空但加载不出来」的坏 URL —— 否则播完返回详情页
+     * 海报是空的，而搜索进来有封面（搜索卡片 seed 了），表现就是「投屏回来没图」。
+     * 两条分支都兜：接口没给 cover，或给了坏 cover，一律优先用手机推来的可靠值。 */
+    var castCover = String(cmd.cover || '');
+    if (castCover) data.cover = castCover;
+    if (!data.title) data.title = String(cmd.title || '剧集');
     state.detail = data;
     renderDetail();
     play(data, episode, false, position);
