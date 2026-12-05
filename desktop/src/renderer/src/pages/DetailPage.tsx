@@ -224,20 +224,18 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
   }
 
   if (loading) {
-    // 点进详情不再显示丑陋的灰色骨架：直接用列表带过来的封面模糊铺满，
-    // 和详情页正式加载完的背景一致，看起来就是「瞬间进入」而不是重新加载。
+    // 点进详情：直接用列表带过来的封面模糊铺满整个窗口（和正式详情用同一张封面，背景不跳），
+    // 不要灰骨架、也不要中间再放个海报卡片；只把标题浮在底部。
     const loadingCover = pickCover(fallback?.cover || '', title, id);
     return (
       <div className="page detail-page detail-loading">
         {loadingCover && (
           <div className="detail-backdrop" aria-hidden="true" style={{ backgroundImage: `url("${loadingCover.replace(/"/g, '%22')}")` }} />
         )}
-        <div className="detail-loading-inner">
-          {loadingCover && <div className="detail-loading-cover" style={{ backgroundImage: `url("${loadingCover.replace(/"/g, '%22')}")` }} />}
-          <div className="detail-loading-text">
-            <h1>{fallback?.title || '正在打开…'}</h1>
-            <p>正在整理剧集…</p>
-          </div>
+        <button type="button" className="ghost back" onClick={onBack}>← 返回</button>
+        <div className="detail-loading-text">
+          <h1>{fallback?.title || '正在打开…'}</h1>
+          <p>正在整理剧集…</p>
         </div>
       </div>
     );

@@ -1405,37 +1405,18 @@ input::placeholder {
   color: #5f6976;
   font-size: 12px;
 }
-/* 进详情不再显示灰色骨架：直接用封面模糊铺满，像瞬间进入 */
+/* 进详情不再显示灰色骨架、也不放中间海报卡片：封面模糊铺满整个窗口，文字浮在底部 */
 .detail-loading {
   min-height: 100%;
-  justify-content: center;
-}
-.detail-loading-inner {
-  position: relative;
-  z-index: 1;
-  width: min(960px, 100%);
-  margin: 0 auto;
-  aspect-ratio: 16 / 9;
-  border-radius: var(--radius);
-  overflow: hidden;
-  background: var(--panel);
-}
-.detail-loading-cover {
-  position: absolute;
-  inset: 0;
-  background-size: cover;
-  background-position: center;
-  filter: blur(4px) saturate(1.1) brightness(0.72);
-  transform: scale(1.08);
+  justify-content: flex-end;
 }
 .detail-loading-text {
-  position: absolute;
-  inset: auto 0 0 0;
+  position: relative;
   z-index: 1;
-  padding: 24px 28px;
-  background: linear-gradient(to top, rgba(6, 9, 14, 0.9), transparent);
+  padding: 36px 40px 68px;
+  background: linear-gradient(to top, rgba(6, 9, 14, 0.92), transparent);
 }
-.detail-loading-text h1 { margin: 0 0 6px; font-size: 26px; }
+.detail-loading-text h1 { margin: 0 0 6px; font-size: 30px; }
 .detail-loading-text p { margin: 0; color: var(--muted); font-size: 14px; }
 
 .episodes {
@@ -2728,27 +2709,37 @@ input::placeholder {
   position: relative;
   isolation: isolate;
 }
-/* 所有正文内容浮到背景之上：backdrop 用 z-index:0，别用 -1（会沉到页面背景下面看不见） */
-.detail-page > *:not(.detail-backdrop) {
+/* 所有正文内容浮到背景之上：backdrop 用 z-index:0，正文 relative z-index:1。
+   pw-mask / 制作方弹窗要排除，否则被 relative 化后 fixed 失效，弹窗跑到页面最底部。 */
+.detail-page > *:not(.detail-backdrop):not(.pw-mask) {
   position: relative;
   z-index: 1;
 }
+/* 背景真正铺满整个窗口：fixed + 100vw/100vh，不再受 .detail-page 的 max-width 限制。
+   底部不再用 mask 淡出（之前导致下半截纯黑），改为整屏暗化遮罩保证文字可读。 */
 .detail-backdrop {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  min-height: 100%;
+  width: 100vw;
+  height: 100vh;
   z-index: 0;
   background-size: cover;
-  background-position: center 20%;
+  background-position: center 18%;
   background-repeat: no-repeat;
-  /* 对齐电视端：默认模糊只有 3–6px，海报依然看得清是「哪部剧」，不是一团色块 */
-  filter: blur(5px) saturate(1.15) brightness(0.6);
-  transform: scale(1.06);
-  opacity: 0.92;
-  /* 全屏铺满，只在很靠下的位置淡出，避免下半部出现突兀的纯色断层 */
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 78%, transparent 100%);
-  mask-image: linear-gradient(to bottom, #000 0%, #000 78%, transparent 100%);
+  /* 对齐电视端：低模糊保留海报可辨识度，整体压暗给正文让路 */
+  filter: blur(4px) saturate(1.15) brightness(0.55);
+  transform: scale(1.05);
   pointer-events: none;
+}
+/* 全屏统一暗化渐变：用 ::after 排在 backdrop 之后、正文之前，顶部稍亮露出海报、越往下越暗，
+   选集区也有底色，不再是上半有图下半纯黑的断层。 */
+.detail-page::after {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(7, 10, 15, 0.28) 0%, rgba(7, 10, 15, 0.55) 45%, rgba(7, 10, 15, 0.78) 100%);
 }
 
 /* 播放器首帧：模糊封面铺满，加载好直接撤掉。不显示秒数倒计时。 */
@@ -2903,6 +2894,13 @@ input::placeholder {
   padding: 40px 0;
   font-size: 13px;
 }
+/* 评论翻页：滚到底自动续拉，尾部给个手动兜底按钮 + 轻量的加载提示 */
+.comments-more {
+  display: block;
+  margin: 8px auto 20px;
+  font-size: 13px;
+}
+.comments-body > .comments-tip:last-child { padding: 18px 0 6px; }
 .comment-row {
   display: flex;
   gap: 12px;

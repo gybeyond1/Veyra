@@ -57,6 +57,12 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   const [danmaku, setDanmaku] = useState<DanmakuItem[]>([]);
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
+  /** 评论分页：游标 + 是否还有下一页；滚到底自动续拉，不再只显示 20 条 */
+  const [commentsCursor, setCommentsCursor] = useState('');
+  const [commentsHasMore, setCommentsHasMore] = useState(false);
+  const [commentsLoadingMore, setCommentsLoadingMore] = useState(false);
+  const commentsBodyRef = useRef<HTMLDivElement | null>(null);
+  const commentsFetchingRef = useRef(false);
   /** 弹幕/评论取数失败的真实原因（本地签名/网络），显示出来而不是静默空屏 */
   const [danmakuError, setDanmakuError] = useState('');
   const [commentsError, setCommentsError] = useState('');
@@ -379,23 +385,55 @@ export default function PlayerPage({ source, id, episode, title, cover, position
       .finally(() => { danmakuFetching.current = false; });
   };
 
-  /* ---- 评论：抽屉打开时拉一次，失败显示真实原因，不阻断播放 ---- */
+  /* ---- 评论：抽屉打开时拉第一页，失败显示真实原因，不阻断播放 ---- */
   useEffect(() => {
     if (!canSocial || !commentsOpen || !vid) return;
     let alive = true;
     setCommentsLoading(true);
     setCommentsError('');
-    call<{ items: CommentItem[] }>('catalog.comments', { series: id, episode: vid })
+    setComments([]);
+    setCommentsCursor('');
+    setCommentsHasMore(false);
+    commentsFetchingRef.current = true;
+    call<{ items: CommentItem[]; nextCursor: string; hasMore: boolean }>('catalog.comments', { series: id, episode: vid, cursor: '' })
       .then((data) => {
         if (!alive) return;
-        if (Array.isArray(data?.items)) setComments(data.items);
-        else setCommentsError('评论接口没返回数据');
+        if (Array.isArray(data?.items)) {
+          setComments(data.items);
+          setCommentsCursor(String(data.nextCursor || ''));
+          setCommentsHasMore(Boolean(data.hasMore));
+        } else setCommentsError('评论接口没返回数据');
       })
       .catch((issue) => { if (alive) setCommentsError(`评论取数失败：${errorText(issue)}`); })
-      .finally(() => { if (alive) setCommentsLoading(false); });
+      .finally(() => { if (alive) { setCommentsLoading(false); commentsFetchingRef.current = false; } });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canSocial, commentsOpen, vid, id, episode]);
+
+  /** 评论滚到底续拉下一页：游标来自上一页，去重拼接，没有更多就停 */
+  const loadMoreComments = () => {
+    if (!vid || commentsLoading || commentsLoadingMore || commentsFetchingRef.current || !commentsHasMore || !commentsCursor) return;
+    commentsFetchingRef.current = true;
+    setCommentsLoadingMore(true);
+    call<{ items: CommentItem[]; nextCursor: string; hasMore: boolean }>('catalog.comments', { series: id, episode: vid, cursor: commentsCursor })
+      .then((data) => {
+        const more = Array.isArray(data?.items) ? data.items : [];
+        setComments((cur) => {
+          const seen = new Set(cur.map((c) => c.id));
+          return [...cur, ...more.filter((c) => c && !seen.has(c.id))];
+        });
+        setCommentsCursor(String(data?.nextCursor || ''));
+        setCommentsHasMore(Boolean(data?.hasMore));
+      })
+      .catch(() => setCommentsHasMore(false))
+      .finally(() => { setCommentsLoadingMore(false); commentsFetchingRef.current = false; });
+  };
+
+  /** 评论列表滚动：距底部 60px 就触发续拉，用户还没碰到底就已经在加载 */
+  const onCommentsScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    const el = event.currentTarget;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 60) loadMoreComments();
+  };
 
   /** 视频播放时更新弹幕时间轴；首次拉一次，播到覆盖末尾前再续拉下一段 */
   useEffect(() => {
@@ -690,7 +728,7 @@ export default function PlayerPage({ source, id, episode, title, cover, position
                     <h3>本集评论</h3>
                     <button type="button" className="ghost" onClick={() => setCommentsOpen(false)}>关闭</button>
                   </div>
-                  <div className="comments-body">
+                  <div className="comments-body" ref={commentsBodyRef} onScroll={onCommentsScroll}>
                     {commentsLoading && <p className="comments-tip">正在获取评论…</p>}
                     {!!commentsError && (
                       <div className="comments-tip">
@@ -720,6 +758,13 @@ export default function PlayerPage({ source, id, episode, title, cover, position
                         </div>
                       </div>
                     ))}
+                    {commentsLoadingMore && <p className="comments-tip">正在加载更多评论…</p>}
+                    {!commentsLoading && !commentsLoadingMore && commentsHasMore && (
+                      <button type="button" className="ghost comments-more" onClick={loadMoreComments}>加载更多评论</button>
+                    )}
+                    {!commentsLoading && !commentsLoadingMore && !commentsHasMore && comments.length > 0 && (
+                      <p className="comments-tip">已经到底啦</p>
+                    )}
                   </div>
                 </aside>
               </>
