@@ -200,19 +200,38 @@ async function fetchPlayerShape(host, vid, album, shape, now) {
   return parsePlay(text, vid);
 }
 
-/** video_tab GET 兜底（已验证能出片的绿路）。 */
+/** video_tab GET 兜底：手机端已验证能出片的绿路。 */
+function tabQuery(vid, now) {
+  // 与手机端 HongguoDirect.deviceQuery + video_tab 专用参数逐项对齐。
+  // 之前误用 playerQuery（版本号 74532 + 一堆 POST 参数），video_tab 只回 PARAM_INVALID。
+  const values = {
+    aid: '8662', app_name: 'novelread', version_code: '74532', version_name: VERSION_NAME,
+    channel: 'update_64', device_platform: 'android', device_type: '25053RT47C',
+    device_brand: 'Redmi', os_version: '16', os_api: '36', update_version_code: '74532',
+    iid: IID, cdid: CDID, device_id: DEVICE_ID,
+    video_id: vid, video_id_type: '0', device_level: '1',
+    need_all_video_definition: '1', need_mp4_align: '0', use_os_player: '0',
+    video_platform: '1024', source: '0', from_video_id: '', _rticket: String(now),
+  };
+  return values;
+}
+
 async function fetchTab(vid, now) {
   const host = HOSTS[0];
-  const values = playerQuery(now);
+  const values = tabQuery(vid, now);
   const endpoint = host + TAB_PATH;
   const body = Buffer.alloc(0);
   const signed = V5.signPlayback(endpoint, values, body, now);
   const headers = {
     ...signed.headers,
-    'User-Agent': TAB_UA, 'x-ss-dp': '8662',
-    'Accept': 'application/json; charset=utf-8,application/x-protobuf',
-    'x-xs-from-web': '0',
+    'User-Agent': TAB_UA,
+    'Accept': 'application/json; charset=utf-8',
+    'Accept-Language': 'zh-CN,zh;q=0.9',
   };
+  // 关键：video_tab 是 GET，必须删掉 POST 专用头，否则服务端回空包。
+  delete headers['x-ss-stub'];
+  delete headers['Content-Type'];
+  delete headers['Content-Encoding'];
   const u = new URL(signed.url);
   return new Promise((resolve, reject) => {
     const req = https.get(u, { headers, timeout: 20000 }, res => {

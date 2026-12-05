@@ -91,5 +91,9 @@ export function rememberedCover(title: string, id?: string): string {
  * 只要这张剧在列表里露过脸，历史/详情就不会是灰块。
  */
 export function pickCover(cover: string, title: string, id?: string): string {
-  return rememberedCover(title, id) || String(cover || '') || '';
+  // catalog 给的封面（红果已走本机代理转 JPEG）优先 —— 它是当前这次解析的最新地址。
+  // 记忆里的原始 URL 只在传入为空时兜底；注意原始 URL 是 HEIC，浏览器直接显示不出来，
+  // 所以兜底值仍应优先用传入的代理地址，别让记忆把能显示的地址顶掉。
+  const given = String(cover || '');
+  return given || rememberedCover(title, id) || '';
 }

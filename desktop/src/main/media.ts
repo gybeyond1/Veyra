@@ -35,6 +35,70 @@ const streamJobs = new Map<string, Promise<PlayTarget>>();
 const HLSTIMEOUT = 15000;
 
 /**
+ * 红果封面转换缓存：图床签名 URL 返回的是 HEIC（image/heic），Electron 的 Chromium
+ * 解不了 HEIC，<img> 会直接显示不出来。这里本机取回原图后用 ffmpeg 转成 JPEG 再
+ * 交给浏览器。全程本机，不经过后端 —— 关掉后端也能显示封面。
+ */
+const coverConvCache = new Map<string, { body: Buffer; at: number }>();
+const coverConvJobs = new Map<string, Promise<Buffer | null>>();
+const COVER_CONV_TTL = 24 * 60 * 60 * 1000;
+
+function isHeic(buf: Buffer): boolean {
+  // HEIF/HEIC 的 ftyp box：字节 4-7 是 'ftyp'，8-11 是 major brand（heic/heix/mif1/msf1...）
+  if (buf.length < 16 || buf.toString('latin1', 4, 8) !== 'ftyp') return false;
+  const brand = buf.toString('latin1', 8, 12);
+  return /^(heic|heix|hevc|mif1|msf1|heim|heis|avif)$/i.test(brand);
+}
+
+/** ffmpeg 把 HEIC 字节转成 JPEG 字节（走 stdin/stdout，不落临时文件）。 */
+function heicToJpeg(input: Buffer, timeoutMs = 12000): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      ffmpegAvailable(),
+      ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-frames:v', '1', '-f', 'image2', '-vcodec', 'mjpeg', '-q:v', '3', 'pipe:1'],
+      { encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, windowsHide: true },
+      (error, stdout) => {
+        if (error) return reject(error);
+        resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout || ''));
+      },
+    );
+    child.stdin?.on('error', () => undefined);
+    child.stdin?.end(input);
+  });
+}
+
+/** 取红果封面并按需转 JPEG：带 Referer 本机直连 → HEIC 转码 → 内存缓存 + 单飞。 */
+async function hongguoCoverBytes(target: string): Promise<Buffer | null> {
+  const hit = coverConvCache.get(target);
+  if (hit && Date.now() - hit.at < COVER_CONV_TTL) return hit.body;
+  const running = coverConvJobs.get(target);
+  if (running) return running;
+  const job = (async () => {
+    // 图床是公开签名 URL，带个 Referer 更像浏览器；curl 本机直连，秒回
+    const raw = await fetchBinary(target, 12000, {
+      Referer: 'https://hongguoduanju.com/',
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36',
+      Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+    });
+    if (!raw || raw.length < 16) return null;
+    // 魔数校验：别把 403 HTML 当图片发
+    const jpeg = raw[0] === 0xff && raw[1] === 0xd8;
+    const png = raw[0] === 0x89 && raw[1] === 0x50;
+    const webp = raw[0] === 0x52 && raw[1] === 0x49 && raw[8] === 0x57 && raw[9] === 0x45;
+    let out = raw;
+    if (isHeic(raw)) {
+      try { out = await heicToJpeg(raw); } catch { return null; }
+    } else if (!jpeg && !png && !webp) {
+      return null;
+    }
+    if (out.length > 16) coverConvCache.set(target, { body: out, at: Date.now() });
+    return out;
+  })().finally(() => coverConvJobs.delete(target));
+  coverConvJobs.set(target, job);
+  return job;
+}
+
+/**
  * 解析结果缓存（10 分钟）。一集播放期间播放器会发好几次请求（探测 + Range），
  * 每次都重新拉 videoDetail + videoModel 不但慢，还容易被源站风控。
  */
@@ -1127,6 +1191,24 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
        * 而 WebUI / 手机端一直靠后端 /api/sources/{site}/cover 取，所以它们都好。
        * 预算压到 5.5s：<img> 是同步等的，等太久用户只看到一片灰。
        */
+      // 红果封面：图床返回 HEIC，Chromium 解不了。本机直连取回 + ffmpeg 转 JPEG，
+      // 全程不经过后端（关掉后端也能显示）。失败再走下面原来的兜底链。
+      if (site === 'hongguo' && /^https?:\/\//i.test(target)) {
+        try {
+          const bytes = await hongguoCoverBytes(target);
+          if (bytes) {
+            res.writeHead(200, {
+              'Content-Type': 'image/jpeg',
+              'Content-Length': bytes.length,
+              'Cache-Control': 'public, max-age=86400',
+              'Access-Control-Allow-Origin': '*',
+            });
+            res.end(bytes);
+            return;
+          }
+        } catch { /* 落到下面的兜底 */ }
+      }
+
       const entry = await loadCover(site, target, 5500);
       if (!entry) {
         if (coverHostBroken(target)) {
