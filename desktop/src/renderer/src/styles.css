@@ -2124,6 +2124,155 @@ input::placeholder {
   background: #000;
   display: block;
 }
+
+/* ---- 自定义播放控制条：替代原生 controls，三点菜单消失，倍速/画中画/弹幕评论/上下集/静音/全屏全在这一条 ---- */
+.player-controls {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 6;
+  padding: 18px 14px 8px;
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.55) 55%, transparent 100%);
+  opacity: 0;
+  transform: translateY(6px);
+  transition: opacity 0.2s, transform 0.2s;
+  pointer-events: none;
+}
+.player-stage:hover .player-controls,
+.player-controls:focus-within {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+.pc-progress {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  outline: none;
+  cursor: pointer;
+  margin: 0 0 8px;
+}
+.pc-progress::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: var(--gold, #f3c669);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+  cursor: pointer;
+}
+.pc-progress::-moz-range-thumb {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--gold, #f3c669);
+  border: 2px solid #fff;
+  cursor: pointer;
+}
+.pc-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #eef2f8;
+}
+.pc-btn {
+  min-width: 30px;
+  height: 30px;
+  padding: 0 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #eef2f8;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s;
+}
+.pc-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.16); }
+.pc-btn:disabled { opacity: 0.35; cursor: default; }
+.pc-btn.on { color: var(--gold, #f3c669); }
+.pc-text {
+  min-width: 34px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.25);
+  color: #eef2f8;
+  font-size: 12px;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.pc-text:hover { background: rgba(255, 255, 255, 0.18); }
+.pc-text.on { border-color: var(--gold, #f3c669); color: var(--gold, #f3c669); }
+.pc-time {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: #eef2f8;
+}
+.pc-time i { color: rgba(255, 255, 255, 0.5); font-style: normal; margin: 0 2px; }
+.pc-spacer { flex: 1; }
+.pc-rate-wrap { position: relative; }
+.pc-rate-menu {
+  position: absolute;
+  bottom: 34px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px;
+  border-radius: 8px;
+  background: rgba(16, 20, 27, 0.96);
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5);
+}
+.pc-rate-menu button {
+  padding: 6px 12px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #eef2f8;
+  font-size: 12px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.pc-rate-menu button:hover { background: rgba(255, 255, 255, 0.12); }
+.pc-rate-menu button.on { color: var(--gold, #f3c669); background: rgba(243, 198, 105, 0.12); }
+.pc-vol { display: flex; align-items: center; gap: 2px; }
+.pc-vol-range {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 64px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.28);
+  outline: none;
+  cursor: pointer;
+}
+.pc-vol-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #eef2f8;
+  cursor: pointer;
+}
+.player-stage:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  max-height: none;
+  aspect-ratio: auto;
+  border: none;
+  border-radius: 0;
+}
 .player-loading,
 .player-error {
   position: absolute;
@@ -2233,6 +2382,24 @@ input::placeholder {
 }
 .ep-summary {
   color: var(--muted);
+}
+.ep-group-select {
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text, #eef2f8);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ep-group-nav {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin-top: 12px;
+  color: var(--muted);
+  font-size: 12.5px;
 }
 .download-bar {
   display: flex;
@@ -2592,8 +2759,8 @@ input::placeholder {
   font-size: clamp(15px, 2vw, 22px);
   color: #fff;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9), 0 0 2px rgba(0, 0, 0, 0.8);
-  /* 弹幕 DOM 只在其时间点 ±3s 内挂载，动画必须和这个窗口一致，否则会飘到一半凭空消失 */
-  animation: danmaku-fly 3.2s linear forwards;
+  /* 放慢到 9s：飘得慢才看得清；挂载窗口在 PlayerPage 里同步放宽到 ±9s */
+  animation: danmaku-fly 9s linear forwards;
 }
 @keyframes danmaku-fly {
   from { transform: translateX(0); }

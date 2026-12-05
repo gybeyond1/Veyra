@@ -93,6 +93,8 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
   const [producer, setProducer] = useState<ProducerInfo | null>(null);
   const [related, setRelated] = useState<RelatedItem[]>([]);
   const [producerOpen, setProducerOpen] = useState(false);
+  /** 选集分组：每 20 集一组，避免几百集一次铺开把相关作品顶到看不见（对齐电视端） */
+  const [epGroup, setEpGroup] = useState(0);
 
   useEffect(() => {
     let alive = true;
@@ -280,6 +282,20 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
         <header className="section-head">
           <h2>选集</h2>
           <div className="ep-tools">
+            {episodes.length > 20 && (
+              <select
+                className="ep-group-select"
+                value={epGroup}
+                onChange={(e) => setEpGroup(Number(e.target.value))}
+                aria-label="选集分组"
+              >
+                {Array.from({ length: Math.ceil(episodes.length / 20) }, (_, i) => i).map((i) => (
+                  <option key={i} value={i}>
+                    第 {i * 20 + 1}-{Math.min((i + 1) * 20, episodes.length)} 集
+                  </option>
+                ))}
+              </select>
+            )}
             {selecting && (
               <label className="ep-all">
                 <input
@@ -325,7 +341,7 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
         )}
 
         <div className="ep-grid">
-          {episodes.map((number) => (
+          {episodes.slice(epGroup * 20, epGroup * 20 + 20).map((number) => (
             <button
               key={number}
               type="button"
@@ -339,6 +355,13 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
             </button>
           ))}
         </div>
+        {episodes.length > 20 && (
+          <div className="ep-group-nav">
+            <button type="button" className="ghost" disabled={epGroup === 0} onClick={() => setEpGroup((g) => Math.max(0, g - 1))}>上一组</button>
+            <span>第 {epGroup + 1} / {Math.ceil(episodes.length / 20)} 组</span>
+            <button type="button" className="ghost" disabled={epGroup >= Math.ceil(episodes.length / 20) - 1} onClick={() => setEpGroup((g) => Math.min(Math.ceil(episodes.length / 20) - 1, g + 1))}>下一组</button>
+          </div>
+        )}
       </section>
 
       {/* 相关作品：对齐移动端，主详情之后异步填充 */}

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import Hls from 'hls.js';
 import { call, errorText } from '../api';
 import { pickCover } from '../titleCover';
@@ -70,6 +71,21 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   /** 只有红果在线内容才有弹幕评论；本地文件/其它设备/私密源不显示入口 */
   const canSocial = source === 'hongguo' && !localTaskId && !remoteUrl;
 
+  /* ---- 自定义播放控制条状态（弃用原生 controls，去掉三点菜单、倍速/画中画提到控件条）---- */
+  const [playing, setPlaying] = useState(false);
+  const [curTime, setCurTime] = useState(0);
+  const [totalTime, setTotalTime] = useState(0);
+  const [buffered, setBuffered] = useState(0);
+  const [muted, setMuted] = useState(false);
+  const [volume, setVolume] = useState(1);
+  const [rate, setRate] = useState(1);
+  const [rateOpen, setRateOpen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPip, setIsPip] = useState(false);
+  const stageRef = useRef<HTMLDivElement>(null);
+  /** 拖动进度条时暂停 timeupdate 回填，避免和手拖位置打架 */
+  const seekingRef = useRef(false);
+
   /**
    * 这台机器的 Chromium 能不能直接解 H.265。
    * Electron 内置的 Chromium 不带 HEVC 解码器，Windows 上只有系统装了 HEVC 扩展、
@@ -127,9 +143,23 @@ export default function PlayerPage({ source, id, episode, title, cover, position
       };
     }
 
+    /**
+     * 红果在线集「缓存优先」：后台把整集落成完整 mp4 再播。
+     * 这样进度条一开始就是完整时长、能拖、中途不切源（不会播到几秒卡一下），
+     * 正好对上「一次全加载好、知道一集多长」的诉求。缓存期间用模糊封面垫底。
+     * 缓存失败（网络/时间问题）才回退到 stream 边下边解，保证还能播。
+     */
+    const streamFallback = () =>
+      call<{ url: string; kind: 'hls' | 'file' | 'stream'; decrypt?: { url: string; key: string } }>(
+        'catalog.play', { source, id, episode, hevc: hevcOk },
+      );
     const job = localTaskId
       ? call<{ url: string; rawUrl?: string }>('downloads.play', { id: localTaskId, index: 0, hevc: hevcOk })
-      : call<{ url: string; kind: 'hls' | 'file' | 'stream'; decrypt?: { url: string; key: string } }>('catalog.play', { source, id, episode, hevc: hevcOk });
+      : source === 'hongguo'
+        ? call<{ url: string } | null>('player.cacheEpisode', { source, id, episode, hevc: hevcOk })
+            .then((cached) => (cached?.url ? { url: cached.url, kind: 'file' as const } : streamFallback()))
+            .catch(streamFallback)
+        : streamFallback();
     job
       .then((result) => {
         if (!alive) return;
@@ -190,6 +220,37 @@ export default function PlayerPage({ source, id, episode, title, cover, position
     const onReady = () => setLoading(false);
     video.addEventListener('loadeddata', onReady);
 
+    /* ---- 自定义控制条：把原生播放状态同步到 React ---- */
+    const onTime = () => {
+      if (!seekingRef.current) setCurTime(video.currentTime || 0);
+      if (Number.isFinite(video.duration)) setTotalTime(video.duration || 0);
+      if (video.buffered.length) {
+        const end = video.buffered.end(video.buffered.length - 1);
+        setBuffered(Number.isFinite(video.duration) && video.duration > 0 ? Math.min(end, video.duration) : end);
+      }
+    };
+    const onMeta = () => setTotalTime(Number.isFinite(video.duration) ? video.duration : 0);
+    const onPlay = () => setPlaying(true);
+    const onPause = () => setPlaying(false);
+    video.addEventListener('timeupdate', onTime);
+    video.addEventListener('progress', onTime);
+    video.addEventListener('durationchange', onMeta);
+    video.addEventListener('loadedmetadata', onMeta);
+    video.addEventListener('play', onPlay);
+    video.addEventListener('pause', onPause);
+    setPlaying(!video.paused);
+    setMuted(video.muted);
+    setVolume(video.volume);
+    setRate(video.playbackRate || 1);
+
+    // 播放本集时后台预缓存下一集，点「下一集」就是完整文件秒开
+    let preCacheNext = 0;
+    if (!localTaskId && !remoteUrl && source === 'hongguo') {
+      preCacheNext = window.setTimeout(() => {
+        void call('player.cacheEpisode', { source, id, episode: episode + 1, hevc: hevcOk }).catch(() => undefined);
+      }, 4000);
+    }
+
     /**
      * 对齐手机端：一路 stream 从头播到尾，中途不换源。
      * 以前播到 8 秒会把 src 切成本地 mp4，切的那一下必卡，还容易把 ended 事件弄丢
@@ -247,8 +308,15 @@ export default function PlayerPage({ source, id, episode, title, cover, position
     return () => {
       alive = false;
       window.clearInterval(timer);
+      window.clearTimeout(preCacheNext);
       video.removeEventListener('ended', goNext);
       video.removeEventListener('timeupdate', onProgress);
+      video.removeEventListener('timeupdate', onTime);
+      video.removeEventListener('progress', onTime);
+      video.removeEventListener('durationchange', onMeta);
+      video.removeEventListener('loadedmetadata', onMeta);
+      video.removeEventListener('play', onPlay);
+      video.removeEventListener('pause', onPause);
       video.removeEventListener('loadeddata', onReady);
       video.removeEventListener('loadeddata', checkPicture);
       video.removeEventListener('error', onPictureError);
@@ -333,11 +401,11 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   }, [danmakuOn, url, vid, id]);
 
   /**
-   * 挂载窗口要盖住「提前出现 + 整段动画」：弹幕在自己的时间点开始飘，动画 3.2s，
-   * 所以已飘过的要留到 +3.5s 才卸，否则会飘到一半凭空消失；播放进度往前走会持续补新弹幕。
+   * 动画放慢到 9s，挂载窗口跟着放宽：只提前 0.6s 挂上（delay 很小、几乎立即飘），
+   * 飘过的留到 9.2s 才卸，保证每条都能从头飘到尾、也不会飘到一半消失。
    */
   const liveDanmaku = useMemo(
-    () => (danmakuOn ? danmaku.filter((d) => d.timeMS / 1000 >= playTime - 3.5 && d.timeMS / 1000 <= playTime + 3).slice(0, 40) : []),
+    () => (danmakuOn ? danmaku.filter((d) => d.timeMS / 1000 >= playTime - 9.2 && d.timeMS / 1000 <= playTime + 0.6).slice(0, 60) : []),
     [danmakuOn, danmaku, playTime],
   );
 
@@ -362,6 +430,84 @@ export default function PlayerPage({ source, id, episode, title, cover, position
     onEpisode(target);
   };
 
+  /* ---- 自定义控制条操作 ---- */
+  const togglePlay = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (video.paused) void video.play().catch(() => undefined);
+    else video.pause();
+  };
+  const seekTo = (ratio: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    const dur = Number.isFinite(video.duration) ? video.duration : 0;
+    if (dur <= 0) return; // stream 边下边解没有完整时长，不能拖
+    video.currentTime = Math.max(0, Math.min(dur - 0.1, ratio * dur));
+    setCurTime(video.currentTime);
+  };
+  const onSeekChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const dur = Number.isFinite(totalTime) ? totalTime : 0;
+    if (dur <= 0) return;
+    const t = Number(event.target.value);
+    setCurTime(t);
+    const video = videoRef.current;
+    if (video) video.currentTime = t;
+  };
+  const changeVolume = (value: number) => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.volume = value;
+    video.muted = value === 0;
+    setVolume(value);
+    setMuted(value === 0);
+  };
+  const toggleMute = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    video.muted = !video.muted;
+    setMuted(video.muted);
+  };
+  const changeRate = (value: number) => {
+    const video = videoRef.current;
+    if (video) video.playbackRate = value;
+    setRate(value);
+    setRateOpen(false);
+  };
+  const toggleFullscreen = () => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    if (!document.fullscreenElement) void stage.requestFullscreen?.().catch(() => undefined);
+    else void document.exitFullscreen?.().catch(() => undefined);
+  };
+  const togglePip = async () => {
+    const video = videoRef.current;
+    if (!video) return;
+    try {
+      if (document.pictureInPictureElement) await document.exitPictureInPicture();
+      else if (document.pictureInPictureEnabled) await video.requestPictureInPicture();
+    } catch {
+      /* 浏览器不支持画中画时静默 */
+    }
+  };
+  const fmtTime = (seconds: number) => {
+    if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
+    const s = Math.floor(seconds);
+    const m = Math.floor(s / 60);
+    const h = Math.floor(m / 60);
+    const mm = m % 60;
+    const ss = s % 60;
+    return h > 0
+      ? `${h}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
+      : `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
+  };
+
+  // 全屏状态同步（用户按 Esc 退出时也要更新按钮）
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
   return (
     <div className="page player-page" onWheel={onWheel}>
       <header className="player-head">
@@ -380,7 +526,7 @@ export default function PlayerPage({ source, id, episode, title, cover, position
         </div>
       </header>
 
-      <div className="player-stage">
+      <div className="player-stage" ref={stageRef}>
         {error ? (
           <div className="player-error">
             <h3>播放失败</h3>
@@ -391,8 +537,8 @@ export default function PlayerPage({ source, id, episode, title, cover, position
           </div>
         ) : (
           <>
-            <video ref={videoRef} controls playsInline preload="auto" />
-            {/* 时间轴弹幕：贴视频上层飘，pointer-events:none 不挡播放控制 */}
+            <video ref={videoRef} playsInline preload="auto" controlsList="nodownload noplaybackrate" disablePictureInPicture />
+            {/* 时间轴弹幕：只在画面顶部 1/3 飘，pointer-events:none 不挡播放控制 */}
             {canSocial && danmakuOn && liveDanmaku.length > 0 && (
               <div className="danmaku-layer" aria-hidden="true">
                 {liveDanmaku.map((d) => {
@@ -404,11 +550,12 @@ export default function PlayerPage({ source, id, episode, title, cover, position
                   const born = danmakuBorn.current.get(d.id)!;
                   // 相对首次出现时刻的延迟：首次就到点(0)，晚于进窗口的按时间差延后
                   const delay = Math.max(0, d.timeMS / 1000 - born);
+                  // 顶部 1/3：6% 起、6 条轨道、每条间隔 4.5% → 最高 28.5%；横向错开减少重叠
                   return (
                     <span
                       key={d.id}
                       className="danmaku-item"
-                      style={{ top: `${6 + (Math.abs(hash) % 8) * 10}%`, animationDelay: `${delay}s` }}
+                      style={{ top: `${6 + (Math.abs(hash) % 6) * 4.5}%`, left: `${100 + (Math.abs(hash >> 3) % 5) * 10}%`, animationDelay: `${delay}s` }}
                     >
                       {d.text}
                     </span>
@@ -416,38 +563,67 @@ export default function PlayerPage({ source, id, episode, title, cover, position
                 })}
               </div>
             )}
-            {/* 控制条：弹幕/评论/上一集/下一集跟播放控件挨在一起，不再放顶部标题栏 */}
-            <div className="player-social-bar">
-              {canSocial && (
-                <>
-                  <button
-                    type="button"
-                    className={`soc-btn${danmakuOn ? ' on' : ''}`}
-                    onClick={() => setDanmakuOn((value) => !value)}
-                    title={danmakuOn ? '关闭弹幕' : '开启弹幕'}
-                  >
-                    弹幕{danmakuOn ? '开' : '关'}
-                  </button>
-                  <button
-                    type="button"
-                    className={`soc-btn${commentsOpen ? ' on' : ''}`}
-                    onClick={() => setCommentsOpen((value) => !value)}
-                    title="查看评论"
-                  >
-                    评论
-                  </button>
-                </>
-              )}
-              {!localTaskId && !remoteUrl && (
-                <>
-                  <button type="button" className="soc-btn" disabled={!prev} onClick={() => prev && onEpisode(prev)}>
-                    ‹ 上一集
-                  </button>
-                  <button type="button" className="soc-btn" disabled={!next} onClick={() => next && onEpisode(next)}>
-                    下一集 ›
-                  </button>
-                </>
-              )}
+            {/* ---- 自定义控制条：播放/进度/倍速/画中画/弹幕/评论/上下集/静音/全屏 全在这一条 ---- */}
+            <div className="player-controls">
+              <input
+                className="pc-progress"
+                type="range"
+                min={0}
+                max={totalTime > 0 ? totalTime : 100}
+                step={0.1}
+                value={totalTime > 0 ? Math.min(curTime, totalTime) : 0}
+                onChange={onSeekChange}
+                style={{
+                  background: `linear-gradient(to right, var(--gold,#f3c669) 0% ${totalTime > 0 ? (curTime / totalTime) * 100 : 0}%, rgba(255,255,255,.3) ${totalTime > 0 ? (curTime / totalTime) * 100 : 0}% ${totalTime > 0 ? (buffered / totalTime) * 100 : 0}%, rgba(255,255,255,.15) ${totalTime > 0 ? (buffered / totalTime) * 100 : 0}% 100%)`,
+                }}
+                aria-label="播放进度"
+              />
+              <div className="pc-row">
+                <button type="button" className="pc-btn" onClick={togglePlay} title={playing ? '暂停' : '播放'}>
+                  {playing ? '❚❚' : '▶'}
+                </button>
+                {!localTaskId && !remoteUrl && (
+                  <>
+                    <button type="button" className="pc-btn" disabled={!prev} onClick={() => prev && onEpisode(prev)} title="上一集">⏮</button>
+                    <button type="button" className="pc-btn" disabled={!next} onClick={() => next && onEpisode(next)} title="下一集">⏭</button>
+                  </>
+                )}
+                <span className="pc-time">{fmtTime(curTime)} <i>/</i> {totalTime > 0 ? fmtTime(totalTime) : '--:--'}</span>
+                <span className="pc-spacer" />
+                {canSocial && (
+                  <>
+                    <button type="button" className={`pc-text${danmakuOn ? ' on' : ''}`} onClick={() => setDanmakuOn((v) => !v)} title="弹幕开关">弹幕</button>
+                    <button type="button" className={`pc-text${commentsOpen ? ' on' : ''}`} onClick={() => setCommentsOpen((v) => !v)} title="评论">评论</button>
+                  </>
+                )}
+                <div className="pc-rate-wrap">
+                  <button type="button" className="pc-text" onClick={() => setRateOpen((v) => !v)} title="播放速度">{rate}x</button>
+                  {rateOpen && (
+                    <div className="pc-rate-menu">
+                      {[0.75, 1, 1.25, 1.5, 2].map((r) => (
+                        <button type="button" key={r} className={rate === r ? 'on' : ''} onClick={() => changeRate(r)}>
+                          {r === 1 ? '正常' : `${r}x`}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <button type="button" className={`pc-btn${isPip ? ' on' : ''}`} onClick={() => void togglePip()} title="画中画">▣</button>
+                <div className="pc-vol">
+                  <button type="button" className="pc-btn" onClick={toggleMute} title={muted ? '取消静音' : '静音'}>{muted || volume === 0 ? '🔇' : '🔊'}</button>
+                  <input
+                    className="pc-vol-range"
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={muted ? 0 : volume}
+                    onChange={(e) => changeVolume(Number(e.target.value))}
+                    aria-label="音量"
+                  />
+                </div>
+                <button type="button" className="pc-btn" onClick={toggleFullscreen} title={isFullscreen ? '退出全屏' : '全屏'}>{isFullscreen ? '⤡' : '⛶'}</button>
+              </div>
             </div>
             {danmakuError && danmakuOn && <div className="social-error">{danmakuError}</div>}
             {/* 首帧没出来前铺一张模糊放大的封面填满播放器，加载好直接播；不再显示秒数倒计时 */}
@@ -468,8 +644,8 @@ export default function PlayerPage({ source, id, episode, title, cover, position
         )}
       </div>
 
-      {/* 评论抽屉：右侧滑入。只有红果在线内容、点了评论才挂载。 */}
-      {canSocial && commentsOpen && (
+      {/* 评论抽屉：Portal 挂到 body，避开 .page 的 transform 导致的 fixed 定位错乱（否则会跑到画面底部）。右侧滑入。 */}
+      {canSocial && commentsOpen && createPortal(
         <>
           <div className="comments-mask" onClick={() => setCommentsOpen(false)} />
           <aside className="comments-panel">
@@ -509,7 +685,8 @@ export default function PlayerPage({ source, id, episode, title, cover, position
               ))}
             </div>
           </aside>
-        </>
+        </>,
+        document.body,
       )}
 
       <p className="player-hint">

@@ -345,7 +345,9 @@ export default function App() {
           if (v === 'home' || v === 'library') scrollPos.current[v] = (event.currentTarget as HTMLElement).scrollTop;
         }}
       >
-        {view === 'home' && (
+        {/* 列表/详情页保活：用 display 切换而非卸载，返回时数据、滚动位置都在，不再「重新加载半天、回到顶部」。
+            换源才用 key 重挂首页；播放页保持条件渲染，避免视频隐藏后再次点同一集不重新播。 */}
+        <div className="view-keep" style={{ display: view === 'home' ? '' : 'none' }}>
           <HomePage
             key={sourceKey}
             source={source}
@@ -354,8 +356,8 @@ export default function App() {
             onClearSearch={clearSearch}
             onOpen={openDetail}
           />
-        )}
-        {view === 'library' && (
+        </div>
+        <div className="view-keep" style={{ display: view === 'library' ? '' : 'none' }}>
           <LibraryPage
             source={source}
             onOpen={openDetail}
@@ -376,20 +378,22 @@ export default function App() {
             }}
             notify={notify}
           />
-        )}
-        {view === 'detail' && (
-          <DetailPage
-            id={detailId}
-            source={source}
-            fallback={detailFallback}
-            settings={settings}
-            onBack={() => setView(backView)}
-            onDownloaded={refreshTasks}
-            onPlay={(episode, cover) => play(detailId, episode, detailFallback?.title || '', cover || detailFallback?.cover || '')}
-            onOpenRelated={(rid, fb) => openDetail(rid, fb)}
-            notify={notify}
-          />
-        )}
+        </div>
+        <div className="view-keep" style={{ display: view === 'detail' ? '' : 'none' }}>
+          {detailId && (
+            <DetailPage
+              id={detailId}
+              source={source}
+              fallback={detailFallback}
+              settings={settings}
+              onBack={() => setView(backView)}
+              onDownloaded={refreshTasks}
+              onPlay={(episode, cover) => play(detailId, episode, detailFallback?.title || '', cover || detailFallback?.cover || '')}
+              onOpenRelated={(rid, fb) => openDetail(rid, fb)}
+              notify={notify}
+            />
+          )}
+        </div>
         {view === 'player' && player && (
           <PlayerPage
             source={player.source}
