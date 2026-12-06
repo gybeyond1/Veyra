@@ -1,8 +1,47 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppSettings, DownloadDispatchResult, DownloadTarget, SeriesDetail, RelatedItem, ProducerInfo } from '@shared/types';
 import { call, errorText } from '../api';
 import Cover from '../components/Cover';
 import { pickCover, rememberCover } from '../titleCover';
+
+/**
+ * 卡片标题：平时静态显示，超出封面宽度时在离边缘半个字处渐隐（不硬省略）；
+ * 鼠标悬停时以跑马灯循环滚动（同 TV 端首页长标题处理）。
+ * 用「文本 + 空档 + 文本副本」三段 + CSS 动画对总宽取模，接缝无跳变。
+ */
+function MarqueeTitle({ text }: { text: string }) {
+  const boxRef = useRef<HTMLSpanElement>(null);
+  const [metrics, setMetrics] = useState<{ overflow: boolean; dist: number; dur: number }>({ overflow: false, dist: 0, dur: 6 });
+  useEffect(() => {
+    const box = boxRef.current;
+    const seg = box?.querySelector('.mq-seg') as HTMLElement | null;
+    if (!box || !seg) return;
+    const measure = () => {
+      const textW = seg.offsetWidth;
+      const boxW = box.clientWidth;
+      const fontSize = parseFloat(window.getComputedStyle(box).fontSize) || 12;
+      const gap = Math.round(fontSize * 3.5); // 尾部到下一轮首字留 3~4 个字，对齐 TV 端
+      const dist = textW + gap;
+      setMetrics({ overflow: textW - boxW > 2, dist, dur: Math.max(5, dist / 34) }); // 34px/s，街边 LED 节奏
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(box);
+    return () => ro?.disconnect();
+  }, [text]);
+  return (
+    <span className={`mq-title${metrics.overflow ? ' can-scroll' : ''}`} ref={boxRef} title={text}>
+      <span
+        className="mq-track"
+        style={{ animationDuration: `${metrics.dur}s`, ['--mq-dist' as string]: `-${metrics.dist}px` }}
+      >
+        <span className="mq-seg">{text}</span>
+        <span className="mq-gap" style={{ width: `${Math.round(12 * 3.5)}px` }} aria-hidden="true" />
+        <span className="mq-seg" aria-hidden="true">{text}</span>
+      </span>
+    </span>
+  );
+}
 
 export interface DetailFallback {
   title: string;
@@ -58,7 +97,7 @@ function ProducerWorksModal({ producer, onClose, onOpen }: {
               onClick={() => onOpen(item.id, { title: item.title, cover: item.cover, description: item.author ? `制作方：${item.author}` : '' })}
             >
               <Cover src={item.cover} alt={item.title} />
-              <span className="related-title">{item.title}</span>
+              <MarqueeTitle text={item.title} />
               {item.episodeLabel && <span className="related-sub">{item.episodeLabel}</span>}
             </button>
           ))}
@@ -96,9 +135,9 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
   /** 收藏状态：进入详情时查一次，点击切换后立即回显，失败给提示（对齐手机端收藏同步） */
   const [bookmarked, setBookmarked] = useState(false);
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
-  /** 选集分组：电脑端每 30 集一组，避免几百集一次铺开把相关作品顶到看不见（对齐电视端） */
+  /** 选集分组：每 40 集一组，刚好两行，避免几百集一次铺开把相关作品顶到看不见（对齐电视端） */
   const [epGroup, setEpGroup] = useState(0);
-  const EP_PER_GROUP = 30;
+  const EP_PER_GROUP = 40;
 
   useEffect(() => {
     let alive = true;
@@ -223,24 +262,9 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
     }
   }
 
-  if (loading) {
-    // 点进详情：直接用列表带过来的封面模糊铺满整个窗口（和正式详情用同一张封面，背景不跳），
-    // 不要灰骨架、也不要中间再放个海报卡片；只把标题浮在底部。
-    const loadingCover = pickCover(fallback?.cover || '', title, id);
-    return (
-      <div className="page detail-page detail-loading">
-        {loadingCover && (
-          <div className="detail-backdrop" aria-hidden="true" style={{ backgroundImage: `url("${loadingCover.replace(/"/g, '%22')}")` }} />
-        )}
-        <button type="button" className="ghost back" onClick={onBack}>← 返回</button>
-        <div className="detail-loading-text">
-          <h1>{fallback?.title || '正在打开…'}</h1>
-          <p>正在整理剧集…</p>
-        </div>
-      </div>
-    );
-  }
-
+  // 不再有独立的 loading DOM：从点进来的第一帧起就渲染完整详情布局。
+  // 背景、遮罩、返回按钮、海报卡片位置始终一致，只有详情数据回来后把文字/集数原地填上，
+  // 所以不会出现「先出一块再突然变整块」的三段闪烁。loading 时集数为空，按钮自然禁用。
   if (error) {
     return (
       <div className="page">
@@ -321,9 +345,6 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
               {bookmarked ? '★ 已收藏' : '☆ 收藏'}
             </button>
           </div>
-          <p className="detail-path">
-            保存到：{targets.find((item) => item.key === target)?.hint || settings?.downloadDir || '默认下载目录'}
-          </p>
         </div>
       </section>
 
@@ -419,7 +440,7 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
                 onClick={() => onOpenRelated(item.id, { title: item.title, cover: item.cover, episodeLabel: item.episodeLabel })}
               >
                 <Cover src={item.cover} alt={item.title} />
-                <span className="related-title">{item.title}</span>
+                <MarqueeTitle text={item.title} />
                 <span className="related-sub">
                   {[item.score ? `评分 ${item.score}` : '', item.episodeLabel].filter(Boolean).join(' · ')}
                 </span>

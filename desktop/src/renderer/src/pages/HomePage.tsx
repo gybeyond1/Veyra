@@ -49,6 +49,16 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
 
   const menuRef = useRef<HTMLDivElement | null>(null);
 
+  /** 首页每日壁纸：进首页拉一次（主进程按日期缓存，同一天不重复请求），拿到本地 URL 铺满全屏 */
+  const [wallpaper, setWallpaper] = useState('');
+  useEffect(() => {
+    let alive = true;
+    call<{ url: string }>('app.wallpaper')
+      .then((res) => { if (alive && res?.url) setWallpaper(res.url); })
+      .catch(() => undefined); // 壁纸拉不到不影响首页内容
+    return () => { alive = false; };
+  }, []);
+
   const searching = Boolean(keyword);
   const [hits, setHits] = useState<SeriesCard[]>([]);
   const [searchLoading, setSearchLoading] = useState(false);
@@ -250,9 +260,18 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
     return cats.find((item) => item.slug === slug)?.name || slug;
   })();
 
+  // 全屏壁纸底：模糊 6px + 0.2 暗化遮罩，铺满窗口；内容浮其上。没拉到就纯色，不影响可用性。
+  const wallpaperBackdrop = wallpaper ? (
+    <>
+      <div className="home-backdrop" aria-hidden="true" style={{ backgroundImage: `url("${wallpaper.replace(/"/g, '%22')}")` }} />
+      <div className="home-backdrop-mask" aria-hidden="true" />
+    </>
+  ) : null;
+
   if (searching) {
     return (
       <div className="page">
+        {wallpaperBackdrop}
         <div className="list-head">
           <h2>
             “{keyword}”
@@ -293,6 +312,7 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
 
   return (
     <div className="page">
+      {wallpaperBackdrop}
       <div className="filter-row">
         <div className="cat-pick" ref={menuRef}>
           <button

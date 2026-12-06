@@ -89,9 +89,15 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   const [rateOpen, setRateOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPip, setIsPip] = useState(false);
+  /** 视频真实宽高比：加载元数据后据此让播放器窗口自适应（横屏宽框/竖屏竖框），默认 16:9 */
+  const [videoRatio, setVideoRatio] = useState(16 / 9);
   const stageRef = useRef<HTMLDivElement>(null);
   /** 拖动进度条时暂停 timeupdate 回填，避免和手拖位置打架 */
   const seekingRef = useRef(false);
+  /** Document PiP 状态：piP 窗口里放的是同一个 video 元素，切集/播放暂停都走这里的回调 */
+  const pipActiveRef = useRef(false);
+  const pipNavRef = useRef<{ prev?: number; next?: number; go: (n: number) => void; togglePlay: () => void }>({ go: () => {}, togglePlay: () => {} });
+  const finishPipRef = useRef<() => void>(() => {});
 
   /**
    * 这台机器的 Chromium 能不能直接解 H.265。
@@ -236,7 +242,14 @@ export default function PlayerPage({ source, id, episode, title, cover, position
         setBuffered(Number.isFinite(video.duration) && video.duration > 0 ? Math.min(end, video.duration) : end);
       }
     };
-    const onMeta = () => setTotalTime(Number.isFinite(video.duration) ? video.duration : 0);
+    const onMeta = () => {
+      setTotalTime(Number.isFinite(video.duration) ? video.duration : 0);
+      // 按视频真实宽高比自适应播放器窗口：横屏宽框、竖屏竖框，不再永远 16:9 留大片黑边
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        const ratio = video.videoWidth / video.videoHeight;
+        if (Number.isFinite(ratio) && ratio > 0.3 && ratio < 4) setVideoRatio(ratio);
+      }
+    };
     const onPlay = () => setPlaying(true);
     const onPause = () => setPlaying(false);
     video.addEventListener('timeupdate', onTime);
@@ -362,9 +375,11 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   const fetchDanmaku = (from: number) => {
     if (!vid || danmakuFetching.current) return;
     danmakuFetching.current = true;
-    // 一次要 30 分钟，足够盖住绝大多数剧集；返回多少由接口决定，播到末尾再续拉
+    // start 必须是「毫秒」：接口按 start_offset_time(ms) 返回从该时间点起的一段弹幕（一段约 30s）。
+    // 之前误传秒（from/1000），导致续拉每次都取回开头 30s、随后被判成已取到 30 分钟处而停止 ——
+    // 漫剧开头弹幕密集看着正常，真人短剧开头没弹幕就整集空屏。手机端传的就是毫秒。
     call<{ items: DanmakuItem[]; nextMS?: number; durationMS?: number }>(
-      'catalog.danmaku', { series: id, episode: vid, start: Math.floor(from / 1000), duration: 1800000 },
+      'catalog.danmaku', { series: id, episode: vid, start: Math.floor(from), duration: 1800000 },
     )
       .then((data) => {
         if (!Array.isArray(data?.items)) { setDanmakuError('弹幕接口没返回数据'); return; }
@@ -552,16 +567,125 @@ export default function PlayerPage({ source, id, episode, title, cover, position
     if (!document.fullscreenElement) void stage.requestFullscreen?.().catch(() => undefined);
     else void document.exitFullscreen?.().catch(() => undefined);
   };
+  /**
+   * 画中画：用 Document PiP 把「同一个 video 元素 + 自定义控件条」搬进浮窗，
+   * 而不是原生 video PiP（原生浮窗的「返回标签页」和播放暂停键是浏览器画的，去不掉）。
+   * 进入时最小化主窗口，退出时恢复并聚焦；因为搬的是同一个 video，进度无缝续播。
+   * 不支持 Document PiP 时退回原生 video PiP，保证至少能用。
+   */
   const togglePip = async () => {
     const video = videoRef.current;
     if (!video) return;
-    try {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else if (document.pictureInPictureEnabled) await video.requestPictureInPicture();
-    } catch {
-      /* 浏览器不支持画中画时静默 */
+    // 已在浮窗里：点控件条上的「画中画」按钮 = 退出并回到 Veyra
+    if (pipActiveRef.current) {
+      finishPipRef.current();
+      return;
     }
+    type PipWindow = Window & { document: Document };
+    const d = document as Document & {
+      requestPictureInPicture?: (opts?: { width?: number; height?: number }) => Promise<PipWindow>;
+    };
+    if (typeof d.requestPictureInPicture !== 'function') {
+      try {
+        if (document.pictureInPictureElement) await document.exitPictureInPicture();
+        else if (document.pictureInPictureEnabled) await video.requestPictureInPicture();
+      } catch { /* 浏览器不支持画中画时静默 */ }
+      return;
+    }
+    let pip: PipWindow | null = null;
+    try {
+      pip = await d.requestPictureInPicture({ width: 560, height: 360 });
+    } catch {
+      /* 用户拒绝或系统不支持：退回原生 */
+      try { if (document.pictureInPictureEnabled) await video.requestPictureInPicture(); } catch { /* ignore */ }
+      return;
+    }
+    pipActiveRef.current = true;
+    setIsPip(true);
+
+    const pipDoc = pip.document;
+    pipDoc.body.innerHTML = '';
+    // 浮窗基础样式：黑色底、视频铺满、底部自定义控件条（规格同主控制条）
+    const style = pipDoc.createElement('style');
+    style.textContent = `
+      html,body{margin:0;height:100%;background:#000;overflow:hidden;}
+      body{display:flex;align-items:center;justify-content:center;flex-direction:column;}
+      .pip-video{width:100%;height:calc(100% - 52px);object-fit:contain;background:#000;}
+      .pip-ctrl{width:100%;height:52px;flex:none;display:flex;align-items:center;justify-content:center;gap:8px;
+        background:linear-gradient(to top,rgba(0,0,0,.95),rgba(0,0,0,.6));padding:0 10px;box-sizing:border-box;}
+      .pip-ctrl button{height:32px;min-width:32px;padding:0 8px;display:inline-flex;align-items:center;justify-content:center;
+        border:1px solid rgba(255,255,255,.18);border-radius:8px;background:rgba(255,255,255,.08);color:#eef2f8;
+        font-size:13px;line-height:1;cursor:pointer;}
+      .pip-ctrl button:hover:not(:disabled){background:rgba(255,255,255,.2);}
+      .pip-ctrl button:disabled{opacity:.35;cursor:default;}
+      .pip-ctrl button svg{width:18px;height:18px;display:block;}
+      .pip-ctrl button.on{color:#f3c669;border-color:rgba(243,198,105,.5);background:rgba(243,198,105,.14);}
+    `;
+    pipDoc.head.appendChild(style);
+
+    // 搬同一个 video 进浮窗（不新建，进度/解码状态保持）
+    video.className = 'pip-video';
+    pipDoc.body.appendChild(video);
+    void video.play().catch(() => undefined);
+
+    const ctrl = pipDoc.createElement('div');
+    ctrl.className = 'pip-ctrl';
+
+    const iconBtn = (title: string, svg: string, onClick: () => void, disabled = false) => {
+      const b = pipDoc.createElement('button');
+      b.type = 'button';
+      b.title = title;
+      b.innerHTML = svg;
+      b.disabled = disabled;
+      b.addEventListener('click', onClick);
+      ctrl.appendChild(b);
+      return b;
+    };
+    const prevSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM19 5v14l-11-7z"/></svg>';
+    const nextSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM5 5v14l11-7z"/></svg>';
+    const playSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z"/></svg>';
+    const pauseSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>';
+    const pipExitSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="2.5" y="4.5" width="19" height="15" rx="2"/><rect x="11.5" y="11.5" width="8" height="6" rx="1" fill="currentColor" stroke="none"/></svg>';
+
+    iconBtn('上一集', prevSvg, () => { const n = pipNavRef.current.prev; if (n) pipNavRef.current.go(n); }, !pipNavRef.current.prev);
+    const playBtn = iconBtn('播放/暂停', playing ? pauseSvg : playSvg, () => pipNavRef.current.togglePlay());
+    iconBtn('下一集', nextSvg, () => { const n = pipNavRef.current.next; if (n) pipNavRef.current.go(n); }, !pipNavRef.current.next);
+    // 画中画按钮：点击退出浮窗、恢复主窗口、接着播放
+    const exitBtn = iconBtn('返回 Veyra 继续播放', pipExitSvg, () => finishPipRef.current());
+    exitBtn.classList.add('on');
+
+    // 同步浮窗里的播放/暂停图标
+    const onPlay = () => { playBtn.innerHTML = pauseSvg; };
+    const onPause = () => { playBtn.innerHTML = playSvg; };
+    video.addEventListener('play', onPlay);
+    video.addEventListener('pause', onPause);
+    pipDoc.body.appendChild(ctrl);
+
+    // 退出：把 video 搬回播放器、恢复主窗口、关掉浮窗。用 ref 保证浮窗按钮拿到最新函数。
+    const finish = () => {
+      if (!pipActiveRef.current) return;
+      pipActiveRef.current = false;
+      video.removeEventListener('play', onPlay);
+      video.removeEventListener('pause', onPause);
+      video.className = '';
+      const stage = stageRef.current;
+      if (stage) stage.insertBefore(video, stage.firstChild);
+      void video.play().catch(() => undefined);
+      setIsPip(false);
+      try { pip?.close(); } catch { /* ignore */ }
+      void call('app.restore').catch(() => undefined);
+    };
+    finishPipRef.current = finish;
+    // 浮窗被系统关闭（用户点浮窗自带的 ✕）也要恢复主窗口、把 video 搬回去
+    pip.addEventListener('pagehide', () => finish());
+    // 进入浮窗后最小化主窗口
+    void call('app.minimize').catch(() => undefined);
   };
+
+  // 浮窗控件回调始终指向最新的集数/操作函数
+  useEffect(() => {
+    pipNavRef.current = { prev, next, go: onEpisode, togglePlay };
+  }, [prev, next, onEpisode, playing]);
   const fmtTime = (seconds: number) => {
     if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
     const s = Math.floor(seconds);
@@ -581,8 +705,22 @@ export default function PlayerPage({ source, id, episode, title, cover, position
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
+  // 卸载时若还在画中画里：把 video 搬回、恢复主窗口，避免浮窗残留一个断链的播放器
+  useEffect(() => () => {
+    if (pipActiveRef.current) finishPipRef.current();
+  }, []);
+
   return (
     <div className="page player-page" onWheel={onWheel}>
+      {/* 全屏氛围底：加载时和播放时常驻，模糊裁剪封面铺满整个播放页窗口；
+          播放器窗口浮在它上面，加载时窗口内另放清晰封面。 */}
+      {cover && (
+        <div
+          className="player-backdrop"
+          aria-hidden="true"
+          style={{ backgroundImage: `url("${pickCover(cover, title, id).replace(/"/g, '%22')}")` }}
+        />
+      )}
       <header className="player-head">
         <button type="button" className="ghost back" onClick={onClose}>
           ← 返回
@@ -599,7 +737,15 @@ export default function PlayerPage({ source, id, episode, title, cover, position
         </div>
       </header>
 
-      <div className="player-stage" ref={stageRef}>
+      <div
+        className="player-stage"
+        ref={stageRef}
+        // 全屏时交给 CSS 的 :fullscreen 规则铺满窗口，别让内联宽高比把它框住
+        style={isFullscreen ? undefined : {
+          aspectRatio: String(videoRatio),
+          width: `min(100%, calc((100vh - 168px) * ${videoRatio}))`,
+        }}
+      >
         {error ? (
           <div className="player-error">
             <h3>播放失败</h3>
@@ -650,7 +796,11 @@ export default function PlayerPage({ source, id, episode, title, cover, position
               />
               <div className="pc-row">
                 <button type="button" className="pc-btn" onClick={togglePlay} title={playing ? '暂停' : '播放'}>
-                  {playing ? '❚❚' : '▶'}
+                  {playing ? (
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
+                  )}
                 </button>
                 {!localTaskId && !remoteUrl && (
                   <>
@@ -689,7 +839,17 @@ export default function PlayerPage({ source, id, episode, title, cover, position
                   </svg>
                 </button>
                 <div className="pc-vol">
-                  <button type="button" className="pc-btn" onClick={toggleMute} title={muted ? '取消静音' : '静音'}>{muted || volume === 0 ? '🔇' : '🔊'}</button>
+                  <button type="button" className="pc-btn" onClick={toggleMute} title={muted ? '取消静音' : '静音'}>
+                    {muted || volume === 0 ? (
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" stroke="none" /><path d="M17 9l4 6M21 9l-4 6" />
+                      </svg>
+                    ) : (
+                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" stroke="none" /><path d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12" />
+                      </svg>
+                    )}
+                  </button>
                   <input
                     className="pc-vol-range"
                     type="range"
@@ -701,11 +861,22 @@ export default function PlayerPage({ source, id, episode, title, cover, position
                     aria-label="音量"
                   />
                 </div>
-                <button type="button" className="pc-btn" onClick={toggleFullscreen} title={isFullscreen ? '退出全屏' : '全屏'}>{isFullscreen ? '⤡' : '⛶'}</button>
+                <button type="button" className="pc-btn" onClick={toggleFullscreen} title={isFullscreen ? '退出全屏' : '全屏'}>
+                  {isFullscreen ? (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M9 3v3.5H5.5M15 3v3.5h3.5M9 21v-3.5H5.5M15 21v-3.5h3.5" />
+                    </svg>
+                  ) : (
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M3.5 9V5.5H7M20.5 9V5.5H17M3.5 15v3.5H7M20.5 15v3.5H17" />
+                    </svg>
+                  )}
+                </button>
               </div>
             </div>
             {danmakuError && danmakuOn && <div className="social-error">{danmakuError}</div>}
-            {/* 首帧没出来前铺一张模糊放大的封面填满播放器，加载好直接播；不再显示秒数倒计时 */}
+            {/* 首帧没出来前，播放器窗口内铺一张「清晰、裁剪填满」的海报（不模糊）；
+                模糊的那张在播放器外做整屏氛围底。加载好直接播，不再显示秒数倒计时。 */}
             {loading && (
               <div className="player-loading">
                 {cover && (
@@ -772,10 +943,6 @@ export default function PlayerPage({ source, id, episode, title, cover, position
           </>
         )}
       </div>
-
-      <p className="player-hint">
-        在线播放由本机解析；滚轮上下可以切换上一集 / 下一集。弹幕和评论本机直接取，不需要后端。已下载的剧集在「我的 · 下载」里点「播放本地」，速度更快也不吃网络。
-      </p>
     </div>
   );
 }

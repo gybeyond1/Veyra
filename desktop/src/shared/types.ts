@@ -229,6 +229,11 @@ export interface Api {
   'app.openExternal': (url: string) => Promise<void>;
   'app.revealFile': (target: string) => Promise<void>;
   'app.logs': () => Promise<string[]>;
+  /** 首页每日壁纸：确保今天已拉取（双重日期校验缓存），返回本地图片 URL */
+  'app.wallpaper': () => Promise<{ url: string }>;
+  /** 画中画：进入 PiP 时最小化主窗口，退出时恢复并聚焦（进度由同一个 video 元素无缝续播） */
+  'app.minimize': () => Promise<void>;
+  'app.restore': () => Promise<void>;
 
   'auth.session': () => Promise<SessionState>;
   'auth.login': (payload: { server: string; username: string; password: string }) => Promise<SessionState>;

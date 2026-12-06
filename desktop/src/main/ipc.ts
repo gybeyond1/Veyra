@@ -25,7 +25,8 @@ import * as source from './source';
 import * as update from './update';
 import * as device from './device';
 import * as mpv from './mpv';
-import { info as mediaInfo, fileUrl, prepareLocal, cacheEpisode, cacheInfo, clearCache } from './media';
+import { info as mediaInfo, fileUrl, prepareLocal, cacheEpisode, cacheInfo, clearCache, wallpaperUrl } from './media';
+import { ensureToday as wallpaperEnsureToday } from './wallpaper';
 import { setEmitter } from './bus';
 import { deviceName, ffmpegAvailable, isDev, lanAddress, serverDir, userDataDir } from './paths';
 
@@ -136,6 +137,22 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
   }),
 
   'app.settings': () => settings(),
+
+  // 首页每日壁纸：今天没拉过就拉一次（双重日期校验缓存），返回可显示的本地图片 URL
+  'app.wallpaper': async () => {
+    const fileName = await wallpaperEnsureToday();
+    return { url: fileName ? wallpaperUrl(fileName) : '' };
+  },
+
+  // 画中画：进入 PiP 时把主窗口最小化到任务栏，退出时恢复并置前。
+  // 用 restore + show + focus 组合，覆盖「最小化」和「收进托盘」两种状态。
+  'app.minimize': () => { mainWindow?.minimize(); },
+  'app.restore': () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+  },
 
   // 私密内容源清单：本机清单为骨架，后端下发的同名源以后端为准（改了名字不用发版）
   'privateSite.sources': () => privateSource.listSites(),

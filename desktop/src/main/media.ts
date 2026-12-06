@@ -11,6 +11,7 @@ import { serverModules } from './server-modules';
 import * as remoteSite from './remote-site';
 import { providerOf } from './private/registry';
 import { coverHandsOver, coverHostBroken, loadCover, peekCover } from './private/cover';
+import { filePath as wallpaperFile } from './wallpaper';
 import { session } from './session';
 import { readSettings } from './store';
 import { list as listTasks } from './downloads';
@@ -1032,6 +1033,13 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
   if (url.pathname === '/api/ping') return json(res, 200, { ok: true, name: 'veyra-desktop', port });
   if (!authorized(url)) return json(res, 401, { error: 'token 无效' });
 
+  // 首页每日壁纸：只服务白名单文件名（bing-YYYY-MM-DD.jpg），防目录穿越
+  if (url.pathname === '/wallpaper') {
+    const file = wallpaperFile(url.searchParams.get('file') || '');
+    if (!file) return json(res, 404, { error: '壁纸不存在' });
+    return sendFile(req, res, file, 'image/jpeg');
+  }
+
   if (url.pathname === '/api/tasks') {
     const tasks = listTasks().map((task) => ({
       id: task.id,
@@ -1426,6 +1434,11 @@ export async function prepareLocal(taskId: string, index = 0): Promise<void> {
 /** 本地已下载文件：index=0 是合并成品，>0 是分集。 */
 export function fileUrl(taskId: string, index = 0, h264 = false): string {
   return mediaUrl(`/file/${encodeURIComponent(taskId)}/${index}${h264 ? '?h264=1' : ''}`);
+}
+
+/** 首页每日壁纸的本地图片地址（带 token），供渲染层当 CSS background 用 */
+export function wallpaperUrl(fileName: string): string {
+  return mediaUrl(`/wallpaper?file=${encodeURIComponent(fileName)}`);
 }
 
 /**

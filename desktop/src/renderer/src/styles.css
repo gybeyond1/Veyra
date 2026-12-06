@@ -632,9 +632,58 @@ input::placeholder {
 .page.player-page {
   padding: 14px 20px 22px;
   gap: 14px;
+  position: relative;
+  isolation: isolate;
+}
+/* 播放页整屏氛围底：模糊裁剪封面铺满窗口，加载和播放时常驻；播放器窗口浮在它上面。
+   用 fixed 脱离 .player-page 的 max-width 限制，align 电视端/详情页的全屏背景做法。 */
+.player-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100vw;
+  height: 100vh;
+  background-size: cover;
+  background-position: center 18%;
+  background-repeat: no-repeat;
+  filter: blur(16px) saturate(1.15) brightness(0.42);
+  transform: scale(1.08);
+  pointer-events: none;
+}
+.player-page::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: rgba(6, 9, 14, 0.32);
 }
 
 /* ---------- 首页：一面墙的封面 ---------- */
+/* 每日壁纸：模糊 6px 铺满整个窗口，上面盖一层 0.2 暗化遮罩保证卡片文字可读。
+   fixed 脱离 .page 的 max-width 限制，z-index:-1 沉到内容之下、主背景之上。 */
+.home-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  width: 100vw;
+  height: 100vh;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+  filter: blur(6px) saturate(1.15) brightness(0.9);
+  transform: scale(1.06);
+  pointer-events: none;
+}
+.home-backdrop-mask {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100vw;
+  height: 100vh;
+  background: rgba(8, 11, 16, 0.2);
+  pointer-events: none;
+}
 /* 筛选行：短剧/漫剧 + 题材，压成一行，别把首屏顶掉 */
 .filter-row {
   display: flex;
@@ -1353,12 +1402,34 @@ input::placeholder {
   transition: transform 0.15s;
 }
 .related-card:hover > :first-child { transform: translateY(-2px); }
-.related-title {
+.related-title,
+.mq-title {
+  display: block;
+  width: 100%;
   font-size: 13px;
   color: #e7edf5;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* 标题超出封面宽度：不硬省略，离边缘约半个字处渐隐（mask 渐变停在 ~90%）。
+   鼠标悬停时跑马灯循环滚动，做法对齐 TV 端：文本+空档+文本副本三段，位移对总宽取模。 */
+.mq-title {
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 88%, transparent 99%);
+  mask-image: linear-gradient(to right, #000 0%, #000 88%, transparent 99%);
+}
+.mq-title .mq-track {
+  display: inline-flex;
+  white-space: nowrap;
+  will-change: transform;
+}
+.mq-title .mq-track > span { display: inline-block; white-space: nowrap; }
+.mq-title .mq-gap { height: 1px; font-size: 0; }
+.mq-title.can-scroll:hover .mq-track {
+  animation: mq-loop linear infinite;
+}
+@keyframes mq-loop {
+  from { transform: translateX(0); }
+  to { transform: translateX(var(--mq-dist, -100px)); }
 }
 .related-sub { font-size: 11px; color: var(--muted); }
 
@@ -2124,11 +2195,11 @@ input::placeholder {
   background: #000;
   border-radius: var(--radius);
   overflow: hidden;
-  /* 没有侧栏之后画面可以更大，但高度不能超出窗口，否则标题栏会被顶出视野 */
+  /* 宽高比与宽度由组件按视频真实比例内联设置：横屏宽框、竖屏竖框。
+     高度始终不超窗口可用高度，竖屏时 width=(vh-168)*ratio 自然收窄居中。 */
   width: min(100%, calc((100vh - 168px) * 16 / 9));
   max-height: calc(100vh - 168px);
   margin: 0 auto;
-  aspect-ratio: 16 / 9;
   border: 1px solid var(--line);
 }
 .player-stage video {
@@ -2190,44 +2261,43 @@ input::placeholder {
 .pc-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   color: #eef2f8;
 }
-.pc-btn {
-  min-width: 30px;
-  height: 30px;
-  padding: 0 4px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: #eef2f8;
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s;
-}
-.pc-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.16); }
-.pc-btn:disabled { opacity: 0.35; cursor: default; }
-.pc-btn.on { color: var(--gold, #f3c669); }
+/* 统一规格：所有控件同一高度 32px、同一圆角 8px、同一字号体系。
+   图标按钮与文字按钮只是内容不同，尺寸/圆角/间距完全一致，视觉成一条整齐的控制条。 */
+.pc-btn,
 .pc-text {
-  min-width: 34px;
-  height: 28px;
+  height: 32px;
+  min-width: 32px;
   padding: 0 8px;
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.25);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.06);
   color: #eef2f8;
-  font-size: 12px;
+  font-size: 13px;
+  line-height: 1;
+  white-space: nowrap;
   cursor: pointer;
-  transition: all 0.15s;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
-.pc-text:hover { background: rgba(255, 255, 255, 0.18); }
-.pc-text.on { border-color: var(--gold, #f3c669); color: var(--gold, #f3c669); }
+.pc-btn svg { width: 18px; height: 18px; display: block; }
+.pc-btn:hover:not(:disabled),
+.pc-text:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); }
+.pc-btn:disabled,
+.pc-text:disabled { opacity: 0.35; cursor: default; }
+.pc-btn.on,
+.pc-text.on { color: var(--gold, #f3c669); border-color: rgba(243, 198, 105, 0.5); background: rgba(243, 198, 105, 0.12); }
+.pc-text { font-variant-numeric: tabular-nums; }
 .pc-time {
-  font-size: 12px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   color: #eef2f8;
+  padding: 0 2px;
 }
 .pc-time i { color: rgba(255, 255, 255, 0.5); font-style: normal; margin: 0 2px; }
 .pc-spacer { flex: 1; }
@@ -2316,11 +2386,6 @@ input::placeholder {
   max-width: 520px;
   text-align: center;
   line-height: 1.6;
-}
-.player-hint {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
 }
 /* 整集落盘完成、源已换成本地文件：右下角提示一下现在能拖进度 */
 .player-tip {
@@ -2752,9 +2817,9 @@ input::placeholder {
   background-size: cover;
   background-position: center;
   background-repeat: no-repeat;
-  /* 首帧垫底封别糊成一团，保留海报可辨识度（电视端同款低模糊） */
-  filter: blur(4px) saturate(1.1) brightness(0.78);
-  transform: scale(1.08);
+  /* 播放器窗口内这张是「清晰、裁剪填满」的海报，不模糊；
+     模糊的那张在窗口外做整屏氛围底（.player-backdrop）。 */
+  filter: none;
   animation: cover-pulse 1.8s ease-in-out infinite alternate;
 }
 @keyframes cover-pulse {
