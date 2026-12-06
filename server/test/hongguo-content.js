@@ -61,5 +61,11 @@ assert.notDeepStrictEqual(shortPage.items.map(x => x.id), comicPage.items.map(x 
   assert(urls.some(x => x.includes('/category?tab=1')) && urls.some(x => x.includes('/rank/hot-comic-drama')));
   const tags = await catalog.tags();
   assert.deepStrictEqual(tags.items.map(x => x.slug), ['short:romance', 'comic:fantasy']);
-  console.log('PASS: 红果 URL 隔离、题材命名空间、分页、去重、双首页与兼容参数测试通过');
+  // 「全部」：短剧 + 漫剧交错合并、去重、各自带 type 标注
+  const all = await catalog.category({ type: 'all', page: 1 });
+  assert.strictEqual(all.type, 'all');
+  assert.deepStrictEqual(all.items.map(x => x.id), ['101', '201', '102', '202']);
+  assert.deepStrictEqual(all.items.map(x => x.type), ['short', 'comic', 'short', 'comic']);
+  assert.strictEqual(all.nextPage, 2); // 漫剧路还有第 2 页，任一路有下一页就允许翻
+  console.log('PASS: 红果 URL 隔离、题材命名空间、分页、去重、双首页、全部混合榜单与兼容参数测试通过');
 })().catch(error => { console.error(error); process.exit(1); });

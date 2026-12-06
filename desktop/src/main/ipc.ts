@@ -26,6 +26,7 @@ import * as update from './update';
 import * as device from './device';
 import * as mpv from './mpv';
 import * as pip from './pip';
+import * as avatars from './avatars';
 import { info as mediaInfo, fileUrl, prepareLocal, cacheEpisode, cacheInfo, clearCache, wallpaperUrl } from './media';
 import { current as wallpaperCurrent, refresh as wallpaperRefresh, cleanup as wallpaperCleanup } from './wallpaper';
 import { setEmitter } from './bus';
@@ -127,6 +128,9 @@ function settings(): AppSettings {
 }
 
 const handlers: { [K in ApiName]: (...args: any[]) => any } = {
+  'avatar.pool': () => avatars.all(),
+  'avatar.cache': (payload: { url: string }) => avatars.cache(String(payload?.url || '')),
+
   'app.info': () => ({
     appVersion: __APP_VERSION__,
     platform: process.platform,
@@ -182,6 +186,7 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
   'app.pipOpen': (payload) => pip.open(payload),
   'app.pipClose': () => pip.close(),
   'app.pipSetStream': (payload) => pip.setStream(payload),
+  'app.pipResize': (payload) => pip.resize(payload?.ratio),
   'app.pipNavigate': (payload) => {
     // 浮窗里点上一集/下一集/返回：广播给主渲染页执行真正的切集/恢复
     emit('pip', { action: payload?.action });

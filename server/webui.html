@@ -175,9 +175,22 @@ a{color:var(--gold)}
 #dl-ep-list .ep-btn:not(.sel){background:rgba(255,255,255,.05);border-color:var(--line);color:var(--muted)}
 
 /* 播放器 */
-.player-wrap{margin-top:16px;display:none}
+.player-wrap{margin-top:16px;display:none;position:relative}
 .player-wrap.open{display:block}
-video{width:100%;border-radius:10px;background:#000}
+video{width:100%;border-radius:10px;background:#000;position:relative;z-index:1}
+/* 弹幕层：盖在视频上，不挡原生控制条点击 */
+.dm-stage{position:absolute;inset:0;z-index:2;pointer-events:none;overflow:hidden;border-radius:10px}
+.dm-lanes,.dm-pinned{position:absolute;inset:0;overflow:hidden}
+.dm-item{position:absolute;left:100%;white-space:nowrap;font-size:clamp(13px,2.2vw,20px);font-weight:700;color:#fff;text-shadow:0 1px 3px #000,0 0 2px #000;will-change:transform;animation-name:dm-fly;animation-timing-function:linear;animation-fill-mode:forwards}
+@keyframes dm-fly{from{transform:translateX(0)}to{transform:translateX(calc(-100% - 100vw))}}
+.dm-pin-wrap{position:absolute;top:8%;left:0;right:0;display:flex;flex-direction:column;align-items:center;gap:4px}
+.dm-pin{font-size:clamp(15px,2.6vw,24px);font-weight:800;text-shadow:0 1px 4px #000;animation:dm-pin-show 2.6s ease forwards}
+@keyframes dm-pin-show{0%{opacity:0;transform:scale(.85)}12%{opacity:1;transform:scale(1)}75%{opacity:1}100%{opacity:0;transform:translateY(-6px)}}
+.dm-toolbar{position:absolute;right:10px;top:10px;z-index:3}
+.dm-toggle{background:rgba(0,0,0,.55);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:5px 12px;font-size:12px;cursor:pointer;backdrop-filter:blur(4px)}
+.dm-toggle.on{background:rgba(243,198,105,.9);color:#1a1e26;border-color:transparent;font-weight:700}
+.btn-main.ghost-btn{background:transparent;color:var(--acc);border:1px solid var(--acc)}
+.btn-main.ghost-btn.on{background:var(--acc);color:#1a1e26}
 
 /* 设置弹窗（居中，复刻桌面端 settings-modal） */
 .drawer-mask{position:fixed;inset:0;background:rgba(0,0,0,.62);z-index:290;display:none;backdrop-filter:blur(2px)}
@@ -549,12 +562,20 @@ body.is-admin .set-row.admin-only{display:flex!important}
         <div class="modal-actions">
           <button class="btn-main" id="btn-play">▶ 播放</button>
           <button class="btn-main" id="btn-download">⬇ 下载</button>
+          <button class="btn-main ghost-btn" id="btn-fav">☆ 收藏</button>
           <span id="dl-status" style="font-size:12px;color:var(--mut)"></span>
         </div>
       </div>
     </div>
     <div class="player-wrap" id="player-wrap">
+      <div class="dm-stage" id="dm-stage">
+        <div class="dm-lanes" id="dm-lanes"></div>
+        <div class="dm-pinned" id="dm-pinned"></div>
+      </div>
       <video id="player" controls autoplay></video>
+      <div class="dm-toolbar">
+        <button type="button" class="dm-toggle" id="dm-toggle" title="弹幕开关">弹幕 <span id="dm-toggle-state">关</span></button>
+      </div>
     </div>
     <div class="ep-list" id="ep-list"></div>
   </div>
@@ -779,7 +800,7 @@ body.is-admin .set-row.admin-only{display:flex!important}
       <div id="gate-err" class="lc-err"></div>
       <button type="button" class="login-dl-btn" id="act-download">⬇ 下载客户端</button>
       <div class="login-foot">遇到问题？<a href="https://github.com/gybeyond1/Veyra/issues" target="_blank" rel="noopener">联系开发者</a></div>
-      <div class="login-ver">veyra v0.31.151</div>
+      <div class="login-ver">veyra v0.31.152</div>
     </section>
   </div>
 </div>
@@ -1792,6 +1813,7 @@ function openDetail(i){
   document.getElementById('dl-status').textContent='';
   document.getElementById('btn-download').disabled=false;
   updatePlayButton();
+  favRefresh(); // 收藏：进入详情时查一次当前用户收藏状态
   document.getElementById('detail-overlay').classList.add('open');
   if(mode==='public'){
     loadPublicDetail(it,0);
@@ -1970,6 +1992,7 @@ function playEpisode(j,resumeSec){
   const btns=document.getElementById('ep-list').querySelectorAll('.ep-btn');
   if(btns[j])btns[j].classList.add('playing');
   _playingEp=j;
+  dmStart(); // 弹幕：切集时按当前剧集/集号重新拉全并按时间轴调度
   const doResume=()=>{
     if(resumeSec>0&&player.readyState>=1){
       try{player.currentTime=resumeSec}catch(e){}
@@ -2131,6 +2154,7 @@ function parseHuangguoEpisodes(html, base){
 
 function closeDetail(){
   saveProgress();
+  dmStop(); // 弹幕：关闭详情时停调度、清轨道
   document.getElementById('detail-overlay').classList.remove('open');
   const v=document.getElementById('player');if(v){v.pause();v.removeAttribute('src');v.removeAttribute('data-src')}
   if(_hls){_hls.destroy();_hls=null}
@@ -3063,6 +3087,188 @@ try{window.__veyraRestoreNav()}catch(e){}
 try{loadPrivateSites()}catch(e){}
 if(adminToken){document.getElementById('login-area').style.display='none';document.getElementById('admin-area').style.display='block';loadAdmin()}
 loadView();
+
+/* ===== 弹幕表情映射：与手机/电视 EmojiText.java、桌面端 emojiText.ts 同一份词表 =====
+ * [鼓掌] [笑哭] 这类方括号标记换成 Emoji：官方 52 词精确表 + 中文关键字模糊 + 去括号兜底，
+ * 纯英文/数字标记原样保留。四端表现一致。 */
+const DM_EMOJI={
+  '[微笑]':'🙂','[偷笑]':'🤭','[笑]':'😄','[什么]':'❓',
+  '[害羞]':'🥰','[爱慕]':'😍','[飞吻]':'😘','[奸笑]':'😏',
+  '[尬笑]':'😅','[思考]':'🤔','[撇嘴]':'😙','[做鬼脸]':'😜',
+  '[酷]':'😎','[翻白眼]':'🙄','[惊呆]':'😱','[震惊]':'😲',
+  '[送心]':'🫰','[委屈]':'🥺','[快哭了]':'😢','[笑哭]':'😂',
+  '[哭]':'😭','[大笑]':'😆','[舔屏]':'😍','[怒]':'😡',
+  '[捂脸]':'🤦','[吐]':'🤮','[恐惧]':'😨','[抓狂]':'😤',
+  '[敬礼]':'🫡','[石化]':'🗿','[OK]':'👌','[赞]':'👍',
+  '[爱心]':'❤️','[伤心]':'💔','[KISS]':'💋','[懂了]':'🤓',
+  '[探究]':'🧐','[重拳出击]':'👊','[吃瓜]':'🍉','[盯]':'👀',
+  '[你细品]':'🧐','[赶稿中]':'✍️','[注意]':'⚠️','[饱了]':'🤤',
+  '[码住]':'📌','[学会了]':'📝','[顶帖]':'📢','[求爆更]':'📣',
+  '[求关注]':'🙏','[爽]':'😆','[没看够]':'🥺','[送花]':'🌹',
+  '[鼓掌]':'👏','[点赞]':'👍'
+};
+const DM_KW=[['重拳出击','👊'],['求爆更','📣'],['求关注','🙏'],['你细品','🧐'],['做鬼脸','😜'],['翻白眼','🙄'],['没看够','🥺'],['赶稿中','✍️'],['学会了','📝'],['顶帖','📢'],['码住','📌'],['送心','🫰'],['快哭了','😢'],['惊呆','😱'],['震惊','😲'],['笑哭','😂'],['尬笑','😅'],['舔屏','😍'],['偷笑','🤭'],['奸笑','😏'],['大笑','😆'],['捂脸','🤦'],['恐惧','😨'],['抓狂','😤'],['敬礼','🫡'],['石化','🗿'],['思考','🤔'],['撇嘴','😙'],['委屈','🥺'],['愤怒','😡'],['伤心','💔'],['懂了','🤓'],['探究','🧐'],['吃瓜','🍉'],['注意','⚠️'],['饱了','🤤'],['害羞','🥰'],['爱慕','😍'],['飞吻','😘'],['送花','🌹'],['微笑','🙂'],['什么','❓'],['酷','😎'],['怒','😡'],['吐','🤮'],['哭','😭'],['笑','😄'],['盯','👀'],['赞','👍'],['爽','😆'],['爱心','❤️'],['鼓掌','👏'],['点赞','👍']];
+function convertEmoji(text){
+  if(!text||text.indexOf('[')<0)return text||'';
+  let out=text;
+  Object.keys(DM_EMOJI).sort((a,b)=>b.length-a.length).forEach(k=>{if(out.indexOf(k)>=0)out=out.split(k).join(DM_EMOJI[k])});
+  out=out.replace(/\[([^\[\]]{1,10})\]/g,(full,inner)=>{
+    if(!/[\u4e00-\u9fff]/.test(inner))return full;
+    for(let i=0;i<DM_KW.length;i++)if(inner.indexOf(DM_KW[i][0])>=0)return DM_KW[i][1];
+    return inner;
+  });
+  return out;
+}
+
+/* ===== 弹幕引擎：时间轴飘屏 + 重复置顶，对齐桌面端 danmakuEngine ===== */
+let dmOn=(()=>{try{return localStorage.getItem('veyraDmOn')==='1'}catch(e){return false}})();
+let dmItems=[],dmFetching=false,dmUntil=0,dmPlan=null,dmMounted=new Set(),dmPinnedShown=new Map(),dmTimer=null,dmFetchToken=0;
+const DM_FLY=9,DM_LEAD=0.4,DM_LANE_COUNT=10,DM_REPEAT_MIN=3;
+const DM_PIN_COLORS=['#ff4d6d','#ffd166','#4dd4ac','#5ab0ff','#c77dff','#ff9f43','#3ddc97','#ff6fb5'];
+function dmOccupy(text){return Math.min(DM_FLY*0.92,1.1+Array.from(text||'').length*0.17)}
+function dmPlanLanes(items){
+  const sorted=[...items].sort((a,b)=>a.timeMS-b.timeMS);
+  const freeAt=new Array(DM_LANE_COUNT).fill(-Infinity),lane=new Map(),dropped=new Set();
+  for(const d of sorted){
+    if(!d||!d.id)continue;
+    const a=d.timeMS/1000;let pick=-1;
+    for(let i=0;i<DM_LANE_COUNT;i++){if(freeAt[i]<=a){pick=i;break}}
+    if(pick<0){dropped.add(d.id);continue}
+    freeAt[pick]=a+dmOccupy(d.text);lane.set(d.id,pick);
+  }
+  return {lane,dropped};
+}
+function dmPinColor(text){let h=0;for(let i=0;i<text.length;i++)h=(h*31+text.charCodeAt(i))>>>0;return DM_PIN_COLORS[h%DM_PIN_COLORS.length]}
+function dmFetchAll(series,episode,token){
+  if(dmFetching||token!==dmFetchToken)return Promise.resolve();
+  dmFetching=true;
+  const acc=[];let from=0,guard=0;
+  const step=()=>{
+    if(token!==dmFetchToken){dmFetching=false;return Promise.resolve()}
+    return fetch('/api/web/hongguo/danmaku?series='+encodeURIComponent(series)+'&episode='+encodeURIComponent(episode)+'&start='+Math.floor(from)+'&duration=1800000')
+      .then(r=>r.json())
+      .then(d=>{
+        if(!Array.isArray(d.items))return;
+        d.items.forEach(x=>acc.push(x));
+        const next=Number(d.nextMS)||0;
+        if(next>from&&next<3600000&&guard++<40){from=next;return step()}
+        dmItems=acc.slice();dmPlan=dmPlanLanes(dmItems);dmUntil=from;
+      })
+      .catch(()=>{})
+      .finally(()=>{dmFetching=false});
+  };
+  return step();
+}
+function dmTick(){
+  const player=document.getElementById('player'),lanes=document.getElementById('dm-lanes');
+  if(!player||!lanes||!dmOn)return;
+  const t=player.currentTime||0;
+  for(const d of dmItems){
+    if(!d||!dmPlan||dmPlan.dropped.has(d.id))continue;
+    const lane=dmPlan.lane.get(d.id);if(lane===undefined)continue;
+    const elapsed=t-d.timeMS/1000;
+    if(elapsed<0||elapsed>=DM_FLY||dmMounted.has(d.id))continue;
+    dmMounted.add(d.id);
+    const span=document.createElement('span');
+    span.className='dm-item';span.style.top=(5+lane*3.4)+'%';
+    span.style.animationDelay=(-elapsed)+'s';span.textContent=convertEmoji(d.text||'');
+    lanes.appendChild(span);
+    setTimeout(()=>{if(span.parentNode)span.parentNode.removeChild(span)},Math.max(0,(DM_FLY-elapsed)*1000)+100);
+  }
+  const cnt=new Map(),pinHost=document.getElementById('dm-pinned');
+  for(const d of dmItems){
+    if(!d)continue;const a=d.timeMS/1000;
+    if(a>=t-30&&a<=t+DM_LEAD)cnt.set(d.text,(cnt.get(d.text)||0)+1);
+  }
+  if(pinHost)cnt.forEach((c,text)=>{
+    if(c<DM_REPEAT_MIN||!text)return;
+    const last=dmPinnedShown.get(text)||-9999;
+    if(t-last<20)return;
+    dmPinnedShown.set(text,t);
+    const wrap=document.createElement('div');wrap.className='dm-pin-wrap';
+    const span=document.createElement('span');span.className='dm-pin';
+    span.style.color=dmPinColor(text);span.textContent=convertEmoji(text);
+    wrap.appendChild(span);pinHost.appendChild(wrap);
+    setTimeout(()=>{if(wrap.parentNode)wrap.parentNode.removeChild(wrap)},2800);
+  });
+}
+function dmStop(){
+  dmFetchToken++;
+  if(dmTimer){clearInterval(dmTimer);dmTimer=null}
+  dmItems=[];dmPlan=null;dmMounted.clear();dmPinnedShown.clear();
+  const lanes=document.getElementById('dm-lanes'),pin=document.getElementById('dm-pinned');
+  if(lanes)lanes.innerHTML='';if(pin)pin.innerHTML='';
+}
+function dmStart(){
+  dmStop();
+  if(!dmOn||mode!=='public'||!_detail||_playingEp<0)return;
+  const ep=(_detail.eps||[])[_playingEp];if(!ep)return;
+  const series=String(_detail.id||''),episode=String(ep.number!=null?ep.number:(_playingEp+1));
+  if(!series||!episode)return;
+  const token=++dmFetchToken;
+  dmFetchAll(series,episode,token);
+  dmTimer=setInterval(dmTick,100);
+}
+function dmToggle(){
+  dmOn=!dmOn;
+  try{localStorage.setItem('veyraDmOn',dmOn?'1':'0')}catch(e){}
+  const btn=document.getElementById('dm-toggle'),state=document.getElementById('dm-toggle-state');
+  if(btn)btn.classList.toggle('on',dmOn);
+  if(state)state.textContent=dmOn?'开':'关';
+  if(dmOn){if(mode!=='public')toast('该源暂不支持弹幕');else dmStart()}
+  else dmStop();
+}
+
+/* ===== 详情收藏：读写 /api/library 的 bookmarks，与个人中心收藏 tab / 桌面端多端同步 ===== */
+function favSource(){return mode==='private'?'huangguo':'hongguo'}
+async function favState(){
+  if(!userToken&&!adminToken)return false;
+  try{
+    const r=await fetch('/api/library?source='+favSource(),{headers:AUTH()});
+    const d=await r.json();
+    const b=(d.payload&&d.payload.bookmarks)||{};
+    return Object.prototype.hasOwnProperty.call(b,String(_detail&&_detail.id));
+  }catch(e){return false}
+}
+async function favRefresh(){
+  const btn=document.getElementById('btn-fav');if(!btn)return;
+  const on=await favState();
+  btn.textContent=on?'★ 已收藏':'☆ 收藏';
+  btn.classList.toggle('on',on);
+}
+async function favToggle(){
+  if(!userToken&&!adminToken){toast('请先登录');showGate();return}
+  if(!_detail||!_detail.id){toast('没有选中剧集');return}
+  const src=favSource();
+  try{
+    const r=await fetch('/api/library?source='+src,{headers:AUTH()});
+    const d=await r.json();
+    const payload=(d.payload&&typeof d.payload==='object')?d.payload:{};
+    const b=(payload.bookmarks&&typeof payload.bookmarks==='object')?payload.bookmarks:{};
+    const key=String(_detail.id);let on;
+    if(Object.prototype.hasOwnProperty.call(b,key)){delete b[key];on=false}
+    else{b[key]={id:key,title:_detail.title||'',cover:_detail.cover||'',description:'',addedAt:Date.now()};on=true}
+    payload.bookmarks=b;
+    const w=await fetch('/api/library',{method:'PUT',headers:Object.assign({},AUTH(),JSONH()),body:JSON.stringify({source:src,payload})});
+    const wr=await w.json();
+    if(!w.ok)throw new Error(wr.error||'保存失败');
+    favRefresh();toast(on?'已加入收藏（多端同步）':'已取消收藏');
+  }catch(e){toast('收藏失败：'+(e&&e.message||e))}
+}
+
+/* 事件绑定 + 初始值（脚本在 DOM 之后执行，元素已存在） */
+(function(){
+  const btn=document.getElementById('dm-toggle'),state=document.getElementById('dm-toggle-state');
+  if(btn){btn.classList.toggle('on',dmOn);btn.onclick=dmToggle}
+  if(state)state.textContent=dmOn?'开':'关';
+  const fav=document.getElementById('btn-fav');if(fav)fav.onclick=favToggle;
+  const player=document.getElementById('player');
+  if(player)player.addEventListener('seeked',()=>{
+    dmMounted.clear();dmPinnedShown.clear();
+    const lanes=document.getElementById('dm-lanes'),pin=document.getElementById('dm-pinned');
+    if(lanes)lanes.innerHTML='';if(pin)pin.innerHTML='';
+  });
+})();
 </script>
 </body>
 </html>

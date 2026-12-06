@@ -311,8 +311,9 @@ input::placeholder {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 30px;
-  padding: 0 10px 0 11px;
+  /* 与搜索框(40px)、「我的」图标(40px)等高，视觉统一 */
+  height: 40px;
+  padding: 0 12px 0 13px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: rgba(8, 11, 16, 0.42);
@@ -464,7 +465,7 @@ input::placeholder {
 }
 
 .topbar-right {
-  margin-left: auto;
+  /* 不再 margin-left:auto 推到最右角——那里是自绘窗口按钮；紧跟切换源即可 */
   display: flex;
   align-items: center;
   gap: 10px;
@@ -3161,6 +3162,38 @@ input::placeholder {
   to { transform: translateX(calc(-100% - 100vw)); }
 }
 
+/* 置顶悬停弹幕：重复刷屏文本聚合，随机色、顶部居中停留后淡出（对齐 B 站） */
+.danmaku-pinned {
+  position: absolute;
+  top: 3%;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  pointer-events: none;
+}
+.danmaku-pin-item {
+  display: inline-block;
+  max-width: 80%;
+  font-size: clamp(17px, 2.4vw, 26px);
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 2px 14px;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, .95), 0 0 3px rgba(0, 0, 0, .9);
+  animation: danmaku-pin-hold 2.6s ease-in-out forwards;
+}
+@keyframes danmaku-pin-hold {
+  0% { opacity: 0; transform: scale(.86); }
+  14% { opacity: 1; transform: scale(1); }
+  78% { opacity: 1; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.04); }
+}
+
 /* 控制条：弹幕/评论/上下集跟播放控件挨在一起（视频底部原生控件上方） */
 .player-social-bar {
   position: absolute;
@@ -3286,6 +3319,7 @@ input::placeholder {
   font-weight: 700;
 }
 .comment-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.comment-avatar em { font-style: normal; }
 .comment-main { min-width: 0; flex: 1; }
 .comment-author { color: #93a0b2; font-size: 12px; margin-bottom: 4px; }
 .comment-text { color: #e2e8f0; font-size: 13.5px; line-height: 1.6; word-break: break-word; }

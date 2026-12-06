@@ -88,7 +88,9 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
   const [searchError, setSearchError] = useState('');
 
   const hasTypes = source === 'hongguo';
-  const type: 'short' | 'comic' = shape === 'comic' ? 'comic' : 'short';
+  // 「全部」= 短剧 + 漫剧一起按排名显示（后端 type=all 并发两路、交错合并），
+  // 不能像以前那样降级成 short —— 那会让「全部」里一部漫剧都没有。
+  const type: 'all' | 'short' | 'comic' = shape === 'all' ? 'all' : shape;
 
   /*
    * 分类：先用静态表把按钮画出来，再让主进程去补真实清单。

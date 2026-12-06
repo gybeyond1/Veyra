@@ -223,6 +223,7 @@ export default function TopBar({
         )}
       </div>
 
+      {/* 「我的」跟切换源挨在一起，不再推到最右角——那里是无边框窗口的自绘最小化/最大化/关闭，会重叠 */}
       <div className="topbar-right">
         <button type="button" className="icon-btn" title="我的" onClick={onOpenLibrary}>
           {/* 复用 TV 端「最近/我的」图标：带回转箭头的时钟，和电视端保持一致 */}

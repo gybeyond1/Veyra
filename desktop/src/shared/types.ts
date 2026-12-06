@@ -256,6 +256,8 @@ export interface Api {
   'app.pipOpen': (payload: { url: string; title: string; episode: number; prev?: number; next?: number }) => Promise<void>;
   'app.pipClose': () => Promise<void>;
   'app.pipSetStream': (payload: { url: string; episode: number; prev?: number; next?: number }) => Promise<void>;
+  /** 浮窗按视频真实宽高比调整自身尺寸：视频铺满、无黑边 */
+  'app.pipResize': (payload: { ratio: number }) => Promise<void>;
   /** 浮窗控件回调：prev/next=切集，close=返回主页面继续播 */
   'app.pipNavigate': (payload: { action: 'prev' | 'next' | 'close' }) => Promise<void>;
 
@@ -352,6 +354,11 @@ export interface Api {
   'library.bookmarkState': (payload: { id: string }) => Promise<{ bookmarked: boolean }>;
   /** 切换收藏（返回切换后的状态） */
   'library.bookmarkToggle': (payload: { id: string; title: string; cover?: string; description?: string }) => Promise<{ bookmarked: boolean }>;
+
+  /** 评论头像本地池：冷启动种子 + 成功加载缓存的缩略图（data URL）；加载失败/慢时用池内头像兜底 */
+  'avatar.pool': () => Promise<string[]>;
+  /** 缓存一张网络头像（下载+缩略+落盘），返回该图 data URL */
+  'avatar.cache': (payload: { url: string }) => Promise<string | null>;
 }
 
 export type ApiName = keyof Api;

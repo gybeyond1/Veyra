@@ -43,8 +43,9 @@ function pageNumber(value) {
 
 function normalizeType(value) {
   const type = text(value || 'short').toLowerCase();
-  if (type !== 'short' && type !== 'comic') {
-    const error = new Error('type 必须是 short 或 comic'); error.statusCode = 400; throw error;
+  // all = 短剧 + 漫剧一起按排名显示（对齐手机端热播榜：两个榜按名次交错合并）。
+  if (type !== 'short' && type !== 'comic' && type !== 'all') {
+    const error = new Error('type 必须是 short、comic 或 all'); error.statusCode = 400; throw error;
   }
   return type;
 }
@@ -72,6 +73,7 @@ function categoryUrl(query) {
   } else if (type === 'comic') {
     url = `${SITE}/rank/hot-comic-drama`;
   } else {
+    // short 与 all 都落到短剧精选；all 的两路合并由 category() 单独处理。
     url = `${SITE}/category?tab=1&sort_type=1`;
   }
   if (type === 'comic' && !slug) return `${url}?page=${page}`;
@@ -346,8 +348,44 @@ function createHongguoContent(fetchText) {
     return { items, query: keyword, base, counts: { total: items.length } };
   }
 
+  /* 「全部」= 短剧 + 漫剧一起按排名显示（对齐手机端热播榜）。
+   * 短剧走精选流（tab=1），漫剧走热榜（rank/hot-comic-drama），两路各自带热度顺序。
+   * 按名次交错合并（1 短 1 漫），保证开头就两种都有、且各自内部按排名；按 id 去重。
+   * 两路都挂才报错；只挂一路就用另一路兜底，不让「全部」整页空掉。 */
+  async function mergedCategory(query) {
+    const { page } = normalizeQuery({ ...query, type: 'short' });
+    const [shortResult, comicResult] = await Promise.allSettled([
+      category({ ...query, type: 'short' }),
+      category({ ...query, type: 'comic' }),
+    ]);
+    const shortOk = shortResult.status === 'fulfilled' ? shortResult.value : null;
+    const comicOk = comicResult.status === 'fulfilled' ? comicResult.value : null;
+    if (!shortOk && !comicOk) {
+      throw (shortResult.status === 'rejected' && shortResult.reason) ||
+        (comicResult.reason || new Error('全部榜单暂无内容'));
+    }
+    const shorts = (shortOk && shortOk.items) || [];
+    const comics = (comicOk && comicOk.items) || [];
+    // 交错合并：s0,c0,s1,c1,…；某路短了就把剩下那路顺序补齐
+    const merged = [], seen = new Set();
+    const push = (item, kind) => {
+      if (!item || !item.id || seen.has(item.id)) return;
+      seen.add(item.id); merged.push({ ...item, type: kind });
+    };
+    for (let i = 0; i < Math.max(shorts.length, comics.length); i++) {
+      push(shorts[i], 'short'); push(comics[i], 'comic');
+    }
+    // 两路任一路还有下一页，就允许继续翻（全部榜单只增不漏）
+    const hasMore = Boolean((shortOk && shortOk.nextPage) || (comicOk && comicOk.nextPage));
+    return {
+      items: merged, type: 'all', slug: '', page, nextPage: hasMore ? page + 1 : null,
+      tabs: [], total: (Number(shortOk && shortOk.total) || 0) + (Number(comicOk && comicOk.total) || 0),
+    };
+  }
+
   async function category(query) {
     const normalized = normalizeQuery(query);
+    if (normalized.type === 'all' && !normalized.slug) return mergedCategory(query);
     const html = await fetchText(categoryUrl(normalized), 10000);
     return parseCategory(html, normalized);
   }

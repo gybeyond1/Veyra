@@ -79,7 +79,7 @@ export function cachedHome(source: ContentSource): HomePayload | null {
 
 export function cachedCategory(source: ContentSource, params: { type?: string; slug?: string; page?: number }): CategoryPayload | null {
   const page = Math.min(100, Math.max(1, Number(params.page) || 1));
-  return readCache<CategoryPayload>(`cat:${scope(source)}:${params.type || 'short'}:${params.slug || ''}:${page}`);
+  return readCache<CategoryPayload>(`cat:${scope(source)}:${params.type || 'all'}:${params.slug || ''}:${page}`);
 }
 
 export function cachedDetail(source: ContentSource, id: string): SeriesDetail | null {
@@ -108,13 +108,14 @@ export async function category(
   params: { type?: string; slug?: string; page?: number },
 ): Promise<CategoryPayload> {
   const page = Math.min(100, Math.max(1, Number(params.page) || 1));
-  const cacheKey = `cat:${scope(source)}:${params.type || 'short'}:${params.slug || ''}:${page}`;
+  const kind = params.type || 'all'; // all=短剧+漫剧混合；不能降级成 short
+  const cacheKey = `cat:${scope(source)}:${kind}:${params.slug || ''}:${page}`;
   if (source === 'huangguo') {
     const payload = await privateSource.category(params.slug || '', page);
     writeCache(cacheKey, payload);
     return payload;
   }
-  const query = { type: params.type === 'comic' ? 'comic' : 'short', slug: params.slug || '', page };
+  const query = { type: kind === 'comic' ? 'comic' : kind === 'short' ? 'short' : 'all', slug: params.slug || '', page };
   const data = await serverModules().content.category(query);
   const items = toCards(data?.items);
   const payload = {

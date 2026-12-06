@@ -10,47 +10,60 @@ import { userDataDir } from './paths';
  * 且 flag / 环境差异大，Windows 真机上出现过「点了完全没反应」。
  * 独立 BrowserWindow 是 Electron 基础能力，必定能弹出；控件条完全自定义。
  *
+ * 无边框纯视频浮窗：没有系统标题栏、没有标题文字、没有黑边，画面铺满整个小窗。
+ * 浮窗加载后按视频真实宽高比调整窗口尺寸（object-fit:cover 铺满），像原生 PiP。
+ * 平时只有画面；鼠标移上去才淡入一排纯图标控件（上一集/下一集/暂停播放/返回/关闭）。
+ *
  * 声音从浮窗出，主窗口点击进入后由渲染层暂停并最小化。
- * 浮窗里点「上一集 / 下一集 / 返回 Veyra」通过 window.veyra.call('app.pipNavigate') 回调主进程，
- * 主进程再 emit 给主渲染页执行真正的切集 / 恢复。
+ * 浮窗里点控件通过 window.veyra.call('app.pipNavigate' | 'app.pipResize') 回调主进程。
  */
 
 let pipWindow: BrowserWindow | null = null;
 /** 主渲染页发来的 navigate 回调：由 ipc.ts 注入，emit 一个 pip 事件给主页面 */
 let onNavigate: ((action: 'prev' | 'next' | 'close') => void) | null = null;
+/** 最近一次视频宽高比，窗口缩放时用于重新贴合视频比例 */
+let lastRatio = 0;
 
 export function setNavigateHandler(handler: (action: 'prev' | 'next' | 'close') => void): void {
   onNavigate = handler;
 }
 
 function pipHtml(): string {
-  // 自包含页面：一个 video + 底部自定义控件条。所有图标内联 SVG，不依赖外部资源。
+  // 自包含页面：一个铺满的 video + hover 才显示的纯图标控件条。图标全内联 SVG。
   return `<!doctype html><html><head><meta charset="utf-8"><style>
-    html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:system-ui,"Microsoft YaHei",sans-serif;}
-    video{position:absolute;top:0;left:0;width:100%;height:calc(100% - 52px);object-fit:contain;background:#000;}
-    .bar{position:absolute;left:0;right:0;bottom:0;height:52px;display:flex;align-items:center;justify-content:center;gap:10px;
-      background:linear-gradient(to top,rgba(0,0,0,.96),rgba(0,0,0,.7));padding:0 12px;box-sizing:border-box;}
-    .bar button{height:34px;min-width:34px;padding:0 10px;display:inline-flex;align-items:center;justify-content:center;gap:6px;
-      border:1px solid rgba(255,255,255,.2);border-radius:9px;background:rgba(255,255,255,.09);color:#eef2f8;
-      font-size:13px;line-height:1;cursor:pointer;user-select:none;}
-    .bar button:hover:not(:disabled){background:rgba(255,255,255,.22);}
-    .bar button:disabled{opacity:.32;cursor:default;}
-    .bar button svg{width:18px;height:18px;display:block;}
-    .bar button.back{color:#f3c669;border-color:rgba(243,198,105,.5);background:rgba(243,198,105,.14);}
-    .title{position:absolute;top:10px;left:14px;color:#fff;font-size:15px;font-weight:600;
-      text-shadow:0 1px 4px #000;max-width:70%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;pointer-events:none;}
-    .ep{position:absolute;top:32px;left:14px;color:#cfd6e0;font-size:12px;text-shadow:0 1px 3px #000;pointer-events:none;}
+    html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;font-family:system-ui,"Microsoft YaHei",sans-serif;}
+    /* 视频铺满整个小窗，不留黑边；窗口尺寸由主进程按视频比例贴合，所以 cover 不会裁掉内容 */
+    #v{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;}
+    /* 平时只有画面；鼠标进入窗口才淡入控件。拖拽区放最上层空白处，控件 no-drag 保证可点 */
+    .bar{position:absolute;left:0;right:0;bottom:0;height:64px;display:flex;align-items:center;justify-content:center;gap:8px;
+      padding:0 12px;box-sizing:border-box;opacity:0;transition:opacity .18s ease;
+      background:linear-gradient(to top,rgba(0,0,0,.82),rgba(0,0,0,0));pointer-events:none;}
+    body:hover .bar{opacity:1;}
+    .bar button{pointer-events:auto;width:40px;height:40px;padding:0;display:inline-flex;align-items:center;justify-content:center;
+      border:1px solid rgba(255,255,255,.22);border-radius:50%;background:rgba(10,12,16,.55);color:#fff;
+      cursor:pointer;user-select:none;backdrop-filter:blur(8px);transition:background .15s ease,transform .15s ease,opacity .15s ease;}
+    .bar button:hover:not(:disabled){background:rgba(255,255,255,.24);transform:translateY(-2px);}
+    .bar button:active:not(:disabled){transform:translateY(0);}
+    .bar button:disabled{opacity:.3;cursor:default;}
+    .bar button svg{width:20px;height:20px;display:block;}
+    .bar button.back{color:#f3c669;border-color:rgba(243,198,105,.55);background:rgba(80,58,16,.55);}
+    .bar button.close{color:#ff7b7b;border-color:rgba(255,123,123,.5);}
+    /* 视频区可拖动整窗（原生 PiP 那样能拖着走），控件覆盖在上面且 no-drag */
+    #v{-webkit-app-region:drag;app-region:drag;}
+    .bar{-webkit-app-region:no-drag;app-region:no-drag;}
   </style></head><body>
     <video id="v" playsinline autoplay></video>
-    <div class="title" id="title"></div>
-    <div class="ep" id="ep"></div>
     <div class="bar">
-      <button id="prev" title="上一集"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM19 5v14l-11-7z"/></svg>上一集</button>
+      <button id="prev" title="上一集"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2.2v14H6zM19 5v14l-11-7z"/></svg></button>
       <button id="play" title="播放/暂停"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
-      <button id="next" title="下一集"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM5 5v14l11-7z"/></svg>下一集</button>
+      <button id="next" title="下一集"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M15.8 5H18v14h-2.2zM5 5v14l11-7z"/></svg></button>
       <button id="back" class="back" title="返回 Veyra 继续播放">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="4.5" width="19" height="15" rx="2"/><rect x="11.5" y="11.5" width="8" height="6" rx="1" fill="currentColor" stroke="none"/></svg>
-        返回 Veyra
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 9V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-6"/><path d="M9 15l-5-3 5-3"/>
+        </svg>
+      </button>
+      <button id="close" class="close" title="关闭画中画">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
       </button>
     </div>
     <script>
@@ -60,9 +73,13 @@ function pipHtml(): string {
       const setPlayIcon = () => { document.getElementById('play').innerHTML = v.paused ? playSvg : pauseSvg; };
       v.addEventListener('play', setPlayIcon);
       v.addEventListener('pause', setPlayIcon);
+      // 拿到真实宽高比就通知主进程贴合窗口；切集换了不同比例的视频会再触发
+      v.addEventListener('loadedmetadata', () => {
+        if (v.videoWidth > 0 && v.videoHeight > 0) {
+          window.veyra.call('app.pipResize', { ratio: v.videoWidth / v.videoHeight }).catch(()=>{});
+        }
+      });
       window.applyStream = (s) => {
-        if (s.title) document.getElementById('title').textContent = s.title;
-        if (s.episode) document.getElementById('ep').textContent = '第 ' + s.episode + ' 集';
         document.getElementById('prev').disabled = !s.prev;
         document.getElementById('next').disabled = !s.next;
         if (s.url && v.getAttribute('src') !== s.url) { v.src = s.url; v.play().catch(()=>{}); }
@@ -72,8 +89,10 @@ function pipHtml(): string {
       document.getElementById('prev').onclick = () => nav('prev');
       document.getElementById('next').onclick = () => nav('next');
       document.getElementById('back').onclick = () => nav('close');
+      document.getElementById('close').onclick = () => nav('close');
       document.addEventListener('keydown', (e) => {
         if (e.code === 'Space') { e.preventDefault(); v.paused ? v.play().catch(()=>{}) : v.pause(); }
+        if (e.code === 'Escape') nav('close');
       });
     </script>
   </body></html>`;
@@ -91,6 +110,17 @@ function pipHtmlPath(): string {
   return file;
 }
 
+/** 按视频宽高比把窗口贴合成画面比例，让视频铺满、无黑边。
+ *  以宽度 560 为基准，高度 = 宽/比例，限制在 [300, 720] 之间，避免极端比例撑太大/太小。 */
+export function resize(ratio?: number): void {
+  if (!pipWindow || pipWindow.isDestroyed()) return;
+  if (typeof ratio === 'number' && ratio > 0 && Number.isFinite(ratio)) lastRatio = ratio;
+  const r = lastRatio || 16 / 9;
+  const width = 560;
+  const height = Math.round(Math.min(720, Math.max(300, width / r)));
+  pipWindow.setContentSize(width, height);
+}
+
 export async function open(payload: {
   url: string;
   title: string;
@@ -103,17 +133,20 @@ export async function open(payload: {
     setStream(payload);
     return;
   }
+  lastRatio = 0;
   const win = new BrowserWindow({
     width: 560,
     height: 340,
-    minWidth: 360,
-    minHeight: 220,
+    minWidth: 320,
+    minHeight: 200,
     backgroundColor: '#000000',
-    title: `画中画 · ${payload.title || 'Veyra'}`,
+    // 无边框：不要系统标题栏/最小化最大化关闭，纯视频小窗
+    frame: false,
+    titleBarStyle: 'hidden',
+    resizable: true,
     autoHideMenuBar: true,
     alwaysOnTop: true,
     skipTaskbar: true,
-    resizable: true,
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.cjs'),
       contextIsolation: true,
@@ -127,7 +160,7 @@ export async function open(payload: {
   win.on('closed', () => {
     if (pipWindow === win) {
       pipWindow = null;
-      // 用户点浮窗系统 ✕ 关闭：等同「返回 Veyra」，让主页面恢复播放
+      // 用户关掉浮窗：等同「返回 Veyra」，让主页面恢复播放
       onNavigate?.('close');
     }
   });

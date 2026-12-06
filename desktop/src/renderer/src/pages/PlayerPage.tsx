@@ -3,7 +3,10 @@ import Hls from 'hls.js';
 import { call, errorText } from '../api';
 import { pickCover } from '../titleCover';
 import type { CommentItem, DanmakuItem, SeriesDetail, RelatedItem, ProducerInfo, DownloadTarget, DownloadDispatchResult } from '@shared/types';
+import { planLanes, visibleScroll, repeatTexts, pinColor, FLY_SEC, REPEAT_MIN, PIN_HOLD_SEC, type VisibleItem } from '../danmakuEngine';
+import { convertEmoji } from '../emojiText';
 import Cover from '../components/Cover';
+import CommentAvatar from '../components/CommentAvatar';
 import { rememberCover } from '../titleCover';
 
 /** 卡片标题：超出宽度时渐隐、悬停跑马灯（照抄详情页制作方作品卡） */
@@ -149,6 +152,8 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [danmaku, setDanmaku] = useState<DanmakuItem[]>([]);
   const [comments, setComments] = useState<CommentItem[]>([]);
+  /** 本地头像池（冷启动种子 + 已缓存缩略图），评论头像加载不出/慢时随机补位 */
+  const [avatarPool, setAvatarPool] = useState<string[]>([]);
   const [commentsLoading, setCommentsLoading] = useState(false);
   /** 评论分页：游标 + 是否还有下一页；滚到底自动续拉，不再只显示 20 条 */
   const [commentsCursor, setCommentsCursor] = useState('');
@@ -164,10 +169,14 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   const danmakuFetching = useRef(false);
   /** 每条弹幕首次进入画面的播放秒数：据此算一次固定 animationDelay，之后不再变 */
   const danmakuBorn = useRef<Map<string, number>>(new Map());
-  /** 每条弹幕 id 分配到的轨道（0-5），一旦分配就固定，避免重排导致跳轨/重叠 */
+  /** 轨道分配缓存（拖动 seek 时清空重算） */
   const danmakuLane = useRef<Map<string, number>>(new Map());
   /** 当前视频时间（秒），弹幕按时间轴挂载；只在弹幕开启时更新，避免每 250ms 全量重渲染 */
   const [playTime, setPlayTime] = useState(0);
+  /** 置顶悬停弹幕（重复>=3 的刷屏文本聚合）：{ key, text, color, born } */
+  const [pinned, setPinned] = useState<{ key: string; text: string; color: string; born: number }[]>([]);
+  /** 已弹过的置顶文本 -> 上次触发的播放秒数，避免同一波刷屏反复弹 */
+  const pinShown = useRef<Map<string, number>>(new Map());
   /** 只有红果在线内容才有弹幕评论；本地文件/其它设备/私密源不显示入口 */
   const canSocial = source === 'hongguo' && !localTaskId && !remoteUrl;
 
@@ -531,45 +540,99 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
 
   const vid = vidsRef.current[episode - 1] || '';
 
-  /* ---- 弹幕：一次拉整集，播到覆盖末尾再续拉，绝不再「飘两下就没」 ---- */
+  /* ---- 弹幕：开启/切集时把整集分页拉全，绝不再「这一波跑完就没」 ----
+   * 旧逻辑靠后端 nextMS 判断覆盖末尾，但后端在接口没给 next 时用 30 分钟兜底，
+   * 前端误以为已覆盖到 30 分钟而停止续拉，实际只拿到开头一页 —— 播完那页就空屏。
+   * 新逻辑：循环分页拉到「连续两页无新增」或触碰视频时长，用合理步长兜底异常 next。 */
   useEffect(() => {
     if (!canSocial || !danmakuOn || !vid) return;
-    let alive = true;
     setDanmaku([]);
     danmakuUntil.current = 0;
     danmakuBorn.current.clear();
+    danmakuLane.current.clear();
+    setPinned([]);
+    pinShown.current.clear();
     setDanmakuError('');
-    return () => { alive = false; };
+    void fetchAllDanmaku();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canSocial, danmakuOn, vid, id, episode]);
 
-  // 拉取一段弹幕（从 from 毫秒起，覆盖到整集末尾），追加去重；失败把原因显示出来
-  const fetchDanmaku = (from: number) => {
+  /** 分页拉全整集弹幕：next 异常时用固定步长推进，连续两页无新增才停，避免死拉 */
+  const fetchAllDanmaku = async () => {
     if (!vid || danmakuFetching.current) return;
     danmakuFetching.current = true;
-    // start 必须是「毫秒」：接口按 start_offset_time(ms) 返回从该时间点起的一段弹幕（一段约 30s）。
-    // 之前误传秒（from/1000），导致续拉每次都取回开头 30s、随后被判成已取到 30 分钟处而停止 ——
-    // 漫剧开头弹幕密集看着正常，真人短剧开头没弹幕就整集空屏。手机端传的就是毫秒。
-    call<{ items: DanmakuItem[]; nextMS?: number; durationMS?: number }>(
-      'catalog.danmaku', { series: id, episode: vid, start: Math.floor(from), duration: 1800000 },
-    )
-      .then((data) => {
-        if (!Array.isArray(data?.items)) { setDanmakuError('弹幕接口没返回数据'); return; }
+    const seen = new Set<string>();
+    const acc: DanmakuItem[] = [];
+    let from = 0;
+    let emptyRun = 0;
+    const MAX_PAGE = 80;
+    try {
+      for (let page = 0; page < MAX_PAGE; page++) {
+        // start 必须是毫秒：接口按 start_offset_time(ms) 返回从该点起的一段（约 30s / 90 条）
+        const data = await call<{ items: DanmakuItem[]; nextMS?: number; durationMS?: number }>(
+          'catalog.danmaku', { series: id, episode: vid, start: Math.floor(from), duration: 1800000 },
+        );
+        if (!Array.isArray(data?.items)) { setDanmakuError('弹幕接口没返回数据'); break; }
         setDanmakuError('');
-        setDanmaku((current) => {
-          const merged = [...current];
-          const seen = new Set(merged.map((d) => d.id));
-          for (const d of data.items) if (!seen.has(d.id)) { merged.push(d); seen.add(d.id); }
-          merged.sort((a, b) => a.timeMS - b.timeMS);
-          return merged;
-        });
-        const until = typeof data.nextMS === 'number' && data.nextMS > from ? data.nextMS : from + 1800000;
-        danmakuUntil.current = until;
-      })
-      .catch((issue) => {
-        setDanmakuError(`弹幕取数失败：${errorText(issue)}`);
-      })
-      .finally(() => { danmakuFetching.current = false; });
+        let added = 0;
+        for (const d of data.items) {
+          if (!d || !d.id || seen.has(d.id)) continue;
+          seen.add(d.id); acc.push(d); added++;
+        }
+        // 逐页增量展示：用户开启弹幕瞬间就能看到开头那批，不必等整集拉完
+        if (added > 0) {
+          const snapshot = [...acc].sort((a, b) => a.timeMS - b.timeMS);
+          setDanmaku(snapshot);
+        }
+        // next 只在合理区间内信任，否则按 30s 步长推进（后端空页会用 30 分钟兜底，不能信）
+        let next = Number(data?.nextMS);
+        if (!Number.isFinite(next) || next <= from || next > from + 120000) next = from + 30000;
+        from = next;
+        // 已知视频时长且已越过：停
+        const durSec = Number(videoRef.current?.duration);
+        if (Number.isFinite(durSec) && durSec > 0 && from > durSec * 1000 + 30000) break;
+        // 连续两页无新增：真没更多弹幕了
+        if (added === 0) { emptyRun++; if (emptyRun >= 2) break; } else emptyRun = 0;
+      }
+      danmakuUntil.current = from;
+    } catch (issue) {
+      setDanmakuError(`弹幕取数失败：${errorText(issue)}`);
+    } finally {
+      danmakuFetching.current = false;
+    }
   };
+
+  /* ---- 评论头像本地池：打开评论时拉一次，按作者稳定分配且同屏去重 ---- */
+  useEffect(() => {
+    if (!canSocial || !commentsOpen) return;
+    void call<string[]>('avatar.pool').then(setAvatarPool).catch(() => setAvatarPool([]));
+  }, [canSocial, commentsOpen]);
+
+  /** 给一条评论分配兜底头像：作者名 hash 定基准，遇到被前面评论占用的就线性探测下一个，
+   *  保证同一屏（同一批评论）里不同作者不撞图；同一作者始终同一张，视觉稳定。 */
+  const commentFallbacks = useMemo(() => {
+    const used = new Set<number>();
+    const byAuthor = new Map<string, string>();
+    const result: string[] = [];
+    for (const c of comments) {
+      const author = (c.author || '?').trim();
+      const cached = byAuthor.get(author);
+      if (cached !== undefined) { result.push(cached); continue; }
+      const poolSize = avatarPool.length;
+      let pick = '';
+      if (poolSize > 0) {
+        let h = 0;
+        for (let i = 0; i < author.length; i++) h = (h * 31 + author.charCodeAt(i)) >>> 0;
+        let idx = h % poolSize;
+        for (let step = 0; step < poolSize && used.has(idx); step++) idx = (idx + 1) % poolSize;
+        used.add(idx);
+        pick = avatarPool[idx];
+      }
+      byAuthor.set(author, pick);
+      result.push(pick);
+    }
+    return result;
+  }, [comments, avatarPool]);
 
   /* ---- 评论：抽屉打开时拉第一页，失败显示真实原因，不阻断播放 ---- */
   useEffect(() => {
@@ -621,52 +684,75 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 60) loadMoreComments();
   };
 
-  /** 视频播放时更新弹幕时间轴；首次拉一次，播到覆盖末尾前再续拉下一段 */
+  /** 视频播放时更新弹幕时间轴（弹幕已一次性拉全，不再逐段续拉） */
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !danmakuOn || !vid) return;
-    const tick = () => {
+    const tick = () => setPlayTime(video.currentTime);
+    // 拖动/跳转进度条：清掉 born/lane/置顶状态，让弹幕按新位置重新挂载，
+    // 否则旧 born 会让 delay 算出巨大偏移，所有弹幕挤在一起同时出现（重叠根源）。
+    const onSeek = () => {
+      danmakuBorn.current.clear();
+      danmakuLane.current.clear();
+      pinShown.current.clear();
+      setPinned([]);
       setPlayTime(video.currentTime);
-      const ms = video.currentTime * 1000;
-      if (danmakuUntil.current === 0) fetchDanmaku(0);
-      else if (ms > danmakuUntil.current - 45000) fetchDanmaku(danmakuUntil.current);
     };
     video.addEventListener('timeupdate', tick);
-    return () => video.removeEventListener('timeupdate', tick);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [danmakuOn, url, vid, id]);
+    video.addEventListener('seeking', onSeek);
+    return () => {
+      video.removeEventListener('timeupdate', tick);
+      video.removeEventListener('seeking', onSeek);
+    };
+  }, [danmakuOn, url, vid]);
 
   /**
-   * 弹幕轨道分配：按出现时间先后给每条弹幕安排一条「空闲」轨道。
-   * 一条弹幕从出现到飘出屏幕约 9 秒，这期间它占用的轨道不能再塞新弹幕，
-   * 否则两条会在同一高度重叠。轨道一旦分配就固定（存 ref），保证动画不跳。
-   * 只提前 0.4s 挂上、飘过后留到 9.3s 才卸，保证每条完整飘出、离屏不突然消失。
+   * 弹幕调度（见 danmakuEngine）：轨道按绝对时间轴预分配，同轨道不重叠、全忙丢弃；
+   * born 在首次进入画面时固定，拖动 seek 时由 onSeek 清空重算，杜绝叠成一坨。
    */
-  const liveDanmaku = useMemo(() => {
-    if (!danmakuOn) return [];
-    const window = danmaku.filter((d) => d.timeMS / 1000 >= playTime - 9.3 && d.timeMS / 1000 <= playTime + 0.4);
-    // 每条轨道上一条弹幕出现的秒数；-99 表示空闲
-    const laneFreeAt = [-99, -99, -99, -99, -99, -99];
-    const result: { d: DanmakuItem; born: number; lane: number }[] = [];
-    for (const d of window) {
-      const appear = d.timeMS / 1000;
-      let lane = danmakuLane.current.get(d.id);
-      if (lane === undefined) {
-        // 找一条在 appear 时刻已经空出来的轨道（上一条飘满 9s 走人）
-        let pick = laneFreeAt.findIndex((freeAt) => freeAt <= appear - 9);
-        if (pick < 0) {
-          // 6 条都在忙：挑最早空出来的那条，宁可挤一点也不堆在同一条
-          pick = laneFreeAt.indexOf(Math.min(...laneFreeAt));
-        }
-        lane = pick;
-        danmakuLane.current.set(d.id, lane);
+  // 轨道计划只在弹幕集合变化时算一次（不是每帧重排）
+  const lanePlan = useMemo(() => (danmakuOn ? planLanes(danmaku) : null), [danmakuOn, danmaku]);
+  const liveDanmaku: VisibleItem[] = useMemo(() => {
+    if (!danmakuOn || !lanePlan || danmaku.length === 0) return [];
+    return visibleScroll(danmaku, lanePlan, danmakuBorn.current, playTime).slice(-40);
+  }, [danmakuOn, danmaku, lanePlan, playTime]);
+
+  /** 重复>=REPEAT_MIN 的刷屏文本聚合成置顶悬停弹幕：随机色、停留 PIN_HOLD_SEC 后自动淡出 */
+  useEffect(() => {
+    if (!danmakuOn || danmaku.length === 0) return;
+    const now = Date.now();
+    const repeats = repeatTexts(danmaku, playTime, FLY_SEC, REPEAT_MIN);
+    if (repeats.length === 0) return;
+    // 清理已过期的置顶弹幕
+    setPinned((cur) => {
+      let changed = cur.some((p) => now - p.born > PIN_HOLD_SEC * 1000);
+      let next = cur.filter((p) => now - p.born <= PIN_HOLD_SEC * 1000);
+      for (const r of repeats) {
+        const last = pinShown.current.get(r.text) ?? -999;
+        // 同一文本 12 秒内只弹一次，避免每帧重复触发
+        if (playTime - last < 12) continue;
+        pinShown.current.set(r.text, playTime);
+        next = [...next, { key: `${r.text}-${now}`, text: r.text, color: pinColor(r.text), born: now }];
+        changed = true;
       }
-      laneFreeAt[lane] = appear;
-      if (!danmakuBorn.current.has(d.id)) danmakuBorn.current.set(d.id, playTime);
-      result.push({ d, born: danmakuBorn.current.get(d.id)!, lane });
-    }
-    return result.slice(-40);
+      return changed ? next : cur;
+    });
   }, [danmakuOn, danmaku, playTime]);
+
+  // 置顶弹幕停留到点后自动淡出移除（按最早到期时间定时；暂停时 playTime 不动也能消失）
+  useEffect(() => {
+    if (pinned.length === 0) return;
+    const now = Date.now();
+    const earliest = Math.min(...pinned.map((p) => p.born + PIN_HOLD_SEC * 1000));
+    const timer = window.setTimeout(() => {
+      const t = Date.now();
+      setPinned((cur) => {
+        const next = cur.filter((p) => t - p.born <= PIN_HOLD_SEC * 1000);
+        return next.length === cur.length ? cur : next;
+      });
+    }, Math.max(50, earliest - now + 60));
+    return () => window.clearTimeout(timer);
+  }, [pinned]);
 
   const numbers = list.length ? list : episodes || [];
   const index = numbers.indexOf(episode);
@@ -1008,25 +1094,28 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
           <>
             {/* 注意：不能加 disablePictureInPicture，否则下面自绘的画中画按钮点了没反应 */}
             <video ref={videoRef} playsInline preload="auto" controlsList="nodownload noplaybackrate" />
-            {/* 时间轴弹幕：只在画面顶部 1/3 飘，pointer-events:none 不挡播放控制 */}
+            {/* 时间轴弹幕：顶部轨道飘屏，轨道由引擎按绝对时间分配、同轨不重叠；pointer-events:none 不挡控制 */}
             {canSocial && danmakuOn && liveDanmaku.length > 0 && (
               <div className="danmaku-layer" aria-hidden="true">
-                {liveDanmaku.map(({ d, born, lane }) => {
-                  // animation-delay 允许为负：负值 = 动画已经飘了这么久。
-                  // 这样「开启弹幕时那些已过时间点的弹幕」会直接出现在屏幕对应位置，
-                  // 而不是全被 clamp 成 0 一起从右边挤出来（那正是重叠+卡顿的根源）。
-                  const delay = d.timeMS / 1000 - born;
-                  // 顶部 1/3：6% 起、6 条轨道、每条间隔 5% → 最高 31%；轨道由 lane 固定，不再重叠
-                  return (
-                    <span
-                      key={d.id}
-                      className="danmaku-item"
-                      style={{ top: `${6 + lane * 5}%`, animationDelay: `${delay}s` }}
-                    >
-                      {d.text}
-                    </span>
-                  );
-                })}
+                {liveDanmaku.map(({ d, lane, delay }) => (
+                  <span
+                    key={d.id}
+                    className="danmaku-item"
+                    style={{ top: `${5 + lane * 3.4}%`, animationDelay: `${delay}s` }}
+                  >
+                    {convertEmoji(d.text)}
+                  </span>
+                ))}
+              </div>
+            )}
+            {/* 置顶悬停弹幕：重复>=3 的刷屏文本，随机色、固定顶部居中、停留后自动淡出 */}
+            {canSocial && danmakuOn && pinned.length > 0 && (
+              <div className="danmaku-pinned" aria-hidden="true">
+                {pinned.map((p) => (
+                  <span key={p.key} className="danmaku-pin-item" style={{ color: p.color }}>
+                    {convertEmoji(p.text)}
+                  </span>
+                ))}
               </div>
             )}
             {/* ---- 自定义控制条：播放/进度/倍速/画中画/弹幕/评论/上下集/静音/全屏 全在这一条 ---- */}
@@ -1272,14 +1361,12 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
                 </div>
               )}
               {!commentsLoading && !commentsError && comments.length === 0 && <p className="comments-tip">这一集暂时没有评论</p>}
-              {comments.map((c) => (
+              {comments.map((c, ci) => (
                 <div className="comment-row" key={c.id}>
-                  <div className="comment-avatar">
-                    {c.avatar && <img src={c.avatar} alt="" />}
-                  </div>
+                  <CommentAvatar src={c.avatar || ''} fallback={commentFallbacks[ci] || ''} name={c.author || '?'} />
                   <div className="comment-main">
                     <div className="comment-author">{c.author || '网友'}</div>
-                    <div className="comment-text">{c.content}</div>
+                    <div className="comment-text">{convertEmoji(c.content)}</div>
                     {c.likes > 0 && <div className="comment-likes">♡ {c.likes}</div>}
                   </div>
                 </div>
