@@ -49,15 +49,38 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
 
   const menuRef = useRef<HTMLDivElement | null>(null);
 
-  /** 首页每日壁纸：进首页拉一次（主进程按日期缓存，同一天不重复请求），拿到本地 URL 铺满全屏 */
+  /**
+   * 首页每日壁纸：先拿本地已有图（换日时是昨天那张）立刻铺上，不卡首屏；
+   * 主进程后台拉到今天的新图会推 wallpaper.updated，收到后交叉淡入替换。
+   */
   const [wallpaper, setWallpaper] = useState('');
+  const [prevWallpaper, setPrevWallpaper] = useState('');
+  const wallpaperRef = useRef('');
+  const swapWallpaper = useCallback((url: string) => {
+    if (!url || wallpaperRef.current === url) return;
+    setPrevWallpaper(wallpaperRef.current);
+    wallpaperRef.current = url;
+    setWallpaper(url);
+  }, []);
   useEffect(() => {
     let alive = true;
     call<{ url: string }>('app.wallpaper')
-      .then((res) => { if (alive && res?.url) setWallpaper(res.url); })
+      .then((res) => { if (alive) swapWallpaper(res?.url || ''); })
       .catch(() => undefined); // 壁纸拉不到不影响首页内容
-    return () => { alive = false; };
-  }, []);
+    const off = window.veyra.onEvent((event) => {
+      if (event.type === 'wallpaper.updated') {
+        swapWallpaper((event.data as { url?: string } | null)?.url || '');
+      }
+    });
+    return () => { alive = false; off(); };
+  }, [swapWallpaper]);
+
+  // 新图淡入完成后撤掉底下的旧图（和 CSS wallpaper-in 的 700ms 对齐）
+  useEffect(() => {
+    if (!prevWallpaper) return;
+    const timer = window.setTimeout(() => setPrevWallpaper(''), 850);
+    return () => window.clearTimeout(timer);
+  }, [prevWallpaper]);
 
   const searching = Boolean(keyword);
   const [hits, setHits] = useState<SeriesCard[]>([]);
@@ -260,10 +283,24 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
     return cats.find((item) => item.slug === slug)?.name || slug;
   })();
 
-  // 全屏壁纸底：模糊 6px + 0.2 暗化遮罩，铺满窗口；内容浮其上。没拉到就纯色，不影响可用性。
-  const wallpaperBackdrop = wallpaper ? (
+  // 全屏壁纸底：模糊 6px + 0.2 暗化遮罩，铺满窗口；换日时旧图留在底层，新图淡入盖上去，不闪空白。
+  const wallpaperBackdrop = wallpaper || prevWallpaper ? (
     <>
-      <div className="home-backdrop" aria-hidden="true" style={{ backgroundImage: `url("${wallpaper.replace(/"/g, '%22')}")` }} />
+      {prevWallpaper ? (
+        <div
+          className="home-backdrop home-backdrop-prev"
+          aria-hidden="true"
+          style={{ backgroundImage: `url("${prevWallpaper.replace(/"/g, '%22')}")` }}
+        />
+      ) : null}
+      {wallpaper ? (
+        <div
+          key={wallpaper}
+          className="home-backdrop"
+          aria-hidden="true"
+          style={{ backgroundImage: `url("${wallpaper.replace(/"/g, '%22')}")` }}
+        />
+      ) : null}
       <div className="home-backdrop-mask" aria-hidden="true" />
     </>
   ) : null;

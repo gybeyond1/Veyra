@@ -11,7 +11,7 @@ import { pickCover, rememberCover } from '../titleCover';
  */
 function MarqueeTitle({ text }: { text: string }) {
   const boxRef = useRef<HTMLSpanElement>(null);
-  const [metrics, setMetrics] = useState<{ overflow: boolean; dist: number; dur: number }>({ overflow: false, dist: 0, dur: 6 });
+  const [metrics, setMetrics] = useState<{ overflow: boolean; dist: number; dur: number; gap: number }>({ overflow: false, dist: 0, dur: 6, gap: 0 });
   useEffect(() => {
     const box = boxRef.current;
     const seg = box?.querySelector('.mq-seg') as HTMLElement | null;
@@ -22,7 +22,7 @@ function MarqueeTitle({ text }: { text: string }) {
       const fontSize = parseFloat(window.getComputedStyle(box).fontSize) || 12;
       const gap = Math.round(fontSize * 3.5); // 尾部到下一轮首字留 3~4 个字，对齐 TV 端
       const dist = textW + gap;
-      setMetrics({ overflow: textW - boxW > 2, dist, dur: Math.max(5, dist / 34) }); // 34px/s，街边 LED 节奏
+      setMetrics({ overflow: textW - boxW > 2, dist, dur: Math.max(5, dist / 34), gap }); // 34px/s，街边 LED 节奏
     };
     measure();
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
@@ -36,8 +36,13 @@ function MarqueeTitle({ text }: { text: string }) {
         style={{ animationDuration: `${metrics.dur}s`, ['--mq-dist' as string]: `-${metrics.dist}px` }}
       >
         <span className="mq-seg">{text}</span>
-        <span className="mq-gap" style={{ width: `${Math.round(12 * 3.5)}px` }} aria-hidden="true" />
-        <span className="mq-seg" aria-hidden="true">{text}</span>
+        {/* 只有标题真的超出封面宽度才渲染空档+副本，短标题就显示一遍，不重复不渐隐 */}
+        {metrics.overflow && (
+          <>
+            <span className="mq-gap" style={{ width: `${metrics.gap}px` }} aria-hidden="true" />
+            <span className="mq-seg" aria-hidden="true">{text}</span>
+          </>
+        )}
       </span>
     </span>
   );

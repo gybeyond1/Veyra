@@ -26,7 +26,7 @@ import * as update from './update';
 import * as device from './device';
 import * as mpv from './mpv';
 import { info as mediaInfo, fileUrl, prepareLocal, cacheEpisode, cacheInfo, clearCache, wallpaperUrl } from './media';
-import { ensureToday as wallpaperEnsureToday } from './wallpaper';
+import { current as wallpaperCurrent, refresh as wallpaperRefresh, cleanup as wallpaperCleanup } from './wallpaper';
 import { setEmitter } from './bus';
 import { deviceName, ffmpegAvailable, isDev, lanAddress, serverDir, userDataDir } from './paths';
 
@@ -138,10 +138,23 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
 
   'app.settings': () => settings(),
 
-  // 首页每日壁纸：今天没拉过就拉一次（双重日期校验缓存），返回可显示的本地图片 URL
+  // 首页每日壁纸：先把本地已有图（换日时就是昨天那张）交出去顶住首屏，
+  // 后台再拉今天的新图；拉到后推 wallpaper.updated 让首页交叉淡入替换，
+  // 等淡入完成再删旧图，避免旧图还在显示时被删成 404。
   'app.wallpaper': async () => {
-    const fileName = await wallpaperEnsureToday();
-    return { url: fileName ? wallpaperUrl(fileName) : '' };
+    const initial = wallpaperCurrent();
+    void wallpaperRefresh().then((fresh) => {
+      if (!fresh) return;
+      if (fresh === initial) {
+        // 今天已缓存：顺手清掉上次退出前没来得及删的旧图，避免残留
+        wallpaperCleanup(fresh);
+        return;
+      }
+      emit('wallpaper.updated', { url: wallpaperUrl(fresh) });
+      // 给渲染层淡入 + 图片解码留时间，再清理旧图
+      setTimeout(() => wallpaperCleanup(fresh), 8000);
+    }).catch(() => undefined);
+    return { url: initial ? wallpaperUrl(initial) : '' };
   },
 
   // 画中画：进入 PiP 时把主窗口最小化到任务栏，退出时恢复并置前。

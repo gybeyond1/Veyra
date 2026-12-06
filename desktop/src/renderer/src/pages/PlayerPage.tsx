@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { call, errorText } from '../api';
 import { pickCover } from '../titleCover';
-import type { CommentItem, DanmakuItem } from '@shared/types';
+import type { CommentItem, DanmakuItem, SeriesDetail, RelatedItem, ProducerInfo, DownloadTarget, DownloadDispatchResult } from '@shared/types';
+import Cover from '../components/Cover';
+import { rememberCover } from '../titleCover';
 
 interface Props {
   source: 'hongguo' | 'huangguo';
@@ -22,6 +24,11 @@ interface Props {
   episodes?: number[];
   onClose: () => void;
   onEpisode: (episode: number) => void;
+  /** 融合页：下载成功后刷新「我的」任务数 */
+  onDownloaded?: () => void;
+  /** 融合页：点相关作品进另一部剧的详情 */
+  onOpenRelated?: (id: string, fb: { title: string; cover: string; episodeLabel?: string; description?: string }) => void;
+  notify?: (text: string, tone?: 'info' | 'error') => void;
 }
 
 /**
@@ -30,7 +37,7 @@ interface Props {
  * 在线内容不直接连源站：交给主进程的媒体服务转一手（hls.js 带不了 Referer，
  * 红果的 CENC 流浏览器也解不了）。本地已下载的 mp4 走同一个服务的 /file。
  */
-export default function PlayerPage({ source, id, episode, title, cover, position, localTaskId, remoteUrl, episodes, onClose, onEpisode }: Props) {
+export default function PlayerPage({ source, id, episode, title, cover, position, localTaskId, remoteUrl, episodes, onClose, onEpisode, onDownloaded, onOpenRelated, notify }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [url, setUrl] = useState('');
   const [kind, setKind] = useState<'hls' | 'file'>('file');
@@ -78,6 +85,23 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   /** 只有红果在线内容才有弹幕评论；本地文件/其它设备/私密源不显示入口 */
   const canSocial = source === 'hongguo' && !localTaskId && !remoteUrl;
 
+  /* ---- 融合页右侧详情栏：复用详情页的数据，本地/投屏时优雅降级（只显示带入的标题封面） ---- */
+  const [seriesDetail, setSeriesDetail] = useState<SeriesDetail | null>(null);
+  const [related, setRelated] = useState<RelatedItem[]>([]);
+  const [producer, setProducer] = useState<ProducerInfo | null>(null);
+  const [bookmarked, setBookmarked] = useState(false);
+  const [bookmarkBusy, setBookmarkBusy] = useState(false);
+  /** 选集分组：每页固定 EP_PER_GROUP 集，每行固定 EP_COLS 个，末尾用占位补齐保证两排工整 */
+  const EP_COLS = 5;
+  const EP_PER_GROUP = EP_COLS * 4; // 20 集一页 = 4 行 × 5 列，末行不足用空格补齐
+  const [epGroup, setEpGroup] = useState(0);
+  /** 下载：选集模式 + 目标 */
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [targets, setTargets] = useState<DownloadTarget[]>([]);
+  const [target, setTarget] = useState('local');
+  const [downloading, setDownloading] = useState(false);
+
   /* ---- 自定义播放控制条状态（弃用原生 controls，去掉三点菜单、倍速/画中画提到控件条）---- */
   const [playing, setPlaying] = useState(false);
   const [curTime, setCurTime] = useState(0);
@@ -122,11 +146,14 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   useEffect(() => {
     if (localTaskId || remoteUrl) return;
     let alive = true;
-    call<{ episodes: number[]; vids?: string[] }>('catalog.detail', { id, source })
+    call<SeriesDetail>('catalog.detail', { id, source })
       .then((data) => {
-        if (!alive) return;
-        if (Array.isArray(data?.episodes) && data.episodes.length && !(episodes && episodes.length)) setList(data.episodes);
-        if (Array.isArray(data?.vids)) vidsRef.current = data.vids;
+        if (!alive || !data) return;
+        if (Array.isArray(data.episodes) && data.episodes.length && !(episodes && episodes.length)) setList(data.episodes);
+        if (Array.isArray(data.vids)) vidsRef.current = data.vids;
+        setSeriesDetail(data);
+        // 详情接口带回的好封面记下来，右侧封面卡片就不会露出坏链占位
+        if (data.cover) rememberCover(data.title || title, data.cover, id);
       })
       .catch(() => undefined);
     return () => {
@@ -134,6 +161,29 @@ export default function PlayerPage({ source, id, episode, title, cover, position
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, source, localTaskId, episode]);
+
+  // 相关作品 + 制作方：主详情就绪后异步填，失败就隐藏，不阻塞播放
+  useEffect(() => {
+    if (!canSocial) return;
+    let alive = true;
+    call<RelatedItem[]>('catalog.related', { id })
+      .then((items) => { if (alive && Array.isArray(items)) setRelated(items); })
+      .catch(() => undefined);
+    call<ProducerInfo | null>('catalog.producer', { id })
+      .then((p) => { if (alive && p?.name) setProducer(p); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [canSocial, id]);
+
+  // 收藏状态：进入时查一次，关后端/未登录保持未收藏
+  useEffect(() => {
+    if (!id) return;
+    let alive = true;
+    call<{ bookmarked: boolean }>('library.bookmarkState', { id })
+      .then((res) => { if (alive) setBookmarked(Boolean(res?.bookmarked)); })
+      .catch(() => { if (alive) setBookmarked(false); });
+    return () => { alive = false; };
+  }, [id]);
 
   useEffect(() => {
     let alive = true;
@@ -502,6 +552,67 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   const next = index >= 0 ? numbers[index + 1] : undefined;
   const prev = index > 0 ? numbers[index - 1] : undefined;
 
+  // 右侧详情栏用的标题/封面/简介：详情接口结果优先，点进来带入的兜底
+  const detailTitle = seriesDetail?.title || title || '正在播放';
+  const detailCover = pickCover(cover || seriesDetail?.cover || '', detailTitle, id);
+  const detailDesc = seriesDetail?.description || '';
+  const detailSub = [seriesDetail?.score ? `评分 ${seriesDetail.score}` : '', seriesDetail?.episodeLabel || '']
+    .filter(Boolean).join(' · ');
+  // 当前集切到别的分组时，自动翻到那一页
+  useEffect(() => {
+    if (index < 0) return;
+    setEpGroup(Math.floor(index / EP_PER_GROUP));
+  }, [index, EP_PER_GROUP]);
+  const group = Math.max(0, Math.min(epGroup, Math.ceil(numbers.length / EP_PER_GROUP) - 1));
+
+  const doNotify = (text: string, tone?: 'info' | 'error') => notify?.(text, tone);
+
+  const toggleBookmark = async () => {
+    if (bookmarkBusy) return;
+    setBookmarkBusy(true);
+    try {
+      const res = await call<{ bookmarked: boolean }>('library.bookmarkToggle', {
+        id, title: detailTitle, cover: detailCover, description: detailDesc,
+      });
+      setBookmarked(Boolean(res?.bookmarked));
+      doNotify(res?.bookmarked ? '已加入收藏（多端同步）' : '已取消收藏');
+    } catch (issue) {
+      doNotify(`收藏失败：${errorText(issue)}`, 'error');
+    } finally {
+      setBookmarkBusy(false);
+    }
+  };
+
+  const beginSelect = () => {
+    setSelecting(true);
+    setSelected(new Set());
+    // 每次进选集都刷一次设备列表
+    call<DownloadTarget[]>('downloads.targets')
+      .then((list) => {
+        setTargets(Array.isArray(list) ? list : []);
+        setTarget((cur) => (list.some((t) => t.key === cur && t.available) ? cur : 'local'));
+      })
+      .catch(() => setTargets([]));
+  };
+
+  const doDownload = async (nums: number[]) => {
+    if (!nums.length || downloading) return;
+    setDownloading(true);
+    try {
+      const result = await call<DownloadDispatchResult>('downloads.create', {
+        id, title: detailTitle, cover: detailCover, source, episodes: nums, target,
+      });
+      doNotify(result?.message || `已提交：${detailTitle}（${nums.length} 集）`);
+      onDownloaded?.();
+      setSelecting(false);
+      setSelected(new Set());
+    } catch (issue) {
+      doNotify(errorText(issue), 'error');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
   /**
    * 滚轮切集：向下滚下一集，向上滚上一集。
    * 600ms 内只认一次 —— 触控板/滚轮一次拨动会连着发好几个 wheel 事件，
@@ -582,10 +693,17 @@ export default function PlayerPage({ source, id, episode, title, cover, position
       return;
     }
     type PipWindow = Window & { document: Document };
-    const d = document as Document & {
-      requestPictureInPicture?: (opts?: { width?: number; height?: number }) => Promise<PipWindow>;
-    };
-    if (typeof d.requestPictureInPicture !== 'function') {
+    // 正确的 Document PiP 入口是 window.documentPictureInPicture.requestWindow()
+    // （不是 document.requestPictureInPicture——那个 API 根本不存在，之前一直误判成不支持、
+    //  每次都退回原生浮窗，所以自定义控件和「返回到标签页」的去除从没生效过）。
+    // 主进程已加 enable-features=DocumentPictureInPicture，Electron 33 下这个对象可用。
+    const dPip = (window as unknown as {
+      documentPictureInPicture?: {
+        requestWindow: (opts?: { width?: number; height?: number; disallowReturnToOpener?: boolean }) => Promise<PipWindow>;
+      };
+    }).documentPictureInPicture;
+    if (typeof dPip?.requestWindow !== 'function') {
+      // 兜底只有原生 video PiP（带浏览器自绘的控件）——仅在没有 Document PiP 的老版本上走到
       try {
         if (document.pictureInPictureElement) await document.exitPictureInPicture();
         else if (document.pictureInPictureEnabled) await video.requestPictureInPicture();
@@ -594,7 +712,9 @@ export default function PlayerPage({ source, id, episode, title, cover, position
     }
     let pip: PipWindow | null = null;
     try {
-      pip = await d.requestPictureInPicture({ width: 560, height: 360 });
+      // disallowReturnToOpener 去掉浮窗顶部浏览器画的「返回到标签页」按钮；
+      // 关闭/返回完全由我们自定义的「返回 Veyra」按钮接管。
+      pip = await dPip.requestWindow({ width: 560, height: 360, disallowReturnToOpener: true });
     } catch {
       /* 用户拒绝或系统不支持：退回原生 */
       try { if (document.pictureInPictureEnabled) await video.requestPictureInPicture(); } catch { /* ignore */ }
@@ -711,14 +831,13 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   }, []);
 
   return (
-    <div className="page player-page" onWheel={onWheel}>
-      {/* 全屏氛围底：加载时和播放时常驻，模糊裁剪封面铺满整个播放页窗口；
-          播放器窗口浮在它上面，加载时窗口内另放清晰封面。 */}
-      {cover && (
+    <div className="page player-page">
+      {/* 全屏氛围底：模糊裁剪封面铺满整个播放页窗口 */}
+      {detailCover && (
         <div
           className="player-backdrop"
           aria-hidden="true"
-          style={{ backgroundImage: `url("${pickCover(cover, title, id).replace(/"/g, '%22')}")` }}
+          style={{ backgroundImage: `url("${detailCover.replace(/"/g, '%22')}")` }}
         />
       )}
       <header className="player-head">
@@ -726,25 +845,20 @@ export default function PlayerPage({ source, id, episode, title, cover, position
           ← 返回
         </button>
         <div className="player-title">
-          <h1>{title || '正在播放'}</h1>
-          <p>
-            {localTaskId
-              ? '本地文件 · 合并成品'
-              : remoteUrl
-                ? `其它设备 · 在线播放${transcoding ? ' · 本机转码' : ' · 不转码'}`
-                : `第 ${episode} 集${source === 'huangguo' ? ' · 私密模式' : ''}`}
-          </p>
+          <h1>{localTaskId ? '本地文件 · 合并成品' : remoteUrl ? `其它设备 · 在线播放${transcoding ? ' · 本机转码' : ' · 不转码'}` : detailTitle}</h1>
+          <p>{localTaskId || remoteUrl ? '' : `第 ${episode} 集${source === 'huangguo' ? ' · 私密模式' : ''}`}</p>
         </div>
       </header>
 
+      {/* 融合布局：左播放器 + 右详情栏，横竖屏统一；桌面宽度足够，控件一行排开不换行 */}
+      <div className="player-main">
+        <div className="player-left">
       <div
         className="player-stage"
         ref={stageRef}
-        // 全屏时交给 CSS 的 :fullscreen 规则铺满窗口，别让内联宽高比把它框住
-        style={isFullscreen ? undefined : {
-          aspectRatio: String(videoRatio),
-          width: `min(100%, calc((100vh - 168px) * ${videoRatio}))`,
-        }}
+        onWheel={onWheel}
+        // 舞台撑满左列宽度，视频按 contain 居中；这样竖屏画面两侧留黑但控制条有整列宽度，控件全露
+        style={isFullscreen ? undefined : { aspectRatio: 'auto' }}
       >
         {error ? (
           <div className="player-error">
@@ -890,59 +1004,219 @@ export default function PlayerPage({ source, id, episode, title, cover, position
                 </div>
               </div>
             )}
-            {/* 评论抽屉：贴在播放器画面右侧滑入，遮罩只盖播放器本身，不影响标题栏和页面其它部分 */}
-            {canSocial && commentsOpen && (
-              <>
-                <div className="comments-mask" onClick={() => setCommentsOpen(false)} />
-                <aside className="comments-panel">
-                  <div className="comments-head">
-                    <h3>本集评论</h3>
-                    <button type="button" className="ghost" onClick={() => setCommentsOpen(false)}>关闭</button>
-                  </div>
-                  <div className="comments-body" ref={commentsBodyRef} onScroll={onCommentsScroll}>
-                    {commentsLoading && <p className="comments-tip">正在获取评论…</p>}
-                    {!!commentsError && (
-                      <div className="comments-tip">
-                        <p>{commentsError}</p>
-                        <button
-                          type="button"
-                          className="ghost"
-                          onClick={() => {
-                            setCommentsOpen(false);
-                            window.setTimeout(() => setCommentsOpen(true), 0);
-                          }}
-                        >
-                          重试
-                        </button>
-                      </div>
-                    )}
-                    {!commentsLoading && !commentsError && comments.length === 0 && <p className="comments-tip">这一集暂时没有评论</p>}
-                    {comments.map((c) => (
-                      <div className="comment-row" key={c.id}>
-                        <div className="comment-avatar">
-                          {c.avatar && <img src={c.avatar} alt="" />}
-                        </div>
-                        <div className="comment-main">
-                          <div className="comment-author">{c.author || '网友'}</div>
-                          <div className="comment-text">{c.content}</div>
-                          {c.likes > 0 && <div className="comment-likes">♡ {c.likes}</div>}
-                        </div>
-                      </div>
-                    ))}
-                    {commentsLoadingMore && <p className="comments-tip">正在加载更多评论…</p>}
-                    {!commentsLoading && !commentsLoadingMore && commentsHasMore && (
-                      <button type="button" className="ghost comments-more" onClick={loadMoreComments}>加载更多评论</button>
-                    )}
-                    {!commentsLoading && !commentsLoadingMore && !commentsHasMore && comments.length > 0 && (
-                      <p className="comments-tip">已经到底啦</p>
-                    )}
-                  </div>
-                </aside>
-              </>
-            )}
           </>
         )}
       </div>
+        </div>{/* /player-left */}
+
+        {/* 右详情栏：封面 / 标题 / 详情 / 当前集 / 下载收藏 / 选集列表 */}
+        <aside className="watch-side">
+          <div className="watch-side-head">
+            <div className="watch-cover"><Cover src={detailCover} alt={detailTitle} /></div>
+            <div className="watch-side-meta">
+              <h1>{detailTitle}</h1>
+              <p className="watch-sub">
+                {detailSub}
+                {producer && (
+                  <button type="button" className="detail-producer-chip" title={`制作方：${producer.name}`}>
+                    制作方 · {producer.name}
+                  </button>
+                )}
+              </p>
+              {seriesDetail?.tags && seriesDetail.tags.length > 0 && (
+                <div className="chips">
+                  {seriesDetail.tags.slice(0, 6).map((tag) => <span key={tag} className="chip static">{tag}</span>)}
+                </div>
+              )}
+              <p className="watch-desc">{detailDesc || '暂无简介'}</p>
+              <p className="watch-now">当前：第 {episode} 集</p>
+            </div>
+          </div>
+
+          <div className="watch-actions">
+            <button
+              type="button"
+              className={`ghost big${selecting ? ' on' : ''}`}
+              disabled={!numbers.length || (localTaskId ? true : false)}
+              onClick={() => { if (selecting) { setSelecting(false); setSelected(new Set()); } else beginSelect(); }}
+            >
+              {selecting ? '取消下载' : '下载'}
+            </button>
+            <button
+              type="button"
+              className={`ghost big watch-bookmark${bookmarked ? ' on' : ''}`}
+              disabled={bookmarkBusy}
+              onClick={() => void toggleBookmark()}
+              title={bookmarked ? '取消收藏' : '收藏（多端同步）'}
+            >
+              {bookmarked ? '★ 已收藏' : '☆ 收藏'}
+            </button>
+          </div>
+
+          {selecting && (
+            <div className="watch-download-bar">
+              <label className="dl-target">
+                <span>下载到</span>
+                <select value={target} onChange={(e) => setTarget(e.target.value)}>
+                  {(targets.length ? targets : [{ key: 'local', kind: 'local', name: '本机', hint: '', available: true } as DownloadTarget]).map((item) => (
+                    <option key={item.key} value={item.key} disabled={!item.available}>
+                      {item.name}{item.hint ? `（${item.hint}）` : ''}{item.available ? '' : ' · 不可用'}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="watch-download-actions">
+                <button type="button" className="ghost" onClick={() => { setSelecting(false); setSelected(new Set()); }} disabled={downloading}>取消</button>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={downloading || !selected.size}
+                  onClick={() => void doDownload([...selected].sort((a, b) => a - b))}
+                >
+                  {downloading ? '正在加入…' : `开始下载（${selected.size} 集）`}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <section className="watch-episodes">
+            <header className="section-head">
+              <h2>选集</h2>
+              <div className="ep-tools">
+                {numbers.length > EP_PER_GROUP && (
+                  <select
+                    className="ep-group-select"
+                    value={group}
+                    onChange={(e) => setEpGroup(Number(e.target.value))}
+                    aria-label="选集分组"
+                  >
+                    {Array.from({ length: Math.ceil(numbers.length / EP_PER_GROUP) }, (_, i) => i).map((i) => (
+                      <option key={i} value={i}>
+                        第 {i * EP_PER_GROUP + 1}-{Math.min((i + 1) * EP_PER_GROUP, numbers.length)} 集
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {selecting && (
+                  <label className="ep-all">
+                    <input
+                      type="checkbox"
+                      checked={numbers.slice(group * EP_PER_GROUP, (group + 1) * EP_PER_GROUP).every((n) => selected.has(n))}
+                      onChange={(e) => {
+                        const slice = numbers.slice(group * EP_PER_GROUP, (group + 1) * EP_PER_GROUP);
+                        setSelected((cur) => {
+                          const nx = new Set(cur);
+                          if (e.target.checked) slice.forEach((n) => nx.add(n)); else slice.forEach((n) => nx.delete(n));
+                          return nx;
+                        });
+                      }}
+                    />
+                    <span>全选本页</span>
+                  </label>
+                )}
+                <span className="ep-summary">共 {numbers.length} 集</span>
+              </div>
+            </header>
+            <div className="watch-ep-grid">
+              {numbers.slice(group * EP_PER_GROUP, (group + 1) * EP_PER_GROUP).map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={`ep${selecting ? ' selectable' : ''}${selected.has(n) ? ' active' : ''}${n === episode ? ' on' : ''}`}
+                  title={selecting ? (selected.has(n) ? '取消选中' : '选中这一集') : `播放第 ${n} 集`}
+                  onClick={() => {
+                    if (selecting) {
+                      setSelected((cur) => { const nx = new Set(cur); if (nx.has(n)) nx.delete(n); else nx.add(n); return nx; });
+                    } else onEpisode(n);
+                  }}
+                >
+                  {selecting && <span className="ep-box">{selected.has(n) ? '✓' : ''}</span>}
+                  <span className="ep-num">{n}</span>
+                  {!selecting && <span className="ep-icon">▶</span>}
+                </button>
+              ))}
+              {/* 末行不足补齐占位，保证每行 EP_COLS 个、排版工整 */}
+              {Array.from({ length: (EP_PER_GROUP - (numbers.slice(group * EP_PER_GROUP, (group + 1) * EP_PER_GROUP).length % EP_PER_GROUP)) % EP_PER_GROUP }, (_, i) => (
+                <span key={`ph-${i}`} className="ep-ph" aria-hidden="true" />
+              ))}
+            </div>
+          </section>
+        </aside>
+      </div>{/* /player-main */}
+
+      {/* 相关作品：播放器 + 详情栏下方整页通栏 */}
+      {related.length > 0 && (
+        <section className="watch-related">
+          <header className="section-head"><h2>相关作品</h2></header>
+          <div className="detail-related-grid">
+            {related.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                className="related-card"
+                onClick={() => onOpenRelated?.(item.id, { title: item.title, cover: item.cover, episodeLabel: item.episodeLabel, description: item.author ? `制作方：${item.author}` : '' })}
+              >
+                <Cover src={item.cover} alt={item.title} />
+                <span className="related-title">{item.title}</span>
+                <span className="related-sub">
+                  {[item.score ? `评分 ${item.score}` : '', item.episodeLabel].filter(Boolean).join(' · ')}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* 评论：窗口级右侧抽屉，从软件右边滑出覆盖整页，滑到底自动续拉 */}
+      {canSocial && commentsOpen && (
+        <>
+          <div className="comments-mask" onClick={() => setCommentsOpen(false)} />
+          <aside className="comments-panel">
+            <div className="comments-head">
+              <h3>本集评论</h3>
+              <button type="button" className="ghost" onClick={() => setCommentsOpen(false)}>关闭</button>
+            </div>
+            <div className="comments-body" ref={commentsBodyRef} onScroll={onCommentsScroll}>
+              {commentsLoading && <p className="comments-tip">正在获取评论…</p>}
+              {!!commentsError && (
+                <div className="comments-tip">
+                  <p>{commentsError}</p>
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => {
+                      setCommentsOpen(false);
+                      window.setTimeout(() => setCommentsOpen(true), 0);
+                    }}
+                  >
+                    重试
+                  </button>
+                </div>
+              )}
+              {!commentsLoading && !commentsError && comments.length === 0 && <p className="comments-tip">这一集暂时没有评论</p>}
+              {comments.map((c) => (
+                <div className="comment-row" key={c.id}>
+                  <div className="comment-avatar">
+                    {c.avatar && <img src={c.avatar} alt="" />}
+                  </div>
+                  <div className="comment-main">
+                    <div className="comment-author">{c.author || '网友'}</div>
+                    <div className="comment-text">{c.content}</div>
+                    {c.likes > 0 && <div className="comment-likes">♡ {c.likes}</div>}
+                  </div>
+                </div>
+              ))}
+              {commentsLoadingMore && <p className="comments-tip">正在加载更多评论…</p>}
+              {!commentsLoading && !commentsLoadingMore && commentsHasMore && (
+                <button type="button" className="ghost comments-more" onClick={loadMoreComments}>加载更多评论</button>
+              )}
+              {!commentsLoading && !commentsLoadingMore && !commentsHasMore && comments.length > 0 && (
+                <p className="comments-tip">已经到底啦</p>
+              )}
+            </div>
+          </aside>
+        </>
+      )}
     </div>
   );
 }

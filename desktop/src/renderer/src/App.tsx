@@ -407,6 +407,9 @@ export default function App() {
             remoteUrl={player.remoteUrl}
             onClose={() => setView('detail')}
             onEpisode={(next) => setPlayer({ ...player, episode: next })}
+            onDownloaded={refreshTasks}
+            onOpenRelated={(rid, fb) => openDetail(rid, fb)}
+            notify={notify}
           />
         )}
       </main>

@@ -220,9 +220,12 @@ input::placeholder {
   gap: 12px;
   padding: 0 24px;
   z-index: 40;
-  background: rgba(9, 12, 17, 0.78);
-  backdrop-filter: blur(18px) saturate(150%);
-  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  /* 壁纸是全屏 fixed 铺到顶栏底下的，这里别用深色把它糊死：
+     半透明 + 轻模糊让顶部搜索框这一排也透出当天壁纸，和下面的背景连成一片。
+     顶栏只在首页出现，改这里不会影响详情/播放/我的整页。 */
+  background: rgba(9, 12, 17, 0.3);
+  backdrop-filter: blur(8px) saturate(140%);
+  -webkit-backdrop-filter: blur(8px) saturate(140%);
   border-bottom: 1px solid rgba(255, 255, 255, 0.055);
 }
 .topbar-brand {
@@ -623,9 +626,11 @@ input::placeholder {
   padding: 0 24px 92px;
   animation: fade 0.25s ease;
 }
+/* 纯透明度淡入：不能带 transform。transform 会给内部 position:fixed（详情/首页的模糊背景铺底）
+   创建包含块，导致进场动画期间背景被拉下来不贴顶，动画结束又弹回去，视觉上卡顿一下。 */
 @keyframes fade {
-  from { opacity: 0; transform: translateY(6px); }
-  to { opacity: 1; transform: none; }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* 播放页自己带标题栏，不留顶栏的位置；画面按窗口高度收着放，别撑出滚动条 */
@@ -659,6 +664,151 @@ input::placeholder {
   background: rgba(6, 9, 14, 0.32);
 }
 
+/* ---- 融合页右侧详情栏：封面 / 标题 / 详情 / 当前集 / 下载收藏 / 选集 ---- */
+.watch-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: rgba(18, 24, 33, 0.92);
+  backdrop-filter: blur(10px);
+}
+.watch-side-head {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+.watch-cover {
+  width: 108px;
+  aspect-ratio: 3 / 4;
+  flex: none;
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.4);
+}
+.watch-cover img,
+.watch-cover > * {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.watch-side-meta {
+  flex: 1;
+  min-width: 0;
+}
+.watch-side-meta h1 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.watch-sub {
+  margin: 0 0 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+.detail-producer-chip {
+  color: var(--gold, #f3c669);
+  background: rgba(243, 198, 105, 0.1);
+  border: 1px solid rgba(243, 198, 105, 0.28);
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11.5px;
+  cursor: default;
+}
+.watch-desc {
+  margin: 8px 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #c7d0dc;
+  max-height: 5.2em;
+  overflow-y: auto;
+}
+.watch-now {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  color: var(--gold, #f3c669);
+  font-weight: 600;
+}
+.watch-actions {
+  display: flex;
+  gap: 10px;
+}
+.watch-actions .ghost.big,
+.watch-actions .primary.big {
+  flex: 1;
+}
+.watch-bookmark.on {
+  color: var(--gold, #f3c669);
+  border-color: rgba(243, 198, 105, 0.45);
+}
+.watch-download-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.25);
+}
+.watch-download-bar .dl-target {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+.watch-download-bar .dl-target select {
+  flex: 1;
+  min-width: 0;
+}
+.watch-download-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.watch-episodes .section-head {
+  margin-bottom: 10px;
+}
+/* 选集网格：每行固定 EP_COLS=5，末行不足用占位补齐，排版工整 */
+.watch-ep-grid {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 8px;
+}
+.watch-ep-grid .ep {
+  position: relative;
+  aspect-ratio: 1.9 / 1;
+  min-width: 0;
+}
+.watch-ep-grid .ep.on {
+  color: var(--gold, #f3c669);
+  border-color: var(--gold, #f3c669);
+  background: rgba(243, 198, 105, 0.12);
+}
+.watch-ep-grid .ep-ph {
+  visibility: hidden;
+  pointer-events: none;
+}
+/* 整页通栏相关作品 */
+.watch-related {
+  margin-top: 4px;
+}
+.watch-related .section-head {
+  margin-bottom: 12px;
+}
+
 /* ---------- 首页：一面墙的封面 ---------- */
 /* 每日壁纸：模糊 6px 铺满整个窗口，上面盖一层 0.2 暗化遮罩保证卡片文字可读。
    fixed 脱离 .page 的 max-width 限制，z-index:-1 沉到内容之下、主背景之上。 */
@@ -674,6 +824,19 @@ input::placeholder {
   filter: blur(6px) saturate(1.15) brightness(0.9);
   transform: scale(1.06);
   pointer-events: none;
+  animation: wallpaper-in 700ms ease-out both;
+}
+/* 换日过渡：旧图留在底层顶住，新图淡入盖上去后再撤掉，全程不闪空白 */
+.home-backdrop-prev {
+  z-index: -3;
+  animation: none;
+}
+@keyframes wallpaper-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .home-backdrop { animation: none; }
 }
 .home-backdrop-mask {
   position: fixed;
@@ -1411,9 +1574,9 @@ input::placeholder {
   overflow: hidden;
   white-space: nowrap;
 }
-/* 标题超出封面宽度：不硬省略，离边缘约半个字处渐隐（mask 渐变停在 ~90%）。
-   鼠标悬停时跑马灯循环滚动，做法对齐 TV 端：文本+空档+文本副本三段，位移对总宽取模。 */
-.mq-title {
+/* 只有标题超出封面宽度才渐隐：离边缘约半个字处淡出（mask 渐变停在 ~90%）。
+   短标题不套遮罩，完整显示一遍即可，不做渐隐也不重复。 */
+.mq-title.can-scroll {
   -webkit-mask-image: linear-gradient(to right, #000 0%, #000 88%, transparent 99%);
   mask-image: linear-gradient(to right, #000 0%, #000 88%, transparent 99%);
 }
@@ -2149,15 +2312,31 @@ input::placeholder {
   background: rgba(243, 198, 105, 0.12);
 }
 
-/* ---------- 播放器 ---------- */
+/* ---------- 播放器：融合页 ---------- */
 .player-page {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  /* 侧栏拆了，播放页自己居中；太宽的视频看着累，压在 1180 以内 */
+  /* 左播放器 + 右详情栏，需要更宽；铺满窗口两侧留边距 */
   width: 100%;
-  max-width: 1180px;
+  max-width: 1680px;
   margin: 0 auto;
+}
+/* 左播放器 + 右详情栏：右侧固定 360，左侧自适应。高度对齐（顶部齐平） */
+.player-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 18px;
+  align-items: start;
+}
+.player-left {
+  min-width: 0;
+}
+@media (max-width: 1080px) {
+  .player-main { grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; }
+}
+@media (max-width: 820px) {
+  .player-main { grid-template-columns: minmax(0, 1fr); }
 }
 .player-head {
   display: flex;
@@ -2195,11 +2374,12 @@ input::placeholder {
   background: #000;
   border-radius: var(--radius);
   overflow: hidden;
-  /* 宽高比与宽度由组件按视频真实比例内联设置：横屏宽框、竖屏竖框。
-     高度始终不超窗口可用高度，竖屏时 width=(vh-168)*ratio 自然收窄居中。 */
-  width: min(100%, calc((100vh - 168px) * 16 / 9));
-  max-height: calc(100vh - 168px);
-  margin: 0 auto;
+  /* 舞台撑满左列宽度、高度按窗口可用空间定；视频 contain 居中（竖屏两侧留黑、横屏铺满）。
+     这样无论横竖屏，控制条都有整列宽度，控件一行排开不再被挤掉。 */
+  width: 100%;
+  height: calc(100vh - 200px);
+  min-height: 420px;
+  margin: 0;
   border: 1px solid var(--line);
 }
 .player-stage video {
@@ -2207,6 +2387,7 @@ input::placeholder {
   height: 100%;
   background: #000;
   display: block;
+  object-fit: contain;
 }
 
 /* ---- 自定义播放控制条：替代原生 controls，三点菜单消失，倍速/画中画/弹幕评论/上下集/静音/全屏全在这一条 ---- */
@@ -2263,6 +2444,12 @@ input::placeholder {
   align-items: center;
   gap: 8px;
   color: #eef2f8;
+}
+/* 控件不换行：融合页播放器舞台始终有整列宽度，横竖屏都一行排开，全屏键始终可见。
+   （旧的 .is-portrait 换行是为居中窄条播放器兜底，现在布局改了，不再需要。） */
+.pc-row {
+  flex-wrap: nowrap;
+  justify-content: flex-start;
 }
 /* 统一规格：所有控件同一高度 32px、同一圆角 8px、同一字号体系。
    图标按钮与文字按钮只是内容不同，尺寸/圆角/间距完全一致，视觉成一条整齐的控制条。 */
@@ -2773,6 +2960,8 @@ input::placeholder {
 .detail-page {
   position: relative;
   isolation: isolate;
+  /* 详情页进来直接是最终态：不跑 .page 的淡入，避免 fixed 遮罩在动画期间被 transform 拉下来 */
+  animation: none;
 }
 /* 所有正文内容浮到背景之上：backdrop 用 z-index:0，正文 relative z-index:1。
    pw-mask / 制作方弹窗要排除，否则被 relative 化后 fixed 失效，弹窗跑到页面最底部。 */
@@ -2915,25 +3104,27 @@ input::placeholder {
   color: var(--gold, #f3c669);
 }
 
-/* 评论抽屉：贴在播放器画面内右侧滑入，遮罩只盖播放器，不盖标题栏/页面 */
+/* 评论抽屉：从整个软件窗口右侧滑出，fixed 覆盖整页（播放器 + 详情栏 + 相关作品）。
+   注意：不能用带 transform 的位移动画——祖先若因任何原因产生 transform 会给 fixed 造包含块；
+   这里用纯淡入，面板本身固定在窗口右缘即可。 */
 .comments-mask {
-  position: absolute;
+  position: fixed;
   inset: 0;
-  z-index: 7;
-  background: rgba(0, 0, 0, 0.42);
+  z-index: 50;
+  background: rgba(0, 0, 0, 0.5);
 }
 .comments-panel {
-  position: absolute;
+  position: fixed;
   top: 0;
   right: 0;
   bottom: 0;
-  z-index: 8;
-  width: min(380px, 78%);
+  z-index: 51;
+  width: min(420px, 92vw);
   display: flex;
   flex-direction: column;
   background: #121821;
   border-left: 1px solid var(--line);
-  box-shadow: -12px 0 40px rgba(0, 0, 0, 0.5);
+  box-shadow: -16px 0 48px rgba(0, 0, 0, 0.6);
   animation: comments-in 0.2s ease-out;
 }
 @keyframes comments-in {
