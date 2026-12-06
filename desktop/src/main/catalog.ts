@@ -281,7 +281,14 @@ export async function detail(source: ContentSource, id: string): Promise<SeriesD
     id: seriesId,
     title: String(page.series_title || video.series_title || page.title || ''),
     cover,
-    description: String(page.series_intro || video.series_intro || ''),
+    // 红果详情简介字段名几经变动：series_intro / description / intro / series_desc 都出现过。
+    // 只认 series_intro 会让大量剧显示「暂无简介」，多兜底几个字段。
+    description: String(
+      page.series_intro || video.series_intro ||
+      page.description || video.description ||
+      page.intro || video.intro ||
+      page.series_desc || video.series_desc || ''
+    ),
     score: String(page.score || video.score || ''),
     episodeLabel: episodes.length ? `全 ${episodes.length} 集` : '',
     episodes,

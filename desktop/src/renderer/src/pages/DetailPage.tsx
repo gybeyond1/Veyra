@@ -62,7 +62,7 @@ interface Props {
   settings: AppSettings | null;
   onBack: () => void;
   onDownloaded: () => void;
-  onPlay: (episode: number, cover?: string) => void;
+  onPlay: (episode: number, cover?: string, description?: string) => void;
   /** 点相关作品/制作方作品，进另一部剧的详情（走同一套返回栈） */
   onOpenRelated: (id: string, fallback: DetailFallback) => void;
   notify: (text: string, tone?: 'info' | 'error') => void;
@@ -328,7 +328,7 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
               type="button"
               className="primary big"
               disabled={!episodes.length}
-              onClick={() => onPlay(episodes[0], cover)}
+              onClick={() => onPlay(episodes[0], cover, detail?.description || fallback?.description || '')}
             >
               立即播放
             </button>
@@ -422,7 +422,7 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
               type="button"
               className={`ep${selecting ? ' selectable' : ''}${selected.has(number) ? ' active' : ''}`}
               title={selecting ? (selected.has(number) ? '取消选中这一集' : '选中这一集') : `播放第 ${number} 集`}
-              onClick={() => (selecting ? toggle(number) : onPlay(number, cover))}
+              onClick={() => (selecting ? toggle(number) : onPlay(number, cover, detail?.description || fallback?.description || ''))}
             >
               {selecting && <span className="ep-box">{selected.has(number) ? '✓' : ''}</span>}
               <span className="ep-num">{number}</span>

@@ -13,6 +13,8 @@ interface Props {
   title: string;
   /** 首帧出来前铺满播放器的封面（模糊放大裁剪），加载好直接播 */
   cover?: string;
+  /** 从详情页带过来的剧情简介：详情接口拿不到简介时用它兜底 */
+  description?: string;
   /** 保留兼容：App 会传，播放器本身不依赖它 */
   seriesId?: string;
   /** 本地已下载任务 id：有值时播本机文件 */
@@ -37,7 +39,7 @@ interface Props {
  * 在线内容不直接连源站：交给主进程的媒体服务转一手（hls.js 带不了 Referer，
  * 红果的 CENC 流浏览器也解不了）。本地已下载的 mp4 走同一个服务的 /file。
  */
-export default function PlayerPage({ source, id, episode, title, cover, position, localTaskId, remoteUrl, episodes, onClose, onEpisode, onDownloaded, onOpenRelated, notify }: Props) {
+export default function PlayerPage({ source, id, episode, title, cover, description, position, localTaskId, remoteUrl, episodes, onClose, onEpisode, onDownloaded, onOpenRelated, notify }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [url, setUrl] = useState('');
   const [kind, setKind] = useState<'hls' | 'file'>('file');
@@ -91,10 +93,17 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   const [producer, setProducer] = useState<ProducerInfo | null>(null);
   const [bookmarked, setBookmarked] = useState(false);
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
-  /** 选集分组：每页固定 EP_PER_GROUP 集，每行固定 EP_COLS 个，末尾用占位补齐保证两排工整 */
-  const EP_COLS = 5;
-  const EP_PER_GROUP = EP_COLS * 4; // 20 集一页 = 4 行 × 5 列，末行不足用空格补齐
+  /** 视频真实宽高比：加载元数据后据此让播放器窗口自适应（横屏宽框/竖屏竖框），默认 16:9 */
+  const [videoRatio, setVideoRatio] = useState(16 / 9);
+  const isPortrait = videoRatio < 1;
+  /** 选集分组：竖屏留在右卡内 5 列、行数按卡片能放下的高度动态算（不滚动，放不下进下一组）；
+   *  横屏选集拆到播放器下方铺两行 12 列 × 2 行=24 集/页。末行不足用占位补齐保证排版工整。 */
+  const [portraitRows, setPortraitRows] = useState(6);
+  const EP_COLS = isPortrait ? 5 : 12;
+  const EP_PER_GROUP = isPortrait ? EP_COLS * portraitRows : EP_COLS * 2;
   const [epGroup, setEpGroup] = useState(0);
+  /** 竖屏选集网格容器：测它能放几行，动态决定每页集数 */
+  const epGridRef = useRef<HTMLDivElement>(null);
   /** 下载：选集模式 + 目标 */
   const [selecting, setSelecting] = useState(false);
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -113,8 +122,6 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   const [rateOpen, setRateOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPip, setIsPip] = useState(false);
-  /** 视频真实宽高比：加载元数据后据此让播放器窗口自适应（横屏宽框/竖屏竖框），默认 16:9 */
-  const [videoRatio, setVideoRatio] = useState(16 / 9);
   const stageRef = useRef<HTMLDivElement>(null);
   /** 拖动进度条时暂停 timeupdate 回填，避免和手拖位置打架 */
   const seekingRef = useRef(false);
@@ -122,6 +129,34 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   const pipActiveRef = useRef(false);
   const pipNavRef = useRef<{ prev?: number; next?: number; go: (n: number) => void; togglePlay: () => void }>({ go: () => {}, togglePlay: () => {} });
   const finishPipRef = useRef<() => void>(() => {});
+
+  /**
+   * 竖屏右卡高度固定（与播放器等高），选集区吃掉剩余高度且不滚动。
+   * 这里测出网格容器能完整放下几行（行高 42 + 间距 8 = 50px），动态决定每页集数：
+   * 放不下的自动进下一分组，用户不用滚滚轮，卡片也不会出现滚动条。
+   */
+  useEffect(() => {
+    if (!isPortrait) return;
+    const el = epGridRef.current;
+    if (!el) return;
+    let raf = 0;
+    const measure = () => {
+      window.cancelAnimationFrame(raf);
+      raf = window.requestAnimationFrame(() => {
+        const h = el.clientHeight;
+        if (h <= 0) return;
+        const rows = Math.max(1, Math.floor((h + 8) / 50));
+        setPortraitRows((cur) => (cur === rows ? cur : rows));
+      });
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      ro.disconnect();
+    };
+  }, [isPortrait]);
 
   /**
    * 这台机器的 Chromium 能不能直接解 H.265。
@@ -555,7 +590,7 @@ export default function PlayerPage({ source, id, episode, title, cover, position
   // 右侧详情栏用的标题/封面/简介：详情接口结果优先，点进来带入的兜底
   const detailTitle = seriesDetail?.title || title || '正在播放';
   const detailCover = pickCover(cover || seriesDetail?.cover || '', detailTitle, id);
-  const detailDesc = seriesDetail?.description || '';
+  const detailDesc = seriesDetail?.description || description || '';
   const detailSub = [seriesDetail?.score ? `评分 ${seriesDetail.score}` : '', seriesDetail?.episodeLabel || '']
     .filter(Boolean).join(' · ');
   // 当前集切到别的分组时，自动翻到那一页
@@ -796,8 +831,20 @@ export default function PlayerPage({ source, id, episode, title, cover, position
       void call('app.restore').catch(() => undefined);
     };
     finishPipRef.current = finish;
-    // 浮窗被系统关闭（用户点浮窗自带的 ✕）也要恢复主窗口、把 video 搬回去
-    pip.addEventListener('pagehide', () => finish());
+    // 浮窗关闭检测：Document PiP 浮窗创建时其初始 about:blank 文档会立刻触发一次
+    // pagehide（Electron 33 实测），旧代码据此马上 finish() 把视频搬回、关掉浮窗，
+    // 表现为「点了画中画没反应」。给 pagehide 加 1200ms 创建宽限期忽略这次误触发；
+    // 用户之后点浮窗自带 ✕ 触发的 pagehide 才真正 finish()，且此时文档还在、能搬回视频。
+    const pipStartedAt = Date.now();
+    pip.addEventListener('pagehide', () => {
+      // 忽略创建瞬间 about:blank 文档卸载的那次误触发；真正的关闭由下面的宽限期末端检查 + 后续 pagehide 兜住
+      if (Date.now() - pipStartedAt < 1200) return;
+      finish();
+    });
+    // 宽限期末端检查一次：用户若在 1.2s 内就关了浮窗，那次 pagehide 被上面忽略了，这里补收尾
+    window.setTimeout(() => {
+      if (pipActiveRef.current && pip.closed) finish();
+    }, 1300);
     // 进入浮窗后最小化主窗口
     void call('app.minimize').catch(() => undefined);
   };
@@ -830,8 +877,81 @@ export default function PlayerPage({ source, id, episode, title, cover, position
     if (pipActiveRef.current) finishPipRef.current();
   }, []);
 
+  // 选集区块：竖屏留在右详情卡内，横屏移到播放器下方单独成卡铺两行（见下方渲染处）
+  const episodesSection = (
+    <section className="watch-episodes">
+      <header className="section-head">
+        <h2>选集</h2>
+        <div className="ep-tools">
+          {numbers.length > EP_PER_GROUP && (
+            <select
+              className="ep-group-select"
+              value={group}
+              onChange={(e) => setEpGroup(Number(e.target.value))}
+              aria-label="选集分组"
+            >
+              {Array.from({ length: Math.ceil(numbers.length / EP_PER_GROUP) }, (_, i) => i).map((i) => (
+                <option key={i} value={i}>
+                  第 {i * EP_PER_GROUP + 1}-{Math.min((i + 1) * EP_PER_GROUP, numbers.length)} 集
+                </option>
+              ))}
+            </select>
+          )}
+          {selecting && (
+            <label className="ep-all">
+              <input
+                type="checkbox"
+                checked={numbers.slice(group * EP_PER_GROUP, (group + 1) * EP_PER_GROUP).every((n) => selected.has(n))}
+                onChange={(e) => {
+                  const slice = numbers.slice(group * EP_PER_GROUP, (group + 1) * EP_PER_GROUP);
+                  setSelected((cur) => {
+                    const nx = new Set(cur);
+                    if (e.target.checked) slice.forEach((n) => nx.add(n)); else slice.forEach((n) => nx.delete(n));
+                    return nx;
+                  });
+                }}
+              />
+              <span>全选本页</span>
+            </label>
+          )}
+          <span className="ep-summary">共 {numbers.length} 集</span>
+        </div>
+      </header>
+      <div className="watch-ep-grid" ref={epGridRef}>
+        {numbers.slice(group * EP_PER_GROUP, (group + 1) * EP_PER_GROUP).map((n) => (
+          <button
+            key={n}
+            type="button"
+            className={`ep${selecting ? ' selectable' : ''}${selected.has(n) ? ' active' : ''}${n === episode ? ' on' : ''}`}
+            title={selecting ? (selected.has(n) ? '取消选中' : '选中这一集') : `播放第 ${n} 集`}
+            onClick={() => {
+              if (selecting) {
+                setSelected((cur) => { const nx = new Set(cur); if (nx.has(n)) nx.delete(n); else nx.add(n); return nx; });
+              } else onEpisode(n);
+            }}
+          >
+            {selecting && <span className="ep-box">{selected.has(n) ? '✓' : ''}</span>}
+            <span className="ep-num">{n}</span>
+            {!selecting && <span className="ep-icon">▶</span>}
+          </button>
+        ))}
+        {/* 末行不足补齐占位，保证每行 EP_COLS 个、排版工整 */}
+        {Array.from({ length: (EP_PER_GROUP - (numbers.slice(group * EP_PER_GROUP, (group + 1) * EP_PER_GROUP).length % EP_PER_GROUP)) % EP_PER_GROUP }, (_, i) => (
+          <span key={`ph-${i}`} className="ep-ph" aria-hidden="true" />
+        ))}
+      </div>
+    </section>
+  );
+
+  // 播放器实际高度（与 stage 内联尺寸一致），传给右详情卡做等高对齐。
+  // 竖屏 stage 高度 = min(76vh,620px)；横屏 stage 高度 = 宽 min(56vw,620px) / 宽高比。
+  const stageHeightStyle = isFullscreen ? undefined : (isPortrait
+    ? { height: 'min(76vh, 620px)', aspectRatio: String(videoRatio) }
+    : { width: 'min(56vw, 620px)', aspectRatio: String(videoRatio) });
+  const stageHeightVar = isPortrait ? 'min(76vh, 620px)' : `calc(min(56vw, 620px) / ${videoRatio})`;
+
   return (
-    <div className="page player-page">
+    <div className={`page player-page${isPortrait ? ' is-portrait' : ' is-landscape'}`} style={{ '--stage-h': stageHeightVar } as Record<string, string>}>
       {/* 全屏氛围底：模糊裁剪封面铺满整个播放页窗口 */}
       {detailCover && (
         <div
@@ -859,11 +979,8 @@ export default function PlayerPage({ source, id, episode, title, cover, position
         onWheel={onWheel}
         // 播放器按视频真实比例、贴左上、长边约 560px（约占窗口 1/4）：
         // 竖屏→高度定、宽度随比例收窄；横屏→宽度定、高度随比例收扁。
-        // 右栏自动吃掉剩余宽度（竖屏框窄→右栏宽，横屏框宽→右栏窄）。
-        // 全屏时交给 CSS :fullscreen 铺满窗口，不被内联尺寸框住。
-        style={isFullscreen ? undefined : videoRatio < 1
-          ? { height: 'min(76vh, 620px)', aspectRatio: String(videoRatio) }
-          : { width: 'min(56vw, 620px)', aspectRatio: String(videoRatio) }}
+        // 右栏按 --stage-h 与播放器等高对齐；全屏时交给 CSS :fullscreen 铺满窗口。
+        style={stageHeightStyle}
       >
         {error ? (
           <div className="player-error">
@@ -1032,7 +1149,6 @@ export default function PlayerPage({ source, id, episode, title, cover, position
                 </div>
               )}
               <p className="watch-desc">{detailDesc || '暂无简介'}</p>
-              <p className="watch-now">当前：第 {episode} 集</p>
             </div>
           </div>
 
@@ -1082,70 +1198,15 @@ export default function PlayerPage({ source, id, episode, title, cover, position
             </div>
           )}
 
-          <section className="watch-episodes">
-            <header className="section-head">
-              <h2>选集</h2>
-              <div className="ep-tools">
-                {numbers.length > EP_PER_GROUP && (
-                  <select
-                    className="ep-group-select"
-                    value={group}
-                    onChange={(e) => setEpGroup(Number(e.target.value))}
-                    aria-label="选集分组"
-                  >
-                    {Array.from({ length: Math.ceil(numbers.length / EP_PER_GROUP) }, (_, i) => i).map((i) => (
-                      <option key={i} value={i}>
-                        第 {i * EP_PER_GROUP + 1}-{Math.min((i + 1) * EP_PER_GROUP, numbers.length)} 集
-                      </option>
-                    ))}
-                  </select>
-                )}
-                {selecting && (
-                  <label className="ep-all">
-                    <input
-                      type="checkbox"
-                      checked={numbers.slice(group * EP_PER_GROUP, (group + 1) * EP_PER_GROUP).every((n) => selected.has(n))}
-                      onChange={(e) => {
-                        const slice = numbers.slice(group * EP_PER_GROUP, (group + 1) * EP_PER_GROUP);
-                        setSelected((cur) => {
-                          const nx = new Set(cur);
-                          if (e.target.checked) slice.forEach((n) => nx.add(n)); else slice.forEach((n) => nx.delete(n));
-                          return nx;
-                        });
-                      }}
-                    />
-                    <span>全选本页</span>
-                  </label>
-                )}
-                <span className="ep-summary">共 {numbers.length} 集</span>
-              </div>
-            </header>
-            <div className="watch-ep-grid">
-              {numbers.slice(group * EP_PER_GROUP, (group + 1) * EP_PER_GROUP).map((n) => (
-                <button
-                  key={n}
-                  type="button"
-                  className={`ep${selecting ? ' selectable' : ''}${selected.has(n) ? ' active' : ''}${n === episode ? ' on' : ''}`}
-                  title={selecting ? (selected.has(n) ? '取消选中' : '选中这一集') : `播放第 ${n} 集`}
-                  onClick={() => {
-                    if (selecting) {
-                      setSelected((cur) => { const nx = new Set(cur); if (nx.has(n)) nx.delete(n); else nx.add(n); return nx; });
-                    } else onEpisode(n);
-                  }}
-                >
-                  {selecting && <span className="ep-box">{selected.has(n) ? '✓' : ''}</span>}
-                  <span className="ep-num">{n}</span>
-                  {!selecting && <span className="ep-icon">▶</span>}
-                </button>
-              ))}
-              {/* 末行不足补齐占位，保证每行 EP_COLS 个、排版工整 */}
-              {Array.from({ length: (EP_PER_GROUP - (numbers.slice(group * EP_PER_GROUP, (group + 1) * EP_PER_GROUP).length % EP_PER_GROUP)) % EP_PER_GROUP }, (_, i) => (
-                <span key={`ph-${i}`} className="ep-ph" aria-hidden="true" />
-              ))}
-            </div>
-          </section>
+          {/* 竖屏：选集留在右卡内；横屏：选集移到播放器下方单独成卡（见 player-main 之后） */}
+          {isPortrait && episodesSection}
         </aside>
       </div>{/* /player-main */}
+
+      {/* 横屏：选集从右卡拆出，放到播放器下方、相关作品上方，单独成卡铺两行 */}
+      {!isPortrait && episodesSection && (
+        <section className="watch-episodes-strip">{episodesSection}</section>
+      )}
 
       {/* 相关作品：播放器 + 详情栏下方整页通栏 */}
       {related.length > 0 && (

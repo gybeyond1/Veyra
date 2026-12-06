@@ -22,6 +22,8 @@ interface PlayerState {
   title: string;
   /** 首帧出来前铺满播放器的封面（模糊放大裁剪），加载好直接播 */
   cover?: string;
+  /** 从详情带过来的剧情简介：接口拿不到简介时用它兜底 */
+  description?: string;
   position?: number;
   /** 本地已下载任务：直接播合并成品，不再走在线解析 */
   localTaskId?: string;
@@ -208,8 +210,8 @@ export default function App() {
   const clearSearch = useCallback(() => setKeyword(''), []);
 
   const play = useCallback(
-    (id: string, episode: number, title: string, cover = '') => {
-      setPlayer({ source, id, episode, title, cover });
+    (id: string, episode: number, title: string, cover = '', description = '') => {
+      setPlayer({ source, id, episode, title, cover, description });
       setView('player');
     },
     [source],
@@ -388,7 +390,7 @@ export default function App() {
               settings={settings}
               onBack={() => setView(backView)}
               onDownloaded={refreshTasks}
-              onPlay={(episode, cover) => play(detailId, episode, detailFallback?.title || '', cover || detailFallback?.cover || '')}
+              onPlay={(episode, cover, description) => play(detailId, episode, detailFallback?.title || '', cover || detailFallback?.cover || '', description)}
               onOpenRelated={(rid, fb) => openDetail(rid, fb)}
               notify={notify}
             />
@@ -401,6 +403,7 @@ export default function App() {
             episode={player.episode}
             title={player.title}
             cover={player.cover}
+            description={player.description}
             seriesId={player.id}
             position={player.position}
             localTaskId={player.localTaskId}

@@ -252,15 +252,17 @@ input::placeholder {
   height: 40px;
   padding: 0 12px;
   border-radius: 999px;
-  /* 顶栏透明后靠搜索框自身底色保证在亮壁图上可读 */
-  background: rgba(8, 11, 16, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  /* 顶栏透明：组件自身带高斯模糊，透出壁纸又压暗底色，亮壁图上文字也清晰 */
+  background: rgba(8, 11, 16, 0.42);
+  backdrop-filter: blur(16px) saturate(130%);
+  -webkit-backdrop-filter: blur(16px) saturate(130%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   cursor: text;
   transition: width 0.22s ease, border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
 }
 .search-field:focus-within {
   width: 430px;
-  background: rgba(8, 11, 16, 0.75);
+  background: rgba(8, 11, 16, 0.62);
   border-color: rgba(243, 198, 105, 0.42);
   box-shadow: 0 0 0 3px rgba(243, 198, 105, 0.08);
 }
@@ -312,8 +314,10 @@ input::placeholder {
   height: 30px;
   padding: 0 10px 0 11px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(8, 11, 16, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(8, 11, 16, 0.42);
+  backdrop-filter: blur(16px) saturate(130%);
+  -webkit-backdrop-filter: blur(16px) saturate(130%);
   color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
@@ -321,8 +325,8 @@ input::placeholder {
 }
 .mode-pill:hover,
 .mode-pill[aria-expanded='true'] {
-  border-color: rgba(255, 255, 255, 0.22);
-  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(8, 11, 16, 0.62);
   color: var(--text);
 }
 .mode-pill.is-private {
@@ -472,8 +476,10 @@ input::placeholder {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: rgba(8, 11, 16, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(8, 11, 16, 0.42);
+  backdrop-filter: blur(16px) saturate(130%);
+  -webkit-backdrop-filter: blur(16px) saturate(130%);
+  border: 1px solid rgba(255, 255, 255, 0.16);
   color: var(--text);
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
@@ -2340,10 +2346,57 @@ input::placeholder {
 }
 .watch-side {
   flex: 1;
+  min-width: 0;
+  /* 右详情卡严格等于播放器高度（--stage-h 由组件按真实比例算出），上下都不突出。 */
+  height: var(--stage-h);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+/* 竖屏：头部信息固定，选集区吃掉剩余高度；选集不滚动，放不下进下一分组 */
+.player-page.is-portrait .watch-side-head {
+  flex: none;
+}
+.player-page.is-portrait .watch-side .watch-episodes {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.player-page.is-portrait .watch-side .watch-ep-grid {
+  flex: 1;
+  min-height: 0;
+  align-content: start;
+  overflow: hidden;
+  /* 行高固定，行数 = 容器可用高度 / (行高 + gap)，由组件据此动态算每页集数 */
+  grid-auto-rows: 42px;
+}
+/* 横屏选集条：从右卡拆出，放到播放器下方、相关作品上方；通栏长卡，宽度 = 播放器 + 右详情卡 */
+.watch-episodes-strip {
+  width: 100%;
+  margin-top: 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: rgba(18, 24, 33, 0.92);
+  backdrop-filter: blur(10px);
+}
+/* 横屏选集铺两行：12 列 × 2 行；竖屏仍在右卡内保持 5 列。
+   按钮必须固定高度且不能用 aspect-ratio —— 全局 .ep 已有 height:42px，
+   aspect-ratio 会按高度反推出宽度(约92px)撑破 grid 的 1fr 列，导致按钮溢出卡片。 */
+.player-page.is-landscape .watch-episodes-strip .watch-ep-grid {
+  grid-template-columns: repeat(12, 1fr);
+}
+.player-page.is-landscape .watch-episodes-strip .watch-ep-grid .ep {
+  aspect-ratio: auto;
+  height: 40px;
 }
 @media (max-width: 820px) {
   .player-main { flex-direction: column; }
   .player-left, .watch-side { width: 100%; }
+  .watch-side { height: auto; }
+  .watch-episodes-strip { width: 100%; }
 }
 .player-head {
   display: flex;
