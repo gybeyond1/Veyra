@@ -74,7 +74,7 @@ export default function LoginPage({ settings, notify, onLogged }: Props) {
     setMode('qr');
     setBusy(true);
     try {
-      const info = await call<QrLoginState & { svg: string }>('auth.qrStart');
+      const info = await call<QrLoginState & { svg: string }>('auth.qrStart', { server });
       setQr(info);
     } catch (issue) {
       setError(errorText(issue));
@@ -94,7 +94,6 @@ export default function LoginPage({ settings, notify, onLogged }: Props) {
       <section className="login-hero">
         <div className="hero-glow" />
         <div className="hero-copy">
-          <span className="brand-mark large">V</span>
           <h1>Veyra 桌面端</h1>
           <p>本地解析、下载、合并。整剧落盘成一个文件，账号与手机端同步。</p>
           <ul>
@@ -118,9 +117,12 @@ export default function LoginPage({ settings, notify, onLogged }: Props) {
                 <>
                   <div className="qr-image" dangerouslySetInnerHTML={{ __html: qr.svg }} />
                   <p className="qr-hint">
-                    用手机 Veyra App 的「扫一扫」扫这个码
+                    手机扫码后在网页里填服务器地址、账号密码，电脑自动登录
                     <br />
-                    手机确认后电脑自动登录 · {Math.floor(qrLeft / 60)}:{String(qrLeft % 60).padStart(2, '0')}
+                    <span className="qr-url">{qr.displayUrl}</span>
+                    <br />
+                    {qr.mode === 'ipv6' ? '已用公网 IPv6，手机用流量可直接扫' : '当前为局域网地址，手机需连同一 WiFi'}
+                    {' · '}{Math.floor(qrLeft / 60)}:{String(qrLeft % 60).padStart(2, '0')}
                   </p>
                 </>
               ) : (

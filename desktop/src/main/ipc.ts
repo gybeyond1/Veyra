@@ -167,6 +167,16 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
   },
+  // 无边框自绘标题栏：最大化/还原切换，并把状态推给渲染层切换图标
+  'app.maximize': () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMaximized()) mainWindow.unmaximize();
+    else mainWindow.maximize();
+    emit('window:maximized', { value: mainWindow.isMaximized() });
+  },
+  'app.windowMaximized': () => Boolean(mainWindow?.isMaximized()),
+  // 自绘 ✕ 走和点系统关闭一样的路径（close 事件里隐藏到托盘，不真退出）
+  'app.closeToTray': () => { mainWindow?.close(); },
 
   // 画中画浮窗（独立 BrowserWindow）：浮窗出声，主窗口由渲染层暂停+最小化。
   'app.pipOpen': (payload) => pip.open(payload),
@@ -250,8 +260,8 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
     source.reset();
     emit('auth', { server: '', user: null });
   },
-  'auth.qrStart': async () => {
-    const info = await qrlogin.start();
+  'auth.qrStart': async (payload?: { server?: string }) => {
+    const info = await qrlogin.start(payload?.server);
     return { ...info, svg: await qrlogin.qrSvg(info.url) };
   },
   'auth.qrStop': () => qrlogin.stop(),

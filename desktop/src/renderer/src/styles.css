@@ -1598,7 +1598,10 @@ input::placeholder {
 }
 .mq-title .mq-track > span { display: inline-block; white-space: nowrap; }
 .mq-title .mq-gap { height: 1px; font-size: 0; }
-.mq-title.can-scroll:hover .mq-track {
+/* 标题超长跑马灯：鼠标停在标题上、或停在同一张卡片的封面海报上，都让这条标题滚动。
+   卡片是 .related-card（封面 + 标题同属一个按钮），所以命中卡片即命中它下面的标题。 */
+.mq-title.can-scroll:hover .mq-track,
+.related-card:hover .mq-title.can-scroll .mq-track {
   animation: mq-loop linear infinite;
 }
 @keyframes mq-loop {
@@ -2113,6 +2116,15 @@ input::placeholder {
   color: var(--muted);
   font-size: 12.5px;
   line-height: 1.7;
+}
+.qr-url {
+  display: inline-block;
+  max-width: 340px;
+  overflow-wrap: anywhere;
+  color: var(--gold, #f3c669);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  user-select: text;
 }
 .qr-loading {
   width: 220px;
@@ -3276,4 +3288,68 @@ input::placeholder {
 .comments-more {
   width: 100%;
   margin-top: 16px;
+}
+
+/* ---------- 无边框沉浸窗口：自绘标题栏 ---------- */
+/* 顶部拖动条：z-index 低于顶栏(40)与窗口按钮(60)，只占最上面 26px 的空白处。
+   首页顶栏本身也是 drag 区（见下），这里主要覆盖无顶栏的详情/播放/登录/启动页。 */
+.window-drag {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 132px; /* 右侧让给自绘窗口按钮 */
+  height: 26px;
+  z-index: 39;
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+/* 自绘窗口按钮：右上角透明浮着，hover 才显底色，风格对齐系统极简线条 */
+.win-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  height: 40px;
+  display: flex;
+  align-items: center;
+  z-index: 60;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.win-btn {
+  width: 44px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: #e8edf5;
+  cursor: pointer;
+  padding: 0;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, .8);
+}
+.win-btn svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.win-btn:hover {
+  background: rgba(255, 255, 255, .14);
+}
+.win-close:hover {
+  background: #e81123;
+  color: #fff;
+}
+/* 顶栏整条可拖动；里面的交互元素不参与拖动，保证能点 */
+.topbar {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+.topbar button,
+.topbar input,
+.topbar label,
+.topbar .search-field,
+.topbar .source-menu,
+.topbar .topbar-right {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
 }

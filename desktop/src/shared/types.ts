@@ -191,6 +191,10 @@ export interface QrLoginState {
   url: string;
   code: string;
   expiresIn: number;
+  /** 电脑端显示的访问地址（ipv6:port 或 lan:port），便于用户确认手机能否访问 */
+  displayUrl: string;
+  /** 用哪种地址：ipv6=全局 IPv6（可公网直连），lan=局域网 IPv4（需同一 WiFi） */
+  mode: 'ipv6' | 'lan';
 }
 
 export interface SourceState {
@@ -206,6 +210,16 @@ export interface UpdateInfo {
   notes: string;
   size: number;
   hasUpdate: boolean;
+  /** 实际下载地址来源：local=自建后端已缓存，github=GitHub Release 直链，none=暂无可用包 */
+  source: 'local' | 'github' | 'none';
+  /** GitHub 上的桌面版 exe 直链（本地未缓存好时作为备选） */
+  githubUrl: string;
+  /** 自建后端是否已缓存好安装包 */
+  localReady: boolean;
+  /** GitHub 检测到的最新版本号 */
+  githubLatest: string;
+  /** 交叉对比确认有新版、但本地还没下好、GitHub 有包 —— 此时应弹窗询问是否从 GitHub 拉取 */
+  needAskGithub: boolean;
 }
 
 export interface ServerInfo {
@@ -234,6 +248,10 @@ export interface Api {
   /** 画中画：进入 PiP 时最小化主窗口，退出时恢复并聚焦 */
   'app.minimize': () => Promise<void>;
   'app.restore': () => Promise<void>;
+  /** 无边框自绘标题栏：最大化/还原切换、查询状态、自绘 ✕（走隐藏托盘） */
+  'app.maximize': () => Promise<void>;
+  'app.windowMaximized': () => Promise<boolean>;
+  'app.closeToTray': () => Promise<void>;
   /** 画中画（独立浮窗）：打开/关闭/换集地址；浮窗里的控件通过 pip 事件回调主页面 */
   'app.pipOpen': (payload: { url: string; title: string; episode: number; prev?: number; next?: number }) => Promise<void>;
   'app.pipClose': () => Promise<void>;
@@ -245,7 +263,7 @@ export interface Api {
   'auth.login': (payload: { server: string; username: string; password: string }) => Promise<SessionState>;
   'auth.register': (payload: { server: string; username: string; password: string; code?: string }) => Promise<SessionState>;
   'auth.logout': () => Promise<void>;
-  'auth.qrStart': () => Promise<QrLoginState>;
+  'auth.qrStart': (payload?: { server?: string }) => Promise<QrLoginState>;
   'auth.qrStop': () => Promise<void>;
 
   'catalog.home': (payload?: { source?: string }) => Promise<HomePayload>;

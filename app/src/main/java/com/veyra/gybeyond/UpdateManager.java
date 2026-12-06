@@ -12,6 +12,8 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Proxy;
 import java.net.URL;
 import java.security.MessageDigest;
 import java.util.Locale;
@@ -354,8 +356,45 @@ final class UpdateManager {
         }
     }
 
-    private static HttpURLConnection open(String address, long from) throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(address).openConnection();
+    /**
+     * 把设置里的代理地址（host:port 或 http://host:port）解析成 HTTP 代理；空/非法返回 null。
+     * 和 LocalPlaybackGateway.parseProxy 同一套规则。
+     */
+    private Proxy githubProxy() {
+        String address = ProxySettings.address(context);
+        if (address == null || address.trim().isEmpty()) return null;
+        String value = address.trim();
+        try {
+            if (value.matches("(?i)^[a-z0-9]+://.*")) {
+                java.net.URI uri = java.net.URI.create(value);
+                String host = uri.getHost();
+                int port = uri.getPort();
+                if (host != null && !host.isEmpty() && port > 0) {
+                    return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(host, port));
+                }
+                return null;
+            }
+            String[] parts = value.split(":");
+            if (parts.length < 2) return null;
+            String host = parts[0].isEmpty() ? "127.0.0.1" : parts[0];
+            int port = Integer.parseInt(parts[1]);
+            return new Proxy(Proxy.Type.HTTP, new InetSocketAddress(host, port));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /** 是不是 GitHub 地址：只有 GitHub 才走代理，自己的后端永远直连（内网满速）。 */
+    private static boolean isGithub(String address) {
+        return address != null && address.toLowerCase(Locale.ROOT).contains("github.com");
+    }
+
+    private HttpURLConnection open(String address, long from) throws Exception {
+        URL target = new URL(address);
+        Proxy proxy = isGithub(address) ? githubProxy() : null;
+        HttpURLConnection connection = proxy != null
+                ? (HttpURLConnection) target.openConnection(proxy)
+                : (HttpURLConnection) target.openConnection();
         connection.setConnectTimeout(15_000);
         connection.setReadTimeout(60_000);
         connection.setRequestProperty("User-Agent", "ChengZi-Android-Updater");
@@ -511,9 +550,13 @@ final class UpdateManager {
         return manifest;
     }
 
-    /** 拉取 GitHub Releases API latest；404 表示还没发过版。 */
-    private static JSONObject fetchRelease() throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(RELEASE_API).openConnection();
+    /** 拉取 GitHub Releases API latest；404 表示还没发过版。GitHub 直连走设置里的代理。 */
+    private JSONObject fetchRelease() throws Exception {
+        URL target = new URL(RELEASE_API);
+        Proxy proxy = githubProxy();
+        HttpURLConnection connection = proxy != null
+                ? (HttpURLConnection) target.openConnection(proxy)
+                : (HttpURLConnection) target.openConnection();
         connection.setConnectTimeout(15_000);
         connection.setReadTimeout(30_000);
         connection.setRequestProperty("User-Agent", "ChengZi-Android-Updater");

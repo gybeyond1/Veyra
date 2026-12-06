@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
 import http from 'node:http';
-import { spawn } from 'node:child_process';
+import { spawn, execFile } from 'node:child_process';
 import { app } from 'electron';
 import type { UpdateInfo } from '../shared/types';
-import { requestJson } from './http';
+import { fetchText, requestJson } from './http';
+import { readSettings } from './store';
 import { session } from './session';
 import { emitEvent } from './bus';
 
@@ -20,30 +21,98 @@ function compare(a: string, b: string): number {
   return 0;
 }
 
+const GITHUB_REPO = 'gybeyond1/Veyra';
+
+interface GithubRelease {
+  tag_name?: string;
+  assets?: { name?: string; browser_download_url?: string }[];
+}
+
 /**
- * 检测更新：优先问自己的后端（后端会从 GitHub Release 拉安装包并缓存，
- * 国内直连 GitHub 基本不可用，用户只可能从这里下得动）。
+ * 交叉对比用：问 GitHub Release 最新版本 + 桌面 exe 直链。
+ * 走设置里的代理：fetchText 内部 curlArgs 在「仅代理」模式会自动加 -x <代理地址>，
+ * 国内直连 GitHub 不通时用户填的代理就能生效；没配代理则直连（能连就更快）。
+ * GitHub 不可达时静默返回 null，不影响本地后端路径。
+ */
+async function checkGithub(): Promise<{ latest: string; exeUrl: string } | null> {
+  try {
+    const text = await fetchText(
+      `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`,
+      10000,
+      { 'User-Agent': 'Veyra-Desktop/updater', Accept: 'application/vnd.github+json' },
+      false, // 不用 noProxy —— 让「仅代理」模式的代理地址生效
+    );
+    const rel = JSON.parse(text) as GithubRelease;
+    const latest = String(rel?.tag_name || '').replace(/^v/i, '');
+    const asset = (rel?.assets || []).find((item) => /^Veyra-Desktop-.*\.exe$/i.test(String(item?.name || '')));
+    const exeUrl = String(asset?.browser_download_url || '');
+    return latest || exeUrl ? { latest, exeUrl } : null;
+  } catch {
+    return null; // GitHub 不可达时静默：本地后端路径仍可用
+  }
+}
+
+/**
+ * 检测更新：自建后端 + GitHub Release 交叉对比。
+ *  - 有本地缓存包 → 优先用本地地址（国内下得动）
+ *  - 本地还没下好、但交叉对比确认有新版且 GitHub 有 exe → 标记 needAskGithub，由界面弹窗询问是否从 GitHub 拉
+ *  - 只有交叉对比确认确实有新版，才会给出 GitHub 备选，绝不盲目推荐
  */
 export async function check(): Promise<UpdateInfo> {
   const current = session();
   if (!current) throw new Error('请先登录账号');
   const currentVersion = __APP_VERSION__;
-  const data = await requestJson<{ version?: string; url?: string; notes?: string; size?: number }>(
+
+  const [local, github] = await Promise.all([
+    requestJson<{ version?: string; url?: string; notes?: string; size?: number }>(
+      current.server,
+      '/api/app/latest?platform=desktop',
+      { token: current.token, timeoutMs: 15000 },
+    ).catch(() => null),
+    checkGithub(),
+  ]);
+
+  return resolveUpdate(
+    currentVersion,
+    { version: String(local?.version || ''), url: String(local?.url || ''), notes: String(local?.notes || ''), size: Number(local?.size) || 0 },
+    { latest: String(github?.latest || ''), exeUrl: String(github?.exeUrl || '') },
     current.server,
-    '/api/app/latest?platform=desktop',
-    { token: current.token, timeoutMs: 15000 },
   );
-  const latest = String(data?.version || currentVersion);
-  const rawUrl = String(data?.url || '');
-  const url = rawUrl.startsWith('http') ? rawUrl : rawUrl ? new URL(rawUrl, current.server).toString() : '';
+}
+
+/** 交叉对比决策（纯函数，便于单测）：本地优先，本地未好且确认有新版才给 GitHub 备选。 */
+export function resolveUpdate(
+  currentVersion: string,
+  local: { version: string; url: string; notes: string; size: number },
+  github: { latest: string; exeUrl: string },
+  serverBase: string,
+): UpdateInfo {
+  const localVersion = String(local.version || '').replace(/^v/i, '');
+  const githubVersion = String(github.latest || '').replace(/^v/i, '');
+  // 交叉对比取两边更高的版本号作为「最新」
+  const latest = compare(localVersion, githubVersion) >= 0 ? (localVersion || currentVersion) : githubVersion;
+  const rawUrl = String(local.url || '');
+  const localUrl = rawUrl.startsWith('http') ? rawUrl : rawUrl ? new URL(rawUrl, serverBase).toString() : '';
+  const localReady = Boolean(localUrl && compare(localVersion, currentVersion) > 0);
+  const githubUrl = String(github.exeUrl || '');
+  const hasUpdate = compare(latest, currentVersion) > 0;
+
+  // 本地缓存好了就走本地；否则只有确认有新版且 GitHub 有对应 exe 时，才把 GitHub 作为需询问的备选
+  const source: UpdateInfo['source'] = localReady ? 'local' : (hasUpdate && githubUrl ? 'github' : 'none');
+  const needAskGithub = hasUpdate && !localReady && Boolean(githubUrl);
+
   return {
     current: currentVersion,
     latest,
-    url,
-    notes: String(data?.notes || ''),
-    size: Number(data?.size) || 0,
-    // 后端知道有新版但安装包还在路上时 url 为空，这时也算「有更新」，界面提示稍后再点
-    hasUpdate: compare(latest, currentVersion) > 0,
+    url: localReady ? localUrl : '',
+    notes: local.notes,
+    size: local.size,
+    hasUpdate,
+    source,
+    githubUrl,
+    localReady,
+    githubLatest: githubVersion,
+    needAskGithub,
   };
 }
 
@@ -61,6 +130,52 @@ export function install(url: string, latest: string): Promise<{ file: string }> 
   const name = `Veyra-${String(latest || '').replace(/[^0-9.]/g, '') || 'setup'}-setup.exe`;
   const file = path.join(dir, name);
   const partial = `${file}.part`;
+
+  // GitHub 直链：走 curl（设置里的「仅代理」地址自动生效，国内才下得动），
+  // 直接 -o 写文件避开源站 142MB 安装包撑爆 maxBuffer；边下边按文件大小推进度。
+  if (/^https?:\/\/(www\.)?github\.com\//i.test(url)) {
+    return new Promise((resolve, reject) => {
+      try { fs.rmSync(partial, { force: true }); } catch { /* 残文件 */ }
+      const settings = readSettings();
+      const args = ['-sSL', '-m', '900', '--retry', '2', '-o', partial];
+      if (settings.proxyMode === 2 && settings.proxy) args.push('-x', settings.proxy.trim());
+      args.push(url);
+      let lastPercent = 0;
+      const timer = setInterval(() => {
+        try {
+          const done = fs.statSync(partial).size;
+          if (done > 0) {
+            lastPercent = Math.min(99, Math.max(lastPercent, Math.floor(done / (142 * 1024 * 1024) * 100)));
+            emitEvent('update', { phase: 'downloading', percent: lastPercent, done, total: 142 * 1024 * 1024 });
+          }
+        } catch { /* 文件还没建 */ }
+      }, 400);
+      execFile('curl', args, { maxBuffer: 1024 * 1024, windowsHide: true }, (error) => {
+        clearInterval(timer);
+        if (error) {
+          try { fs.rmSync(partial, { force: true }); } catch { /* 残文件 */ }
+          reject(new Error(`从 GitHub 下载失败：${error.message}`));
+          return;
+        }
+        try {
+          if (fs.statSync(partial).size < 1024 * 1024) throw new Error('下载文件过小');
+          fs.renameSync(partial, file);
+        } catch (err) {
+          try { fs.rmSync(partial, { force: true }); } catch { /* 残文件 */ }
+          reject(err as Error);
+          return;
+        }
+        emitEvent('update', { phase: 'installing', percent: 100 });
+        try {
+          spawn(file, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+        } catch (err) {
+          reject(new Error('下载完成但打不开安装程序：' + (err as Error).message));
+          return;
+        }
+        resolve({ file });
+      });
+    });
+  }
 
   return new Promise((resolve, reject) => {
     const follow = (target: string, redirects = 0): void => {

@@ -11,6 +11,7 @@ import { configureDownloads } from './downloads';
 import { start as startMedia, stop as stopMedia } from './media';
 import { close as stopMpv } from './mpv';
 import { start as startDevice, stop as stopDevice } from './device';
+import { emitEvent } from './bus';
 
 installFileLogger();
 
@@ -134,6 +135,10 @@ async function createWindow(): Promise<void> {
     show: false,
     backgroundColor: '#0E1116',
     title: 'Veyra',
+    // 无边框沉浸：壁纸内容顶到窗口最顶端，最小化/最大化/关闭由渲染层自绘。
+    // Windows 上 frameless 默认无阴影，hasShadow 补回来；圆角靠窗口本身即可。
+    frame: false,
+    hasShadow: true,
     autoHideMenuBar: false,
     webPreferences: {
       preload: path.join(__dirname, '../preload/index.cjs'),
@@ -150,6 +155,10 @@ async function createWindow(): Promise<void> {
   /* 播放器点全屏时，视频铺满整个窗口，但 Windows 上菜单栏（文件/视图/帮助）
      还挂在最上面 —— 看着像「放大的窗口」而不是全屏。这里跟着 HTML 全屏一起
      收起菜单栏，退出再恢复。 */
+  // 无边框窗口：双击拖动条最大化 / 系统级最大化时同步图标状态给渲染层
+  win.on('maximize', () => emitEvent('window:maximized', { value: true }));
+  win.on('unmaximize', () => emitEvent('window:maximized', { value: false }));
+
   win.on('enter-html-full-screen', () => {
     win.setMenuBarVisibility(false);
     if (!win.isFullScreen()) win.setFullScreen(true);

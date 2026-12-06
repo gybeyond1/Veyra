@@ -18,6 +18,8 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   const [checking, setChecking] = useState(false);
   const [progress, setProgress] = useState<{ phase: string; percent: number } | null>(null);
+  /** 本地未缓存好、GitHub 有新包时，是否弹出「从 GitHub 拉取」确认 */
+  const [askGithub, setAskGithub] = useState(false);
   /** 播放缓存占用：只统计 media-cache/play，和下载目录互不相干 */
   const [cache, setCache] = useState<{ bytes: number; limit: number } | null>(null);
 
@@ -62,10 +64,13 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
   async function checkUpdate() {
     if (checking) return;
     setChecking(true);
+    setAskGithub(false);
     try {
       const result = await call<UpdateInfo>('update.check');
       setUpdate(result);
       if (!result.hasUpdate) notify(`已是最新版本 ${result.current}`);
+      // 交叉对比确认有新版，但本地后端还没缓存好、GitHub 有包 —— 询问是否从 GitHub 拉取
+      else if (result.needAskGithub) setAskGithub(true);
     } catch (issue) {
       notify(errorText(issue), 'error');
     } finally {
@@ -73,11 +78,13 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
     }
   }
 
-  async function installUpdate() {
-    if (!update?.url) return;
+  async function installUpdate(url?: string) {
+    const target = url || update?.url;
+    if (!target) return;
+    setAskGithub(false);
     setProgress({ phase: 'downloading', percent: 0 });
     try {
-      await call('update.install', { url: update.url, latest: update.latest });
+      await call('update.install', { url: target, latest: update?.latest });
     } catch (issue) {
       setProgress(null);
       notify(errorText(issue), 'error');
@@ -314,6 +321,9 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
                       : `已是最新版本 ${update.latest}`
                     : '直接下载到本机临时目录，下完自动启动安装程序。'}
                 </p>
+                {update?.hasUpdate && update.githubLatest && (
+                  <p className="hint">已与 GitHub 交叉对比（最新 {update.githubLatest}）</p>
+                )}
                 {update?.notes && <p className="hint">{update.notes}</p>}
               </div>
               <div className="row-ctrl">
@@ -321,12 +331,19 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
                   {checking ? '检查中…' : '检查更新'}
                 </button>
                 {update?.hasUpdate && update.url && !downloading && (
-                  <button type="button" className="primary" onClick={installUpdate}>
+                  <button type="button" className="primary" onClick={() => void installUpdate()}>
                     下载并安装
                   </button>
                 )}
                 {downloading && <span className="hint">下载中 {progress?.percent || 0}%</span>}
-                {update?.hasUpdate && !update.url && <span className="hint">安装包还在准备，稍后再点一次</span>}
+                {update?.hasUpdate && !update.url && !update.needAskGithub && (
+                  <span className="hint">安装包还在准备，稍后再点一次</span>
+                )}
+                {update?.hasUpdate && !update.url && update.needAskGithub && !downloading && (
+                  <button type="button" className="primary" onClick={() => setAskGithub(true)}>
+                    从 GitHub 拉取
+                  </button>
+                )}
               </div>
             </div>
             {downloading && (
@@ -366,6 +383,23 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
           {saving && <div className="saving">正在保存…</div>}
         </div>
       </div>
+
+      {/* GitHub 拉取确认：只在交叉对比确认有新版、本地后端还没缓存好时弹出 */}
+      {askGithub && update?.githubUrl && (
+        <div className="modal-mask" onClick={() => setAskGithub(false)}>
+          <div className="modal" onClick={(event) => event.stopPropagation()}>
+            <h3>从 GitHub 拉取安装包？</h3>
+            <p>
+              已确认有新版本 <strong>{update.latest}</strong>，但你的服务器还没缓存好安装包。
+              GitHub 直链在国内可能连不上，若设置了代理会自动走代理。
+            </p>
+            <div className="modal-actions">
+              <button type="button" className="ghost" onClick={() => setAskGithub(false)}>取消</button>
+              <button type="button" className="primary" onClick={() => void installUpdate(update.githubUrl)}>从 GitHub 下载</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

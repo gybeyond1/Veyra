@@ -34,7 +34,6 @@ export default function SeriesTile({ item, onOpen }: Props) {
         </span>
       </div>
       <p className="tile-title">{item.title}</p>
-      {item.tags && item.tags.length > 0 && <p className="tile-sub">{item.tags.slice(0, 2).join(' · ')}</p>}
     </button>
   );
 }
