@@ -231,9 +231,15 @@ export interface Api {
   'app.logs': () => Promise<string[]>;
   /** 首页每日壁纸：确保今天已拉取（双重日期校验缓存），返回本地图片 URL */
   'app.wallpaper': () => Promise<{ url: string }>;
-  /** 画中画：进入 PiP 时最小化主窗口，退出时恢复并聚焦（进度由同一个 video 元素无缝续播） */
+  /** 画中画：进入 PiP 时最小化主窗口，退出时恢复并聚焦 */
   'app.minimize': () => Promise<void>;
   'app.restore': () => Promise<void>;
+  /** 画中画（独立浮窗）：打开/关闭/换集地址；浮窗里的控件通过 pip 事件回调主页面 */
+  'app.pipOpen': (payload: { url: string; title: string; episode: number; prev?: number; next?: number }) => Promise<void>;
+  'app.pipClose': () => Promise<void>;
+  'app.pipSetStream': (payload: { url: string; episode: number; prev?: number; next?: number }) => Promise<void>;
+  /** 浮窗控件回调：prev/next=切集，close=返回主页面继续播 */
+  'app.pipNavigate': (payload: { action: 'prev' | 'next' | 'close' }) => Promise<void>;
 
   'auth.session': () => Promise<SessionState>;
   'auth.login': (payload: { server: string; username: string; password: string }) => Promise<SessionState>;

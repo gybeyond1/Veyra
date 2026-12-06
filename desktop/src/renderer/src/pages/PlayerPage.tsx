@@ -6,6 +6,90 @@ import type { CommentItem, DanmakuItem, SeriesDetail, RelatedItem, ProducerInfo,
 import Cover from '../components/Cover';
 import { rememberCover } from '../titleCover';
 
+/** 卡片标题：超出宽度时渐隐、悬停跑马灯（照抄详情页制作方作品卡） */
+function MarqueeTitle({ text }: { text: string }) {
+  const boxRef = useRef<HTMLSpanElement>(null);
+  const [metrics, setMetrics] = useState<{ overflow: boolean; dist: number; dur: number; gap: number }>({ overflow: false, dist: 0, dur: 6, gap: 0 });
+  useEffect(() => {
+    const box = boxRef.current;
+    const seg = box?.querySelector('.mq-seg') as HTMLElement | null;
+    if (!box || !seg) return;
+    const measure = () => {
+      const textW = seg.offsetWidth;
+      const boxW = box.clientWidth;
+      const fontSize = parseFloat(window.getComputedStyle(box).fontSize) || 12;
+      const gap = Math.round(fontSize * 3.5);
+      const dist = textW + gap;
+      setMetrics({ overflow: textW - boxW > 2, dist, dur: Math.max(5, dist / 34), gap });
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(box);
+    return () => ro?.disconnect();
+  }, [text]);
+  return (
+    <span className={`mq-title${metrics.overflow ? ' can-scroll' : ''}`} ref={boxRef} title={text}>
+      <span className="mq-track" style={{ animationDuration: `${metrics.dur}s`, ['--mq-dist' as string]: `-${metrics.dist}px` }}>
+        <span className="mq-seg">{text}</span>
+        {metrics.overflow && (
+          <>
+            <span className="mq-gap" style={{ width: `${metrics.gap}px` }} aria-hidden="true" />
+            <span className="mq-seg" aria-hidden="true">{text}</span>
+          </>
+        )}
+      </span>
+    </span>
+  );
+}
+
+/** 制作方作品弹窗：与详情页完全一致的卡片（分页加载、跑马灯标题、点作品进详情） */
+function ProducerWorksModal({ producer, onClose, onOpen }: {
+  producer: ProducerInfo;
+  onClose: () => void;
+  onOpen: (id: string, fb: { title: string; cover: string; description?: string }) => void;
+}) {
+  const [items, setItems] = useState<RelatedItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [page, setPage] = useState(1);
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    call<{ items: RelatedItem[] }>('catalog.producerWorks', { name: producer.name, mediaId: producer.mediaId, page })
+      .then((res) => { if (alive && Array.isArray(res?.items)) setItems((cur) => (page === 1 ? res.items : [...cur, ...res.items])); })
+      .catch(() => undefined)
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [producer.name, producer.mediaId, page]);
+  return (
+    <div className="pw-mask" onClick={onClose}>
+      <div className="pw-panel" onClick={(e) => e.stopPropagation()}>
+        <div className="pw-head">
+          <h3>{producer.name} 的作品</h3>
+          <button type="button" className="ghost" onClick={onClose}>关闭</button>
+        </div>
+        <div className="pw-grid">
+          {items.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className="related-card"
+              onClick={() => onOpen(item.id, { title: item.title, cover: item.cover, description: item.author ? `制作方：${item.author}` : '' })}
+            >
+              <Cover src={item.cover} alt={item.title} />
+              <MarqueeTitle text={item.title} />
+              {item.episodeLabel && <span className="related-sub">{item.episodeLabel}</span>}
+            </button>
+          ))}
+          {!loading && items.length === 0 && <p className="comments-tip">暂时没有找到这位制作方的其他作品</p>}
+        </div>
+        <button type="button" className="ghost pw-more" disabled={loading} onClick={() => setPage((p) => p + 1)}>
+          {loading ? '加载中…' : '加载更多'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 interface Props {
   source: 'hongguo' | 'huangguo';
   id: string;
@@ -91,15 +175,17 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   const [seriesDetail, setSeriesDetail] = useState<SeriesDetail | null>(null);
   const [related, setRelated] = useState<RelatedItem[]>([]);
   const [producer, setProducer] = useState<ProducerInfo | null>(null);
+  const [producerOpen, setProducerOpen] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
   /** 视频真实宽高比：加载元数据后据此让播放器窗口自适应（横屏宽框/竖屏竖框），默认 16:9 */
   const [videoRatio, setVideoRatio] = useState(16 / 9);
   const isPortrait = videoRatio < 1;
-  /** 选集分组：竖屏留在右卡内 5 列、行数按卡片能放下的高度动态算（不滚动，放不下进下一组）；
-   *  横屏选集拆到播放器下方铺两行 12 列 × 2 行=24 集/页。末行不足用占位补齐保证排版工整。 */
-  const [portraitRows, setPortraitRows] = useState(6);
-  const EP_COLS = isPortrait ? 5 : 12;
+  /** 选集分组：竖屏留在右卡内 10 列横向加密、按钮填满列宽不留空隙，行数按卡片能放下的高度动态算
+   *  （典型 10×5=50 集/组；不滚动，放不下进下一组）；横屏选集拆到播放器下方 12 列 × 2 行=24 集/页。
+   *  末行不足用占位补齐保证排版工整。 */
+  const [portraitRows, setPortraitRows] = useState(5);
+  const EP_COLS = isPortrait ? 10 : 12;
   const EP_PER_GROUP = isPortrait ? EP_COLS * portraitRows : EP_COLS * 2;
   const [epGroup, setEpGroup] = useState(0);
   /** 竖屏选集网格容器：测它能放几行，动态决定每页集数 */
@@ -125,10 +211,10 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   const stageRef = useRef<HTMLDivElement>(null);
   /** 拖动进度条时暂停 timeupdate 回填，避免和手拖位置打架 */
   const seekingRef = useRef(false);
-  /** Document PiP 状态：piP 窗口里放的是同一个 video 元素，切集/播放暂停都走这里的回调 */
+  /** 画中画状态：浮窗是独立 BrowserWindow，进/出时暂停、最小化或恢复主窗口 */
   const pipActiveRef = useRef(false);
-  const pipNavRef = useRef<{ prev?: number; next?: number; go: (n: number) => void; togglePlay: () => void }>({ go: () => {}, togglePlay: () => {} });
-  const finishPipRef = useRef<() => void>(() => {});
+  /** 浮窗事件回调要拿最新的 url/上下集/切集函数，避免闭包拿到旧值 */
+  const pipCtxRef = useRef<{ url: string; prev?: number; next?: number; go: (n: number) => void }>({ url: '', go: () => {} });
 
   /**
    * 竖屏右卡高度固定（与播放器等高），选集区吃掉剩余高度且不滚动。
@@ -714,145 +800,70 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     else void document.exitFullscreen?.().catch(() => undefined);
   };
   /**
-   * 画中画：用 Document PiP 把「同一个 video 元素 + 自定义控件条」搬进浮窗，
-   * 而不是原生 video PiP（原生浮窗的「返回标签页」和播放暂停键是浏览器画的，去不掉）。
-   * 进入时最小化主窗口，退出时恢复并聚焦；因为搬的是同一个 video，进度无缝续播。
-   * 不支持 Document PiP 时退回原生 video PiP，保证至少能用。
+   * 画中画：开一个独立 BrowserWindow 浮窗（自带 video + 自定义控件），浮窗出声。
+   * 主窗口视频暂停并最小化；浮窗里点上一集/下一集/返回时，主进程发 pip 事件回调这里。
+   * 不用 Chromium 的 Document PiP——跨 document 搬 React 的 video 是未定义行为，
+   * 且 flag/环境差异大，Windows 真机上出现过「点了完全没反应」。
    */
   const togglePip = async () => {
-    const video = videoRef.current;
-    if (!video) return;
-    // 已在浮窗里：点控件条上的「画中画」按钮 = 退出并回到 Veyra
+    // 已在浮窗里：点主页面这个按钮 = 退出画中画
     if (pipActiveRef.current) {
-      finishPipRef.current();
+      await call('app.pipClose').catch(() => undefined);
       return;
     }
-    type PipWindow = Window & { document: Document };
-    // 正确的 Document PiP 入口是 window.documentPictureInPicture.requestWindow()
-    // （不是 document.requestPictureInPicture——那个 API 根本不存在，之前一直误判成不支持、
-    //  每次都退回原生浮窗，所以自定义控件和「返回到标签页」的去除从没生效过）。
-    // 主进程已加 enable-features=DocumentPictureInPicture，Electron 33 下这个对象可用。
-    const dPip = (window as unknown as {
-      documentPictureInPicture?: {
-        requestWindow: (opts?: { width?: number; height?: number; disallowReturnToOpener?: boolean }) => Promise<PipWindow>;
-      };
-    }).documentPictureInPicture;
-    if (typeof dPip?.requestWindow !== 'function') {
-      // 兜底只有原生 video PiP（带浏览器自绘的控件）——仅在没有 Document PiP 的老版本上走到
-      try {
-        if (document.pictureInPictureElement) await document.exitPictureInPicture();
-        else if (document.pictureInPictureEnabled) await video.requestPictureInPicture();
-      } catch { /* 浏览器不支持画中画时静默 */ }
-      return;
-    }
-    let pip: PipWindow | null = null;
-    try {
-      // disallowReturnToOpener 去掉浮窗顶部浏览器画的「返回到标签页」按钮；
-      // 关闭/返回完全由我们自定义的「返回 Veyra」按钮接管。
-      pip = await dPip.requestWindow({ width: 560, height: 360, disallowReturnToOpener: true });
-    } catch {
-      /* 用户拒绝或系统不支持：退回原生 */
-      try { if (document.pictureInPictureEnabled) await video.requestPictureInPicture(); } catch { /* ignore */ }
+    const currentUrl = url;
+    if (!currentUrl) {
+      notify?.('画面还在加载，稍后再开画中画', 'error');
       return;
     }
     pipActiveRef.current = true;
     setIsPip(true);
-
-    const pipDoc = pip.document;
-    pipDoc.body.innerHTML = '';
-    // 浮窗基础样式：黑色底、视频铺满、底部自定义控件条（规格同主控制条）
-    const style = pipDoc.createElement('style');
-    style.textContent = `
-      html,body{margin:0;height:100%;background:#000;overflow:hidden;}
-      body{display:flex;align-items:center;justify-content:center;flex-direction:column;}
-      .pip-video{width:100%;height:calc(100% - 52px);object-fit:contain;background:#000;}
-      .pip-ctrl{width:100%;height:52px;flex:none;display:flex;align-items:center;justify-content:center;gap:8px;
-        background:linear-gradient(to top,rgba(0,0,0,.95),rgba(0,0,0,.6));padding:0 10px;box-sizing:border-box;}
-      .pip-ctrl button{height:32px;min-width:32px;padding:0 8px;display:inline-flex;align-items:center;justify-content:center;
-        border:1px solid rgba(255,255,255,.18);border-radius:8px;background:rgba(255,255,255,.08);color:#eef2f8;
-        font-size:13px;line-height:1;cursor:pointer;}
-      .pip-ctrl button:hover:not(:disabled){background:rgba(255,255,255,.2);}
-      .pip-ctrl button:disabled{opacity:.35;cursor:default;}
-      .pip-ctrl button svg{width:18px;height:18px;display:block;}
-      .pip-ctrl button.on{color:#f3c669;border-color:rgba(243,198,105,.5);background:rgba(243,198,105,.14);}
-    `;
-    pipDoc.head.appendChild(style);
-
-    // 搬同一个 video 进浮窗（不新建，进度/解码状态保持）
-    video.className = 'pip-video';
-    pipDoc.body.appendChild(video);
-    void video.play().catch(() => undefined);
-
-    const ctrl = pipDoc.createElement('div');
-    ctrl.className = 'pip-ctrl';
-
-    const iconBtn = (title: string, svg: string, onClick: () => void, disabled = false) => {
-      const b = pipDoc.createElement('button');
-      b.type = 'button';
-      b.title = title;
-      b.innerHTML = svg;
-      b.disabled = disabled;
-      b.addEventListener('click', onClick);
-      ctrl.appendChild(b);
-      return b;
-    };
-    const prevSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2v14H6zM19 5v14l-11-7z"/></svg>';
-    const nextSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 5h2v14h-2zM5 5v14l11-7z"/></svg>';
-    const playSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z"/></svg>';
-    const pauseSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>';
-    const pipExitSvg = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="2.5" y="4.5" width="19" height="15" rx="2"/><rect x="11.5" y="11.5" width="8" height="6" rx="1" fill="currentColor" stroke="none"/></svg>';
-
-    iconBtn('上一集', prevSvg, () => { const n = pipNavRef.current.prev; if (n) pipNavRef.current.go(n); }, !pipNavRef.current.prev);
-    const playBtn = iconBtn('播放/暂停', playing ? pauseSvg : playSvg, () => pipNavRef.current.togglePlay());
-    iconBtn('下一集', nextSvg, () => { const n = pipNavRef.current.next; if (n) pipNavRef.current.go(n); }, !pipNavRef.current.next);
-    // 画中画按钮：点击退出浮窗、恢复主窗口、接着播放
-    const exitBtn = iconBtn('返回 Veyra 继续播放', pipExitSvg, () => finishPipRef.current());
-    exitBtn.classList.add('on');
-
-    // 同步浮窗里的播放/暂停图标
-    const onPlay = () => { playBtn.innerHTML = pauseSvg; };
-    const onPause = () => { playBtn.innerHTML = playSvg; };
-    video.addEventListener('play', onPlay);
-    video.addEventListener('pause', onPause);
-    pipDoc.body.appendChild(ctrl);
-
-    // 退出：把 video 搬回播放器、恢复主窗口、关掉浮窗。用 ref 保证浮窗按钮拿到最新函数。
-    const finish = () => {
-      if (!pipActiveRef.current) return;
+    // 主窗口暂停 + 最小化，声音交给浮窗
+    videoRef.current?.pause();
+    try {
+      await call('app.pipOpen', {
+        url: currentUrl,
+        title: detailTitle,
+        episode,
+        prev,
+        next,
+      });
+      await call('app.minimize');
+    } catch (error) {
       pipActiveRef.current = false;
-      video.removeEventListener('play', onPlay);
-      video.removeEventListener('pause', onPause);
-      video.className = '';
-      const stage = stageRef.current;
-      if (stage) stage.insertBefore(video, stage.firstChild);
-      void video.play().catch(() => undefined);
       setIsPip(false);
-      try { pip?.close(); } catch { /* ignore */ }
-      void call('app.restore').catch(() => undefined);
-    };
-    finishPipRef.current = finish;
-    // 浮窗关闭检测：Document PiP 浮窗创建时其初始 about:blank 文档会立刻触发一次
-    // pagehide（Electron 33 实测），旧代码据此马上 finish() 把视频搬回、关掉浮窗，
-    // 表现为「点了画中画没反应」。给 pagehide 加 1200ms 创建宽限期忽略这次误触发；
-    // 用户之后点浮窗自带 ✕ 触发的 pagehide 才真正 finish()，且此时文档还在、能搬回视频。
-    const pipStartedAt = Date.now();
-    pip.addEventListener('pagehide', () => {
-      // 忽略创建瞬间 about:blank 文档卸载的那次误触发；真正的关闭由下面的宽限期末端检查 + 后续 pagehide 兜住
-      if (Date.now() - pipStartedAt < 1200) return;
-      finish();
-    });
-    // 宽限期末端检查一次：用户若在 1.2s 内就关了浮窗，那次 pagehide 被上面忽略了，这里补收尾
-    window.setTimeout(() => {
-      if (pipActiveRef.current && pip.closed) finish();
-    }, 1300);
-    // 进入浮窗后最小化主窗口
-    void call('app.minimize').catch(() => undefined);
+      notify?.(`画中画打开失败：${error instanceof Error ? error.message : String(error)}`, 'error');
+    }
   };
 
-  // 浮窗控件回调始终指向最新的集数/操作函数
+  /** 浮窗回调上下文始终指向最新的集数/切集函数，避免事件闭包拿到旧值 */
   useEffect(() => {
-    pipNavRef.current = { prev, next, go: onEpisode, togglePlay };
-  }, [prev, next, onEpisode, playing]);
+    pipCtxRef.current = { url, prev, next, go: onEpisode };
+    // 浮窗开着时，把新地址同步过去（切集/换源后 url 变化）
+    if (pipActiveRef.current && url) {
+      void call('app.pipSetStream', { url, episode, prev, next }).catch(() => undefined);
+    }
+  }, [url, prev, next, onEpisode, episode]);
+
+  /** 接收浮窗控件事件：上一集/下一集/返回 Veyra */
+  useEffect(() => {
+    const off = window.veyra.onEvent((event) => {
+      if (event?.type !== 'pip' || !pipActiveRef.current) return;
+      const action = (event.data as { action?: string } | null)?.action;
+      if (action === 'prev' || action === 'next') {
+        const target = action === 'prev' ? pipCtxRef.current.prev : pipCtxRef.current.next;
+        if (target) pipCtxRef.current.go(target);
+      } else if (action === 'close') {
+        // 浮窗关闭：恢复主窗口、继续播放
+        pipActiveRef.current = false;
+        setIsPip(false);
+        void call('app.pipClose').catch(() => undefined);
+        void call('app.restore').catch(() => undefined);
+        window.setTimeout(() => void videoRef.current?.play().catch(() => undefined), 120);
+      }
+    });
+    return off;
+  }, []);
   const fmtTime = (seconds: number) => {
     if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
     const s = Math.floor(seconds);
@@ -872,9 +883,12 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
 
-  // 卸载时若还在画中画里：把 video 搬回、恢复主窗口，避免浮窗残留一个断链的播放器
+  // 卸载时若还在画中画里：关掉浮窗、恢复主窗口，避免留一个指向已销毁页面的浮窗
   useEffect(() => () => {
-    if (pipActiveRef.current) finishPipRef.current();
+    if (pipActiveRef.current) {
+      void call('app.pipClose').catch(() => undefined);
+      void call('app.restore').catch(() => undefined);
+    }
   }, []);
 
   // 选集区块：竖屏留在右详情卡内，横屏移到播放器下方单独成卡铺两行（见下方渲染处）
@@ -1139,8 +1153,8 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
               <h1>{detailTitle}</h1>
               <p className="watch-sub">{detailSub}</p>
               {producer && (
-                <button type="button" className="detail-producer-chip watch-producer" title={`制作方：${producer.name}`}>
-                  制作方 · {producer.name}
+                <button type="button" className="detail-producer-chip watch-producer" title={`制作方：${producer.name}`} onClick={() => setProducerOpen(true)}>
+                  制作方 · {producer.name} ›
                 </button>
               )}
               {seriesDetail?.tags && seriesDetail.tags.length > 0 && (
@@ -1280,6 +1294,18 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
             </div>
           </aside>
         </>
+      )}
+
+      {/* 制作方作品弹窗：与详情页那颗完全一致的卡片 */}
+      {producerOpen && producer && (
+        <ProducerWorksModal
+          producer={producer}
+          onClose={() => setProducerOpen(false)}
+          onOpen={(rid, fb) => {
+            setProducerOpen(false);
+            onOpenRelated?.(rid, fb);
+          }}
+        />
       )}
     </div>
   );

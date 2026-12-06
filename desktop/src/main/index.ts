@@ -14,11 +14,6 @@ import { start as startDevice, stop as stopDevice } from './device';
 
 installFileLogger();
 
-// 播放器画中画要用 Document PiP（可自定义控件、去掉浏览器原生的「返回标签页」和播放暂停键）。
-// Electron 33 默认不暴露 window.documentPictureInPicture，实测加这个 switch 才会启用；
-// 不加的话渲染层只能退回原生 video PiP，浮窗上那套自定义控件就永远不会生效。
-app.commandLine.appendSwitch('enable-features', 'DocumentPictureInPicture');
-
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();

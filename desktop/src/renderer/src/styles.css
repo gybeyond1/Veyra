@@ -792,10 +792,10 @@ input::placeholder {
 .watch-episodes .section-head {
   margin-bottom: 10px;
 }
-/* 选集网格：每行固定 EP_COLS=5，末行不足用占位补齐，排版工整 */
+/* 选集网格：列数按横竖屏分别覆盖（竖屏 10 列 / 横屏 12 列），末行不足用占位补齐 */
 .watch-ep-grid {
   display: grid;
-  grid-template-columns: repeat(5, 1fr);
+  grid-template-columns: repeat(10, 1fr);
   gap: 8px;
 }
 .watch-ep-grid .ep {
@@ -2369,8 +2369,18 @@ input::placeholder {
   min-height: 0;
   align-content: start;
   overflow: hidden;
+  /* 竖屏横向加密到 10 列，一组典型 10×5=50 集；按钮填满列宽，不再半列留白 */
+  grid-template-columns: repeat(10, 1fr);
   /* 行高固定，行数 = 容器可用高度 / (行高 + gap)，由组件据此动态算每页集数 */
   grid-auto-rows: 42px;
+}
+/* 竖屏：列数加密到 10，但按钮不撑满列——取列宽 80% 居中，集与集之间留白明显收窄但仍保留 */
+.player-page.is-portrait .watch-side .watch-ep-grid .ep {
+  aspect-ratio: auto;
+  height: 42px;
+  width: 80%;
+  min-width: 0;
+  justify-self: center;
 }
 /* 横屏选集条：从右卡拆出，放到播放器下方、相关作品上方；通栏长卡，宽度 = 播放器 + 右详情卡 */
 .watch-episodes-strip {

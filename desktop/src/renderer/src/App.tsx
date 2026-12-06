@@ -417,7 +417,8 @@ export default function App() {
         )}
       </main>
 
-      <AvatarDock user={session.user} server={session.server} onOpenSettings={() => setSettingsOpen(true)} />
+      {/* 左下角头像只在首页显示；详情/播放/我的等页面收起，避免遮挡内容 */}
+      {view === 'home' && <AvatarDock user={session.user} server={session.server} onOpenSettings={() => setSettingsOpen(true)} />}
 
       {privateOpen && (
         <div

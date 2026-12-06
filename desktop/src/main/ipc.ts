@@ -25,6 +25,7 @@ import * as source from './source';
 import * as update from './update';
 import * as device from './device';
 import * as mpv from './mpv';
+import * as pip from './pip';
 import { info as mediaInfo, fileUrl, prepareLocal, cacheEpisode, cacheInfo, clearCache, wallpaperUrl } from './media';
 import { current as wallpaperCurrent, refresh as wallpaperRefresh, cleanup as wallpaperCleanup } from './wallpaper';
 import { setEmitter } from './bus';
@@ -165,6 +166,15 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
     if (mainWindow.isMinimized()) mainWindow.restore();
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
+  },
+
+  // 画中画浮窗（独立 BrowserWindow）：浮窗出声，主窗口由渲染层暂停+最小化。
+  'app.pipOpen': (payload) => pip.open(payload),
+  'app.pipClose': () => pip.close(),
+  'app.pipSetStream': (payload) => pip.setStream(payload),
+  'app.pipNavigate': (payload) => {
+    // 浮窗里点上一集/下一集/返回：广播给主渲染页执行真正的切集/恢复
+    emit('pip', { action: payload?.action });
   },
 
   // 私密内容源清单：本机清单为骨架，后端下发的同名源以后端为准（改了名字不用发版）
@@ -489,6 +499,8 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
 };
 
 export function registerIpc(): void {
+  // 浮窗被系统 ✕ 关掉时，也要通知主渲染页恢复播放（和浮窗内「返回 Veyra」按钮等价）
+  pip.setNavigateHandler((action) => emit('pip', { action }));
   ipcMain.handle('ve:call', async (_event, method: ApiName, ...args: unknown[]): Promise<ApiResult> => {
     const handler = handlers[method];
     if (!handler) return { ok: false, error: `未知操作：${String(method)}` };
