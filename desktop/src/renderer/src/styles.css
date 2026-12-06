@@ -220,13 +220,10 @@ input::placeholder {
   gap: 12px;
   padding: 0 24px;
   z-index: 40;
-  /* 壁纸是全屏 fixed 铺到顶栏底下的，这里别用深色把它糊死：
-     半透明 + 轻模糊让顶部搜索框这一排也透出当天壁纸，和下面的背景连成一片。
-     顶栏只在首页出现，改这里不会影响详情/播放/我的整页。 */
-  background: rgba(9, 12, 17, 0.3);
-  backdrop-filter: blur(8px) saturate(140%);
-  -webkit-backdrop-filter: blur(8px) saturate(140%);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+  /* 壁纸本身已经高斯模糊过，顶栏不再叠任何遮罩/模糊，让这一排也干净透出壁纸。
+     可读性靠搜索框、胶囊按钮自身的底色，不靠整条深色带。 */
+  background: transparent;
+  border-bottom: none;
 }
 .topbar-brand {
   display: flex;
@@ -237,6 +234,7 @@ input::placeholder {
   letter-spacing: 0.6px;
   padding-right: 4px;
   flex: none;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85);
 }
 .topbar-logo {
   height: 26px;
@@ -254,14 +252,15 @@ input::placeholder {
   height: 40px;
   padding: 0 12px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.055);
-  border: 1px solid rgba(255, 255, 255, 0.075);
+  /* 顶栏透明后靠搜索框自身底色保证在亮壁图上可读 */
+  background: rgba(8, 11, 16, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   cursor: text;
   transition: width 0.22s ease, border-color 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
 }
 .search-field:focus-within {
   width: 430px;
-  background: rgba(255, 255, 255, 0.085);
+  background: rgba(8, 11, 16, 0.75);
   border-color: rgba(243, 198, 105, 0.42);
   box-shadow: 0 0 0 3px rgba(243, 198, 105, 0.08);
 }
@@ -313,8 +312,8 @@ input::placeholder {
   height: 30px;
   padding: 0 10px 0 11px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(8, 11, 16, 0.55);
   color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
@@ -473,8 +472,8 @@ input::placeholder {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: rgba(255, 255, 255, 0.055);
-  border: 1px solid rgba(255, 255, 255, 0.075);
+  background: rgba(8, 11, 16, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   color: var(--text);
   transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
@@ -678,11 +677,12 @@ input::placeholder {
 }
 .watch-side-head {
   display: flex;
-  gap: 14px;
+  gap: 16px;
   align-items: flex-start;
 }
 .watch-cover {
-  width: 108px;
+  /* 右栏自适应宽度：竖屏播放器窄时右栏宽、封面也放大；横屏时相应收小 */
+  width: clamp(96px, 14vw, 156px);
   aspect-ratio: 3 / 4;
   flex: none;
   border-radius: 10px;
@@ -702,21 +702,25 @@ input::placeholder {
   min-width: 0;
 }
 .watch-side-meta h1 {
-  margin: 0 0 6px;
-  font-size: 18px;
-  line-height: 1.3;
+  margin: 0 0 8px;
+  font-size: clamp(16px, 1.7vw, 21px);
+  line-height: 1.35;
+  /* 宽栏不省略，标题完整显示；极窄时最多两行 */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .watch-sub {
   margin: 0 0 8px;
   color: var(--muted);
-  font-size: 12.5px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
+  font-size: 13px;
+  line-height: 1.5;
+}
+/* 制作方单独一行、独占，不再和评分/集数挤在一起 */
+.detail-producer-chip.watch-producer {
+  display: inline-flex;
+  margin: 0 0 8px;
 }
 .detail-producer-chip {
   color: var(--gold, #f3c669);
@@ -728,11 +732,12 @@ input::placeholder {
   cursor: default;
 }
 .watch-desc {
-  margin: 8px 0;
-  font-size: 12.5px;
-  line-height: 1.6;
+  margin: 4px 0 8px;
+  font-size: 13px;
+  line-height: 1.65;
   color: #c7d0dc;
-  max-height: 5.2em;
+  /* 右栏自适应后空间足够，简介完整铺开不截断；特别长的内容才内部滚动 */
+  max-height: 9em;
   overflow-y: auto;
 }
 .watch-now {
@@ -2322,21 +2327,23 @@ input::placeholder {
   max-width: 1680px;
   margin: 0 auto;
 }
-/* 左播放器 + 右详情栏：右侧固定 360，左侧自适应。高度对齐（顶部齐平） */
+/* 左播放器 + 右详情栏：播放器按真实比例占窗口约 1/4、贴左上，右栏 flex 吃掉剩余宽度。
+   竖屏播放器窄→右栏宽；横屏播放器宽→右栏窄，自动适配。 */
 .player-main {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 360px;
-  gap: 18px;
-  align-items: start;
+  display: flex;
+  align-items: flex-start;
+  gap: 20px;
 }
 .player-left {
+  flex: none;
   min-width: 0;
 }
-@media (max-width: 1080px) {
-  .player-main { grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; }
+.watch-side {
+  flex: 1;
 }
 @media (max-width: 820px) {
-  .player-main { grid-template-columns: minmax(0, 1fr); }
+  .player-main { flex-direction: column; }
+  .player-left, .watch-side { width: 100%; }
 }
 .player-head {
   display: flex;
@@ -2374,11 +2381,8 @@ input::placeholder {
   background: #000;
   border-radius: var(--radius);
   overflow: hidden;
-  /* 舞台撑满左列宽度、高度按窗口可用空间定；视频 contain 居中（竖屏两侧留黑、横屏铺满）。
-     这样无论横竖屏，控制条都有整列宽度，控件一行排开不再被挤掉。 */
-  width: 100%;
-  height: calc(100vh - 200px);
-  min-height: 420px;
+  /* 尺寸由组件按视频真实比例内联设置（高度≈56vh、宽度=高度×ratio），约占窗口 1/4。
+     竖屏→窄高框、横屏→宽扁框，贴左上；不再撑满。 */
   margin: 0;
   border: 1px solid var(--line);
 }
@@ -2445,11 +2449,36 @@ input::placeholder {
   gap: 8px;
   color: #eef2f8;
 }
-/* 控件不换行：融合页播放器舞台始终有整列宽度，横竖屏都一行排开，全屏键始终可见。
-   （旧的 .is-portrait 换行是为居中窄条播放器兜底，现在布局改了，不再需要。） */
 .pc-row {
   flex-wrap: nowrap;
   justify-content: flex-start;
+}
+/* 竖屏播放器是窄高框（约 315px 宽），十几个控件一行塞不下会把全屏键裁掉。
+   竖屏时按钮行折成紧凑两行、整体居中，全屏键始终可见；spacer 收起、音量滑块隐藏（静音按钮还在）。 */
+.player-stage.is-portrait .player-controls {
+  padding: 14px 8px 6px;
+}
+.player-stage.is-portrait .pc-row {
+  flex-wrap: wrap;
+  justify-content: center;
+  row-gap: 5px;
+  column-gap: 5px;
+}
+.player-stage.is-portrait .pc-spacer {
+  display: none;
+}
+.player-stage.is-portrait .pc-btn,
+.player-stage.is-portrait .pc-text {
+  height: 28px;
+  min-width: 28px;
+  padding: 0 6px;
+  font-size: 12px;
+}
+.player-stage.is-portrait .pc-time {
+  font-size: 11px;
+}
+.player-stage.is-portrait .pc-vol-range {
+  display: none;
 }
 /* 统一规格：所有控件同一高度 32px、同一圆角 8px、同一字号体系。
    图标按钮与文字按钮只是内容不同，尺寸/圆角/间距完全一致，视觉成一条整齐的控制条。 */

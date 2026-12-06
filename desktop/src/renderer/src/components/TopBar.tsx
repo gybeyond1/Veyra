@@ -225,9 +225,11 @@ export default function TopBar({
 
       <div className="topbar-right">
         <button type="button" className="icon-btn" title="我的" onClick={onOpenLibrary}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-            <circle cx="12" cy="8.2" r="3.9" />
-            <path d="M4.6 20c.6-3.9 3.6-6 7.4-6s6.8 2.1 7.4 6" strokeLinecap="round" />
+          {/* 复用 TV 端「最近/我的」图标：带回转箭头的时钟，和电视端保持一致 */}
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 12a9 9 0 1 0 9-9 9.7 9.7 0 0 0-6.7 2.7L3 8" />
+            <path d="M3 3v5h5" />
+            <path d="M12 7.2v5.2l3.8 1.9" />
           </svg>
           {activeDownloads > 0 && <span className="icon-badge">{activeDownloads}</span>}
         </button>

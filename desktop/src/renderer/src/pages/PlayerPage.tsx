@@ -854,11 +854,16 @@ export default function PlayerPage({ source, id, episode, title, cover, position
       <div className="player-main">
         <div className="player-left">
       <div
-        className="player-stage"
+        className={`player-stage${videoRatio < 1 ? ' is-portrait' : ''}`}
         ref={stageRef}
         onWheel={onWheel}
-        // 舞台撑满左列宽度，视频按 contain 居中；这样竖屏画面两侧留黑但控制条有整列宽度，控件全露
-        style={isFullscreen ? undefined : { aspectRatio: 'auto' }}
+        // 播放器按视频真实比例、贴左上、长边约 560px（约占窗口 1/4）：
+        // 竖屏→高度定、宽度随比例收窄；横屏→宽度定、高度随比例收扁。
+        // 右栏自动吃掉剩余宽度（竖屏框窄→右栏宽，横屏框宽→右栏窄）。
+        // 全屏时交给 CSS :fullscreen 铺满窗口，不被内联尺寸框住。
+        style={isFullscreen ? undefined : videoRatio < 1
+          ? { height: 'min(76vh, 620px)', aspectRatio: String(videoRatio) }
+          : { width: 'min(56vw, 620px)', aspectRatio: String(videoRatio) }}
       >
         {error ? (
           <div className="player-error">
@@ -1015,14 +1020,12 @@ export default function PlayerPage({ source, id, episode, title, cover, position
             <div className="watch-cover"><Cover src={detailCover} alt={detailTitle} /></div>
             <div className="watch-side-meta">
               <h1>{detailTitle}</h1>
-              <p className="watch-sub">
-                {detailSub}
-                {producer && (
-                  <button type="button" className="detail-producer-chip" title={`制作方：${producer.name}`}>
-                    制作方 · {producer.name}
-                  </button>
-                )}
-              </p>
+              <p className="watch-sub">{detailSub}</p>
+              {producer && (
+                <button type="button" className="detail-producer-chip watch-producer" title={`制作方：${producer.name}`}>
+                  制作方 · {producer.name}
+                </button>
+              )}
               {seriesDetail?.tags && seriesDetail.tags.length > 0 && (
                 <div className="chips">
                   {seriesDetail.tags.slice(0, 6).map((tag) => <span key={tag} className="chip static">{tag}</span>)}
