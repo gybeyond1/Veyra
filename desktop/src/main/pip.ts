@@ -14,17 +14,21 @@ import { userDataDir } from './paths';
  * 浮窗加载后按视频真实宽高比调整窗口尺寸（object-fit:cover 铺满），像原生 PiP。
  * 平时只有画面；鼠标移上去才淡入一排纯图标控件（上一集/下一集/暂停播放/返回/关闭）。
  *
+ * 播放进度双向继承：打开时主窗口把 currentTime 作为 position 传进来，浮窗 seek 后续播；
+ * 点「返回 Veyra」时浮窗把自身 currentTime 回传主窗口，主窗口 seek 到同一位置继续播。
+ * 「关闭」只关浮窗，主窗口保持最小化/暂停，不恢复播放。
+ *
  * 声音从浮窗出，主窗口点击进入后由渲染层暂停并最小化。
  * 浮窗里点控件通过 window.veyra.call('app.pipNavigate' | 'app.pipResize') 回调主进程。
  */
 
 let pipWindow: BrowserWindow | null = null;
 /** 主渲染页发来的 navigate 回调：由 ipc.ts 注入，emit 一个 pip 事件给主页面 */
-let onNavigate: ((action: 'prev' | 'next' | 'close') => void) | null = null;
+let onNavigate: ((action: 'prev' | 'next' | 'back' | 'close', position?: number) => void) | null = null;
 /** 最近一次视频宽高比，窗口缩放时用于重新贴合视频比例 */
 let lastRatio = 0;
 
-export function setNavigateHandler(handler: (action: 'prev' | 'next' | 'close') => void): void {
+export function setNavigateHandler(handler: (action: 'prev' | 'next' | 'back' | 'close', position?: number) => void): void {
   onNavigate = handler;
 }
 
@@ -73,22 +77,32 @@ function pipHtml(): string {
       const setPlayIcon = () => { document.getElementById('play').innerHTML = v.paused ? playSvg : pauseSvg; };
       v.addEventListener('play', setPlayIcon);
       v.addEventListener('pause', setPlayIcon);
-      // 拿到真实宽高比就通知主进程贴合窗口；切集换了不同比例的视频会再触发
+      // 拿到真实宽高比就通知主进程贴合窗口；切集换了不同比例的视频会再触发。
+      // 同时在这里做进度续播：src 设好、元数据就绪后才能 seek，否则 currentTime 设置无效。
       v.addEventListener('loadedmetadata', () => {
         if (v.videoWidth > 0 && v.videoHeight > 0) {
           window.veyra.call('app.pipResize', { ratio: v.videoWidth / v.videoHeight }).catch(()=>{});
         }
+        if (pendingPos > 0 && v.currentTime < pendingPos - 0.3) {
+          try { v.currentTime = pendingPos; } catch (e) {}
+        }
       });
+      let pendingPos = 0;
       window.applyStream = (s) => {
         document.getElementById('prev').disabled = !s.prev;
         document.getElementById('next').disabled = !s.next;
-        if (s.url && v.getAttribute('src') !== s.url) { v.src = s.url; v.play().catch(()=>{}); }
+        if (s.url && v.getAttribute('src') !== s.url) {
+          pendingPos = Number(s.position) || 0;
+          v.src = s.url;
+          v.play().catch(()=>{});
+        }
       };
       document.getElementById('play').onclick = () => { v.paused ? v.play().catch(()=>{}) : v.pause(); };
-      const nav = (action) => window.veyra.call('app.pipNavigate', { action }).catch(()=>{});
+      // back=继承进度回主窗口继续播；close=只关浮窗、主窗口不动作
+      const nav = (action, position) => window.veyra.call('app.pipNavigate', position === undefined ? { action } : { action, position }).catch(()=>{});
       document.getElementById('prev').onclick = () => nav('prev');
       document.getElementById('next').onclick = () => nav('next');
-      document.getElementById('back').onclick = () => nav('close');
+      document.getElementById('back').onclick = () => nav('back', v.currentTime);
       document.getElementById('close').onclick = () => nav('close');
       document.addEventListener('keydown', (e) => {
         if (e.code === 'Space') { e.preventDefault(); v.paused ? v.play().catch(()=>{}) : v.pause(); }
@@ -125,6 +139,7 @@ export async function open(payload: {
   url: string;
   title: string;
   episode: number;
+  position?: number;
   prev?: number;
   next?: number;
 }): Promise<void> {
@@ -173,6 +188,7 @@ export async function open(payload: {
         url: payload.url,
         title: payload.title,
         episode: payload.episode,
+        position: payload.position || 0,
         prev: payload.prev,
         next: payload.next,
       })})`,
@@ -185,6 +201,7 @@ export async function open(payload: {
 export function setStream(payload: {
   url: string;
   episode: number;
+  position?: number;
   prev?: number;
   next?: number;
 }): void {

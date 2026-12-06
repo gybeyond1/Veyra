@@ -252,14 +252,14 @@ export interface Api {
   'app.maximize': () => Promise<void>;
   'app.windowMaximized': () => Promise<boolean>;
   'app.closeToTray': () => Promise<void>;
-  /** 画中画（独立浮窗）：打开/关闭/换集地址；浮窗里的控件通过 pip 事件回调主页面 */
-  'app.pipOpen': (payload: { url: string; title: string; episode: number; prev?: number; next?: number }) => Promise<void>;
+  /** 画中画（独立浮窗）：打开/关闭/换集地址；position=续播进度；浮窗里的控件通过 pip 事件回调主页面 */
+  'app.pipOpen': (payload: { url: string; title: string; episode: number; position?: number; prev?: number; next?: number }) => Promise<void>;
   'app.pipClose': () => Promise<void>;
-  'app.pipSetStream': (payload: { url: string; episode: number; prev?: number; next?: number }) => Promise<void>;
+  'app.pipSetStream': (payload: { url: string; episode: number; position?: number; prev?: number; next?: number }) => Promise<void>;
   /** 浮窗按视频真实宽高比调整自身尺寸：视频铺满、无黑边 */
   'app.pipResize': (payload: { ratio: number }) => Promise<void>;
-  /** 浮窗控件回调：prev/next=切集，close=返回主页面继续播 */
-  'app.pipNavigate': (payload: { action: 'prev' | 'next' | 'close' }) => Promise<void>;
+  /** 浮窗控件回调：prev/next=切集，back=带进度返回主窗口续播，close=只关浮窗主窗口不动 */
+  'app.pipNavigate': (payload: { action: 'prev' | 'next' | 'back' | 'close'; position?: number }) => Promise<void>;
 
   'auth.session': () => Promise<SessionState>;
   'auth.login': (payload: { server: string; username: string; password: string }) => Promise<SessionState>;

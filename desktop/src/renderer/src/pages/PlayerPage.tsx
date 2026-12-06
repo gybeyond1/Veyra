@@ -904,13 +904,15 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     }
     pipActiveRef.current = true;
     setIsPip(true);
-    // 主窗口暂停 + 最小化，声音交给浮窗
+    // 主窗口暂停 + 最小化，声音交给浮窗；把当前进度带给浮窗，让它从同一位置续播
+    const startAt = Number(videoRef.current?.currentTime) || 0;
     videoRef.current?.pause();
     try {
       await call('app.pipOpen', {
         url: currentUrl,
         title: detailTitle,
         episode,
+        position: startAt,
         prev,
         next,
       });
@@ -931,21 +933,35 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     }
   }, [url, prev, next, onEpisode, episode]);
 
-  /** 接收浮窗控件事件：上一集/下一集/返回 Veyra */
+  /** 接收浮窗控件事件：上一集/下一集/返回 Veyra 续播/仅关闭浮窗 */
   useEffect(() => {
     const off = window.veyra.onEvent((event) => {
       if (event?.type !== 'pip' || !pipActiveRef.current) return;
-      const action = (event.data as { action?: string } | null)?.action;
+      const data = event.data as { action?: string; position?: number } | null;
+      const action = data?.action;
       if (action === 'prev' || action === 'next') {
         const target = action === 'prev' ? pipCtxRef.current.prev : pipCtxRef.current.next;
         if (target) pipCtxRef.current.go(target);
-      } else if (action === 'close') {
-        // 浮窗关闭：恢复主窗口、继续播放
+      } else if (action === 'back') {
+        // 返回 Veyra：关浮窗、恢复主窗口，并把浮窗进度继承过来继续播
         pipActiveRef.current = false;
         setIsPip(false);
         void call('app.pipClose').catch(() => undefined);
         void call('app.restore').catch(() => undefined);
-        window.setTimeout(() => void videoRef.current?.play().catch(() => undefined), 120);
+        const pos = Number(data?.position) || 0;
+        window.setTimeout(() => {
+          const video = videoRef.current;
+          if (!video) return;
+          if (pos > 0 && Number.isFinite(pos)) {
+            try { video.currentTime = pos; } catch { /* 元数据未就绪时忽略 */ }
+          }
+          void video.play().catch(() => undefined);
+        }, 150);
+      } else if (action === 'close') {
+        // 只关浮窗：主窗口保持最小化/暂停，不做任何反应
+        pipActiveRef.current = false;
+        setIsPip(false);
+        void call('app.pipClose').catch(() => undefined);
       }
     });
     return off;

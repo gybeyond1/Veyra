@@ -188,8 +188,9 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
   'app.pipSetStream': (payload) => pip.setStream(payload),
   'app.pipResize': (payload) => pip.resize(payload?.ratio),
   'app.pipNavigate': (payload) => {
-    // 浮窗里点上一集/下一集/返回：广播给主渲染页执行真正的切集/恢复
-    emit('pip', { action: payload?.action });
+    // 浮窗里点上一集/下一集/返回/关闭：广播给主渲染页执行真正的切集/恢复
+    // back 带回浮窗当前进度，主窗口 seek 到同一位置续播；close 不带恢复意图
+    emit('pip', { action: payload?.action, position: payload?.position });
   },
 
   // 私密内容源清单：本机清单为骨架，后端下发的同名源以后端为准（改了名字不用发版）
