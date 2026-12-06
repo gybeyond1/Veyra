@@ -326,7 +326,7 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
         ) : null}
 
         {searchLoading && hits.length === 0 ? (
-          <div className="grid">
+          <div className="grid home-grid">
             {Array.from({ length: 14 }).map((_, index) => (
               <div key={index} className="tile-skeleton" />
             ))}
@@ -337,7 +337,7 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
             <p>换个关键词试试，或者清掉搜索回到全部剧集。</p>
           </div>
         ) : (
-          <div className="grid">
+          <div className="grid home-grid">
             {hits.map((item) => (
               <SeriesTile key={item.id} item={item} onOpen={onOpen} />
             ))}
@@ -445,7 +445,7 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
       )}
 
       {listLoading ? (
-        <div className="grid">
+        <div className="grid home-grid">
           {Array.from({ length: 18 }).map((_, index) => (
             <div key={index} className="tile-skeleton" />
           ))}
@@ -457,7 +457,7 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
         </div>
       ) : (
         <>
-          <div className="grid">
+          <div className="grid home-grid">
             {items.map((item) => (
               <SeriesTile key={item.id} item={item} onOpen={onOpen} />
             ))}

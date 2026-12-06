@@ -1046,6 +1046,11 @@ input::placeholder {
   gap: 22px 16px;
   align-items: start;
 }
+/* 首页封面卡去掉标签行后，行距收紧，让下一排封面跟着上移，不留空档。
+   下载页/收藏页的卡片仍带标签，走上面的 .grid，不受影响。 */
+.home-grid {
+  row-gap: 12px;
+}
 
 .tile {
   background: none;
