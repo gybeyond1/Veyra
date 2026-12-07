@@ -149,7 +149,7 @@ var state = {
   /* 首页瀑布流：原「剧场」的内容整体搬到这里，滚动到底自动续页 */
   feed: null,           /* { id, items, nextPage, loading, error } */
   feedId: '',
-  search: { query: '', items: null, filter: 'all', pending: false, lastQuery: '' },
+  search: { query: '', items: null, filter: 'all', pending: false, lastQuery: '', enriching: false },
   /* 九宫格 T9 输入：拼音首字母串 + 候选。扫码推来的汉字直接走完整搜索，不经这里。 */
   t9: { str: '', focusKey: '5', fanIdx: -1, fanOpen: false, cands: [], loading: false, requestId: 0, suggestTimer: null },
   library: null,
@@ -2649,14 +2649,26 @@ function updateT9Panels() {
   if (state.route === 'search') { restoreFocus(); }
 }
 
-/* 选中候选 → 走完整搜索，结果进下半屏（季集合合并照旧） */
+/* 选中候选 → 两阶段搜索：
+   1) 先用 suggest 已返回的候选（本身就有该剧好几季）秒出下半屏季集合；
+   2) 后台用「选中候选标题」跑完整搜索，回来后把全集并进去，季集合从几季补全到全部。
+   这样用户点了确定立刻有画面，不再干等完整搜索。 */
 function t9PickCand(i) {
   var c = state.t9.cands[i];
   if (!c) return;
   var title = c.title;
   state.t9.str = title;   /* 输入框显示选中的剧名 */
   updateT9Panels();
-  runSearch(title);
+  /* suggest 候选即种子：过滤掉与选中标题明显不同剧的项，避免预展示串台 */
+  var seed = [];
+  var base = relatedBase(title);
+  for (var s = 0; s < state.t9.cands.length; s++) {
+    var cand = state.t9.cands[s];
+    var cb = relatedBase(cand.title);
+    if (cb === base || cb.indexOf(base) === 0 || base.indexOf(cb) === 0) seed.push(cand);
+  }
+  if (!seed.length) seed = [c];
+  runSearch(title, seed);
 }
 
 /* 判断焦点是否在九宫格区域 */
@@ -2712,7 +2724,9 @@ function renderSearch() {
   if (query) {
     /* 实拍反馈：搜索结果就几部，不摆「全部 / 短剧 / 漫剧」分类，也不在标题旁重复搜索词
        （卡片封面和候选标题本身都有名字，再写一遍是冗余）。 */
-    html += '<div class="t9-results-head"><b>搜索结果</b></div>';
+    html += '<div class="t9-results-head"><b>搜索结果</b>'
+      + (state.search.enriching ? '<span class="t9-enriching">正在补全更多季…</span>' : '')
+      + '</div>';
   }
   if (loading && query) html += '<p class="empty">正在搜索「' + esc(query) + '」…</p>';
   else if (!query) {
@@ -2858,7 +2872,34 @@ function restoreSearch() {
   } catch (error) { }
 }
 
-function runSearch(query) {
+/* 合并 suggest 种子与完整搜索结果：按 id 去重，再按「剧名主体 + 季号」去重。
+   完整搜索结果在前（带 albumId/官方字段，作权威），种子里它没覆盖到的季补在后面。
+   这样点候选秒出的几季不会被丢掉，全集又能整进来。 */
+function mergeSeasonItems(seed, full) {
+  var out = [];
+  var seenId = {};
+  var seenSeason = {};
+  function keyOf(it) {
+    var b = relatedBase(it.title);
+    var n = seasonNumberOf(it) || 0;
+    return b + '|' + n;
+  }
+  function push(it) {
+    if (!it) return;
+    var id = String(it.id || '');
+    if (id) { if (seenId[id]) return; seenId[id] = 1; }
+    var k = keyOf(it);
+    if (seenSeason[k]) return;
+    seenSeason[k] = 1;
+    out.push(it);
+  }
+  var i;
+  for (i = 0; i < full.length; i++) push(full[i]);
+  for (i = 0; i < seed.length; i++) push(seed[i]);
+  return out;
+}
+
+function runSearch(query, seed) {
   if (!query) { toast('先输入剧名'); return; }
   /* 完整搜索（点候选 / 扫码推汉字 / 最近搜索）时，把剧名显示在九宫格输入行。
      扫码推来的是汉字，不是拼音——但走的是同一条完整搜索，不做 suggest。 */
@@ -2867,15 +2908,35 @@ function runSearch(query) {
   state.search.lastQuery = state.search.query;
   state.search.query = query;
   state.search.filter = 'all';
+  if (seed && seed.length) {
+    /* 阶段1：先把 suggest 种子当结果秒出，标记补全中 */
+    state.search.items = seed.slice();
+    state.search.enriching = true;
+  } else {
+    state.search.items = null;
+    state.search.enriching = false;
+  }
   renderSearch();
+  var seq = (state.search.requestId || 0) + 1;
+  state.search.requestId = seq;
   api('search', { query: query }).then(function (data) {
-    if (state.search.query !== query) return;
-    state.search.items = list(data && data.items);
+    if (state.search.query !== query || seq !== state.search.requestId) return;
+    var full = list(data && data.items);
+    /* 阶段2：完整搜索结果与种子并集，季集合补全 */
+    /* 补全重渲染会重建 DOM：先记下当前焦点 key，渲染后按 key 放回，别让用户焦点跳走 */
+    var curFocus = document.querySelector('.is-focused');
+    if (curFocus && curFocus.dataset && curFocus.dataset.key) {
+      state.pendingRestore = { scrollTop: stage.scrollTop || 0, focusKey: curFocus.dataset.key };
+    }
+    state.search.items = seed && seed.length ? mergeSeasonItems(seed, full) : full;
+    state.search.enriching = false;
     saveSearch(query, state.search.items);
     if (state.route === 'search') renderSearch();
   }).catch(function (error) {
-    if (state.search.query !== query) return;
-    state.search.items = [];
+    if (state.search.query !== query || seq !== state.search.requestId) return;
+    state.search.enriching = false;
+    /* 有种子就保留种子结果，不清空——至少用户点候选后看到的那几季还在 */
+    if (!seed || !seed.length) state.search.items = [];
     if (state.route === 'search') renderSearch();
     toast(error.message || '搜索失败', true);
   });

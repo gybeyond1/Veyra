@@ -1196,4 +1196,6 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 }
 .t9-results-head{display:flex;align-items:baseline;gap:1.4rem;margin-bottom:1.4rem}
 .t9-results-head b{font-size:2rem;color:var(--accent,#ffb400)}
+.t9-enriching{font-size:1.35rem;color:var(--muted,#9aa0a6);animation:t9-breathe 1.4s ease-in-out infinite}
+@keyframes t9-breathe{0%,100%{opacity:.45}50%{opacity:1}}
 .t9-result-grid{margin-top:.4rem}
