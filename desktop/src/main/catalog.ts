@@ -199,6 +199,15 @@ export async function search(source: ContentSource, q: string): Promise<{ items:
   return { items: toCards(data?.items) };
 }
 
+/** 输入联想：公开红果源走 suggestion 单接口（~0.1s），只回精简候选；
+ *  私密源没有联想接口，返回空让前端不弹面板，用户输入完回车仍走完整搜索。 */
+export async function suggest(source: ContentSource, q: string): Promise<{ items: SeriesCard[] }> {
+  const keyword = String(q || '').trim();
+  if (!keyword || source === 'huangguo') return { items: [] };
+  const data = await serverModules().content.searchSuggest(keyword);
+  return { items: toCards(data?.items) };
+}
+
 export async function detail(source: ContentSource, id: string): Promise<SeriesDetail> {
   const seriesId = String(id || '').trim();
   if (!seriesId) throw new Error('缺少剧集 id');

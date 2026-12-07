@@ -104,7 +104,9 @@ final class DualContentRepository {
     }
 
     JSONObject search(String term, boolean suggest) throws Exception {
-        if (!privateMode()) return hongguo.search(term);
+        /* 公开模式（电视默认）以前忽略 suggest 参数，联想也走完整网页搜索，按一个字母等 7~10 秒。
+           现在透传到 HongguoRepository：suggest 走红果 suggestion 单接口 + 缓存。 */
+        if (!privateMode()) return hongguo.search(term, suggest);
         return preferLocal(() -> local.search(term, suggest), () -> remote.search(term, suggest));
     }
 

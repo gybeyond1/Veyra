@@ -204,6 +204,10 @@ final class HongguoRepository {
     JSONObject search(String keyword) throws Exception {
         return search.search(keyword);
     }
+    /** 电视九宫格联想：suggest=true 时只打红果 suggestion 单接口，不跑完整搜索。 */
+    JSONObject search(String keyword, boolean suggest) throws Exception {
+        return suggest ? search.searchSuggest(keyword) : search.search(keyword);
+    }
     JSONObject searchSequels(String keyword) throws Exception { return search.search(keyword, true); }
     JSONObject detail(String id) throws Exception {
         Detail detail = loadDetail(id);

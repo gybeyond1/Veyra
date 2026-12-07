@@ -1,5 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { call } from '../api';
+
+interface SuggestItem {
+  id: string;
+  title: string;
+  cover?: string;
+  badge?: string;
+  episodeCount?: number;
+}
 
 export interface SiteRow {
   id: string;
@@ -12,6 +21,8 @@ interface Props {
   keyword: string;
   onSubmit: (value: string) => void;
   onClear: () => void;
+  /** 点了联想候选：直接进详情，不再把候选词当搜索词重搜一遍 */
+  onPickId: (id: string, title: string, cover: string) => void;
   /** 当前内容源：hongguo 公开 / huangguo 私密 */
   source: 'hongguo' | 'huangguo';
   /** 私密模式下正在用哪个源 */
@@ -34,6 +45,7 @@ export default function TopBar({
   keyword,
   onSubmit,
   onClear,
+  onPickId,
   source,
   privateSite,
   sites,
@@ -43,9 +55,16 @@ export default function TopBar({
 }: Props) {
   const [text, setText] = useState(keyword);
   const [open, setOpen] = useState(false);
+  const [suggests, setSuggests] = useState<SuggestItem[]>([]);
+  const [suggestOn, setSuggestOn] = useState(false);
+  const [suggestIdx, setSuggestIdx] = useState(-1);
   const input = useRef<HTMLInputElement | null>(null);
   const menu = useRef<HTMLDivElement | null>(null);
   const pop = useRef<HTMLDivElement | null>(null);
+  const suggestBox = useRef<HTMLDivElement | null>(null);
+  const suggestTimer = useRef<number | null>(null);
+  const suggestSeq = useRef(0);
+  const cacheRef = useRef<Map<string, SuggestItem[]>>(new Map());
 
   // 外面清了搜索（切源、点清除），输入框跟着空
   useEffect(() => {
@@ -86,9 +105,64 @@ export default function TopBar({
     first?.focus();
   }, [open]);
 
+  // 点别处收起联想面板
+  useEffect(() => {
+    if (!suggestOn) return;
+    function onDown(event: MouseEvent) {
+      const t = event.target as Node;
+      if (suggestBox.current && suggestBox.current.contains(t)) return;
+      if (input.current && input.current.contains(t)) return;
+      setSuggestOn(false);
+    }
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [suggestOn]);
+
+  /** 输入联想：300ms debounce + 请求序号防竞态 + 前缀缓存。
+   *  私密源没有联想接口，直接不弹面板，回车仍走完整搜索。 */
+  function runSuggest(value: string) {
+    if (source === 'huangguo' || !value) { setSuggestOn(false); return; }
+    const cached = cacheRef.current.get(value);
+    if (cached) {
+      setSuggests(cached); setSuggestIdx(-1); setSuggestOn(cached.length > 0);
+      return;
+    }
+    const seq = ++suggestSeq.current;
+    call<{ items: SuggestItem[] }>('catalog.suggest', { q: value, source })
+      .then((data) => {
+        if (seq !== suggestSeq.current || input.current?.value.trim() !== value) return;
+        const items = Array.isArray(data?.items) ? data.items : [];
+        cacheRef.current.set(value, items);
+        setSuggests(items); setSuggestIdx(-1); setSuggestOn(items.length > 0);
+      })
+      .catch(() => { if (seq === suggestSeq.current) setSuggestOn(false); });
+  }
+
+  function onInputChange(value: string) {
+    setText(value);
+    setSuggestIdx(-1);
+    const v = value.trim();
+    if (suggestTimer.current) window.clearTimeout(suggestTimer.current);
+    if (!v) { setSuggestOn(false); setSuggests([]); return; }
+    suggestTimer.current = window.setTimeout(() => runSuggest(v), 300);
+  }
+
+  function chooseSuggest(item: SuggestItem) {
+    suggestSeq.current++; // 作废在途请求
+    setSuggestOn(false); setSuggests([]); setSuggestIdx(-1);
+    setText('');
+    onClear();
+    onPickId(item.id, item.title, item.cover || '');
+  }
+
   function submit() {
+    if (suggestOn && suggestIdx >= 0 && suggests[suggestIdx]) {
+      chooseSuggest(suggests[suggestIdx]);
+      return;
+    }
     const value = text.trim();
     if (!value) return;
+    setSuggestOn(false);
     onSubmit(value);
   }
 
@@ -124,6 +198,7 @@ export default function TopBar({
         <span>Veyra</span>
       </div>
 
+      <div className="search-wrap">
       <label className="search-field">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
           <circle cx="11" cy="11" r="6.5" />
@@ -132,12 +207,25 @@ export default function TopBar({
         <input
           ref={input}
           value={text}
-          onChange={(event) => setText(event.target.value)}
+          onChange={(event) => onInputChange(event.target.value)}
+          onFocus={() => { if (text.trim()) runSuggest(text.trim()); }}
           placeholder="搜索剧名，回车"
           spellCheck={false}
           onKeyDown={(event) => {
+            if (event.key === 'ArrowDown' && suggestOn && suggests.length) {
+              event.preventDefault();
+              setSuggestIdx((i) => (i + 1) % suggests.length);
+              return;
+            }
+            if (event.key === 'ArrowUp' && suggestOn && suggests.length) {
+              event.preventDefault();
+              setSuggestIdx((i) => (i <= 0 ? suggests.length - 1 : i - 1));
+              return;
+            }
             if (event.key === 'Enter') submit();
             if (event.key === 'Escape') {
+              suggestSeq.current++;
+              setSuggestOn(false); setSuggests([]); setSuggestIdx(-1);
               setText('');
               onClear();
               (event.target as HTMLInputElement).blur();
@@ -151,6 +239,7 @@ export default function TopBar({
             title="清除"
             onClick={() => {
               setText('');
+              setSuggestOn(false); setSuggests([]); setSuggestIdx(-1);
               onClear();
               input.current?.focus();
             }}
@@ -159,6 +248,31 @@ export default function TopBar({
           </button>
         )}
       </label>
+
+      {suggestOn && suggests.length > 0 && (
+        <div className="suggest-pop" ref={suggestBox} role="listbox">
+          {suggests.map((item, i) => (
+            <button
+              key={item.id}
+              type="button"
+              role="option"
+              aria-selected={i === suggestIdx}
+              className={`suggest-item${i === suggestIdx ? ' is-active' : ''}`}
+              onMouseEnter={() => setSuggestIdx(i)}
+              onClick={() => chooseSuggest(item)}
+            >
+              {item.cover && <span className="suggest-thumb"><img src={item.cover} alt="" loading="lazy" /></span>}
+              <span className="suggest-meta">
+                <strong>{item.title}</strong>
+                {(item.badge || item.episodeCount) && (
+                  <em>{item.badge || `全 ${item.episodeCount} 集`}</em>
+                )}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      </div>
 
       <div className="source-menu" ref={menu}>
         <button

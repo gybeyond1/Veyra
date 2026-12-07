@@ -45,6 +45,45 @@ final class HongguoSearch {
 
     JSONObject search(String keyword) throws Exception { return search(keyword, false); }
 
+    /* ============ 九宫格联想快路径 ============
+       电视端按一个字母要等 7~10 秒的根因：suggest 请求走到这里被当成完整搜索，
+       collectSite（翻页）+ collectApp（4 页）+ attachCredits + expandByProducer 全套跑一遍。
+       联想只需要「以这几个字母开头的剧名」，红果官方 /api/search/suggestion 单请求
+       实测 0.1~0.8s 就能给全，前方再叠一层 5 分钟缓存，重复前缀直接内存命中。
+       失败/没命中就返回空，候选区显示「没有匹配候选」，绝不降级成完整搜索。 */
+    private static final java.util.LinkedHashMap<String, SuggestEntry> suggestCache = new java.util.LinkedHashMap<>();
+    private static final long SUGGEST_TTL_MS = 5 * 60 * 1000;
+    private static final int SUGGEST_MAX = 200;
+
+    private static final class SuggestEntry {
+        final long at;
+        final JSONArray items;
+        SuggestEntry(JSONArray items) { this.at = System.currentTimeMillis(); this.items = items; }
+    }
+
+    /** 轻量联想：单请求 + 5 分钟内存缓存，直接返回给电视九宫格候选。 */
+    JSONObject searchSuggest(String keyword) throws Exception {
+        String q = keyword == null ? "" : keyword.trim();
+        if (q.isEmpty()) return new JSONObject().put("items", new JSONArray()).put("nextPage", JSONObject.NULL);
+        synchronized (suggestCache) {
+            SuggestEntry hit = suggestCache.get(q);
+            if (hit != null && System.currentTimeMillis() - hit.at < SUGGEST_TTL_MS) {
+                return new JSONObject().put("items", hit.items).put("nextPage", JSONObject.NULL);
+            }
+        }
+        JSONArray items = suggestionItemsSingle(q);
+        synchronized (suggestCache) {
+            suggestCache.put(q, new SuggestEntry(items));
+            while (suggestCache.size() > SUGGEST_MAX) {
+                java.util.Iterator<String> it = suggestCache.keySet().iterator();
+                if (!it.hasNext()) break;
+                it.next();
+                it.remove();   /* LinkedHashMap 按插入顺序，淘汰最旧的一条 */
+            }
+        }
+        return new JSONObject().put("items", items).put("nextPage", JSONObject.NULL);
+    }
+
     /**
      * 搜索主路径：站点接口翻页 + App 接口补充，合并去重。
      *
@@ -288,6 +327,46 @@ final class HongguoSearch {
             }
         }
         return queries;
+    }
+
+    /** 九宫格联想专用：只打一个原始 query，不拼「第/季」变体（拼音首字母 jbxp 拼了反而查不到），
+     *  单请求实测 0.1~0.8s。纯字母是拼音匹配，标题是汉字，不做 contains 过滤。 */
+    private JSONArray suggestionItemsSingle(String query) throws Exception {
+        Request request = new Request.Builder()
+                .url("https://hongguoduanju.com/api/search/suggestion?query="
+                        + Signer.Companion.encode(query) + "&count=8")
+                .header("User-Agent", "Mozilla/5.0")
+                .header("Referer", "https://hongguoduanju.com/")
+                .header("Accept", "application/json").build();
+        JSONArray items = new JSONArray();
+        try (Response response = http.newCall(request).execute()) {
+            if (!response.isSuccessful() || response.body() == null) return items;
+            JSONObject json = new JSONObject(response.body().string());
+            JSONArray list = json.optJSONArray("suggestionList");
+            for (int i = 0; list != null && i < list.length(); i++) {
+                JSONObject record = list.optJSONObject(i);
+                if (record == null || !"short_play_name".equals(record.optString("word_type"))) continue;
+                JSONObject video = record.optJSONObject("video_data");
+                String id = video == null ? "" : video.optString("series_id");
+                if (id.isEmpty() || !id.matches("[0-9]{1,30}")) continue;
+                String title = record.optString("name");
+                if (title.isEmpty() && video != null) title = video.optString("series_title");
+                JSONArray tags = new JSONArray();
+                if (video != null) {
+                    JSONArray cats = video.optJSONArray("category_list");
+                    for (int j = 0; cats != null && j < cats.length() && tags.length() < 5; j++) {
+                        String n = cats.optJSONObject(j).optString("name");
+                        if (!n.isEmpty()) tags.put(n);
+                    }
+                }
+                items.put(new JSONObject().put("id", id).put("title", title)
+                        .put("cover", HongguoApi.coverOf(video))
+                        .put("description", video == null ? "" : video.optString("series_intro"))
+                        .put("episodeLabel", video == null ? "" : video.optString("episode_right_text"))
+                        .put("category", "").put("score", "").put("tags", tags));
+            }
+        }
+        return items;
     }
 
     /** 红果联想接口（hongguoduanju.com/api/search/suggestion，搜索框实时联想实际接口）：

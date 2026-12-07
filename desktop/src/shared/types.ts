@@ -298,6 +298,7 @@ export interface Api {
     site: string;
   }>;
   'catalog.search': (payload: { source?: string; q: string }) => Promise<{ items: SeriesCard[] }>;
+  'catalog.suggest': (payload: { source?: string; q: string }) => Promise<{ items: SeriesCard[] }>;
   'catalog.detail': (payload: { source?: string; id: string }) => Promise<SeriesDetail>;
   'catalog.play': (payload: { source?: string; id: string; episode: number; hevc?: boolean }) => Promise<{
     url: string;

@@ -294,6 +294,8 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
     catalog.refreshCategories(source.requireSource(payload?.source)),
   'catalog.search': (payload: { source?: string; q: string }) =>
     catalog.search(source.requireSource(payload?.source), payload.q),
+  'catalog.suggest': (payload: { source?: string; q: string }) =>
+    catalog.suggest(source.requireSource(payload?.source), payload.q),
   'catalog.detail': (payload: { source?: string; id: string }) =>
     catalog.detail(source.requireSource(payload?.source), payload.id),
   'catalog.play': (payload: { source?: string; id: string; episode: number; hevc?: boolean }) =>

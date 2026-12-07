@@ -3,6 +3,11 @@
 /** 与 Android ContentRepository/HongguoGenres/ComicRank 对齐的红果公开内容解析。 */
 const SITE = 'https://hongguoduanju.com';
 
+/* 轻量联想缓存：输入阶段每敲一个字母调一次，60s 内重复前缀直接命中。 */
+const suggestCache = new Map();
+const SUGGEST_TTL_MS = 60 * 1000;
+const SUGGEST_MAX = 200;
+
 function extractRouterData(html) {
   const marker = html.indexOf('_ROUTER_DATA');
   if (marker < 0) throw new Error('页面没有内容数据');
@@ -348,6 +353,39 @@ function createHongguoContent(fetchText) {
     return { items, query: keyword, base, counts: { total: items.length } };
   }
 
+  /* 输入联想：只打红果 suggestion 单接口（实测 ~0.1s），不跑上面的季集合穷举。
+     字段与手机/TV 端 searchSuggest 对齐（id/title/cover/episodeLabel/description/tags），
+     让三端候选渲染逻辑一致。纯字母拼音首字母上游原生支持（jbxp -> 聚宝仙盆）。 */
+  async function searchSuggest(query) {
+    const q = text(query);
+    if (!q) return { items: [] };
+    const hit = suggestCache.get(q);
+    if (hit && Date.now() - hit.at < SUGGEST_TTL_MS) return { items: hit.items };
+    const body = await fetchText(`${SITE}/api/search/suggestion?query=${encodeURIComponent(q)}&count=8`, 6000).catch(() => '');
+    let items = [];
+    if (body) {
+      let json;
+      try { json = JSON.parse(body); } catch { json = null; }
+      const rows = (json && (json.suggestionList || json.searchList)) || [];
+      const seen = new Set();
+      for (const row of rows) {
+        if (!row || row.word_type && row.word_type !== 'short_play_name' && row.word_type !== 'album') continue;
+        const item = searchItemFromRow(row, text(row.name));
+        if (!item || seen.has(item.id)) continue;
+        seen.add(item.id);
+        items.push({
+          id: item.id, title: item.title, cover: item.cover,
+          description: item.description, badge: item.badge, episodeLabel: item.badge,
+          episodeCount: item.episodeCount, tags: item.tags,
+        });
+        if (items.length >= 8) break;
+      }
+    }
+    suggestCache.set(q, { at: Date.now(), items });
+    if (suggestCache.size > SUGGEST_MAX) suggestCache.delete(suggestCache.keys().next().value);
+    return { items };
+  }
+
   /* 「全部」= 短剧 + 漫剧一起按排名显示（对齐手机端热播榜）。
    * 短剧走精选流（tab=1），漫剧走热榜（rank/hot-comic-drama），两路各自带热度顺序。
    * 按名次交错合并（1 短 1 漫），保证开头就两种都有、且各自内部按排名；按 id 去重。
@@ -427,7 +465,7 @@ function createHongguoContent(fetchText) {
     if (!items.length) throw new Error('暂无可用大类');
     return { items };
   }
-  return { category, home, tags, search };
+  return { category, home, tags, search, searchSuggest };
 }
 
 module.exports = { SITE, extractRouterData, parseSeriesCard, parseCategory, parseComicRank, parseTags, normalizeQuery, categoryUrl, seasonBase, createHongguoContent };

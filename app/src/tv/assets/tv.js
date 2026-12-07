@@ -151,7 +151,7 @@ var state = {
   feedId: '',
   search: { query: '', items: null, filter: 'all', pending: false, lastQuery: '' },
   /* 九宫格 T9 输入：拼音首字母串 + 候选。扫码推来的汉字直接走完整搜索，不经这里。 */
-  t9: { str: '', focusKey: '5', fanIdx: -1, fanOpen: false, cands: [], loading: false, requestId: 0 },
+  t9: { str: '', focusKey: '5', fanIdx: -1, fanOpen: false, cands: [], loading: false, requestId: 0, suggestTimer: null },
   library: null,
   libraryTab: 'history',
   nas: null,            /* NAS 下载任务列表 */
@@ -2599,27 +2599,44 @@ function t9Backspace() {
 }
 function t9Clear() {
   state.t9.str = ''; state.t9.cands = []; state.t9.loading = false;
+  if (state.t9.suggestTimer) { clearTimeout(state.t9.suggestTimer); state.t9.suggestTimer = null; }
+  state.t9.requestId++;   /* 作废还在飞的请求，清空后不该再冒出旧候选 */
   updateT9Panels();
 }
 
-/* 调轻量 suggest（suggestionItemsLight 已支持拼音首字母，单请求） */
+/* 调轻量 suggest：350ms debounce + 前端前缀缓存。
+   - 遥控连按几个字母只发最后一次（不编造中间态，中间态本来也不是用户要的候选）；
+   - 退格退回的前缀直接内存命中，不重复打接口；
+   - 原生侧 HongguoSearch.searchSuggest 另有 5 分钟缓存，双保险。 */
+var t9SuggestCache = {};
 function t9Suggest() {
   var q = state.t9.str.trim();
+  if (state.t9.suggestTimer) { clearTimeout(state.t9.suggestTimer); state.t9.suggestTimer = null; }
   if (!q) { state.t9.cands = []; state.t9.loading = false; return; }
-  var id = ++state.t9.requestId;
+  if (t9SuggestCache[q]) {   /* 前缀缓存命中：0 延迟上屏 */
+    state.t9.cands = t9SuggestCache[q];
+    state.t9.loading = false;
+    updateT9Panels();
+    return;
+  }
   state.t9.loading = true;
-  api('search', { query: q, suggest: true }).then(function (data) {
-    if (id !== state.t9.requestId) return;   /* 丢弃过期响应 */
-    var items = list(data && data.items);
-    state.t9.cands = items.slice(0, 8);
-    state.t9.loading = false;
-    updateT9Panels();
-  }).catch(function () {
-    if (id !== state.t9.requestId) return;
-    state.t9.loading = false;
-    state.t9.cands = [];
-    updateT9Panels();
-  });
+  state.t9.suggestTimer = setTimeout(function () {
+    state.t9.suggestTimer = null;
+    var id = ++state.t9.requestId;
+    api('search', { query: q, suggest: true }).then(function (data) {
+      if (id !== state.t9.requestId) return;   /* 丢弃过期响应 */
+      var items = list(data && data.items).slice(0, 8);
+      t9SuggestCache[q] = items;
+      state.t9.cands = state.t9.str.trim() === q ? items : state.t9.cands;
+      state.t9.loading = false;
+      updateT9Panels();
+    }).catch(function () {
+      if (id !== state.t9.requestId) return;
+      state.t9.loading = false;
+      state.t9.cands = [];
+      updateT9Panels();
+    });
+  }, 350);
 }
 
 /* 只刷新左上/中上两块，不动下半屏结果（避免输入时结果卡片闪动） */

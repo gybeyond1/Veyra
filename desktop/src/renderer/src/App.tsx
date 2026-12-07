@@ -235,6 +235,12 @@ export default function App() {
 
   const clearSearch = useCallback(() => setKeyword(''), []);
 
+  // 搜索联想候选：直接进详情，不留搜索词（候选本身已是目标剧，不必再跑完整搜索）
+  const openSuggest = useCallback((id: string, title: string, cover: string) => {
+    setKeyword('');
+    openDetail(id, { title: title || '剧集', cover: cover || '' });
+  }, [openDetail]);
+
   const play = useCallback(
     (id: string, episode: number, title: string, cover = '', description = '') => {
       setPlayer({ source, id, episode, title, cover, description });
@@ -383,6 +389,7 @@ export default function App() {
           keyword={keyword}
           onSubmit={startSearch}
           onClear={clearSearch}
+          onPickId={openSuggest}
           source={source}
           privateSite={privateSite}
           sites={sites}
