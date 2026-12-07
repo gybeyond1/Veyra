@@ -39,6 +39,11 @@ final class LanTextRelay {
         void onLogin(String server, String token, org.json.JSONObject user);
     }
 
+    /** 扫码搜索：另一台设备把关键词推过来，电视直接发起搜索（任意线程回调）。 */
+    interface SearchListener {
+        void onSearch(String keyword);
+    }
+
     /** 自定义背景：手机把原图整张传上来，落成临时文件后回调（任意线程）。 */
     interface BgListener {
         void onImage(File file);
@@ -71,6 +76,9 @@ final class LanTextRelay {
     private volatile int port;
     private volatile boolean running;
     private volatile String address = "";
+    /** 公网 IPv6（2000::/3），有则用做二维码主地址；没有就留空，二维码退回局域网 IPv4。 */
+    private volatile String globalIPv6 = "";
+    private volatile SearchListener searchListener;
     private volatile long receivedAt;
     /** 二维码里的一次性登录码：过了有效期或已用掉就作废。 */
     private volatile String loginCode = "";
@@ -100,10 +108,50 @@ final class LanTextRelay {
         this.webLoginListener = listener;
     }
 
+    /** 打开扫码搜索：/search 端点收到关键词后回调这里，由电视发起搜索。 */
+    void setSearchListener(SearchListener listener) {
+        this.searchListener = listener;
+    }
+
     /** 换背景页面的地址（二维码就画这个）；服务没起来时为空串。 */
     String backgroundUrl() {
-        return address.isEmpty() || port == 0 ? "" : "http://" + address + ":" + port + "/bg?t=" + token;
+        return address.isEmpty() || port == 0 ? "" : primaryBase() + "/bg?t=" + token;
     }
+
+    /** 二维码主地址 authority：有公网 IPv6 用 [v6]:port，否则局域网 IPv4:port。 */
+    private String primaryAuthority() {
+        String host = globalIPv6.isEmpty() ? address : globalIPv6;
+        return (globalIPv6.isEmpty() ? host : "[" + host + "]") + ":" + port;
+    }
+
+    private String primaryBase() { return "http://" + primaryAuthority(); }
+
+    /** 候选地址列表：把主地址之外的可达地址都带上，供扫码端 failover。 */
+    private java.util.List<QrLink.Addr> alternateAddresses() {
+        java.util.List<QrLink.Addr> list = new java.util.ArrayList<QrLink.Addr>();
+        if (address.isEmpty() || port == 0) return list;
+        if (!globalIPv6.isEmpty()) {
+            // 主地址是 IPv6，候选带局域网 IPv4
+            list.add(new QrLink.Addr(address, port));
+        }
+        return list;
+    }
+
+    /** 搜索码 payload：扫码端识别 k=search，弹出输入框推关键词过来。 */
+    String searchUrl(String name) {
+        if (address.isEmpty() || port == 0) return "";
+        QrLink.Addr primary = new QrLink.Addr(globalIPv6.isEmpty() ? address : globalIPv6, port);
+        return QrLink.encode(primary, "/", QrLink.KIND_SEARCH, token, null, name, null, alternateAddresses());
+    }
+
+    /** 登录码 payload：扫码端识别 k=login，直接授权。保留 s= 后端地址做网页预填。 */
+    String loginUrl(String name, String server) {
+        if (address.isEmpty() || port == 0) return "";
+        QrLink.Addr primary = new QrLink.Addr(globalIPv6.isEmpty() ? address : globalIPv6, port);
+        return QrLink.encode(primary, "/web-login", QrLink.KIND_LOGIN, token, currentLoginCode(), name, server, alternateAddresses());
+    }
+
+    private String currentLoginCode() { return loginCodeUsable() ? loginCode : ""; }
 
     void start() {
         if (running) return;
@@ -124,12 +172,15 @@ final class LanTextRelay {
         pool.shutdownNow();
     }
 
-    /** 供页面查询：未就绪时 url 为空，前端轮询到有值再画二维码。 */
+    /** 扫码输入（文字回填）页地址。保持旧格式，微信扫开就是输入文字的网页。 */
     String url() {
-        return address.isEmpty() || port == 0 ? "" : "http://" + address + ":" + port + "/?t=" + token;
+        return address.isEmpty() || port == 0 ? "" : primaryBase() + "/?t=" + token;
     }
 
     String address() { return address; }
+
+    /** 当前解析到的公网 IPv6（可能为空，表示只能局域网访问）。 */
+    String globalIPv6() { return globalIPv6; }
 
     int port() { return port; }
 
@@ -154,16 +205,31 @@ final class LanTextRelay {
     }
 
     private void serve() {
+        globalIPv6 = resolveGlobalIPv6Address();
         for (int candidate = FIRST_PORT; candidate <= LAST_PORT && running; candidate++) {
+            ServerSocket socket = null;
             try {
-                ServerSocket socket = new ServerSocket();
+                socket = new ServerSocket();
                 socket.setReuseAddress(true);
-                socket.bind(new InetSocketAddress(candidate), 8);
+                // 必须显式绑 :: 双栈：new ServerSocket()/bind(new InetSocketAddress(port)) 默认
+                // 走 0.0.0.0（实测 IPv4-only），公网 IPv6 的扫码就进不来。绑 :: 后 IPv4 以
+                // IPv4-mapped 形式一并接收，局域网老设备不受影响；系统禁用 IPv6 时回退 IPv4。
+                try {
+                    socket.bind(new InetSocketAddress("::", candidate), 8);
+                } catch (IOException v6fail) {
+                    socket.close();
+                    socket = new ServerSocket();
+                    socket.setReuseAddress(true);
+                    socket.bind(new InetSocketAddress("0.0.0.0", candidate), 8);
+                    // 绑定失败到 IPv4：说明系统没有可用 IPv6，清掉主地址里的 IPv6
+                    globalIPv6 = "";
+                }
                 server = socket;
                 port = candidate;
                 address = resolveLanAddress();
                 break;
             } catch (IOException ignored) {
+                if (socket != null) { try { socket.close(); } catch (IOException ignored2) { } }
                 // 端口被占（常见于同时开了别的调试服务），换下一个
             }
         }
@@ -227,6 +293,29 @@ final class LanTextRelay {
                 }
                 receivedAt = System.currentTimeMillis();
                 listener.onText(text);
+                respond(socket, 200, "application/json; charset=utf-8", "{\"ok\":true}");
+                return;
+            }
+            // 扫码搜索：手机扫搜索码后把关键词推过来，电视直接发起搜索。
+            if ("POST".equals(method) && "/search".equals(path)) {
+                if (!tokenMatches(query)) {
+                    respond(socket, 403, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"token\"}");
+                    return;
+                }
+                SearchListener search = searchListener;
+                if (search == null) {
+                    respond(socket, 500, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"unsupported\"}");
+                    return;
+                }
+                byte[] body = readBody(input, contentLength);
+                String keyword = new String(body, StandardCharsets.UTF_8).trim();
+                if (keyword.length() > MAX_TEXT) keyword = keyword.substring(0, MAX_TEXT);
+                if (keyword.isEmpty()) {
+                    respond(socket, 400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"empty\"}");
+                    return;
+                }
+                receivedAt = System.currentTimeMillis();
+                search.onSearch(keyword);
                 respond(socket, 200, "application/json; charset=utf-8", "{\"ok\":true}");
                 return;
             }
@@ -445,6 +534,37 @@ final class LanTextRelay {
             case 500: return "Internal Server Error";
             default: return "OK";
         }
+    }
+
+    /**
+     * 取本机全局单播 IPv6（2000::/3，可在公网被手机直连）。
+     * 排除回环 ::1、链路本地 fe80、唯一本地 fc00::/7（fc/fd 开头）、IPv4 映射 ::ffff。
+     * 只保留首字符 2 或 3 —— 和桌面端 qrlogin.ts 的 globalIPv6Address() 同一套判据。
+     * 没有可用 IPv6 时返回空串，二维码自动退回局域网 IPv4。
+     */
+    static String resolveGlobalIPv6Address() {
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                NetworkInterface network = interfaces.nextElement();
+                if (!network.isUp() || network.isLoopback()) continue;
+                String name = network.getName() == null ? "" : network.getName();
+                if (name.startsWith("rmnet") || name.startsWith("ccmni")) continue; // 蜂窝 IPv6 通常不可被入站直连
+                for (InterfaceAddress entry : network.getInterfaceAddresses()) {
+                    InetAddress addr = entry.getAddress();
+                    if (!(addr instanceof java.net.Inet6Address)) continue;
+                    if (addr.isLoopbackAddress() || addr.isLinkLocalAddress() || addr.isAnyLocalAddress()) continue;
+                    String raw = addr.getHostAddress();
+                    int scope = raw.indexOf('%');           // 去掉 %wlan0 之类作用域后缀
+                    if (scope > 0) raw = raw.substring(0, scope);
+                    String lower = raw.toLowerCase();
+                    if (lower.startsWith("fe80") || lower.startsWith("::ffff")) continue;
+                    if (lower.startsWith("fc") || lower.startsWith("fd")) continue; // fc00::/7 私有
+                    if (lower.startsWith("2") || lower.startsWith("3")) return raw;  // 2000::/3 全局
+                }
+            }
+        } catch (Exception ignored) { }
+        return "";
     }
 
     static String resolveLanAddress() {

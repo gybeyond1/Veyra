@@ -193,7 +193,7 @@ export interface QrLoginState {
   expiresIn: number;
   /** 电脑端显示的访问地址（ipv6:port 或 lan:port），便于用户确认手机能否访问 */
   displayUrl: string;
-  /** 用哪种地址：ipv6=全局 IPv6（可公网直连），lan=局域网 IPv4（需同一 WiFi） */
+  /** 主地址类型：ipv6=全局 IPv6（可公网直连），lan=局域网 IPv4（需同一 WiFi）。二维码另带局域网候选供 App 回退 */
   mode: 'ipv6' | 'lan';
 }
 

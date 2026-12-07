@@ -18,6 +18,7 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.KeyEvent;
+import android.view.inputmethod.InputMethodManager;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
@@ -998,6 +999,12 @@ public final class MainActivity extends Activity {
                     // 扫码登录：另一台设备把会话推过来，这边落盘后通知页面。
                     (server, tokenValue, user) -> runOnUiThread(() -> adoptScannedSession(server, tokenValue, user)));
             // 扫码换背景：手机把原图整张传上来，这里解码压缩成 data URL 再交给页面
+            /* 扫码搜索：手机扫搜索码推关键词过来，直接切到搜索页并搜索 */
+            textRelay.setSearchListener(keyword -> runOnUiThread(() -> {
+                if (isDestroyed() || webView == null) return;
+                webView.evaluateJavascript("window.veyraRelayFill && window.veyraRelayFill("
+                        + JSONObject.quote(keyword) + ")", null);
+            }));
             textRelay.setBackgroundSink(new java.io.File(getCacheDir(), "tv-bg-upload"), this::adoptBackgroundImage);
             /* 网页扫码登录：微信等普通扫码工具打开 /web-login，输服务器地址+账号密码。
                凭据只走这条局域网通道，由电视端调 account.login 落地；成功后照常刷新登录态。 */
@@ -2117,7 +2124,7 @@ public final class MainActivity extends Activity {
             return profile.toString();
         }
 
-        /** 扫码输入的局域网地址；服务还没绑上端口时 url 为空，前端会重试。 */
+        /** 扫码输入/搜索的地址；服务还没绑上端口时 url 为空，前端会重试。 */
         @JavascriptInterface public String relayInfo() {
             LanTextRelay relay = textRelay;
             JSONObject info = new JSONObject();
@@ -2127,6 +2134,10 @@ public final class MainActivity extends Activity {
                 info.put("port", relay == null ? 0 : relay.port());
                 // 自定义背景的扫码地址：同一个局域网服务，换一条路径
                 info.put("bgUrl", relay == null ? "" : relay.backgroundUrl());
+                // 搜索码（多地址 payload）：微信扫开网页、Veyra App 扫直接弹搜索框
+                info.put("searchUrl", relay == null ? "" : relay.searchUrl(tvLabel()));
+                // 是否拿到公网 IPv6（前端提示用：拿到后同网/公网都能扫，没拿到只能同 Wi-Fi）
+                info.put("ipv6", relay != null && !relay.globalIPv6().isEmpty());
             } catch (Exception ignored) { }
             return info.toString();
         }
@@ -2163,9 +2174,9 @@ public final class MainActivity extends Activity {
                  * 微信等普通扫码工具扫到也能打开 /web-login 网页输服务器地址+账号密码。
                  * 一个码同时服务两类扫码工具。前端拿 appUrl 画二维码，deepLink 仅供兼容老逻辑。
                  */
-                String appUrl = "http://" + relay.address() + ":" + relay.port()
-                        + "/web-login?t=" + relay.token() + "&c=" + activeLoginCode
-                        + "&n=" + Uri.encode(name) + "&s=" + Uri.encode(accountBaseUrl());
+                // 多地址 payload：主地址 IPv6 优先 + 局域网候选。Veyra App 扫了逐个试，谁通用谁；
+                // 微信扫主地址打开网页登录。没有公网 IPv6 时主地址就是局域网，行为与旧版一致。
+                String appUrl = relay.loginUrl(name, accountBaseUrl());
                 info.put("ready", true)
                         .put("url", appUrl)
                         .put("appUrl", appUrl)
@@ -2177,6 +2188,7 @@ public final class MainActivity extends Activity {
                         .put("port", relay.port())
                         .put("name", name)
                         .put("server", accountBaseUrl())
+                        .put("ipv6", !relay.globalIPv6().isEmpty())
                         .put("expiresIn", Math.max(0, 300 - (now - activeLoginCodeAt) / 1000));
             } catch (Exception ignored) { }
             return info.toString();
@@ -2203,19 +2215,20 @@ public final class MainActivity extends Activity {
             return tvLoginInfo();
         }
 
-        /** 手机端：打开扫码页，扫另一台设备（电视 / 电脑 / 手机 / 平板）上的登录二维码，把本机账号授权过去。 */
+        /**
+         * 手机端：打开扫码页。既扫登录码（把本机账号授权过去），也扫搜索码（推关键词到电视）。
+         * 搜索不需要登录，所以不再前置拦截；只有真正扫到登录码、且本机没登录时，
+         * 授权 push 才会因为没有本机会话而失败并提示，不影响扫码搜索。
+         */
         @JavascriptInterface public void startQrScan() {
             runOnUiThread(() -> {
                 if (isDestroyed() || webView == null) return;
-                if (account == null || !account.isLoggedIn()) {
-                    webView.evaluateJavascript("window.hgQrScan && window.hgQrScan(false,"
-                            + JSONObject.quote("请先登录手机端账号") + ")", null);
-                    return;
-                }
                 try {
                     Intent intent = new Intent();
                     intent.setClassName(MainActivity.this, "com.veyra.gybeyond.QrScanActivity");
-                    intent.putExtra("session", account.session().toString());
+                    String sessionJson = (account != null && account.isLoggedIn())
+                            ? account.session().toString() : "";
+                    intent.putExtra("session", sessionJson);
                     startActivityForResult(intent, REQUEST_QR_LOGIN);
                 } catch (Exception error) {
                     String message = error.getMessage() == null ? "打不开扫码页" : error.getMessage();
@@ -2232,6 +2245,35 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void setTvCapture(boolean enabled) {
             tvCapture = enabled;
+        }
+
+        /**
+         * 老电视（Android 5.x 自带 WebView，Chromium 37~43）上，网页里 input.focus()
+         * 只会把光标放进去，不会自动弹软键盘 —— 表现就是遥控器按 OK 选中搜索框，
+         * 光标进去了输入法却死活不出来。新内核会自动弹，所以之前一直没暴露这个桥。
+         *
+         * 网页在 input.focus() 之后调这里：显式给 WebView 焦点并调起 IME。
+         * 用 post 延后一帧，等网页那句 input.focus() 真正落到 WebView 的输入节点上，
+         * 否则 showSoftInput 找不到正在编辑的 target，调了也白调。
+         */
+        @JavascriptInterface public void showSoftKeyboard() {
+            runOnUiThread(() -> {
+                if (isDestroyed() || webView == null) return;
+                try {
+                    webView.requestFocus(View.FOCUS_DOWN);
+                    InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                    if (imm == null) return;
+                    /* SHOW_IMPLICIT：跟随当前焦点弹；老内核 input connection 偶尔还没建好，
+                       返回 false 就重建一次输入连接再用 SHOW_FORCED 强制弹。 */
+                    boolean shown = imm.showSoftInput(webView, InputMethodManager.SHOW_IMPLICIT);
+                    if (!shown) {
+                        try { imm.restartInput(webView); } catch (Throwable ignored) { }
+                        imm.showSoftInput(webView, InputMethodManager.SHOW_FORCED);
+                    }
+                } catch (Throwable ignored) {
+                    /* 输入法桥任何异常都不能让页面输入态崩掉 */
+                }
+            });
         }
 
         /** 跟手拖拽：phase = start/move/end，dy 为手指纵向位移（CSS px，向上为负）。 */

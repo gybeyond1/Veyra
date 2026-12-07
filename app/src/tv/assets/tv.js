@@ -2239,7 +2239,8 @@ function openSeasonMenu(key) {
       var plain = stripSeasonTitleTv(item.title);
       label = plain && plain !== block.title ? plain : '第1季';
     }
-    html += '<button type="button" class="season-item" data-focusable data-key="season:' + esc(item.id) + '" data-season-id="' + esc(item.id) + '">'
+    html += '<button type="button" class="season-item" data-focusable data-key="season:' + esc(item.id) + '" data-season-id="' + esc(item.id) + '"'
+      + ' data-cover="' + esc(item.cover || block.cover || '') + '" data-title="' + esc(item.title || block.title || '') + '">'
       + '<strong>' + esc(label) + '</strong><small>' + esc(item.episodeLabel || '') + '</small></button>';
   }
   html += '</div></section>';
@@ -2278,7 +2279,9 @@ var qrCache = { url: '', html: '' };
 function searchQrMarkup() {
   var info = null;
   try { info = JSON.parse(window.AndroidHost.relayInfo()); } catch (error) { }
-  var url = info && info.url ? info.url : '';
+  // searchUrl 是多地址 payload（主 IPv6 + 局域网候选）：Veyra App 扫了直接弹搜索框，
+  // 微信扫主地址打开网页。没有 searchUrl 的老版本退回 url（仅扫码输入文字）。
+  var url = info && info.searchUrl ? info.searchUrl : (info && info.url ? info.url : '');
   if (!url) {
     return '<div class="qr empty-qr">电视没连上局域网<br>手机端「扫码输入」仍可用</div>';
   }
@@ -2293,7 +2296,7 @@ function searchQrMarkup() {
     }
   }
   return '<div class="qr">' + qrCache.html + '</div>'
-    + '<p class="cap">手机扫码 → 输入剧名<br>文字直接推到电视搜索</p>';
+    + '<p class="cap">Veyra 扫码直接搜 · 微信扫码输剧名<br>文字直接推到电视搜索</p>';
 }
 
 function renderSearch() {
@@ -3503,15 +3506,35 @@ function openDetail(id) {
   state.focusKey = 'play';
   stage.scrollTop = 0;
   /* 刚点进来的那张卡片，封面早就解密好了 —— 先铺上，别让背景空着等详情接口。
-     详情数据回来后 hydrateCovers 会用正确的封面覆盖一次（通常就是同一张）。 */
-  var seed = document.querySelector('.card.is-focused .art img');
+     详情数据回来后 hydrateCovers 会用正确的封面覆盖一次（通常就是同一张）。
+     不能只认 .card.is-focused：搜索页点封面 / 触屏点击时那张卡片未必拿到焦点，
+     焦点还可能停在搜索框或季选择浮层上，结果 seed 落空 —— 详情封面和那张模糊背景
+     就一起黑掉，而首页/榜单因为遥控器按 OK 前卡片已聚焦所以正常。
+     优先按被点卡片的 data-id 精确找，取不到再退回聚焦卡片。 */
+  var seedCard = document.querySelector('.card[data-id="' + wanted + '"]')
+    || document.querySelector('.card.is-focused');
+  var seed = seedCard && seedCard.querySelector('.art img');
   /* 网页详情 404 改用 App 详情兜底时后端给不出封面，别把已经渲染好的这张图弄没了。 */
   var seedCover = seed ? (seed.getAttribute('data-cover') || seed.src || '') : '';
   /* 待播 / 已下线的剧后端只能回一集都没有的空壳，标题这类只有卡片上有，先记下来。 */
-  var seedCard = document.querySelector('.card.is-focused');
   var seedTitle = seedCard && seedCard.querySelector('.name') ? seedCard.querySelector('.name').textContent : '';
+  /* 从搜索页的「共 N 季」浮层点某一季进详情：季按钮上没有 .art img，
+     但按钮带着 data-cover / data-title，用它补上，避免详情封面和背景一起黑。 */
+  if (!seedCover) {
+    var seasonPick = document.querySelector('.season-item[data-season-id="' + wanted + '"]');
+    if (seasonPick) {
+      seedCover = seasonPick.getAttribute('data-cover') || '';
+      if (!seedTitle) seedTitle = seasonPick.getAttribute('data-title') || '';
+    }
+  }
   applyBackdropMode();
   if (seed && seed.src) setBackdrop(seed.src, seed.getAttribute('data-cover'));
+  else if (seedCover) {
+    /* 季选择浮层进详情没有现成的 img.src，走解密管线把封面解出来再铺背景 */
+    cover(seedCover, 300).then(function (decoded) {
+      if (ticket === detailTicket && state.route === 'detail' && decoded) setBackdrop(decoded, seedCover);
+    }).catch(function () { });
+  }
   renderDetail();
   api('detail', { id: wanted }).then(function (data) {
     /* 这一页已经被换掉了（在下一页按了返回、快照都铺回来了），
@@ -3708,6 +3731,9 @@ window.veyraTvKey = function (code) {
         if (input) {
           try { window.AndroidHost.setTvCapture(false); } catch (error) { }
           input.focus();
+          /* 老电视 WebView 的 input.focus() 不弹软键盘，原生补一刀显式调起 IME。
+             新内核会自动弹，这里 showSoftKeyboard 幂等，重复调无害。 */
+          try { window.AndroidHost.showSoftKeyboard && window.AndroidHost.showSoftKeyboard(); } catch (error) { }
           return;
         }
       }
@@ -3719,6 +3745,7 @@ window.veyraTvKey = function (code) {
         if (fieldInput) {
           try { window.AndroidHost.setTvCapture(false); } catch (error) { }
           try { fieldInput.focus({ preventScroll: true }); } catch (error) { try { fieldInput.focus(); } catch (e2) { } }
+          try { window.AndroidHost.showSoftKeyboard && window.AndroidHost.showSoftKeyboard(); } catch (error) { }
           return;
         }
       }
@@ -3913,6 +3940,7 @@ document.addEventListener('click', function (event) {
     if (proxyField) {
       try { window.AndroidHost.setTvCapture(false); } catch (error) { }
       try { proxyField.focus(); } catch (error) { }
+      try { window.AndroidHost.showSoftKeyboard && window.AndroidHost.showSoftKeyboard(); } catch (error) { }
     }
     return;
   }

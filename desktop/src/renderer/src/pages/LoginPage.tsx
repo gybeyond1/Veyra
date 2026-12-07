@@ -121,7 +121,7 @@ export default function LoginPage({ settings, notify, onLogged }: Props) {
                     <br />
                     <span className="qr-url">{qr.displayUrl}</span>
                     <br />
-                    {qr.mode === 'ipv6' ? '已用公网 IPv6，手机用流量可直接扫' : '当前为局域网地址，手机需连同一 WiFi'}
+                    {qr.mode === 'ipv6' ? '公网 IPv6 + 局域网双通道，App 扫码自动选路' : '当前为局域网地址，手机需连同一 WiFi'}
                     {' · '}{Math.floor(qrLeft / 60)}:{String(qrLeft % 60).padStart(2, '0')}
                   </p>
                 </>

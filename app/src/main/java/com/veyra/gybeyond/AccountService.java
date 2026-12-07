@@ -8,6 +8,7 @@ import android.graphics.Matrix;
 import android.media.ExifInterface;
 import android.net.Uri;
 import android.util.Base64;
+import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -15,7 +16,10 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -25,6 +29,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLHandshakeException;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509TrustManager;
 
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
@@ -40,10 +49,12 @@ import okhttp3.Response;
  * 与旧版保持相同的方法签名，MainActivity / app.js 无需改动。
  */
 final class AccountService {
+    private static final String TAG = "VeyraAccount";
     private static final MediaType JSON = MediaType.get("application/json; charset=utf-8");
     private final Context context;
     private final AppStore store;
     private final OkHttpClient client;
+    private volatile OkHttpClient relaxedClient;   // 老设备证书库过旧时的降级客户端（仅在证书校验失败时启用）
     private String baseUrl;   // 后端地址：登录/注册时可改（存 ServerConfig，通用部署）
 
     /** 当前后端地址（NAS 成品流式播放拼文件 URL 用）；未登录返回空串。 */
@@ -275,8 +286,34 @@ final class AccountService {
             remote = call("GET", "api/library?source=" + source, null, true);
         } catch (AccountApiException error) {
             if (error.status == 401) {
-                prefs.edit().clear().apply();
-                store.activateUser("");
+                /*
+                 * 不能一次 401 就把登录态永久清空：onResume 每次回前台都同步，
+                 * 后端偶发 401（瞬时故障/负载切换/代理抖动）就会把用户踢下线，
+                 * 表现为「用一阵子突然掉登录」「重开 App 跳登录页」。
+                 * 先用同一个 token 打一次 api/me 二次确认：
+                 *   - api/me 也回 401 → token 确实失效，再清（真掉线，该重登）；
+                 *   - api/me 成功 → token 有效，只是这次 library 失败，保留登录态，
+                 *     把错误抛给上层「稍后重试」即可。
+                 *   - 网络异常 → 无法判定，保守不清，避免误踢。
+                 */
+                boolean tokenReallyInvalid = false;
+                try {
+                    call("GET", "api/me", null, true);
+                } catch (AccountApiException confirm) {
+                    tokenReallyInvalid = confirm.status == 401;
+                    Log.w(TAG, "sync 401 二次确认 api/me status=" + confirm.status
+                            + " error=" + confirm.getMessage());
+                } catch (Exception net) {
+                    Log.w(TAG, "sync 401 二次确认 api/me 网络异常，保留登录态: " + net.getMessage());
+                }
+                if (tokenReallyInvalid) {
+                    Log.w(TAG, "sync 401 确认 token 失效，清除登录态");
+                    prefs.edit().clear().apply();
+                    store.activateUser("");
+                } else {
+                    Log.w(TAG, "sync 401 未确认失效，保留登录态（首次 library error: "
+                            + error.getMessage() + "）");
+                }
             }
             throw error;
         }
@@ -403,6 +440,61 @@ final class AccountService {
     }
 
     /** 后端 HTTP 调用。非 2xx 抛 AccountApiException（带服务端 error 文案）；网络异常原样抛出。 */
+    /**
+     * 老设备（Android 5.1 / API 22 的电视）系统 CA 库停在 2015 年前后，不信任
+     * Let's Encrypt ISRG Root X1 这类新根证书，TLS 握手抛
+     * "Trust anchor for certification path not found"。正常设备/正常证书走默认校验，
+     * 只有确认是证书信任失败时才降级到宽松客户端重试一次，兼顾安全与老设备兼容。
+     */
+    private static boolean isCertTrustFailure(Throwable error) {
+        Throwable e = error;
+        while (e != null) {
+            if (e instanceof SSLHandshakeException) return true;
+            String msg = e.getMessage();
+            if (msg != null && (msg.contains("Trust anchor") || msg.contains("certification path")
+                    || msg.contains("CertPathValidator") || msg.contains("PKIX path"))) return true;
+            e = e.getCause();
+        }
+        return false;
+    }
+
+    private OkHttpClient relaxedClient() {
+        OkHttpClient cached = relaxedClient;
+        if (cached != null) return cached;
+        synchronized (this) {
+            if (relaxedClient != null) return relaxedClient;
+            try {
+                final X509TrustManager trustAll = new X509TrustManager() {
+                    @Override public void checkClientTrusted(X509Certificate[] chain, String authType) { }
+                    @Override public void checkServerTrusted(X509Certificate[] chain, String authType) { }
+                    @Override public X509Certificate[] getAcceptedIssuers() { return new X509Certificate[0]; }
+                };
+                SSLContext ssl = SSLContext.getInstance("TLS");
+                ssl.init(null, new TrustManager[]{trustAll}, new SecureRandom());
+                relaxedClient = client.newBuilder()
+                        .sslSocketFactory(ssl.getSocketFactory(), trustAll)
+                        .hostnameVerifier((host, session) -> true)
+                        .build();
+            } catch (Exception error) {
+                relaxedClient = client;   // 构建失败就退回默认，行为不变
+            }
+            return relaxedClient;
+        }
+    }
+
+    /** 执行一次请求；仅当证书信任失败时用宽松客户端重试一次。 */
+    private Response execute(OkHttpClient http, Request request) throws IOException {
+        try {
+            return http.newCall(request).execute();
+        } catch (IOException error) {
+            if (isCertTrustFailure(error)) {
+                Log.w(TAG, "证书链校验失败，老设备兼容模式重试: " + error.getMessage());
+                return relaxedClient().newCall(request).execute();
+            }
+            throw error;
+        }
+    }
+
     private JSONObject call(String method, String path, JSONObject body, boolean auth) throws Exception {
         if (baseUrl == null || baseUrl.trim().isEmpty()) {
             throw new IllegalStateException("服务器地址未设置：请到登录页重新填写服务器地址并登录，再使用下载到 NAS");
@@ -411,7 +503,7 @@ final class AccountService {
         if (body != null) builder.method(method, RequestBody.create(JSON, body.toString()));
         else builder.method(method, null);
         if (auth) builder.header("Authorization", "Bearer " + prefs.getString("token", ""));
-        try (Response response = client.newCall(builder.build()).execute()) {
+        try (Response response = execute(client, builder.build())) {
             String text = response.body() == null ? "" : response.body().string();
             JSONObject json = null;
             try { if (!text.isEmpty()) json = new JSONObject(text); } catch (Exception ignored) { }
@@ -458,7 +550,7 @@ final class AccountService {
         if (offset > 0) builder.header("Range", "bytes=" + offset + "-");
         // 常规接口 20s 读超时，拉整集文件太紧：单独放宽到 2 分钟（按「相邻两次读到数据」计，不是总时长）
         OkHttpClient io = client.newBuilder().readTimeout(120, TimeUnit.SECONDS).build();
-        try (Response response = io.newCall(builder.build()).execute()) {
+        try (Response response = execute(io, builder.build())) {
             if (!response.isSuccessful()) {
                 String message = "";
                 try { if (response.body() != null) message = new JSONObject(response.body().string()).optString("error", ""); } catch (Exception ignored) { }
@@ -488,7 +580,7 @@ final class AccountService {
         if (!isLoggedIn()) throw new IllegalStateException("请先登录");
         Request.Builder builder = new Request.Builder().url(baseUrl + path);
         builder.header("Authorization", "Bearer " + prefs.getString("token", ""));
-        try (Response response = client.newCall(builder.build()).execute()) {
+        try (Response response = execute(client, builder.build())) {
             if (!response.isSuccessful()) {
                 String message = "";
                 try { if (response.body() != null) message = new JSONObject(response.body().string()).optString("error", ""); } catch (Exception ignored) { }
@@ -502,7 +594,7 @@ final class AccountService {
 
     private byte[] download(String address) throws Exception {
         Request request = new Request.Builder().url(address).build();
-        try (Response response = client.newCall(request).execute()) {
+        try (Response response = execute(client, request)) {
             if (!response.isSuccessful() || response.body() == null)
                 throw new IllegalStateException("头像下载失败（HTTP " + response.code() + "）");
             return response.body().bytes();

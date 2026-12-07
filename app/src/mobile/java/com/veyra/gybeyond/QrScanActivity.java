@@ -20,6 +20,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -104,6 +105,14 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
     private boolean pushing;
     private int hintToken;
 
+    /* ---- 扫码搜索：扫到 k=search 的码，弹输入框推关键词到电视 ---- */
+    private View searchLayer;
+    private EditText searchField;
+    private TextView searchSubmit;
+    private TextView searchCancel;
+    private TextView searchStatus;
+    private QrLink pendingSearch;
+
     @Override public Lifecycle getLifecycle() { return lifecycleRegistry; }
 
     @Override protected void onCreate(Bundle savedInstanceState) {
@@ -130,6 +139,7 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
         addGallery(root);
         applyStatusBarInset(root);
         buildConfirmLayer(root);
+        buildSearchLayer(root);
 
         setContentView(root);
     }
@@ -416,6 +426,131 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
         cardPrimary.setOnClickListener(v -> doPush());
     }
 
+    /** 扫码搜索的输入层：扫到 k=search 的码后弹出，输入关键词推到电视直接搜。 */
+    private void buildSearchLayer(FrameLayout root) {
+        FrameLayout layer = new FrameLayout(this);
+        layer.setBackgroundColor(0xC4000000);
+        layer.setVisibility(View.GONE);
+        layer.setClickable(true);
+        root.addView(layer, new FrameLayout.LayoutParams(-1, -1));
+        searchLayer = layer;
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(0xFF191C21);
+        background.setCornerRadius(dp(20));
+        background.setStroke(dp(1), 0x40FFD277);
+        card.setBackground(background);
+        card.setPadding(dp(22), dp(20), dp(22), dp(14));
+        card.setClickable(true);
+
+        TextView title = new TextView(this);
+        title.setText("搜索推送到电视");
+        title.setTextColor(0xFFF3EFE4);
+        title.setTextSize(19f);
+        card.addView(title, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView sub = new TextView(this);
+        sub.setText("输入剧名，电视会立刻开始搜索");
+        sub.setTextColor(0xFFB9B2A4);
+        sub.setTextSize(13f);
+        LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(-1, -2);
+        subParams.topMargin = dp(6);
+        card.addView(sub, subParams);
+
+        searchField = new EditText(this);
+        searchField.setHint("剧名 / 关键词");
+        searchField.setTextColor(0xFFF3EFE4);
+        searchField.setHintTextColor(0xFF7A7488);
+        searchField.setTextSize(16f);
+        searchField.setSingleLine(true);
+        searchField.setBackground(new GradientDrawable());
+        GradientDrawable fieldBg = new GradientDrawable();
+        fieldBg.setColor(0xFF23262E);
+        fieldBg.setCornerRadius(dp(10));
+        fieldBg.setStroke(dp(1), 0x40FFD277);
+        searchField.setBackground(fieldBg);
+        searchField.setPadding(dp(14), dp(12), dp(14), dp(12));
+        LinearLayout.LayoutParams fieldParams = new LinearLayout.LayoutParams(-1, -2);
+        fieldParams.topMargin = dp(16);
+        card.addView(searchField, fieldParams);
+
+        searchStatus = new TextView(this);
+        searchStatus.setTextColor(0xFFB9B2A4);
+        searchStatus.setTextSize(13f);
+        searchStatus.setMinHeight(dp(20));
+        LinearLayout.LayoutParams stParams = new LinearLayout.LayoutParams(-1, -2);
+        stParams.topMargin = dp(8);
+        card.addView(searchStatus, stParams);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.END);
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, -2);
+        rowParams.topMargin = dp(10);
+
+        searchCancel = new TextView(this);
+        searchCancel.setText("取消");
+        searchCancel.setTextColor(0xFFC89B3C);
+        searchCancel.setTextSize(15f);
+        searchCancel.setGravity(Gravity.CENTER);
+        searchCancel.setPadding(dp(16), dp(10), dp(16), dp(10));
+        row.addView(searchCancel, new LinearLayout.LayoutParams(-2, -2));
+
+        searchSubmit = new TextView(this);
+        searchSubmit.setText("搜索");
+        searchSubmit.setTextColor(0xFF141519);
+        searchSubmit.setTextSize(15f);
+        searchSubmit.setGravity(Gravity.CENTER);
+        searchSubmit.setPadding(dp(20), dp(10), dp(20), dp(10));
+        GradientDrawable primaryBg = new GradientDrawable();
+        primaryBg.setColor(0xFFC89B3C);
+        primaryBg.setCornerRadius(dp(12));
+        searchSubmit.setBackground(primaryBg);
+        LinearLayout.LayoutParams submitParams = new LinearLayout.LayoutParams(-2, -2);
+        submitParams.leftMargin = dp(8);
+        row.addView(searchSubmit, submitParams);
+
+        card.addView(row, rowParams);
+
+        int width = Math.min(dp(340), getResources().getDisplayMetrics().widthPixels - dp(48));
+        FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(width, -2);
+        cardParams.gravity = Gravity.CENTER;
+        layer.addView(card, cardParams);
+
+        searchCancel.setOnClickListener(v -> resetScan());
+        searchSubmit.setOnClickListener(v -> doSearch());
+        searchField.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() == android.view.KeyEvent.ACTION_DOWN
+                    && (keyCode == android.view.KeyEvent.KEYCODE_ENTER
+                    || keyCode == android.view.KeyEvent.KEYCODE_SEARCH)) {
+                doSearch();
+                return true;
+            }
+            return false;
+        });
+    }
+
+    private void showSearch(QrLink link) {
+        if (link == null) return;
+        pendingSearch = link;
+        hint.setVisibility(View.INVISIBLE);
+        searchStatus.setTextColor(0xFFB9B2A4);
+        searchStatus.setText("目标：" + (link.name == null || link.name.isEmpty() ? link.primary.host : link.name));
+        searchField.setText("");
+        searchLayer.setVisibility(View.VISIBLE);
+        searchField.requestFocus();
+    }
+
+    /** 带多地址列表的登录确认。 */
+    private void showConfirmFor(TvLogin login, QrLink link) {
+        if (login == null) return;
+        TvLogin withAlts = new TvLogin(login.host, login.port, login.scheme, login.token,
+                login.code, login.name, link.addresses());
+        showConfirm(withAlts);
+    }
+
     private void showConfirm(final TvLogin login) {
         if (login == null) return;   // 没扫到东西就绝不弹框
         pending = login;
@@ -441,8 +576,11 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
     /** 放弃这次扫码，回到取景状态继续扫。 */
     private void resetScan() {
         pending = null;
+        pendingSearch = null;
         pushing = false;
         hideConfirm();
+        if (searchLayer != null) searchLayer.setVisibility(View.GONE);
+        if (searchSubmit != null) { searchSubmit.setEnabled(true); searchSubmit.setAlpha(1f); }
         hint.setText(HINT_IDLE);
         hint.setTextColor(0xFFF3EFE4);
         handled.set(false);
@@ -451,6 +589,11 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
     private void doPush() {
         final TvLogin login = pending;
         if (login == null || pushing) return;
+        if (sessionJson == null || sessionJson.isEmpty() || !sessionJson.contains("token")) {
+            cardBody.setTextColor(0xFFFF9C8A);
+            cardBody.setText("请先在手机上登录账号，再扫登录码授权；扫码搜索不需要登录。");
+            return;
+        }
         pushing = true;
         cardPrimary.setEnabled(false);
         cardPrimary.setAlpha(0.6f);
@@ -461,25 +604,69 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
         cardBody.setText("正在把这台手机的账号授权给 " + login.name + "，请稍候…");
 
         new Thread(() -> {
-            try {
-                push(login.host, login.port, login.scheme, login.token, login.code);
-                finishWith(true, "已登录 " + login.name);
-            } catch (Exception error) {
-                final String message = error.getMessage() == null ? "登录失败" : error.getMessage();
-                runOnUiThread(() -> {
-                    if (isFinishing()) return;
-                    pushing = false;
-                    cardPrimary.setEnabled(true);
-                    cardPrimary.setAlpha(1f);
-                    cardPrimary.setText("重试");
-                    cardSecondary.setEnabled(true);
-                    cardSecondary.setAlpha(1f);
-                    cardSecondary.setText("重新扫描");
-                    cardBody.setTextColor(0xFFFF9C8A);
-                    cardBody.setText(message);
-                });
+            String lastError = null;
+            // 逐个候选地址尝试：主地址 IPv6 不通（手机没 IPv6 / 不在公网）时自动回退局域网
+            for (QrLink.Addr addr : login.addresses) {
+                try {
+                    push(addr.host, addr.port, login.scheme, login.token, login.code);
+                    finishWith(true, "已登录 " + login.name);
+                    return;
+                } catch (Exception error) {
+                    lastError = error.getMessage();
+                    Log.w(TAG, "登录尝试 " + addr.authority() + " 失败", error);
+                }
             }
+            final String message = lastError == null ? "登录失败" : lastError;
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                pushing = false;
+                cardPrimary.setEnabled(true);
+                cardPrimary.setAlpha(1f);
+                cardPrimary.setText("重试");
+                cardSecondary.setEnabled(true);
+                cardSecondary.setAlpha(1f);
+                cardSecondary.setText("重新扫描");
+                cardBody.setTextColor(0xFFFF9C8A);
+                cardBody.setText(message + "\n（已尝试全部地址）");
+            });
         }, "veyra-scan-push").start();
+    }
+
+    /** 扫码搜索：把关键词逐个候选地址 POST 到电视的 /search，电视直接发起搜索。 */
+    private void doSearch() {
+        final QrLink link = pendingSearch;
+        final String keyword = searchField.getText() == null ? "" : searchField.getText().toString().trim();
+        if (link == null || keyword.isEmpty()) {
+            searchStatus.setTextColor(0xFFFF9C8A);
+            searchStatus.setText("请输入剧名");
+            return;
+        }
+        searchSubmit.setEnabled(false);
+        searchSubmit.setAlpha(0.6f);
+        searchStatus.setTextColor(0xFFB9B2A4);
+        searchStatus.setText("正在推送到电视…");
+
+        new Thread(() -> {
+            String lastError = null;
+            for (QrLink.Addr addr : link.addresses()) {
+                try {
+                    searchPush(addr, link.token, keyword);
+                    finishWith(true, "已推送「" + keyword + "」到 " + (link.name == null ? "电视" : link.name));
+                    return;
+                } catch (Exception error) {
+                    lastError = error.getMessage();
+                    Log.w(TAG, "搜索尝试 " + addr.authority() + " 失败", error);
+                }
+            }
+            final String message = lastError == null ? "推送失败" : lastError;
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                searchSubmit.setEnabled(true);
+                searchSubmit.setAlpha(1f);
+                searchStatus.setTextColor(0xFFFF9C8A);
+                searchStatus.setText(message + "\n（已尝试全部地址，确认连同一 Wi-Fi）");
+            });
+        }, "veyra-scan-search").start();
     }
 
     /* ---------------- 相机 ---------------- */
@@ -637,17 +824,30 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
         }
     }
 
-    /** 解出内容：先校验是不是电视登录码，再弹确认框 —— 不做「扫到就登录」。 */
+    /** 解出内容：登录码弹授权确认；搜索码弹输入框推关键词到电视。两类都不「扫到就执行」。 */
     private void onCode(String text) {
-        final TvLogin login;
-        try {
-            login = TvLogin.parse(text);
-        } catch (IllegalArgumentException error) {
-            flashHint(error.getMessage() == null ? "这不是电视登录码" : error.getMessage());
+        final QrLink link = QrLink.decode(text);
+        if (link == null) {
+            flashHint("这不是 Veyra 二维码（登录 / 搜索）");
             handled.set(false);
             return;
         }
-        runOnUiThread(() -> showConfirm(login));
+        if (link.isSearch()) {
+            runOnUiThread(() -> showSearch(link));
+            return;
+        }
+        // 登录：QrLink 的地址列表交给确认层，逐个 failover
+        final TvLogin login = toTvLogin(link);
+        runOnUiThread(() -> showConfirmFor(login, link));
+    }
+
+    /** QrLink → 老登录结构，push 逻辑最小改动；地址列表另存在 link 里做 failover。 */
+    private TvLogin toTvLogin(QrLink link) {
+        QrLink.Addr primary = link.primary;
+        String scheme = "http";
+        String name = link.name == null || link.name.trim().isEmpty() ? primary.host : link.name.trim();
+        return new TvLogin(primary.host, primary.port, scheme, link.token,
+                link.code == null ? "" : link.code, name);
     }
 
     private void flashHint(String text) {
@@ -664,6 +864,10 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
     }
 
     @Override public void onBackPressed() {
+        if (searchLayer != null && searchLayer.getVisibility() == View.VISIBLE) {
+            resetScan();
+            return;
+        }
         if (confirmLayer != null && confirmLayer.getVisibility() == View.VISIBLE) {
             if (!pushing) resetScan();
             return;
@@ -723,6 +927,31 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
         }
     }
 
+    /** 把一个关键词 POST 到某台设备的 /search 端点；http 通道，失败抛异常交给 failover。 */
+    private void searchPush(QrLink.Addr addr, String relayToken, String keyword) throws Exception {
+        String authority = (addr.isV6() ? "[" + addr.host + "]" : addr.host) + ":" + addr.port;
+        URL url = new URL("http://" + authority + "/search?t=" + Uri.encode(relayToken));
+        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
+        try {
+            connection.setRequestMethod("POST");
+            connection.setConnectTimeout(5000);
+            connection.setReadTimeout(5000);
+            connection.setDoOutput(true);
+            connection.setRequestProperty("Content-Type", "text/plain; charset=utf-8");
+            try (OutputStream output = connection.getOutputStream()) {
+                output.write(keyword.getBytes(StandardCharsets.UTF_8));
+            }
+            int status = connection.getResponseCode();
+            InputStream input = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
+            String response = read(input);
+            if (status == 403) throw new IllegalStateException("二维码已失效，请重新打开");
+            if (status != 200) throw new IllegalStateException("电视没有接受（" + status + "）");
+            if (!response.contains("\"ok\":true")) throw new IllegalStateException("电视返回异常");
+        } finally {
+            connection.disconnect();
+        }
+    }
+
     private static String read(InputStream input) throws Exception {
         if (input == null) return "";
         try (InputStream source = input; ByteArrayOutputStream buffer = new ByteArrayOutputStream()) {
@@ -741,14 +970,24 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
         final String token;
         final String code;
         final String name;
+        /** 多地址 failover 列表；老码只有单个地址时由 parse 填一个元素。 */
+        final java.util.List<QrLink.Addr> addresses;
 
         TvLogin(String host, int port, String scheme, String token, String code, String name) {
+            this(host, port, scheme, token, code, name,
+                    java.util.Collections.singletonList(new QrLink.Addr(host, port)));
+        }
+
+        TvLogin(String host, int port, String scheme, String token, String code, String name,
+                java.util.List<QrLink.Addr> addresses) {
             this.host = host;
             this.port = port;
             this.scheme = scheme;
             this.token = token;
             this.code = code;
             this.name = name;
+            this.addresses = addresses == null || addresses.isEmpty()
+                    ? java.util.Collections.singletonList(new QrLink.Addr(host, port)) : addresses;
         }
 
         static TvLogin parse(String text) {

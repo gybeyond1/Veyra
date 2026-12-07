@@ -229,19 +229,22 @@ export async function start(prefillServer?: string): Promise<QrLoginState> {
   await listen(server);
   const port = (server.address() as { port: number }).port;
   const v6 = globalIPv6Address();
+  const lan = lanAddress();
   const mode: 'ipv6' | 'lan' = v6 ? 'ipv6' : 'lan';
-  const host = v6 || lanAddress();
-  const displayHost = v6 ? `[${v6}]` : host;
+  const displayHost = v6 ? `[${v6}]` : lan;
   const displayUrl = `http://${displayHost}:${port}`;
   // 一个码三端通吃：
-  //   · 手机/电视 App 扫：识别 http 链接里的 t=relay token、c=一次性码、n=设备名，弹确认后 POST 本机会话
-  //   · 浏览器 / web UI 扫：打开 /web-login?t=token 的 H5 页，填服务器+账号密码
-  //   · 老 veyra:// 深链格式已兼容在 App 端（本端不再生成，但 App 扫 http 新格式同样走授权）
+  //   · Veyra App 扫：解析 k=login，按 a= 候选地址逐个尝试（IPv6 不通自动回退局域网），弹确认后 POST 本机会话
+  //   · 浏览器 / web UI 扫：打开 /web-login?t=token 的 H5 页，填服务器+账号密码（主地址 IPv6 或局域网）
+  //   · 主地址优先公网 IPv6（公网/同网都能直连），a= 带局域网 IPv4 兜底（手机没 IPv6 时回退）
   const name = `${deviceName()}（电脑）`;
-  const url = `${displayUrl}/web-login?t=${token}&c=${code}&n=${encodeURIComponent(name)}`;
+  // 候选地址用 ~ 分隔、整体 URL 编码，和 Android QrLink.decode 的协议一致
+  const alts = v6 && lan ? [`${lan}:${port}`] : [];
+  const altParam = alts.length ? `&a=${encodeURIComponent(alts.join('~'))}` : '';
+  const url = `${displayUrl}/web-login?t=${token}&k=login&c=${code}&n=${encodeURIComponent(name)}${altParam}`;
 
   const timer = setTimeout(() => void stop(), TTL_MS);
-  live = { server, port, token, code, createdAt: Date.now(), timer, host, mode };
+  live = { server, port, token, code, createdAt: Date.now(), timer, host: v6 || lan, mode };
 
   return { url, code, expiresIn: Math.floor(TTL_MS / 1000), displayUrl, mode };
 }
