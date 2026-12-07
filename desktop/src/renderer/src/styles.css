@@ -7,8 +7,10 @@
   --line-strong: rgba(255, 255, 255, 0.14);
   --text: #e9edf3;
   --muted: #8b95a7;
-  --gold: #f3c669;
-  --gold-deep: #d8a63f;
+  --gold: #d9a441;
+  --gold-deep: #b98a32;
+  --teal: #12b8a6;
+  --teal-deep: #0d9488;
   --red: #e5484d;
   --green: #3dd68c;
   --radius: 14px;
@@ -68,18 +70,16 @@ button {
 
 /* ---------- 通用控件 ---------- */
 .primary {
-  background: linear-gradient(180deg, var(--gold), var(--gold-deep));
-  color: #241a08;
+  background: var(--teal);
+  color: #062621;
   border: none;
   border-radius: var(--radius-sm);
   padding: 9px 18px;
-  font-weight: 700;
-  letter-spacing: 0.2px;
-  transition: transform 0.12s ease, box-shadow 0.2s ease, filter 0.2s ease;
+  font-weight: 600;
+  transition: transform 0.12s ease, background-color 0.15s ease;
 }
 .primary:hover:not(:disabled) {
-  filter: brightness(1.06);
-  box-shadow: 0 8px 20px rgba(243, 198, 105, 0.18);
+  background: var(--teal-deep);
 }
 .primary:active:not(:disabled) {
   transform: translateY(1px);
@@ -128,7 +128,7 @@ button {
 .link {
   background: none;
   border: none;
-  color: var(--gold);
+  color: var(--teal);
   padding: 0;
   font-size: 13px;
 }
@@ -152,8 +152,8 @@ input.text:focus,
 .login-form input:focus,
 .search-bar input:focus,
 .search-mini input:focus {
-  border-color: rgba(243, 198, 105, 0.55);
-  box-shadow: 0 0 0 3px rgba(243, 198, 105, 0.12);
+  border-color: var(--teal);
+  box-shadow: none;
 }
 input::placeholder {
   color: #5d6673;
@@ -180,15 +180,9 @@ input::placeholder {
   display: grid;
   place-items: center;
   font-size: 28px;
-  font-weight: 800;
-  color: #241a08;
-  background: linear-gradient(140deg, var(--gold), #e0a94a);
-  box-shadow: 0 12px 40px rgba(243, 198, 105, 0.25);
-  animation: breathe 1.6s ease-in-out infinite;
-}
-@keyframes breathe {
-  0%, 100% { transform: scale(1); opacity: 1; }
-  50% { transform: scale(0.94); opacity: 0.75; }
+  font-weight: 600;
+  color: #1a1e26;
+  background: var(--gold);
 }
 
 /* ---------- 布局：没有侧栏，整窗都是内容 ---------- */
@@ -263,8 +257,8 @@ input::placeholder {
 .search-field:focus-within {
   width: 430px;
   background: rgba(8, 11, 16, 0.62);
-  border-color: rgba(243, 198, 105, 0.42);
-  box-shadow: 0 0 0 3px rgba(243, 198, 105, 0.08);
+  border-color: rgba(18, 184, 166, 0.42);
+  box-shadow: 0 0 0 3px rgba(18, 184, 166, 0.08);
 }
 .search-field svg {
   width: 17px;
@@ -332,13 +326,13 @@ input::placeholder {
 }
 .mode-pill.is-private {
   color: var(--gold);
-  border-color: rgba(243, 198, 105, 0.28);
-  background: rgba(243, 198, 105, 0.1);
+  border-color: rgba(217, 164, 65, 0.28);
+  background: rgba(217, 164, 65, 0.1);
 }
 .mode-pill.is-private:hover,
 .mode-pill.is-private[aria-expanded='true'] {
-  border-color: rgba(243, 198, 105, 0.5);
-  background: rgba(243, 198, 105, 0.16);
+  border-color: rgba(217, 164, 65, 0.5);
+  background: rgba(217, 164, 65, 0.16);
 }
 .mode-dot {
   width: 6px;
@@ -434,10 +428,10 @@ input::placeholder {
   white-space: nowrap;
 }
 .source-item.is-current {
-  background: rgba(243, 198, 105, 0.1);
+  background: rgba(18, 184, 166, 0.1);
 }
 .source-item.is-current strong {
-  color: var(--gold);
+  color: var(--teal);
 }
 .source-check {
   color: var(--gold);
@@ -489,9 +483,9 @@ input::placeholder {
   height: 20px;
 }
 .icon-btn:hover {
-  background: rgba(243, 198, 105, 0.12);
-  border-color: rgba(243, 198, 105, 0.35);
-  color: var(--gold);
+  background: rgba(18, 184, 166, 0.12);
+  border-color: rgba(18, 184, 166, 0.35);
+  color: var(--teal);
 }
 .icon-badge {
   position: absolute;
@@ -504,7 +498,7 @@ input::placeholder {
   background: var(--gold);
   color: #241a08;
   font-size: 10px;
-  font-weight: 800;
+  font-weight: 600;
   display: grid;
   place-items: center;
   border: 2px solid #0b0e13;
@@ -569,17 +563,16 @@ input::placeholder {
   white-space: nowrap;
 }
 .role-tag.is-admin {
-  color: #241a08;
-  font-weight: 700;
-  background: linear-gradient(140deg, var(--gold), #e0a94a);
+  color: #1a1e26;
+  font-weight: 600;
+  background: var(--gold);
   border-color: transparent;
-  box-shadow: 0 4px 14px rgba(243, 198, 105, 0.25);
 }
 .role-tag.is-vip {
   color: var(--gold);
   font-weight: 600;
-  background: rgba(243, 198, 105, 0.14);
-  border-color: rgba(243, 198, 105, 0.34);
+  background: rgba(217, 164, 65, 0.14);
+  border-color: rgba(217, 164, 65, 0.34);
 }
 .brand-mark {
   width: 32px;
@@ -587,11 +580,10 @@ input::placeholder {
   border-radius: 10px;
   display: grid;
   place-items: center;
-  font-weight: 800;
+  font-weight: 600;
   font-size: 17px;
-  color: #241a08;
-  background: linear-gradient(140deg, var(--gold), #e0a94a);
-  box-shadow: 0 6px 16px rgba(243, 198, 105, 0.2);
+  color: #1a1e26;
+  background: var(--gold);
 }
 .brand-mark.large {
   width: 52px;
@@ -618,11 +610,11 @@ input::placeholder {
   transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .avatar-dock:hover .avatar {
-  border-color: rgba(243, 198, 105, 0.75);
-  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55), 0 0 0 3px rgba(243, 198, 105, 0.16);
+  border-color: rgba(217, 164, 65, 0.75);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55), 0 0 0 3px rgba(217, 164, 65, 0.16);
 }
 .avatar.role-admin {
-  border-color: rgba(243, 198, 105, 0.55);
+  border-color: rgba(217, 164, 65, 0.55);
 }
 
 .page {
@@ -730,9 +722,9 @@ input::placeholder {
   margin: 0 0 8px;
 }
 .detail-producer-chip {
-  color: var(--gold, #f3c669);
-  background: rgba(243, 198, 105, 0.1);
-  border: 1px solid rgba(243, 198, 105, 0.28);
+  color: var(--gold, #d9a441);
+  background: rgba(217, 164, 65, 0.1);
+  border: 1px solid rgba(217, 164, 65, 0.28);
   border-radius: 999px;
   padding: 2px 9px;
   font-size: 11.5px;
@@ -750,7 +742,7 @@ input::placeholder {
 .watch-now {
   margin: 6px 0 0;
   font-size: 12.5px;
-  color: var(--gold, #f3c669);
+  color: var(--gold, #d9a441);
   font-weight: 600;
 }
 .watch-actions {
@@ -762,8 +754,8 @@ input::placeholder {
   flex: 1;
 }
 .watch-bookmark.on {
-  color: var(--gold, #f3c669);
-  border-color: rgba(243, 198, 105, 0.45);
+  color: var(--gold, #d9a441);
+  border-color: rgba(217, 164, 65, 0.45);
 }
 .watch-download-bar {
   display: flex;
@@ -805,9 +797,9 @@ input::placeholder {
   min-width: 0;
 }
 .watch-ep-grid .ep.on {
-  color: var(--gold, #f3c669);
-  border-color: var(--gold, #f3c669);
-  background: rgba(243, 198, 105, 0.12);
+  color: var(--gold, #d9a441);
+  border-color: var(--gold, #d9a441);
+  background: rgba(217, 164, 65, 0.12);
 }
 .watch-ep-grid .ep-ph {
   visibility: hidden;
@@ -930,7 +922,6 @@ input::placeholder {
   height: 100%;
   object-fit: cover;
   filter: saturate(1.05);
-  transform: scale(1.02);
 }
 .hero-shade {
   position: absolute;
@@ -949,8 +940,8 @@ input::placeholder {
   font-size: 11px;
   letter-spacing: 1.4px;
   color: var(--gold);
-  border: 1px solid rgba(243, 198, 105, 0.35);
-  background: rgba(243, 198, 105, 0.1);
+  border: 1px solid rgba(217, 164, 65, 0.35);
+  background: rgba(217, 164, 65, 0.1);
   border-radius: 999px;
   padding: 3px 10px;
   margin-bottom: 12px;
@@ -992,7 +983,7 @@ input::placeholder {
   border: none;
   background: rgba(255, 255, 255, 0.28);
   padding: 0;
-  transition: all 0.2s ease;
+  transition: width 0.2s ease, background-color 0.2s ease;
 }
 .hero-dots button.active {
   width: 20px;
@@ -1075,7 +1066,7 @@ input::placeholder {
 }
 .tile:hover .tile-art {
   transform: translateY(-4px);
-  border-color: rgba(243, 198, 105, 0.35);
+  border-color: rgba(18, 184, 166, 0.35);
   box-shadow: 0 16px 34px rgba(0, 0, 0, 0.45);
 }
 .cover,
@@ -1091,7 +1082,7 @@ input::placeholder {
   background: linear-gradient(150deg, #1d2530, #151b23);
   color: #47515f;
   font-size: 30px;
-  font-weight: 800;
+  font-weight: 600;
 }
 .tile-badge {
   position: absolute;
@@ -1195,8 +1186,8 @@ input::placeholder {
   line-height: 1.4;
 }
 .tile-actions button:hover {
-  border-color: rgba(243, 198, 105, 0.5);
-  color: var(--gold);
+  border-color: rgba(18, 184, 166, 0.5);
+  color: var(--teal);
 }
 .tile-actions button.danger:hover {
   border-color: rgba(232, 122, 122, 0.6);
@@ -1294,11 +1285,11 @@ input::placeholder {
   color: var(--muted);
   padding: 7px 18px;
   border-radius: 7px;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease;
 }
 .seg button.active {
-  background: rgba(243, 198, 105, 0.14);
-  color: var(--gold);
+  background: rgba(18, 184, 166, 0.14);
+  color: var(--teal);
   font-weight: 600;
 }
 
@@ -1314,16 +1305,16 @@ input::placeholder {
   border-radius: 999px;
   padding: 5px 13px;
   font-size: 12.5px;
-  transition: all 0.15s ease;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
 .chip:hover {
   color: var(--text);
   border-color: var(--line-strong);
 }
 .chip.active {
-  background: rgba(243, 198, 105, 0.14);
-  border-color: rgba(243, 198, 105, 0.4);
-  color: var(--gold);
+  background: rgba(18, 184, 166, 0.14);
+  border-color: rgba(18, 184, 166, 0.4);
+  color: var(--teal);
 }
 .chip.static {
   cursor: default;
@@ -1343,8 +1334,8 @@ input::placeholder {
   color: var(--text);
 }
 .cat-trigger.is-open {
-  color: var(--gold);
-  border-color: rgba(243, 198, 105, 0.4);
+  color: var(--teal);
+  border-color: rgba(18, 184, 166, 0.4);
 }
 .cat-caret {
   width: 0;
@@ -1403,8 +1394,8 @@ input::placeholder {
   background: rgba(255, 255, 255, 0.06);
 }
 .cat-item.is-current {
-  background: rgba(243, 198, 105, 0.12);
-  color: var(--gold);
+  background: rgba(18, 184, 166, 0.12);
+  color: var(--teal);
 }
 .cat-item .tick {
   font-size: 11px;
@@ -1464,8 +1455,8 @@ input::placeholder {
   font-size: 13px;
 }
 .feed-more-btn:hover {
-  border-color: var(--gold);
-  color: var(--gold);
+  border-color: var(--teal);
+  color: var(--teal);
 }
 .feed-end {
   color: var(--muted);
@@ -1534,9 +1525,9 @@ input::placeholder {
   gap: 4px;
   padding: 3px 10px;
   border-radius: 999px;
-  border: 1px solid rgba(243, 198, 105, 0.32);
-  background: rgba(243, 198, 105, 0.1);
-  color: var(--gold, #f3c669);
+  border: 1px solid rgba(217, 164, 65, 0.32);
+  background: rgba(217, 164, 65, 0.1);
+  color: var(--gold, #d9a441);
   font-size: 12px;
   cursor: pointer;
   max-width: 320px;
@@ -1544,13 +1535,13 @@ input::placeholder {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.detail-producer-chip:hover { background: rgba(243, 198, 105, 0.2); }
+.detail-producer-chip:hover { background: rgba(217, 164, 65, 0.2); }
 
 /* 详情页收藏按钮：和手机端一致，收藏后高亮金色 */
 .detail-bookmark.on {
-  color: var(--gold, #f3c669);
-  border-color: rgba(243, 198, 105, 0.5);
-  background: rgba(243, 198, 105, 0.12);
+  color: var(--gold, #d9a441);
+  border-color: rgba(217, 164, 65, 0.5);
+  background: rgba(217, 164, 65, 0.12);
 }
 
 /* 相关作品网格（对齐移动端） */
@@ -1690,15 +1681,15 @@ input::placeholder {
   background: var(--panel);
   color: #b7c0cd;
   font-variant-numeric: tabular-nums;
-  transition: all 0.13s ease;
+  transition: background-color 0.13s ease, border-color 0.13s ease, color 0.13s ease;
 }
 .ep:hover {
   border-color: var(--line-strong);
   color: var(--text);
 }
 .ep.active {
-  background: rgba(243, 198, 105, 0.16);
-  border-color: rgba(243, 198, 105, 0.45);
+  background: rgba(217, 164, 65, 0.16);
+  border-color: rgba(217, 164, 65, 0.45);
   color: var(--gold);
   font-weight: 700;
 }
@@ -1719,7 +1710,7 @@ input::placeholder {
   transition: border-color 0.2s ease;
 }
 .task.active {
-  border-color: rgba(243, 198, 105, 0.28);
+  border-color: rgba(18, 184, 166, 0.28);
 }
 .task-cover {
   width: 62px;
@@ -1760,8 +1751,8 @@ input::placeholder {
 .status.downloading,
 .status.merging {
   color: var(--gold);
-  border-color: rgba(243, 198, 105, 0.35);
-  background: rgba(243, 198, 105, 0.08);
+  border-color: rgba(217, 164, 65, 0.35);
+  background: rgba(217, 164, 65, 0.08);
 }
 .status.done {
   color: var(--green);
@@ -1826,7 +1817,7 @@ input::placeholder {
   margin: 0;
   font-size: 15px;
   letter-spacing: 0.4px;
-  color: var(--gold);
+  color: var(--teal);
 }
 .row {
   display: flex;
@@ -1899,7 +1890,7 @@ input::placeholder {
 }
 .row input[type='range'] {
   width: 220px;
-  accent-color: var(--gold);
+  accent-color: var(--teal);
 }
 .hint {
   margin: 0;
@@ -1937,11 +1928,11 @@ input::placeholder {
   transition: transform 0.18s ease, background 0.18s ease;
 }
 .switch input:checked + span {
-  background: rgba(243, 198, 105, 0.35);
+  background: rgba(18, 184, 166, 0.35);
 }
 .switch input:checked + span::after {
   transform: translateX(18px);
-  background: var(--gold);
+  background: var(--teal);
 }
 .about p {
   display: flex;
@@ -1987,21 +1978,11 @@ input::placeholder {
   display: flex;
   align-items: center;
   padding: 0 8%;
-  background:
-    radial-gradient(900px 600px at 15% 15%, rgba(243, 198, 105, 0.16), transparent 60%),
-    radial-gradient(700px 500px at 90% 90%, rgba(229, 72, 77, 0.12), transparent 60%),
-    linear-gradient(160deg, #10151c, #0a0d12);
+  background: var(--bg);
   border-right: 1px solid var(--line);
 }
 .hero-glow {
-  position: absolute;
-  width: 520px;
-  height: 520px;
-  right: -160px;
-  top: -140px;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(243, 198, 105, 0.18), transparent 65%);
-  filter: blur(10px);
+  display: none;
 }
 .hero-copy {
   position: relative;
@@ -2127,7 +2108,7 @@ input::placeholder {
   display: inline-block;
   max-width: 340px;
   overflow-wrap: anywhere;
-  color: var(--gold, #f3c669);
+  color: var(--gold, #d9a441);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   user-select: text;
@@ -2202,16 +2183,16 @@ input::placeholder {
   font-size: 11.5px;
   white-space: nowrap;
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: color 0.15s ease;
 }
 .private-toggle:hover {
   color: var(--text);
   border-color: var(--line-strong);
 }
 .private-toggle.on {
-  color: var(--gold);
-  border-color: rgba(243, 198, 105, 0.4);
-  background: rgba(243, 198, 105, 0.1);
+  color: var(--teal);
+  border-color: rgba(18, 184, 166, 0.4);
+  background: rgba(18, 184, 166, 0.1);
 }
 .private-toggle .lock {
   font-size: 12px;
@@ -2262,7 +2243,7 @@ input::placeholder {
   outline: none;
 }
 .private-code:focus {
-  border-color: rgba(243, 198, 105, 0.55);
+  border-color: rgba(18, 184, 166, 0.55);
 }
 .modal-actions {
   display: flex;
@@ -2285,7 +2266,7 @@ input::placeholder {
 }
 .modal-option input {
   margin: 2px 0 0;
-  accent-color: var(--accent, #f3c669);
+  accent-color: var(--accent, #d9a441);
   flex: none;
 }
 .modal-option strong {
@@ -2338,7 +2319,7 @@ input::placeholder {
   cursor: pointer;
 }
 .ep-check:hover {
-  background: rgba(243, 198, 105, 0.12);
+  background: rgba(18, 184, 166, 0.12);
 }
 
 /* ---------- 播放器：融合页 ---------- */
@@ -2511,7 +2492,7 @@ input::placeholder {
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: var(--gold, #f3c669);
+  background: var(--gold, #d9a441);
   border: 2px solid #fff;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
   cursor: pointer;
@@ -2520,7 +2501,7 @@ input::placeholder {
   width: 11px;
   height: 11px;
   border-radius: 50%;
-  background: var(--gold, #f3c669);
+  background: var(--gold, #d9a441);
   border: 2px solid #fff;
   cursor: pointer;
 }
@@ -2587,7 +2568,7 @@ input::placeholder {
 .pc-btn:disabled,
 .pc-text:disabled { opacity: 0.35; cursor: default; }
 .pc-btn.on,
-.pc-text.on { color: var(--gold, #f3c669); border-color: rgba(243, 198, 105, 0.5); background: rgba(243, 198, 105, 0.12); }
+.pc-text.on { color: var(--teal); border-color: rgba(18, 184, 166, 0.5); background: rgba(18, 184, 166, 0.12); }
 .pc-text { font-variant-numeric: tabular-nums; }
 .pc-time {
   font-size: 13px;
@@ -2624,7 +2605,7 @@ input::placeholder {
   white-space: nowrap;
 }
 .pc-rate-menu button:hover { background: rgba(255, 255, 255, 0.12); }
-.pc-rate-menu button.on { color: var(--gold, #f3c669); background: rgba(243, 198, 105, 0.12); }
+.pc-rate-menu button.on { color: var(--teal); background: rgba(18, 184, 166, 0.12); }
 .pc-vol { display: flex; align-items: center; gap: 2px; }
 .pc-vol-range {
   -webkit-appearance: none;
@@ -2753,7 +2734,7 @@ input::placeholder {
   cursor: pointer;
 }
 .ep-all input {
-  accent-color: var(--gold);
+  accent-color: var(--teal);
 }
 .ep-summary {
   color: var(--muted);
@@ -2789,8 +2770,8 @@ input::placeholder {
   margin: 0 0 14px;
   padding: 10px 14px;
   border-radius: var(--radius-sm);
-  border: 1px solid rgba(243, 198, 105, 0.28);
-  background: rgba(243, 198, 105, 0.08);
+  border: 1px solid rgba(217, 164, 65, 0.28);
+  background: rgba(217, 164, 65, 0.08);
   font-size: 12.5px;
 }
 .download-bar-actions {
@@ -2857,7 +2838,7 @@ input::placeholder {
   color: #9ec5ff;
 }
 .source-badge.tv {
-  color: #f3c669;
+  color: #d9a441;
 }
 .source-badge.nas {
   color: #ffab6b;
@@ -2949,7 +2930,7 @@ input::placeholder {
 }
 .settings-close:hover {
   color: var(--text);
-  border-color: var(--gold);
+  border-color: var(--teal);
 }
 .settings-page {
   padding-right: 56px;
@@ -3019,7 +3000,6 @@ input::placeholder {
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--gold-deep), var(--gold));
-  box-shadow: 0 0 10px rgba(243, 198, 105, 0.45);
   transition: width 0.2s linear;
 }
 .settings-modal .page {
@@ -3060,8 +3040,8 @@ input::placeholder {
   line-height: 1.4;
 }
 .mode-option.active {
-  border-color: var(--gold);
-  background: rgba(243, 198, 105, 0.1);
+  border-color: var(--teal);
+  background: rgba(18, 184, 166, 0.1);
 }
 
 /* ==================== 封面兜底：详情模糊背景 / 播放器首帧封面 / 弹幕评论 ==================== */
@@ -3119,11 +3099,6 @@ input::placeholder {
   /* 播放器窗口内这张是「清晰、裁剪填满」的海报，不模糊；
      模糊的那张在窗口外做整屏氛围底（.player-backdrop）。 */
   filter: none;
-  animation: cover-pulse 1.8s ease-in-out infinite alternate;
-}
-@keyframes cover-pulse {
-  from { opacity: 0.75; }
-  to { opacity: 1; }
 }
 .player-loading-badge {
   position: relative;
@@ -3242,8 +3217,8 @@ input::placeholder {
 }
 .soc-btn:hover { background: rgba(8, 11, 16, 0.85); }
 .soc-btn.on {
-  border-color: var(--gold, #f3c669);
-  color: var(--gold, #f3c669);
+  border-color: var(--teal);
+  color: var(--teal);
 }
 
 /* 评论抽屉：从整个软件窗口右侧滑出，fixed 覆盖整页（播放器 + 详情栏 + 相关作品）。

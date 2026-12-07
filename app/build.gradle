@@ -11,7 +11,7 @@ android {
         minSdk 26
         targetSdk 36
         versionCode 639
-        versionName "0.31.154"
+        versionName "0.31.155"
         testInstrumentationRunner 'com.veyra.gybeyond.PlaybackTestRunner'
     }
 

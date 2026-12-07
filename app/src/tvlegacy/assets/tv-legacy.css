@@ -605,7 +605,7 @@ body.page-windowed #stage{overflow:hidden}
 .login-brand-title{display:flex;align-items:center;gap:1.8rem;margin-bottom:1.6rem}
 .login-brand-title .brand-logo-img{width:5.8rem;height:5.8rem;flex:none;border-radius:1.4rem;
   object-fit:contain;box-shadow:0 .6rem 1.8rem rgba(0,0,0,.4)}
-.login-brand-title h1{font-size:5.4rem;line-height:1.15;margin:0;font-weight:850;letter-spacing:-.1rem}
+.login-brand-title h1{font-size:5.4rem;line-height:1.15;margin:0;font-weight:700;letter-spacing:-.1rem}
 .login-brand-sub{font-size:2rem;color:#b9c2d4;margin:0 0 2.6rem}
 .login-posters{position:relative;height:29rem;max-width:66rem;margin:0 auto 2.6rem}
 .login-posters i{position:absolute;bottom:.6rem;width:12rem;height:18rem;border-radius:1.2rem;
@@ -627,9 +627,10 @@ body.page-windowed #stage{overflow:hidden}
 
 /* 右侧浅色登录卡：二维码(左) + 三输入框/登录(右) 并排直出 */
 .login-card{flex:0 0 66rem;width:66rem;padding:3.6rem 3.4rem 2.4rem;color:#1a1d29;
-  background:linear-gradient(155deg,#fff 0%,#f2f4fb 100%);border-radius:2.2rem;
-  box-shadow:0 0 0 .15rem rgba(176,107,255,.55),0 0 2.6rem rgba(176,107,255,.35),0 3rem 8rem rgba(0,0,0,.5)}
-.login-card h2{text-align:center;font-size:2.9rem;margin:0 0 .8rem;color:#4a5163;font-weight:750}
+  background:#fff;border-radius:2.2rem;
+  border:1px solid rgba(0,0,0,.12);
+  box-shadow:0 3rem 8rem rgba(0,0,0,.5)}
+.login-card h2{text-align:center;font-size:2.9rem;margin:0 0 .8rem;color:#4a5163;font-weight:600}
 .login-card .login-tip{text-align:center;font-size:1.5rem;color:#9aa1b2;margin:0 0 2.4rem}
 .login-main{display:flex;align-items:center;justify-content:center;min-height:28rem;width:100%}
 .login-scan{display:flex;gap:3rem;align-items:center;width:100%}
@@ -654,7 +655,7 @@ body.page-windowed #stage{overflow:hidden}
   border-radius:1.1rem;padding:1.2rem 1.4rem;font-size:1.6rem;outline:none}
 /* 焦点画在包装 div 上（input 不参与焦点导航），选中时也给 input 描边看清在哪一格 */
 .gate-field.is-focused input{border-color:#12e3c8;box-shadow:0 0 0 .3rem rgba(18,227,200,.25)}
-.lc-primary{background:linear-gradient(120deg,#0fbfa8,#12d8c0);color:#fff;border:none;
+.lc-primary{background:#c89b3c;color:#231a06;border:none;
   border-radius:2.4rem;padding:1.3rem;font-size:1.7rem;font-weight:700;cursor:pointer;margin-top:.4rem;
   flex:0 0 auto;min-height:5.2rem}
 .lc-primary.is-focused{box-shadow:0 0 0 .4rem rgba(8,10,13,.92),0 0 0 .8rem #FFFFFF}
@@ -1053,7 +1054,7 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 /* 系列卡角标：封面左下角写「共 N 季」，跟榜单名次角标同位置 */
 .card .art .badge.is-season{
   background:linear-gradient(180deg,#ffd76a,#eda21a);color:#2b1d04;
-  font-size:1.4rem;font-weight:800;
+  font-size:1.4rem;font-weight:700;
 }
 /* 季列表浮层：电视上一部剧 16 季，摆成左右滑的卡组很难点到，
    改成一张卡点开、季号平铺，遥控器四向走 */

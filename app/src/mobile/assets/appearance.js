@@ -29,7 +29,7 @@
     // 兼容旧四维：材质/配色/圆角仍由 Sunny 令牌层消费，只是不再占设置页的位置
     theme: 'light',
     material: 'soft',
-    color: 'blue',
+    color: 'veyra',
     corner: 'default'
   };
   var root = document.documentElement;
@@ -52,6 +52,8 @@
         }
         // 旧版本只存了 theme；新的「背景」三选一以它为准
         if (saved.bg === undefined && saved.theme) out.bg = saved.theme === 'dark' ? 'dark' : 'light';
+        // 旧版默认配色是 blue，UI 无配色选项，存档里的 blue 都是旧默认值，迁移到品牌金
+        if (out.color === 'blue') out.color = 'veyra';
       }
     } catch (error) { }
     out.specular = clamp(out.specular, 40, 220);

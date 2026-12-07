@@ -21,10 +21,10 @@
   --muted:#6c7a8d;
   --line:#e1e6ee;
   --line-strong:#ccd4e0;
-  --accent:#376bd8;
-  --accent-2:#18a0a6;
-  --accent-3:#8a5cc7;
-  --accent-ink:#ffffff;
+  --accent:#d9a441;
+  --accent-2:#12b8a6;
+  --accent-3:#b98a32;
+  --accent-ink:#1a1e26;
   --success:#2f8465;
   --warning:#9a6a1d;
   --danger:#bf4a56;
@@ -61,6 +61,7 @@ html[data-corner="default"]{--corner-scale:1}
 html[data-corner="round"]{--corner-scale:1.9}
 
 /* ---------- 配色：单色 ---------- */
+html[data-color="veyra"]{--accent:#d9a441;--accent-2:#12b8a6;--accent-3:#b98a32}
 html[data-color="blue"]{--accent:#376bd8;--accent-2:#18a0a6;--accent-3:#8a5cc7}
 html[data-color="celadon"]{--accent:#2f7f76;--accent-2:#8fa06a;--accent-3:#3f6f9e}
 html[data-color="green"]{--accent:#188466;--accent-2:#2f6fb5;--accent-3:#c08a2e}

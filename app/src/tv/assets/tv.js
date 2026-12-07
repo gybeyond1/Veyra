@@ -161,7 +161,7 @@ var THEMES = [
   { key: 'green',  name: '早苗绿', color: '#8BC34A' },
   { key: 'blue',   name: '宝石蓝', color: '#2196F3' },
   { key: 'purple', name: '罗兰紫', color: '#9C27B0' },
-  { key: 'custom', name: '自定义', color: 'linear-gradient(135deg,#6C8CFF,#F5D782)' }
+  { key: 'custom', name: '自定义', color: 'linear-gradient(135deg,#d9a441,#b98a32)' }
 ];
 var THEME_STORE = 'veyra.tv.theme';
 

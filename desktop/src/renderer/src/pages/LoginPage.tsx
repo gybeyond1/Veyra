@@ -61,7 +61,7 @@ export default function LoginPage({ settings, notify, onLogged }: Props) {
           : await call<SessionState>('auth.login', { server, username, password });
       const saved = await persistServer(server);
       onLogged(result, saved);
-      notify(`欢迎回来，${result.user?.username || username}`);
+      notify(`已登录：${result.user?.username || username}`);
     } catch (issue) {
       setError(errorText(issue));
     } finally {
