@@ -1394,6 +1394,9 @@ function exitToTopbar(current) {
   var grid = card.closest('.grid');
   if (!grid) return null;
   if (!topbar) return null;
+  /* 搜索页上方是九宫格/候选/扫码三卡，不是顶栏：第一排结果往上按要回候选，
+     不能窜到右上角的搜索按钮（实拍反馈）。 */
+  if (state.route === 'search') return null;
   /* 详情页的顶栏是收起来的：相关作品那一墙按上不该去撞一个看不见的胶囊 */
   if (document.body.classList.contains('route-detail')) return null;
   /* 只对页面上第一面墙生效：后面的分区块还是要能上下互达。
@@ -1886,10 +1889,30 @@ function move(direction) {
     var upTo = exitToTopbar(current);
     if (upTo) { focusElement(upTo, true, 'up'); return; }
   }
+  /* 搜索页：结果区第一排再往上 = 回到候选标题（没有候选就回九宫格）。
+     既不去顶栏搜索按钮，也不落到几何上离得近的删除键上 —— 那是「输入」不是「返回」。 */
+  if (state.route === 'search' && direction === 'up' && current.closest
+      && current.closest('.t9-result-grid')) {
+    var rg = current.closest('.t9-result-grid');
+    var rgItems = rg.querySelectorAll('[data-focusable]');
+    if (rgItems.length && Math.abs(current.offsetTop - rgItems[0].offsetTop) <= 4) {
+      var backCands = view.querySelectorAll('.t9-cand[data-focusable]');
+      var backTo = backCands.length ? backCands[backCands.length - 1]
+        : view.querySelector('.t9-key[data-focusable]');
+      if (backTo) { focusElement(backTo, true, 'up'); return; }
+      return;
+    }
+  }
   /* 海报墙内上下只在墙里走：往上滚过之后，上面那一排的屏幕坐标可能在顶栏附近，
      几何上离得更近的是分类胶囊 —— 一按上就跳到顶栏，「上一排」反而被跳过。
      所以上下先把范围收在本区域里，本区域确实没有上一排/下一排了才允许去顶栏。 */
   var scope = all;
+  /* 搜索页上键只在内容区里找落点：结果卡/九宫格往上都不去顶栏搜索按钮。
+     exitToTopbar 已在搜索页关闭，这里再堵住几何兜底那条后门。 */
+  if (state.route === 'search' && direction === 'up' && !inTopbar(current)) {
+    scope = [];
+    for (var sq = 0; sq < all.length; sq++) if (!inTopbar(all[sq])) scope.push(all[sq]);
+  }
   if ((direction === 'up' || direction === 'down') && current.closest) {
     var wall = current.closest('.grid');
     if (wall) {
@@ -1976,13 +1999,6 @@ function categoryList() {
   return [['hot-drama', '热播榜'], ['hot-real-drama', '真人榜'],
     ['hot-comic-drama', '漫剧榜'], ['hot-ai-drama', 'AI榜']];
 }
-function filterList() {
-  if (state.source === 'huangguo') {
-    return [['all', '全部'], ['ai-duanju', '成人短剧'], ['ai-manju', '成人漫剧'], ['ai-huanlian', 'AI换脸'], ['ai-mogai', 'AI魔改']];
-  }
-  return [['all', '全部'], ['short', '短剧'], ['comic', '漫剧']];
-}
-
 /* ---------------- 首页 ----------------
    两块：分类条 + 全部作品瀑布流（原「剧场」的内容）。
    「继续观看」已删 —— 「我的」里本来就有观看记录，首页留白给海报墙。 */
@@ -2425,21 +2441,9 @@ function closeSeasonMenu() {
 }
 
 function filteredSearchItems() {
-  var all = list(state.search.items);
-  if (state.search.filter === 'all') return all;
-  var out = [];
-  for (var i = 0; i < all.length; i++) {
-    var item = all[i];
-    if (item.category) { if (item.category === state.search.filter) out.push(item); continue; }
-    var title = String(item.title || '');
-    var hit;
-    if (state.search.filter === 'ai-huanlian') hit = /AI\s*换脸/.test(title);
-    else if (state.search.filter === 'ai-mogai') hit = /AI\s*魔改/.test(title);
-    else if (state.search.filter === 'ai-manju') hit = /漫剧/.test(title);
-    else hit = !/AI\s*(换脸|魔改)|漫剧/.test(title);
-    if (hit) out.push(item);
-  }
-  return out;
+  /* 搜索结果不再分「全部 / 短剧 / 漫剧」：搜出多少就摆多少，卡片自己带标题。
+     保留函数名，其他调用点不用动；state.search.filter 仅剩内部兼容字段。 */
+  return list(state.search.items);
 }
 
 /* 扫码输入二维码：电视打字太难受，直接常显在搜索框旁边 */
@@ -2481,7 +2485,7 @@ var T9_KEYS = [
   { n: 'clr', letters: '', action: 'clr' }     /* 第12键：清空全部 */
 ];
 /* 扇形方向（与概念图一致）：3 候选上/左/右，4 候选上/右/下/左 */
-function t9FanDirs(len) { return len === 4 ? ['up', 'right', 'down', 'left'] : ['up', 'left', 'right']; }
+function t9FanDirs(len) { return len === 4 ? ['left', 'up', 'right', 'down'] : ['left', 'up', 'right']; }
 function t9KeyOf(n) {
   for (var i = 0; i < T9_KEYS.length; i++) if (T9_KEYS[i].n === n) return T9_KEYS[i];
   return T9_KEYS[4];
@@ -2503,8 +2507,9 @@ function t9Sector(cx, cy, ri, ro, a0, a1) {
     + ' A ' + ri + ' ' + ri + ' 0 ' + large + ' 0 ' + p4[0].toFixed(2) + ' ' + p4[1].toFixed(2) + ' Z';
 }
 /* 3 扇区顺序：上/左/右；4 扇区顺序：上/右/下/左（与 t9FanDirs 一致） */
-var T9_DIR3 = [{ a0: -135, a1: -45, mid: -90 }, { a0: 135, a1: 225, mid: 180 }, { a0: -45, a1: 45, mid: 0 }];
-var T9_DIR4 = [{ a0: -135, a1: -45, mid: -90 }, { a0: -45, a1: 45, mid: 0 }, { a0: 45, a1: 135, mid: 90 }, { a0: 135, a1: 225, mid: 180 }];
+/* 扇区按「左上右下」排：3字母=左/上/右（如 2=左A 上B 右C），4字母=左/上/右/下（如 7=左P 上Q 右R 下S） */
+var T9_DIR3 = [{ a0: 135, a1: 225, mid: 180 }, { a0: -135, a1: -45, mid: -90 }, { a0: -45, a1: 45, mid: 0 }];
+var T9_DIR4 = [{ a0: 135, a1: 225, mid: 180 }, { a0: -135, a1: -45, mid: -90 }, { a0: -45, a1: 45, mid: 0 }, { a0: 45, a1: 135, mid: 90 }];
 
 /* 九宫格面板 HTML。数字键带 data-focusable；扇形用独立 SVG 层，仅 fanOpen 时绘制。 */
 function t9PanelMarkup() {
@@ -2514,10 +2519,11 @@ function t9PanelMarkup() {
     + '<div class="t9-grid" id="t9-grid">';
   for (var i = 0; i < T9_KEYS.length; i++) {
     var k = T9_KEYS[i];
-    var on = k.n === state.t9.focusKey;
     var num = k.action === 'del' ? '⌫' : (k.action === 'clr' ? '✕' : k.n);
     var sub = k.action === 'del' ? '删除' : (k.action === 'clr' ? '清空' : esc(k.letters));
-    html += '<div class="t9-key' + (on ? ' is-focus' : '') + (k.action ? ' t9-act' : '') + '" data-focusable data-key="t9:' + k.n + '">'
+    /* 高亮完全交给全局真实焦点 .is-focused（move() 会同步 state.focusKey），
+       不再用 state.t9.focusKey 画 is-focus——否则焦点切到候选卡/别的数字后旧键仍亮着。 */
+    html += '<div class="t9-key' + (k.action ? ' t9-act' : '') + '" data-focusable data-key="t9:' + k.n + '">'
       + '<b class="t9-num">' + num + '</b><span class="t9-letters">' + sub + '</span>'
       + '</div>';
   }
@@ -2570,7 +2576,7 @@ function t9CandMarkup() {
   } else {
     for (var i = 0; i < state.t9.cands.length; i++) {
       var c = state.t9.cands[i];
-      html += '<div class="t9-cand' + (i === 0 ? ' first' : '') + '" data-focusable data-key="t9cand:' + i + '">'
+      html += '<div class="t9-cand" data-focusable data-key="t9cand:' + i + '">'
         + '<span class="t9-cand-i">' + (i + 1) + '</span><span class="t9-cand-t">' + esc(c.title) + '</span>'
         + '</div>';
     }
@@ -2667,7 +2673,6 @@ function t9HandleBack() {
 
 function renderSearch() {
   resetFirstScreen();
-  var filters = filterList();
   var query = state.search.query;
   var items = filteredSearchItems();
   var loading = state.search.items === null;
@@ -2688,13 +2693,9 @@ function renderSearch() {
   /* 下半屏：一个 RESULTS 大卡片，把结果整体裹住，高度随数量自适应 */
   html += '<div class="t9-results">';
   if (query) {
-    var chips = '<div class="chips">';
-    for (var i = 0; i < filters.length; i++) {
-      var active = filters[i][0] === state.search.filter;
-      chips += '<button type="button" class="chip' + (active ? ' is-active' : '') + '" data-focusable data-key="filter:' + esc(filters[i][0]) + '" data-filter="' + esc(filters[i][0]) + '">' + esc(filters[i][1]) + '</button>';
-    }
-    chips += '</div>';
-    html += '<div class="t9-results-head"><b>搜索结果</b><span>' + esc(query) + '</span></div>' + chips;
+    /* 实拍反馈：搜索结果就几部，不摆「全部 / 短剧 / 漫剧」分类，也不在标题旁重复搜索词
+       （卡片封面和候选标题本身都有名字，再写一遍是冗余）。 */
+    html += '<div class="t9-results-head"><b>搜索结果</b></div>';
   }
   if (loading && query) html += '<p class="empty">正在搜索「' + esc(query) + '」…</p>';
   else if (!query) {
@@ -2711,8 +2712,6 @@ function renderSearch() {
   }
   else if (!items.length) html += '<p class="empty">没有找到「' + esc(query) + '」</p>';
   else {
-    html += '<p class="search-count">' + esc(query) + ' · ' + items.length + ' 部作品'
-      + (loading ? ' · 正在更新…' : '') + '</p>';
     var entries = seriesGroups(items, query);
     seasonBlocks = {};
     var cards = '';
@@ -4211,17 +4210,21 @@ window.veyraTvKey = function (code) {
           var ls = t9Letters(curN);
           var dirs = t9FanDirs(ls.length);
           if (state.t9.fanOpen) {
-            /* 扇形开着：方向键选字母（只高亮，不输入） */
+            /* 扇形开着：方向键=直接把该方向的字母上屏（不用先选中再按确定）；
+               OK=输入中心圆里的数字本身；按了没字母的方向就收起扇形。 */
             if (dirOf[code]) {
               var idx = dirs.indexOf(dirOf[code]);
-              if (idx >= 0 && idx < ls.length) { state.t9.fanIdx = idx; t9DrawFan(); }
+              if (idx >= 0 && idx < ls.length) {
+                state.t9.fanOpen = false;
+                t9Input(ls[idx]); t9AfterInput();
+              } else {
+                state.t9.fanOpen = false; updateT9Panels();
+              }
               return;
             }
             if (isOK) {
-              /* fanIdx=-1 → 中心数字本身；否则选中的扇区字母 */
-              var pick = state.t9.fanIdx < 0 ? curN : (ls[state.t9.fanIdx] || curN);
               state.t9.fanOpen = false;
-              t9Input(pick); t9AfterInput();
+              t9Input(curN); t9AfterInput();
               return;
             }
           } else {

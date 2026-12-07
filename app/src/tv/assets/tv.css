@@ -1150,10 +1150,10 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
   border-radius:1.2rem;display:flex;flex-direction:column;align-items:center;justify-content:center;
   transition:border-color .12s,background .12s;
 }
-.t9-key.is-focus{border-color:var(--accent,#ffb400);background:rgba(255,180,0,.14);box-shadow:0 0 0 .3rem var(--halo,rgba(255,180,0,.25))}
+.t9-key.is-focused{border-color:var(--accent,#ffb400);background:rgba(255,180,0,.14);box-shadow:0 0 0 .3rem var(--halo,rgba(255,180,0,.25))}
 .t9-num{font-size:2.8rem;color:var(--text,#fff);font-weight:800;line-height:1}
 .t9-letters{font-size:1.3rem;color:var(--muted,#9aa0a6);letter-spacing:.2rem;margin-top:.4rem}
-.t9-key.is-focus .t9-num,.t9-key.is-focus .t9-letters{color:var(--accent,#ffb400)}
+.t9-key.is-focused .t9-num,.t9-key.is-focused .t9-letters{color:var(--accent,#ffb400)}
 .t9-tip{font-size:1.4rem;color:var(--muted,#8a9099);margin-top:1.2rem;text-align:center}
 /* 扇形候选：覆盖在九宫格上的 SVG 环形扇区层，仅按 OK 展开后绘制。
    pointer-events:none 让焦点/点击穿透到数字键；overflow:visible 允许扇区溢出格子。 */
@@ -1177,7 +1177,8 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
   border:.2rem solid transparent;border-radius:1rem;padding:1rem 1.2rem;
   font-size:1.7rem;color:var(--text,#e8eaed);min-height:0;flex:1;
 }
-.t9-cand.first{border-color:var(--accent,#ffb400);background:rgba(255,180,0,.12)}
+/* 高亮只认真实焦点 .is-focused：不再给第 1 条留常亮，否则焦点移到第 3 条时
+   视觉上两条同时亮，用户不知道自己选的是哪个（实拍反馈）。 */
 .t9-cand[data-focusable].is-focused{border-color:var(--accent,#ffb400);background:rgba(255,180,0,.18)}
 .t9-cand-i{font-size:1.4rem;color:var(--muted,#8a9099);width:1.8rem;flex:none}
 .t9-cand-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1195,5 +1196,4 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 }
 .t9-results-head{display:flex;align-items:baseline;gap:1.4rem;margin-bottom:1.4rem}
 .t9-results-head b{font-size:2rem;color:var(--accent,#ffb400)}
-.t9-results-head span{font-size:1.6rem;color:var(--muted,#9aa0a6)}
 .t9-result-grid{margin-top:.4rem}

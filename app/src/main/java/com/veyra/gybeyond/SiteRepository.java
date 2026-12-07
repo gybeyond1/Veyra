@@ -534,7 +534,6 @@ final class SiteRepository {
         String query = term.trim();
         if (query.length() > 80) query = query.substring(0, 80);
         if (query.isEmpty()) return new JSONObject().put("items", new JSONArray()).put("nextPage", JSONObject.NULL);
-        JSONObject result = listing(page(profile.route("search", "query", java.net.URLEncoder.encode(query, StandardCharsets.UTF_8))), 1, "");
         // 联想接口查询用剧名主体（剥离"第N季"后缀），过滤也用主体——
         // 网页/联想返回的"持械入宋：第一季"等标题不含完整查询词"持械入宋第二季"，必须放宽到主体。
         final String baseQuery = seasonBase(query);
@@ -558,8 +557,12 @@ final class SiteRepository {
                     return new JSONObject().put("items", items).put("nextPage", JSONObject.NULL);
                 }
             } catch (Exception ignored) { }
-            return result;
+            /* 联想没命中才回退一次完整网页搜索（慢）；命中时上面已直接返回，
+               不再像原来那样先无条件跑 listing 白等——这是九宫格候选慢的根因。 */
+            return listing(page(profile.route("search", "query", java.net.URLEncoder.encode(query, StandardCharsets.UTF_8))), 1, "");
         }
+        // 完整搜索：才跑一次网页搜索作为基础结果
+        JSONObject result = listing(page(profile.route("search", "query", java.net.URLEncoder.encode(query, StandardCharsets.UTF_8))), 1, "");
         // 搜索补全：源站网页搜索对"剧名+第/季"匹配不全（如搜"持械入宋"漏掉 341 集版第三季、100 集版第二季）。
         // 主补全走红果联想接口（双查询合并完整短剧名列表，juku 同款方案）；联想接口不可用时
         // 回退并行穷举 去尾字 / +第 / +季 / +第N季(1..8) 变体查询。按 id 合并去重后按标题匹配度排序。
