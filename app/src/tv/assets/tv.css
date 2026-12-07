@@ -1158,6 +1158,8 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 /* 扇形候选：覆盖在九宫格上的 SVG 环形扇区层，仅按 OK 展开后绘制。
    pointer-events:none 让焦点/点击穿透到数字键；overflow:visible 允许扇区溢出格子。 */
 .t9-fan-layer{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:6;overflow:visible}
+/* 平板触摸：层本身穿透到数字键，但扇区/字母/中心圆单独接收点击（等同遥控器方向键/OK） */
+.t9-fan-seg,.t9-fan-txt,.t9-fan-center,.t9-fan-center-txt{pointer-events:auto;cursor:pointer}
 .t9-fan-seg{fill:var(--card,#2b3038);stroke:var(--line,#5a616b);stroke-width:.5}
 .t9-fan-seg.on{fill:var(--accent,#ffb400);stroke:var(--accent,#ffb400);stroke-width:.6}
 .t9-fan-txt{font-size:2.2rem;font-weight:800;fill:var(--muted,#cfd3d9);text-anchor:middle;dominant-baseline:central}
@@ -1169,7 +1171,9 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .t9-fan-center-txt.on{fill:#1a1a1a}
 /* 删除 / 清空键：与数字键区分 */
 .t9-key.t9-act .t9-num{font-size:2.4rem}
-.t9-key.t9-act .t9-letters{color:var(--accent,#ffb400)}
+/* 删除/清空的说明字：原来用 --accent，深色主题下（蓝/红/绿）accent 本身是暗色，
+   配深按键几乎看不清；数字键字母用 --muted 才清楚。这里对齐成 --muted 同样亮度。 */
+.t9-key.t9-act .t9-letters{color:var(--muted,#9aa0a6)}
 /* 候选竖矩形：标题列表 */
 .t9-cand-list{display:flex;flex-direction:column;gap:.8rem;height:42rem;overflow:hidden}
 .t9-cand{

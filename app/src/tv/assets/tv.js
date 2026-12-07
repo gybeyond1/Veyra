@@ -2554,13 +2554,14 @@ function t9DrawFan() {
     var d = dirs[i];
     var on = (i === state.t9.fanIdx);
     var p = t9Polar(cx, cy, (ri + ro) / 2, d.mid);
-    out += '<path class="t9-fan-seg' + (on ? ' on' : '') + '" data-i="' + i + '" d="' + t9Sector(cx, cy, ri, ro, d.a0, d.a1) + '"/>';
-    out += '<text class="t9-fan-txt' + (on ? ' on' : '') + '" x="' + p[0].toFixed(2) + '" y="' + p[1].toFixed(2) + '">' + esc(ls[i]) + '</text>';
+    /* data-fan-i 让平板能直接点扇区/字母上屏（遥控器走方向键，平板走 click） */
+    out += '<path class="t9-fan-seg' + (on ? ' on' : '') + '" data-i="' + i + '" data-fan-i="' + i + '" d="' + t9Sector(cx, cy, ri, ro, d.a0, d.a1) + '"/>';
+    out += '<text class="t9-fan-txt' + (on ? ' on' : '') + '" data-fan-i="' + i + '" x="' + p[0].toFixed(2) + '" y="' + p[1].toFixed(2) + '">' + esc(ls[i]) + '</text>';
   }
-  /* 中心圆：显示当前数字本身，默认选中（fanIdx=-1）。按确认直接键入这个数字。 */
+  /* 中心圆：显示当前数字本身，默认选中（fanIdx=-1）。按确认/点击直接键入这个数字。 */
   var centerOn = (state.t9.fanIdx < 0);
-  out += '<circle class="t9-fan-center' + (centerOn ? ' on' : '') + '" cx="' + cx + '" cy="' + cy + '" r="' + (ri * 0.92).toFixed(2) + '"/>';
-  out += '<text class="t9-fan-center-txt' + (centerOn ? ' on' : '') + '" x="' + cx + '" y="' + cy + '">' + esc(state.t9.focusKey) + '</text>';
+  out += '<circle class="t9-fan-center' + (centerOn ? ' on' : '') + '" data-fan-center="' + state.t9.focusKey + '" cx="' + cx + '" cy="' + cy + '" r="' + (ri * 0.92).toFixed(2) + '"/>';
+  out += '<text class="t9-fan-center-txt' + (centerOn ? ' on' : '') + '" data-fan-center="' + state.t9.focusKey + '" x="' + cx + '" y="' + cy + '">' + esc(state.t9.focusKey) + '</text>';
   svg.innerHTML = out;
 }
 
@@ -4423,6 +4424,50 @@ window.hgBack = function () {
 document.addEventListener('click', function (event) {
   var target = event.target;
   if (!target || !target.closest) return;
+
+  /* ---- 平板触摸：搜索页九宫格点击 ----
+     电视端这些交互全靠遥控器按键（veyraTvKey），click 委托原来没有 t9 分支，
+     平板上点数字/字母/删除/清空一律 fall through、什么都不会发生。这里把同一套
+     逻辑映射到点击：点数字键=展开扇形（等同 OK），点扇形字母/中心圆=上屏，
+     点删除/清空=直接执行（等同 OK），点候选=两阶段搜索。 */
+  if (state.route === 'search' && !activeOverlay()) {
+    /* 扇形字母：点扇区或字母直接上屏（等同遥控器按该方向键） */
+    var fanLetter = target.closest('[data-fan-i]');
+    if (fanLetter && state.t9.fanOpen) {
+      var fi = parseInt(fanLetter.getAttribute('data-fan-i'), 10);
+      var fn = state.t9.focusKey;
+      var fls = t9Letters(fn);
+      if (fls[fi]) { state.t9.fanOpen = false; t9Input(fls[fi]); t9AfterInput(); }
+      return;
+    }
+    /* 扇形中心圆：点它输入数字本身（等同遥控器按 OK） */
+    var fanCenter = target.closest('[data-fan-center]');
+    if (fanCenter && state.t9.fanOpen) {
+      state.t9.fanOpen = false;
+      t9Input(state.t9.focusKey); t9AfterInput();
+      return;
+    }
+    /* 数字键 / 删除 / 清空 */
+    var t9key = target.closest('.t9-key[data-key^="t9:"]');
+    if (t9key) {
+      var kn = t9key.getAttribute('data-key').slice(3);   /* '5' / 'del' / '0' / 'clr' */
+      var kk = t9KeyOf(kn);
+      focusElement(t9key, true);            /* 高亮跟随点击，并记 state.focusKey=t9:kn */
+      state.t9.focusKey = kn;               /* 扇形以被点键为圆心绘制 */
+      if (kk.action === 'del') { t9Backspace(); return; }
+      if (kk.action === 'clr') { t9Clear(); return; }
+      state.t9.fanOpen = true;              /* 数字键：展开扇形，中心默认选中 */
+      state.t9.fanIdx = -1;
+      updateT9Panels();
+      return;
+    }
+    /* 候选标题：点它走两阶段搜索（等同遥控器在候选上按 OK） */
+    var t9cand = target.closest('.t9-cand[data-key^="t9cand:"]');
+    if (t9cand) {
+      t9PickCand(parseInt(t9cand.getAttribute('data-key').slice(7), 10));
+      return;
+    }
+  }
 
   /* 平板上没有返回键：点弹窗外的空白就收起来，不用再去找「关闭」。
      只认遮罩本身（点面板内的空白不算），避免刚打开就被关掉。 */
