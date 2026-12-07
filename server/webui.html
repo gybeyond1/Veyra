@@ -509,6 +509,20 @@ body.is-admin .admin-only{display:block!important}
 /* .set-row 本身是 flex；管理员态下不能让上面的 block!important 把开关挤到第二行 */
 body.is-admin .set-row.admin-only{display:flex!important}
 
+
+/* 预约上线气泡：右上角，7 秒不操作自动消失 */
+.reserve-notice{position:fixed;z-index:9999;top:18px;right:18px;max-width:min(340px,86vw);animation:reserve-in .25s ease-out}
+@keyframes reserve-in{from{opacity:0;transform:translateY(-12px)}to{opacity:1;transform:none}}
+.reserve-card{padding:16px 18px;border-radius:14px;background:var(--panel,#fff);color:var(--text,#111);box-shadow:0 8px 28px #1d212940,0 0 0 2px var(--accent,#ad7c00)}
+.reserve-kicker{font-size:11px;letter-spacing:2px;color:var(--accent,#ad7c00);font-weight:700;margin-bottom:6px}
+.reserve-card h2{font-size:15px;margin:0 0 6px;line-height:1.35}
+.reserve-title{font-size:16px;font-weight:700;margin:0 0 4px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.reserve-sub{font-size:12px;color:var(--muted,#888);margin:0 0 14px}
+.reserve-actions{display:flex;gap:10px;justify-content:flex-end}
+.reserve-actions button{border:0;border-radius:8px;padding:8px 14px;font-size:13px;font-weight:700;cursor:pointer}
+.reserve-actions .reserve-play{background:var(--accent,#ad7c00);color:var(--accent-ink,#fff)}
+.reserve-actions .reserve-close{background:var(--line,#eee);color:var(--text,#111)}
+
 </style>
 </head>
 <body>
@@ -804,7 +818,7 @@ body.is-admin .set-row.admin-only{display:flex!important}
       <div id="gate-err" class="lc-err"></div>
       <button type="button" class="login-dl-btn" id="act-download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3"/></svg>下载客户端</button>
       <div class="login-foot">遇到问题？<a href="https://github.com/gybeyond1/Veyra/issues" target="_blank" rel="noopener">联系开发者</a></div>
-      <div class="login-ver">veyra v0.31.157</div>
+      <div class="login-ver">veyra v0.31.158</div>
     </section>
   </div>
 </div>
@@ -924,6 +938,8 @@ function enterApp(user,isAdmin){
   if(isAdmin){adminToken=user;localStorage.setItem('veyraAdmin',adminToken)}
   else{userToken=user.token||user;localStorage.setItem('veyraUser',userToken);currentUser=user.user||user}
   applyIdentity();hideGate();loadView();
+  // 预约：拉列表 + 后台跑一次上线检测（失败静默，不打扰用户）
+  if(!isAdmin){loadReservations();checkReservations()}
 }
 // 账号密码登录
 async function gateLogin(){
@@ -1805,7 +1821,7 @@ async function doSearch(){
 function openDetail(i){
   const it=_items[i];if(!it)return;
   currentItem=it;
-  _detail={id:it.id,title:it.title,seriesId:it.seriesId||it.id,eps:[],vids:[],cover:it.cover||''};
+  _detail={id:it.id,title:it.title,seriesId:it.seriesId||it.id,eps:[],vids:[],cover:it.cover||'',unavailable:false};
   document.getElementById('d-title').textContent=it.title;
   document.getElementById('d-desc').textContent=it.description||'';
   document.getElementById('d-badge').textContent=it.badge||'';
@@ -1851,8 +1867,17 @@ function loadPublicDetail(it,tries){
     let eps;
     if(rawEps.length) eps=rawEps.map((ep,j)=>({number:Number(ep.number||ep.index||(j+1)),vid:(d.vids&&d.vids[j])||ep.vid||ep.id||''}));
     else eps=(d.vids||[]).map((v,j)=>({number:j+1,vid:String(v)}));
-    if(!eps.length)throw new Error('接口未返回选集数据');
-    _detail.eps=eps;
+    if(!eps.length){
+      // 待播 / 已下线：后端标 unavailable，播放位改「立即预约」，选集区给一句说明
+      if(d.unavailable){
+        _detail.unavailable=true;_detail.eps=[];
+        document.getElementById('ep-list').innerHTML='<div class="loading">暂时没有可播放的剧集，可以先预约，上线后自动提醒你</div>';
+        updatePlayButton();
+        return;
+      }
+      throw new Error('接口未返回选集数据');
+    }
+    _detail.unavailable=false;_detail.eps=eps;
     renderEpisodes();
   }).catch(e=>{
     if(tries<1){document.getElementById('ep-list').innerHTML='<div class="loading">正在重试…</div>';loadPublicDetail(it,tries+1);return}
@@ -1891,6 +1916,13 @@ function saveProgress(){
 function updatePlayButton(){
   const btn=document.getElementById('btn-play');
   if(!_detail)return;
+  btn.setAttribute('data-reserve','');
+  // 一集都没有：待播剧，播放位变「立即预约」
+  if(!(_detail.eps||[]).length&&_detail.unavailable){
+    btn.textContent=isReserved(_detail.id,resSource())?'★ 已预约 · 点此取消':'⏰ 立即预约';
+    btn.setAttribute('data-reserve','1');
+    return;
+  }
   const p=getProgress(_detail.seriesId);
   btn.textContent=p&&p.ep>0&&p.ep<=(_detail.eps||[]).length
     ? ('▶ 继续播放 第'+p.ep+'集 '+fmtTime(p.sec))
@@ -1905,7 +1937,10 @@ function fmtTime(s){
 document.getElementById('btn-play').onclick=()=>{
   if(!_detail)return;
   const eps=_detail.eps||[];
-  if(!eps.length){toast('选集未就绪');return}
+  if(!eps.length){
+    if(_detail.unavailable){toggleReservation();return}
+    toast('选集未就绪');return;
+  }
   const p=getProgress(_detail.seriesId);
   if(p&&p.ep>=1&&p.ep<=eps.length) playEpisode(p.ep-1,p.sec);
   else playEpisode(0);
@@ -3258,6 +3293,95 @@ async function favToggle(){
     if(!w.ok)throw new Error(wr.error||'保存失败');
     favRefresh();toast(on?'已加入收藏（多端同步）':'已取消收藏');
   }catch(e){toast('收藏失败：'+(e&&e.message||e))}
+}
+
+/* ===== 剧集预约（账号级，跟手机/电视/电脑同一份后端数据） =====
+   未上线的剧播放按钮变「立即预约」，点一下写进后端账号。上线检测由后端统一跑，
+   命中后弹右上角气泡「您预约的 X 已上线，立即播放」，7 秒不操作自动消失。 */
+let _reserved = {};   // source|id -> true
+function resSource(){return favSource()}
+function resKey(src,id){return String(src||'hongguo')+'|'+String(id)}
+function isReserved(id,src){return !!_reserved[resKey(src||resSource(),id)]}
+async function loadReservations(){
+  if(!userToken&&!adminToken)return;
+  try{
+    const r=await fetch('/api/reservations',{headers:AUTH()});
+    const d=await r.json();
+    const next={};for(const it of (d.items||[]))next[resKey(it.source,it.id)]=true;
+    _reserved=next;
+    if(_detail)updatePlayButton();
+  }catch(e){}
+}
+async function toggleReservation(){
+  if(!userToken&&!adminToken){toast('请先登录');showGate();return}
+  if(!_detail||!_detail.id){toast('没有选中剧集');return}
+  const src=resSource(),next=!isReserved(_detail.id,src);
+  try{
+    const url=next?'/api/reservations'
+      :('/api/reservations?id='+encodeURIComponent(_detail.id)+'&source='+encodeURIComponent(src));
+    const r=await fetch(url,{method:next?'POST':'DELETE',
+      headers:Object.assign({},AUTH(),next?JSONH():{}),
+      body:next?JSON.stringify({id:String(_detail.id),source:src,title:_detail.title||'',cover:_detail.cover||''}):undefined,
+    });
+    const d=await r.json().catch(()=>({}));
+    if(!r.ok)throw new Error(d.error||'操作失败');
+    _reserved[resKey(src,_detail.id)]=next;
+    updatePlayButton();
+    toast(next?'已预约，上线后自动提醒你':'已取消预约');
+  }catch(e){toast('预约失败：'+(e&&e.message||e))}
+}
+function closeReserveNotice(){
+  clearTimeout(window.__reserveTimer);
+  document.getElementById('reserve-notice')?.remove();
+}
+function showReserveNotice(item){
+  if(!item||!item.id)return;
+  closeReserveNotice();
+  const layer=document.createElement('div');
+  layer.id='reserve-notice';layer.className='reserve-notice';layer.setAttribute('role','dialog');
+  layer.innerHTML='<div class="reserve-card">'
+    +'<div class="reserve-kicker">预约提醒</div>'
+    +'<h2>您预约的剧已上线</h2>'
+    +'<p class="reserve-title">'+escapeHtml(item.title||'剧集')+'</p>'
+    +'<p class="reserve-sub">立即播放</p>'
+    +'<div class="reserve-actions">'
+    +'<button type="button" class="reserve-play">立即播放</button>'
+    +'<button type="button" class="reserve-close">知道了</button>'
+    +'</div></div>';
+  layer.querySelector('.reserve-play').onclick=()=>playReserved(item);
+  layer.querySelector('.reserve-close').onclick=closeReserveNotice;
+  document.body.appendChild(layer);
+  window.__reserveTimer=setTimeout(closeReserveNotice,7000);
+}
+window.hgReservationReady=function(items){
+  if(!Array.isArray(items)||!items.length)return;
+  for(const it of items)_reserved[resKey(it.source,it.id)]=false;
+  (window.__reserveQueue||(window.__reserveQueue=[])).push(...items);
+  if(!document.getElementById('reserve-notice')&&window.__reserveQueue.length)
+    showReserveNotice(window.__reserveQueue.shift());
+};
+async function playReserved(item){
+  closeReserveNotice();
+  if(!item||!item.id)return;
+  // 用 id 直达详情：构造一个最小 item 塞进 _items 再打开
+  const fake={id:item.id,title:item.title||'剧集',cover:item.cover||'',seriesId:item.id};
+  _items=[fake];openDetail(0);
+  // 公开模式详情到货后若有选集，自动从第 1 集起播
+  const wait=setInterval(()=>{
+    if(!_detail||String(_detail.id)!==String(item.id)){clearInterval(wait);return}
+    const eps=_detail.eps||[];
+    if(eps.length){clearInterval(wait);playEpisode(0)}
+  },120);
+  setTimeout(()=>clearInterval(wait),8000);
+}
+async function checkReservations(){
+  if(!userToken&&!adminToken)return;
+  try{
+    const r=await fetch('/api/reservations/check',{method:'POST',headers:Object.assign({},AUTH(),JSONH()),body:'{}'});
+    if(!r.ok)return;
+    const d=await r.json();
+    if(d.available&&d.available.length)window.hgReservationReady(d.available);
+  }catch(e){}
 }
 
 /* 事件绑定 + 初始值（脚本在 DOM 之后执行，元素已存在） */

@@ -512,6 +512,44 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
     await libraryWriteChain;
     return { bookmarked: result };
   },
+
+  /* 剧集预约：账号级，直接转发到后端 /api/reservations。未登录给空结果，不报错。 */
+  'reservation.list': async () => {
+    try {
+      const { server, token } = requireOnline();
+      const data = await requestJson<{ items?: unknown[] }>(server, '/api/reservations', { token });
+      return { items: Array.isArray(data?.items) ? data.items : [] };
+    } catch { return { items: [] }; }
+  },
+  'reservation.add': async (payload: { id: string; source?: string; title?: string; cover?: string }) => {
+    if (!payload?.id) return { ok: false };
+    try {
+      const { server, token } = requireOnline();
+      await requestJson(server, '/api/reservations', {
+        method: 'POST', token,
+        body: { id: String(payload.id), source: payload.source || 'hongguo', title: payload.title || '', cover: payload.cover || '' },
+      });
+      return { ok: true };
+    } catch { return { ok: false }; }
+  },
+  'reservation.remove': async (payload: { id: string; source?: string }) => {
+    if (!payload?.id) return { ok: false };
+    try {
+      const { server, token } = requireOnline();
+      const q = '/api/reservations?id=' + encodeURIComponent(String(payload.id)) + '&source=' + encodeURIComponent(payload.source || 'hongguo');
+      await requestJson(server, q, { method: 'DELETE', token });
+      return { ok: true };
+    } catch { return { ok: false }; }
+  },
+  'reservation.check': async () => {
+    try {
+      const { server, token } = requireOnline();
+      const data = await requestJson<{ available?: unknown[] }>(server, '/api/reservations/check', {
+        method: 'POST', token, body: {},
+      });
+      return { available: Array.isArray(data?.available) ? data.available : [] };
+    } catch { return { available: [] }; }
+  },
 };
 
 export function registerIpc(): void {

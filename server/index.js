@@ -225,8 +225,11 @@ function save(name, data) {
 const users = load('users');         // id -> {id,username,password,salt,avatar,createdAt}
 const sessions = load('sessions');   // token -> {userId, createdAt, lastSeen}
 const library = load('library');     // userId -> { source -> {updatedAt, payload} }
+/* 剧集预约：userId -> { [source|id]: {id,source,title,cover,addedAt,notifiedAt} }。
+   跟账号走（存服务端、四端共享），上线检测由后端统一跑，命中后置 notifiedAt 只提醒一次。 */
+const reservations = load('reservations');
 
-function flush() { save('users', users); save('sessions', sessions); save('library', library); }
+function flush() { save('users', users); save('sessions', sessions); save('library', library); save('reservations', reservations); }
 
 function hashPassword(password, salt) {
   return crypto.scryptSync(password, salt, 64).toString('hex');
@@ -2038,6 +2041,103 @@ app.put('/api/library', auth, (req, res) => {
   row[source] = { updatedAt: Date.now(), payload };
   flush();
   res.json({ synced: true, updatedAt: row[source].updatedAt });
+});
+
+/* ================= 剧集预约（账号级，四端共用） =================
+   未上线的剧（搜得到、详情页一集都没有）可以「立即预约」。预约跟着账号走，
+   存在服务端 reservations.json。每次打开客户端调一次 /api/reservations/check：
+   后端对每个还没提醒过的预约跑一次上线检测，命中（有可播放分集）就置 notifiedAt，
+   并把这批「刚上线」的剧回给前端弹气泡。notifiedAt 一旦置上就不再返回 —— 只提醒一次。
+   检测带 10 分钟缓存，避免每次开软件都把上游 seriesInfo 打一遍。 */
+const RESERVATION_CHECK_TTL = 10 * 60 * 1000;
+const reservationCheckCache = new Map(); // source|id -> { at, available }
+
+function reservationItems(userId) {
+  const bucket = reservations[userId] || (reservations[userId] = {});
+  return Object.keys(bucket).map(k => bucket[k]).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+}
+function reservationKey(source, id) { return String(source || 'hongguo') + '|' + String(id); }
+
+/** 一部剧现在是否有可播放分集。公开源走 seriesInfo→albumInfo，和详情页同源。 */
+async function reservationNowAvailable(item) {
+  const id = String(item.id || '').trim();
+  if (!id) return false;
+  const key = reservationKey(item.source, id);
+  const hit = reservationCheckCache.get(key);
+  if (hit && Date.now() - hit.at < RESERVATION_CHECK_TTL) return hit.available;
+  let available = false;
+  try {
+    const info = await hgApp.seriesInfo(id);
+    if (info && Array.isArray(info.vids) && info.vids.length) available = true;
+  } catch (e) { /* 上游抖动：这次当没上线，下次再试 */ }
+  if (!available) {
+    try {
+      const album = await hgApp.albumInfo(id);
+      if (album && Array.isArray(album.vids) && album.vids.length) available = true;
+    } catch (e) { }
+  }
+  reservationCheckCache.set(key, { at: Date.now(), available });
+  while (reservationCheckCache.size > 400) reservationCheckCache.delete(reservationCheckCache.keys().next().value);
+  return available;
+}
+
+// 列出当前账号的预约（四端从这拉列表渲染「已预约/取消预约」状态）
+app.get('/api/reservations', auth, (req, res) => {
+  if (!needUser(req, res)) return;
+  res.json({ items: reservationItems(req.user.id) });
+});
+
+// 新增预约（幂等：同一 source+id 只留一条；重复预约保留原 addedAt）
+app.post('/api/reservations', auth, (req, res) => {
+  if (!needUser(req, res)) return;
+  const id = String(req.body.id || '').trim();
+  if (!id) return res.status(400).json({ error: '缺少剧集 id' });
+  const source = String(req.body.source || 'hongguo');
+  const bucket = reservations[req.user.id] || (reservations[req.user.id] = {});
+  const key = reservationKey(source, id);
+  const prev = bucket[key];
+  bucket[key] = {
+    id,
+    source,
+    title: String(req.body.title || (prev && prev.title) || ''),
+    cover: String(req.body.cover || (prev && prev.cover) || ''),
+    addedAt: prev ? prev.addedAt : Date.now(),
+    notifiedAt: prev ? prev.notifiedAt : 0,
+  };
+  flush();
+  res.json({ ok: true, item: bucket[key], items: reservationItems(req.user.id) });
+});
+
+// 取消预约
+app.delete('/api/reservations', auth, (req, res) => {
+  if (!needUser(req, res)) return;
+  const id = String(req.query.id || '').trim();
+  const source = String(req.query.source || 'hongguo');
+  const bucket = reservations[req.user.id] || (reservations[req.user.id] = {});
+  delete bucket[reservationKey(source, id)];
+  flush();
+  res.json({ ok: true, items: reservationItems(req.user.id) });
+});
+
+// 启动后台检测：返回「这次刚确认上线、且还没提醒过」的预约，并置 notifiedAt。
+app.post('/api/reservations/check', auth, async (req, res) => {
+  if (!needUser(req, res)) return;
+  const bucket = reservations[req.user.id];
+  if (!bucket) return res.json({ available: [] });
+  const pending = Object.keys(bucket).map(k => bucket[k]).filter(it => !it.notifiedAt);
+  if (!pending.length) return res.json({ available: [] });
+  const available = [];
+  // 串行跑，预约数量通常个位数；并发会把上游打挂
+  for (const item of pending) {
+    try {
+      if (await reservationNowAvailable(item)) {
+        item.notifiedAt = Date.now();
+        available.push({ id: item.id, source: item.source, title: item.title, cover: item.cover });
+      }
+    } catch (e) { /* 单条失败不影响其他 */ }
+  }
+  if (available.length) flush();
+  res.json({ available });
 });
 
 // 清理过期会话（启动时执行一次）

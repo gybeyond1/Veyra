@@ -1146,3 +1146,43 @@ html[data-mode=private] #dock [data-nav=ai]{display:none}
 /* 分类页 / 列表页骨架：三列海报位，跟真实网格同宽同比例 */
 .skeleton-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 17px 9px }
 .skeleton-grid-poster { height: 0; padding-bottom: 134.2%; border-radius: calc(10px * var(--corner-scale, 1)) }
+
+/* 预约上线气泡：右上角，7 秒不操作自动消失，点「立即播放」直接进详情起播 */
+.reserve-notice{position:fixed;z-index:120;top:62px;right:12px;max-width:min(340px,86vw);animation:reserve-in .25s ease-out}
+@keyframes reserve-in{from{opacity:0;transform:translateY(-12px)}to{opacity:1;transform:none}}
+.reserve-card{padding:16px 18px;border-radius:calc(14px * var(--corner-scale,1));background:var(--panel,#fff);color:var(--text,#111);box-shadow:0 8px 28px #1d212940,0 0 0 2px var(--accent,#ad7c00)}
+.reserve-kicker{font-size:11px;letter-spacing:2px;color:var(--accent,#ad7c00);font-weight:700;margin-bottom:6px}
+.reserve-card h2{font-size:15px;margin:0 0 6px;line-height:1.35}
+.reserve-title{font-size:16px;font-weight:700;margin:0 0 4px;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.reserve-sub{font-size:12px;color:var(--muted,#888);margin:0 0 14px}
+.reserve-actions{display:flex;gap:10px;justify-content:flex-end}
+.reserve-actions button{border:0;border-radius:calc(8px * var(--corner-scale,1));padding:8px 14px;font-size:13px;font-weight:700;cursor:pointer}
+.reserve-actions .reserve-play{background:var(--accent,#ad7c00);color:var(--accent-ink,#fff)}
+.reserve-actions .reserve-close{background:var(--panel-2,#eee);color:var(--text,#111)}
+html[data-theme=dark] .reserve-actions .reserve-close{background:#2a2d31;color:#eee}
+
+/* ===== 关于弹窗金色强调文字可读性 =====
+   --accent 金(#d9a441)在 42% 毛玻璃浅灰底上对比度太低，「当前版本/项目地址/检查更新」看着像没颜色。
+   浅色主题把这几处混深棕压成深金，保证看得清；深色主题底深，保持原来的亮金。 */
+.appearance-pop .about-ver,
+.appearance-pop .settings-url,
+.appearance-pop .about-update-btn{color:color-mix(in srgb,var(--accent) 58%,#4a3100)}
+.appearance-pop .about-ver{border-color:color-mix(in srgb,var(--accent) 62%,#4a3100);background:color-mix(in srgb,var(--accent) 18%,transparent)}
+.appearance-pop .settings-url{border-bottom-color:color-mix(in srgb,var(--accent) 58%,#4a3100)}
+html[data-theme=dark] .appearance-pop .about-ver,
+html[data-theme=dark] .appearance-pop .settings-url,
+html[data-theme=dark] .appearance-pop .about-update-btn{color:var(--accent)}
+html[data-theme=dark] .appearance-pop .about-ver{border-color:color-mix(in srgb,var(--accent) 50%,transparent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
+
+/* ===== 下载弹层「全选」按钮：和整体风格统一 =====
+   原来工具栏里没套底部按钮的圆角/手感，是个浏览器默认小方块。改成呼应金色主色的描边胶囊。 */
+.download-sheet-toolbar .dl-secondary{
+  height:30px;padding:0 14px;line-height:1;
+  border-radius:calc(10px * var(--corner-scale,1));
+  border:1px solid color-mix(in srgb,var(--accent) 44%,var(--line));
+  background:color-mix(in srgb,var(--accent) 10%,var(--panel));
+  color:color-mix(in srgb,var(--accent) 58%,#4a3100);
+  font-size:12px;font-weight:700;
+}
+html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
+.download-sheet-toolbar .dl-secondary:active{opacity:.72}

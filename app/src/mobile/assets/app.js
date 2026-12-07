@@ -106,6 +106,8 @@ const state = {
   libraryTab: 'history', libraryQuery: '', accountReturn: null, account: { loggedIn: false },
   sourceGroup: '', sourceQueue: [], previous: null, compactHeld: false,
   detailProgress: null,
+  /* 账号级预约：source|id -> true，详情页「立即预约」按钮状态 */
+  reserved: {},
   /* 详情→详情（制作方作品、相关作品）的返回栈：返回先退栈回到上一部剧 */
   detailStack: [], detailProducer: null, epGroup: 0, epPickerOpen: false,
   /* 当前私密源自己的分类（源站给的，与 WebUI 的二级 tab 同一份） */
@@ -404,6 +406,7 @@ function setAccount(profile) {
 api('account').then(profile => {
   setAccount(profile);
   if (!profile?.loggedIn) showAuth(); // 强制登录：未登录必须先登录/注册才能使用
+  else { loadReservations(); checkReservations(); }
 }).catch(() => showAuth());
 api('server-base').then(serverBase => {
   const input = document.getElementById('auth-server');
@@ -528,7 +531,7 @@ window.hgTvLogin = (ok) => {
   if (!ok) { toast('登录没成功，重新扫一次', true); requestTvLoginQr(); return; }
   api('account').then(profile => {
     setAccount(profile);
-    if (profile?.loggedIn) { hideAuth(); toast('已登录'); }
+    if (profile?.loggedIn) { hideAuth(); toast('已登录'); loadReservations(); checkReservations(); }
   }).catch(() => { });
 };
 
@@ -3315,6 +3318,95 @@ function paintEpisodeSection() {
   host.innerHTML = detailEpisodeSection(state.detail);
 }
 
+/* ---------------- 剧集预约（账号级，与电视/电脑/web 同一份后端数据） ----------------
+   未上线的剧详情页按钮变「立即预约」，点击写进后端账号。上线检测由后端统一跑，
+   命中后推送到 window.hgReservationReady，弹右上角气泡，7 秒不操作自动消失。 */
+function reservationKey(source, id) {
+  return `${source || contentSource || 'hongguo'}|${id}`;
+}
+function isReserved(id, source) { return !!state.reserved[reservationKey(source, id)]; }
+function setReserved(id, source, on) { state.reserved[reservationKey(source, id)] = !!on; }
+function loadReservations() {
+  return api('reservation-list').then(data => {
+    const next = {};
+    for (const item of (data?.items || [])) next[reservationKey(item.source, item.id)] = true;
+    state.reserved = next;
+    if (state.route === 'detail') renderDetail();
+    return data?.items || [];
+  }).catch(() => []);
+}
+function checkReservations() {
+  api('reservation-check').then(data => {
+    if (data?.available?.length && typeof window.hgReservationReady === 'function') {
+      window.hgReservationReady(data.available);
+    }
+  }).catch(() => { });
+}
+function toggleReservation() {
+  const data = state.detail;
+  if (!data?.id) return;
+  const source = contentSource || data.source || 'hongguo';
+  const next = !isReserved(data.id, source);
+  const action = next ? 'reservation-add' : 'reservation-remove';
+  api(action, { id: String(data.id), source, title: data.title || '', cover: data.cover || '' })
+    .then(() => {
+      setReserved(data.id, source, next);
+      renderDetail();
+      toast(next ? '已预约，上线后自动提醒你' : '已取消预约');
+    })
+    .catch(error => toast(error.message || '操作失败', true));
+}
+
+let reserveTimer = 0;
+function closeReserveNotice() {
+  clearTimeout(reserveTimer);
+  document.getElementById('reserve-notice')?.remove();
+}
+function showReserveNotice(item) {
+  if (!item?.id) return;
+  closeReserveNotice();
+  const layer = document.createElement('div');
+  layer.id = 'reserve-notice';
+  layer.className = 'reserve-notice';
+  layer.setAttribute('role', 'dialog');
+  layer.innerHTML = `<div class="reserve-card">
+    <div class="reserve-kicker">预约提醒</div>
+    <h2>您预约的剧已上线</h2>
+    <p class="reserve-title">${esc(item.title || '剧集')}</p>
+    <p class="reserve-sub">立即播放</p>
+    <div class="reserve-actions">
+      <button type="button" class="reserve-play" data-reserve-play="1">立即播放</button>
+      <button type="button" class="reserve-close" data-reserve-close="1">知道了</button>
+    </div></div>`;
+  layer.querySelector('[data-reserve-play]').onclick = () => playReserved(item);
+  layer.querySelector('[data-reserve-close]').onclick = closeReserveNotice;
+  document.body.appendChild(layer);
+  reserveTimer = setTimeout(closeReserveNotice, 7000);
+}
+window.hgReservationReady = items => {
+  if (!Array.isArray(items) || !items.length) return;
+  for (const item of items) setReserved(item.id, item.source, false);
+  // 手机端一次弹一条，其余留在队列里依次弹
+  (window.__reserveQueue || (window.__reserveQueue = [])).push(...items);
+  if (!document.getElementById('reserve-notice') && window.__reserveQueue.length) {
+    showReserveNotice(window.__reserveQueue.shift());
+  }
+};
+function playReserved(item) {
+  closeReserveNotice();
+  if (!item?.id) return;
+  // 先关掉可能还开着的旧气泡，再进详情；详情一到就起播第 1 集
+  goDetail(String(item.id), null, { id: item.id, title: item.title || '', cover: item.cover || '' });
+  const wait = setInterval(() => {
+    if (state.route !== 'detail') { clearInterval(wait); return; }
+    if (state.detail && !state.detailLoading && String(state.detail.id) === String(item.id)) {
+      clearInterval(wait);
+      if (asArray(state.detail.episodes).length) openPlayer(1, false);
+    }
+  }, 120);
+  setTimeout(() => clearInterval(wait), 8000);
+}
+
 function renderDetail() {
   let data = state.detail;
   if (!data) { renderSkeleton(); return; }
@@ -3339,7 +3431,7 @@ function renderDetail() {
     <div class="detail-art"><img data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><h1>${esc(data.title)}</h1>
     <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span><span class="detail-meta-producer" data-producer-slot></span></p>
     <div class="detail-desc-wrap"><p class="detail-description">${esc(data.description || '')}</p></div>
-    <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" ${loading || emptyEp ? 'disabled' : ''}>${loading ? '正在加载…' : emptyEp ? '暂无可播放剧集' : resumeLabel()}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
+    <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${loading ? '正在加载…' : emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : resumeLabel()}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
     ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes">${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
   hydrateImages();
   ensureDetailFilled();
@@ -6299,7 +6391,12 @@ function showMergeInProgress(id) {
   }
   const episode = event.target.closest('[data-episode]');
   if (episode) { openPlayer(Number(episode.dataset.episode)); return; }
-  if (event.target.closest('[data-play]')) { openPlayer(resumeEpisode(), resumeRestart()); return; }
+  if (event.target.closest('[data-play]')) {
+    const playBtn = event.target.closest('[data-play]');
+    // 待播剧这里是「立即预约」按钮
+    if (playBtn.getAttribute('data-reserve') === '1') { toggleReservation(); return; }
+    openPlayer(resumeEpisode(), resumeRestart()); return;
+  }
   if (event.target.closest('[data-restart]')) { openPlayer(1, true); return; }
   if (event.target.closest('[data-bookmark]')) {
     if (!state.detail) return;

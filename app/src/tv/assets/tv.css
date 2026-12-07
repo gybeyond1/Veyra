@@ -320,7 +320,8 @@ body.page-windowed #stage{overflow:hidden}
    列数从 6 加到 8 是因为六列时卡片太大，选中放大后把上一排剧名和下一排海报都压住了。 */
 .grid{
   display:grid;
-  grid-template-columns:repeat(8,minmax(0,1fr));
+  /* 列数由主题设置里选，body 上的 --wall-cols 变量驱动；默认 8（见 tv.js WALL_COLS_DEF） */
+  grid-template-columns:repeat(var(--wall-cols,8),minmax(0,1fr));
   grid-column-gap:1.6rem;
   /* 行距留 2rem：八列后卡片矮了，两排加间距仍然装得进 1080，多出来的一点
      正好给选中放大（scale 1.06）留出上下余量，剧名不会贴到下一排海报。 */
@@ -362,8 +363,13 @@ body.page-windowed #stage{overflow:hidden}
 .card.is-group .art .badge.is-group{background:linear-gradient(180deg,#ffd76a,#eda21a);color:#2b1d04}
 .producer-panel h2 .group-count{margin-left:1.2rem;font-size:1.9rem;font-weight:600;color:#9aa3ad}
 .card .name{
-  display:block;width:100%;margin-top:1.3rem;
-  font-size:1.95rem;line-height:1.4;color:var(--text);
+  display:block;width:100%;
+  /* margin-top 按字号比例算好（tv.js 写 --wall-name-margin），不用 calc 乘法
+     以兼容老内核；字号变大时间距同步变大，聚焦放大的海报下沿不会压到标题。 */
+  margin-top:var(--wall-name-margin,1.3rem);
+  /* 标题字号跟随海报列数与用户倍率：列少→海报大→标题等比大（见 tv.js applyWallSettings）。 */
+  font-size:var(--wall-name-size,1.95rem);
+  line-height:1.4;color:var(--text);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
   transition:transform .16s cubic-bezier(.22,.61,.36,1);
 }
@@ -920,6 +926,18 @@ body.page-windowed #stage{overflow:hidden}
 .tune-value{width:8.6rem;flex:none;text-align:right;font-size:1.7rem;color:rgba(255,255,255,.62)}
 .tune-row.is-focused .tune-value{color:#FFFFFF}
 
+/* 海报排版：列数 + 标题字号。所有主题下都显示，固定在参数区下方，
+   左右键调值、自动保存，改完海报墙立刻重排（见 tv.js adjustWall）。 */
+.wall-tune{
+  margin-top:2.4rem;padding-top:2rem;
+  border-top:1px solid rgba(255,255,255,.12);
+}
+.wall-tune-head{display:flex;align-items:baseline;margin-bottom:1.4rem}
+.wall-tune-head h2{font-size:2.2rem;margin:0;font-weight:700;color:#F2F3F5}
+.wall-tune-head span{font-size:1.5rem;color:rgba(255,255,255,.56);margin-left:1rem}
+.wall-tune-note{font-size:1.5rem;color:rgba(255,255,255,.5);margin:1.2rem 0 0;line-height:1.5}
+.wall-rows{padding-right:.2rem}
+
 .hero-preview{width:100%;margin-top:1.6rem}
 .hero-preview-bg{
   position:relative;width:100%;height:15rem;border-radius:1rem;overflow:hidden;
@@ -1036,7 +1054,7 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 }
 .ep-option.is-focused strong{color:var(--accent-ink)}
 .detail-related{margin-top:4.8rem}
-.detail-related .grid{grid-template-columns:repeat(8,minmax(0,1fr))}
+.detail-related .grid{grid-template-columns:repeat(var(--wall-cols,8),minmax(0,1fr))}
 
 /* 制作方作品浮层：遥控器在网格里走，返回键收起 */
 .producer-layer{position:fixed;left:0;right:0;top:0;bottom:0;z-index:60;display:flex;align-items:center;justify-content:center;background:rgba(6,7,9,.72)}
@@ -1046,9 +1064,9 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
    没有描边的话，按下 OK 屏幕上什么反应都没有，看着就是「卡死了」 */
 .producer-panel.is-focused{box-shadow:0 3rem 8rem rgba(0,0,0,.5),0 0 0 .4rem var(--focus)}
 .producer-status{font-size:1.9rem;color:var(--muted);margin:0 0 2.4rem}
-/* 制作方弹层是独立浮层，宽度只有主界面的一半多一点：8 列会把封面压到 100px，
-   这里保持 6 列。 */
-.producer-grid{grid-template-columns:repeat(6,minmax(0,1fr))}
+/* 制作方弹层是独立浮层，宽度只有主界面的一半多一点：列数按主墙折算（约 75%），
+   让海报视觉大小跟主墙接近（主墙 8→浮层 6，4→3），见 tv.js wallColsFor。 */
+.producer-grid{grid-template-columns:repeat(var(--producer-cols,6),minmax(0,1fr))}
 
 /* 系列卡角标：封面左下角写「共 N 季」，跟榜单名次角标同位置 */
 .card .art .badge.is-season{
@@ -1080,3 +1098,30 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 }
 .season-item.is-focused small{color:var(--accent-ink);opacity:.75}
 
+
+/* ---------------- 预约上线气泡（右上角，7 秒自动收起） ----------------
+   焦点锁在气泡里的按钮上，activeOverlay() 会把它当最高优先级浮层，
+   方向键不会穿透到背后页面。 */
+.reserve-notice{
+  z-index:130;position:fixed;top:3.2rem;right:3.2rem;
+  animation:reserve-in .28s ease-out;
+}
+@keyframes reserve-in{from{opacity:0;transform:translateY(-1.6rem)}to{opacity:1;transform:none}}
+.reserve-card{
+  width:42rem;padding:2.4rem 2.6rem;border-radius:1.6rem;
+  background:var(--panel-strong,#15171a);
+  box-shadow:0 2rem 6rem rgba(0,0,0,.6),0 0 0 .2rem var(--accent, #ffb400);
+  color:var(--text,#fff);
+}
+.reserve-kicker{
+  display:inline-block;font-size:1.4rem;letter-spacing:.2rem;
+  color:var(--accent,#ffb400);font-weight:700;margin-bottom:1rem;
+}
+.reserve-card h2{font-size:2.4rem;margin:0 0 1rem;line-height:1.3}
+.reserve-title{
+  font-size:2.2rem;font-weight:700;margin:0 0 .6rem;line-height:1.35;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.reserve-sub{font-size:1.7rem;color:var(--muted,#aaa);margin:0 0 2rem}
+.reserve-actions{display:flex;gap:1.2rem;justify-content:flex-end}
+.reserve-actions .btn{min-width:14rem}

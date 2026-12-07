@@ -34,10 +34,110 @@ function api(action, args) {
   });
 }
 
-/* 海报墙一行几张。必须和 tv.css 里 .grid 的 repeat() 一致：
-   翻行、窗口高度、上下换行都按这个数列算，改了一边不改另一边，
-   按上下键就会「跳到隔一排」或者滚出半行。 */
-var GRID_COLS = 8;
+/* ---------------- 海报墙设置：列数 + 标题字号 ----------------
+   主题设置面板里可调。列数 4~8（默认 8），字号倍率 0.6~2.5 细步长无极调节。
+   三类海报墙一起跟随：主墙 .grid、详情页 .detail-related .grid、
+   制作方浮层 .producer-grid（浮层只有主界面 82% 宽，列数按宽度折算，见 wallColsFor）。
+   功能按钮网格（季选择/选集/主题色块/设置/密码盘）不吃这套设置。 */
+var WALL_STORE = 'veyra.tv.wall';
+var WALL_COLS_MIN = 4, WALL_COLS_MAX = 8, WALL_COLS_DEF = 8;
+var WALL_SCALE_MIN = 0.6, WALL_SCALE_MAX = 2.5, WALL_SCALE_DEF = 1, WALL_SCALE_STEP = 0.1;
+var wallCache = null;
+
+function wallSettings() {
+  if (wallCache) return wallCache;
+  var out = { cols: WALL_COLS_DEF, scale: WALL_SCALE_DEF };
+  var saved = null;
+  try { saved = JSON.parse(localStorage.getItem(WALL_STORE) || 'null'); } catch (error) { saved = null; }
+  if (saved) {
+    var c = Math.round(Number(saved.cols));
+    if (isFinite(c)) out.cols = Math.max(WALL_COLS_MIN, Math.min(WALL_COLS_MAX, c));
+    var s = Number(saved.scale);
+    if (isFinite(s)) out.scale = Math.max(WALL_SCALE_MIN, Math.min(WALL_SCALE_MAX, s));
+  }
+  wallCache = out;
+  return out;
+}
+function saveWallSettings() {
+  try { localStorage.setItem(WALL_STORE, JSON.stringify(wallSettings())); } catch (error) { }
+}
+
+/* 海报墙一行几张。翻行、行高、上下换行都按这个数算，必须跟 CSS 的实际列数一致。
+   CSS 通过 body 上的 --wall-cols 变量驱动 .grid 列数，两处同源。
+   所有用到列数的地方都走这个函数，改设置后读到的永远是最新值。 */
+function gridCols() { return wallSettings().cols; }
+
+/* 某类网格实际列数：主墙/相关作品用设置值；制作方浮层按 82% 宽度折算并至少 3 列。
+   折算让浮层里的海报视觉大小跟主墙接近（主墙 8→浮层 6，正是现状）。 */
+function wallColsFor(kind) {
+  var cols = gridCols();
+  if (kind === 'producer') return Math.max(3, Math.round(cols * 0.75));
+  return cols;
+}
+
+/* 把当前列数/字号设置刷到 body 上，CSS 据此重排三类海报墙。
+   标题字号 = 基准(1.95rem) × 列宽放大系数(8/cols) × 用户倍率；
+   列数越少列越宽，标题等比变大；再叠加用户的无极倍率。
+   行高由 CSS Grid 按内容自动撑开，标题变高下一行自然下移、变低自然上移。 */
+function applyWallSettings() {
+  var w = wallSettings();
+  var producerCols = wallColsFor('producer');
+  /* 标题基准 1.95rem 对应 8 列；列数越少列越宽，标题按 8/cols 等比放大，
+     再乘用户的无极倍率。算出绝对 rem 写进 CSS 变量，CSS 直接读，不依赖 CSS 算除法。 */
+  var nameSize = (1.95 * (WALL_COLS_DEF / w.cols) * w.scale).toFixed(3);
+  /* margin-top 也按字号比例算好（1.3/1.95≈0.67），不用 CSS calc 乘法
+     —— 老内核的 calc 不支持 *，写死绝对值最稳。 */
+  var nameMargin = (parseFloat(nameSize) * 0.67).toFixed(3);
+  if (document.body) {
+    document.body.style.setProperty('--wall-cols', String(w.cols));
+    document.body.style.setProperty('--producer-cols', String(producerCols));
+    document.body.style.setProperty('--wall-name-size', nameSize + 'rem');
+    document.body.style.setProperty('--wall-name-margin', nameMargin + 'rem');
+    document.body.style.setProperty('--wall-name-scale', String(w.scale));
+  }
+  /* 老内核（Chromium<57，tv-legacy.css）不认 CSS 变量、用 flex + 子元素百分比宽度兜底，
+     body 上的变量到不了它。用一张动态 <style> 写全局规则 —— 卡片是异步渲染的，
+     内联 style 遍历不到后来新增的卡片，而全局规则对任何时刻新增的卡片都自动生效。 */
+  applyWallStyle(w.cols, producerCols, nameSize, nameMargin);
+  /* 字号/列数变了行高就变了，所有网格的行高缓存作废 */
+  invalidateWallRowCache();
+}
+
+/* 动态样式表：给不支持 CSS 变量的老电视 WebView 兜底列数与标题字号。
+   全局选择器写在最后，优先级高于 tv-legacy.css 的固定 12.5%/16.666% 兜底。 */
+var wallStyleEl = null;
+function applyWallStyle(cols, producerCols, nameSize, nameMargin) {
+  /* 跟 tv.html 选样式表同一个判据：老内核没有 CSS 变量、没有 grid。 */
+  var modern = false;
+  try {
+    modern = !!(window.CSS && CSS.supports
+      && CSS.supports('color', 'var(--x)') && CSS.supports('display', 'grid'));
+  } catch (error) { modern = false; }
+  if (modern) return;   /* 新内核走 body 上的 CSS 变量，无需动态样式 */
+
+  if (!wallStyleEl) {
+    wallStyleEl = document.createElement('style');
+    wallStyleEl.id = 'veyra-wall-dyn';
+    (document.head || document.documentElement).appendChild(wallStyleEl);
+  }
+  var mainW = (100 / cols).toFixed(6);
+  var prodW = (100 / producerCols).toFixed(6);
+  /* 老内核 flex 兜底：子元素百分比宽度覆盖 tv-legacy.css 的固定 12.5%/16.666%，
+     margin 沿用原值（主墙 1.6rem、浮层 1.2rem）。标题字号全局写死。 */
+  wallStyleEl.textContent = ''
+    + '.grid > *{width:calc(' + mainW + '% - 1.6rem)}'
+    + '.producer-grid > *{width:calc(' + prodW + '% - 1.2rem)}'
+    + '.card .name{font-size:' + nameSize + 'rem;margin-top:' + nameMargin + 'rem}';
+}
+
+/* 清掉所有海报墙缓存的行高，让 wallRowHeight 重新量（下一行随之上下移动）。 */
+function invalidateWallRowCache() {
+  var grids = document.querySelectorAll('.grid, .producer-grid');
+  for (var i = 0; i < grids.length; i++) {
+    grids[i].__rowH = undefined;
+    grids[i].__rowN = undefined;
+  }
+}
 
 /* ---------------- 状态 ---------------- */
 var state = {
@@ -58,6 +158,7 @@ var state = {
   detailFrom: 'home',
   detailLoading: false,
   detailProgress: null, /* 上次看到的集与位置，用来把「立即播放」改成「继续播放」 */
+  reserved: {},         /* 当前账号的预约：source|id -> true，详情页「立即预约」按钮状态 */
   epGroup: 0,           /* 剧集分组：每 20 集一组 */
   detailExtrasId: '',   /* 制作方 / 相关作品按剧只拉一次 */
   detailProducer: null,
@@ -94,6 +195,7 @@ var themeGrid = document.getElementById('theme-grid');
 var themeSub = document.getElementById('theme-sub');
 var heroTune = document.getElementById('hero-tune');
 var heroRowsEl = document.getElementById('hero-rows');
+var wallRowsEl = document.getElementById('wall-rows');
 var heroPreviewImg = document.getElementById('hero-preview-img');
 var heroPreviewVeil = document.getElementById('hero-preview-veil');
 var otpPanel = document.getElementById('otp');
@@ -756,7 +858,66 @@ function syncHeroTune() {
   if (custom) { loadCustomBg(); renderBgQr(); ensureBaked(); }
   syncTunePreview();
 }
+/* ---------- 海报排版行：列数 + 标题字号 ----------
+   复用 tune-row 的左右键手感，但值存在 WALL_STORE，改动立刻刷到 body 重排海报墙。 */
+var WALL_FIELDS = [
+  { key: 'cols', label: '海报列数', unit: '列', min: WALL_COLS_MIN, max: WALL_COLS_MAX, step: 1, def: WALL_COLS_DEF },
+  { key: 'scale', label: '标题字号', unit: '', min: WALL_SCALE_MIN, max: WALL_SCALE_MAX, step: WALL_SCALE_STEP, def: WALL_SCALE_DEF }
+];
+function wallField(key) {
+  for (var i = 0; i < WALL_FIELDS.length; i++) if (WALL_FIELDS[i].key === key) return WALL_FIELDS[i];
+  return null;
+}
+function wallRowMarkup(f) {
+  var w = wallSettings();
+  var pct = (w[f.key] - f.min) / (f.max - f.min) * 100;
+  var val = f.key === 'scale' ? Math.round(w.scale * 100) + '%' : w[f.key] + ' ' + f.unit;
+  return '<div class="tune-row" data-tune="' + f.key + '" data-focusable data-key="tune:' + f.key + '">'
+    + '<span class="tune-label">' + esc(f.label) + '</span>'
+    + '<span class="tune-track"><i style="width:' + pct.toFixed(1) + '%"></i></span>'
+    + '<span class="tune-value">' + val + '</span>'
+    + '</div>';
+}
+function renderWallRows() {
+  if (!wallRowsEl) return;
+  var html = '';
+  for (var i = 0; i < WALL_FIELDS.length; i++) html += wallRowMarkup(WALL_FIELDS[i]);
+  wallRowsEl.innerHTML = html;
+}
+function paintWallRow(key) {
+  var row = wallRowsEl && wallRowsEl.querySelector('[data-tune="' + key + '"]');
+  var f = wallField(key);
+  if (!row || !f) return;
+  var w = wallSettings();
+  var pct = (w[key] - f.min) / (f.max - f.min) * 100;
+  var fill = row.querySelector('.tune-track i');
+  if (fill) fill.style.width = pct.toFixed(1) + '%';
+  var val = row.querySelector('.tune-value');
+  if (val) val.textContent = key === 'scale' ? Math.round(w.scale * 100) + '%' : w[key] + ' ' + f.unit;
+}
+function adjustWall(key, dir) {
+  var f = wallField(key);
+  if (!f) return false;
+  var w = wallSettings();
+  var next = w[key] + dir * f.step;
+  /* 字号步长 0.1，浮点累加会漂，四舍五入到 2 位（0.6~2.5 细步长） */
+  next = Math.round(next * 100) / 100;
+  next = Math.max(f.min, Math.min(f.max, next));
+  if (next === w[key]) return true;
+  w[key] = next;
+  saveWallSettings();
+  applyWallSettings();
+  paintWallRow(key);
+  /* 列数变了要重排焦点所在列表：焦点位置按新列数重新落位 */
+  if (key === 'cols' && state && (state.route === 'home' || state.route === 'search' || state.route === 'fav')) {
+    try { restoreFocus(); } catch (error) { }
+  }
+  return true;
+}
+
 function adjustTune(key, dir) {
+  /* 海报排版行：值存 WALL_STORE，不碰背景参数那套 */
+  if (wallField(key)) { adjustWall(key, dir); return; }
   var f = heroField(key);
   if (!f) return;
   var p = tuneParams();
@@ -817,6 +978,7 @@ function focusTuneRow() {
 function openTheme() {
   if (!themePanel) return;
   renderThemeGrid();
+  renderWallRows();
   themePanel.hidden = false;
   state.focusKey = 'theme:' + currentTheme();
   restoreFocus();
@@ -1080,6 +1242,9 @@ function activeOverlay() {
   if (relatedGroup && !alive(relatedGroup)) relatedGroup = null;
   /* 动态码浮窗优先级最高：它开着的时候背后就是整页海报，
      不锁住的话上下左右会直接选到浮窗后面的剧集封面上。 */
+  /* 预约上线气泡：焦点必须锁在气泡的「立即播放 / 知道了」上，不能穿透到背后页面 */
+  var notice = activeReserveNotice();
+  if (notice) return notice;
   if (alive(epMenu)) return epMenu;
   if (alive(seasonPanel)) return seasonPanel;
   /* 系列组层叠在制作方面板上面，得先认它：漏了这一层，方向键会穿透到
@@ -1136,11 +1301,11 @@ function wallRowHeight(el) {
   var grid = el && el.closest ? el.closest('.grid') : null;
   if (!grid) return 0;
   var cards = grid.querySelectorAll('.card');
-  if (cards.length <= GRID_COLS) return 0;
+  if (cards.length <= gridCols()) return 0;
   /* 同一次按键里 focusScrollTop / exitToTopbar 会各问一次，卡片多时
      offsetTop 也是强制布局。按「卡片数量」记一份，数量没变就直接给。 */
   if (grid.__rowH !== undefined && grid.__rowN === cards.length) return grid.__rowH;
-  var h = cards[GRID_COLS].offsetTop - cards[0].offsetTop;
+  var h = cards[gridCols()].offsetTop - cards[0].offsetTop;
   h = h > 40 ? h : 0;
   grid.__rowN = cards.length;
   grid.__rowH = h;
@@ -1254,8 +1419,8 @@ function exitToTopbar(current) {
   /* 先把这一排的列号数出来（只看邻近的两排，不扫整面墙的 offsetTop） */
   var col = 0;
   var rowCount = 0;
-  var lo = Math.max(0, idx - GRID_COLS + 1);
-  var hi = Math.min(cards.length - 1, idx + GRID_COLS - 1);
+  var lo = Math.max(0, idx - gridCols() + 1);
+  var hi = Math.min(cards.length - 1, idx + gridCols() - 1);
   for (var f = lo; f <= hi; f++) {
     if (Math.abs(cards[f].offsetTop - card.offsetTop) > 4) continue;
     rowCount++;
@@ -1268,7 +1433,7 @@ function exitToTopbar(current) {
   var visTop = stage.getBoundingClientRect().top + (contentTopInset() || 0);
   var aboveAny = 0;
   var aboveVisible = 0;
-  for (var p = Math.max(0, idx - GRID_COLS); p < idx; p++) {
+  for (var p = Math.max(0, idx - gridCols()); p < idx; p++) {
     var pb = cards[p].__box || cards[p].getBoundingClientRect();
     if (pb.width < 2) continue;
     if (pb.bottom > cardBox.top + 6) continue;
@@ -1280,20 +1445,21 @@ function exitToTopbar(current) {
   /* 这一排算「屏幕上第一排」，但它上面还有内容（说明是往下翻过页了）：
      左两列回分类，右两列回搜索 / 我的 / 设置，中间四列照常往上翻一页。
      以前不分列、整排都跳顶栏，结果往下翻几页就再也翻不回前面几页。 */
-  if (aboveAny > 0 && !(col <= 1 || col >= GRID_COLS - 2)) return null;
+  if (aboveAny > 0 && !(col <= 1 || col >= gridCols() - 2)) return null;
 
-  /* 这一排是满的（一屏 8 列）：按列硬分派，前四列回最左的胶囊，
+  /* 这一排是满的：按列分派，前半列回最左的胶囊，
      最后两列回右边那组图标 —— 这是电视遥控器上最不会按错的分区。
-     中间几列仍然就近落到顶栏，保证第一排随便哪一列按上都有反应。 */
-  var fullRow = cards.length > GRID_COLS;
-  if (fullRow && rowCount >= GRID_COLS) {
-    if (col <= 3 && chips.length) {
+     中间几列仍然就近落到顶栏，保证第一排随便哪一列按上都有反应。
+     前半列数随总列数走（8 列=前四列，4 列=前两列），改列数后分区不错位。 */
+  var fullRow = cards.length > gridCols();
+  if (fullRow && rowCount >= gridCols()) {
+    if (col < Math.ceil(gridCols() / 2) && chips.length) {
       return chips[Math.min(col, chips.length - 1)];
-    } else if (col >= GRID_COLS - 2) {
+    } else if (col >= gridCols() - 2) {
       if (!tools.length) return null;
       /* 倒数第二列 → 最左边那颗图标（搜索），最后一列 → 最右边那颗（设置）；
          中间那颗（我的）进了顶栏之后按左右就能到 */
-      return col >= GRID_COLS - 1 ? tools[tools.length - 1] : tools[0];
+      return col >= gridCols() - 1 ? tools[tools.length - 1] : tools[0];
     }
   }
   /* 一排不满（收藏 / 下载常常就几张）或落在中间几列：整行顶栏就近选，绝不空按 */
@@ -1564,14 +1730,14 @@ function stepToRow(el, direction) {
   var grid = el.closest('.grid');
   if (!grid || !grid.classList.contains('is-window')) return false;
   var cards = grid.querySelectorAll('.card');
-  if (cards.length <= GRID_COLS) return false;
+  if (cards.length <= gridCols()) return false;
   var card = el.closest('.card') || el;
   var idx = Array.prototype.indexOf.call(cards, card);
   if (idx < 0) return false;
-  var target = idx + (direction === 'down' ? GRID_COLS : -GRID_COLS);
+  var target = idx + (direction === 'down' ? gridCols() : -gridCols());
   if (target < 0) return false;              /* 第一排再往上：交回常规逻辑（分类条/页签） */
   if (target >= cards.length) {
-    if (idx >= cards.length - GRID_COLS) {
+    if (idx >= cards.length - gridCols()) {
       /* 已经在最后一行：窗口模式把 #stage 锁死了，以前这里直接 return true，
          于是「滚到底自动续页」永远不会触发 —— 一页就 18 张，翻三排到头。
          现在按一下就主动要下一页，焦点等新行插进来再跟过去。 */
@@ -1862,11 +2028,11 @@ var layoutRetry = 0;
 function settleWindow(grid) {
   if (!grid || !grid.classList.contains('is-window')) return;
   var cards = grid.querySelectorAll('.card');
-  if (cards.length <= GRID_COLS) return;
-  var rowH = cards[GRID_COLS].offsetTop - cards[0].offsetTop;
+  if (cards.length <= gridCols()) return;
+  var rowH = cards[gridCols()].offsetTop - cards[0].offsetTop;
   if (rowH < 40) return;
   var h = parseFloat(grid.style.height) || grid.getBoundingClientRect().height;
-  var peek = grid.getBoundingClientRect().bottom - cards[GRID_COLS].getBoundingClientRect().top;
+  var peek = grid.getBoundingClientRect().bottom - cards[gridCols()].getBoundingClientRect().top;
   var fix = Math.round(rowH * FIRST_ROW_PORTION - peek);
   if (Math.abs(fix) >= 1) {
     var next = Math.max(140, h + fix);
@@ -1894,8 +2060,8 @@ function alignGridScroll(el) {
   var card = el.closest ? el.closest('.card') : null;
   if (!card || !grid.contains(card)) return;
   var cards = grid.querySelectorAll('.card');
-  if (cards.length <= GRID_COLS) return;
-  var rowH = cards[GRID_COLS].offsetTop - cards[0].offsetTop;
+  if (cards.length <= gridCols()) return;
+  var rowH = cards[gridCols()].offsetTop - cards[0].offsetTop;
   if (rowH < 40) return;
   var row = Math.round((card.offsetTop - cards[0].offsetTop) / rowH);
   var target = row * rowH;
@@ -2004,7 +2170,7 @@ function loadFeed(id, reset, focusChip) {
     var incoming = list(data && data.items);
     var nextPage = data && data.nextPage ? data.nextPage : null;
     var pending = null, pendingNext = null;
-    var want = GRID_COLS * 3;
+    var want = gridCols() * 3;
     if (pageNo === 1 && spare && incoming.length && incoming.length < want) {
       var more = list(spare.items);
       var take = Math.min(want - incoming.length, more.length);
@@ -2629,8 +2795,10 @@ function resumePlan() {
 function playButtonText() {
   var resume = resumePlan();
   if (state.detailLoading) return '正在加载…';
-  /* 一集都没有就别再写「立即播放」，点了只会弹「无效集数」 */
-  if (state.detail && !list(state.detail.episodes).length) return '暂无可播放剧集';
+  /* 一集都没有：待播剧可以预约。已约的显示「已预约」（再点取消），没约的显示「立即预约」。 */
+  if (state.detail && !list(state.detail.episodes).length) {
+    return isReserved(state.detail.id, state.detail.source) ? '已预约 · 点此取消' : '立即预约';
+  }
   return resume ? ('继续播放 · 第' + resume.episode + '集') : '立即播放';
 }
 
@@ -2655,8 +2823,11 @@ function paintDetailStatus() {
   if (btn) {
     var text = playButtonText();
     if (btn.textContent !== text) btn.textContent = text;
-    if (state.detailLoading || !list(state.detail && state.detail.episodes).length) btn.setAttribute('disabled', 'disabled');
+    var noEps = !list(state.detail && state.detail.episodes).length;
+    /* 待播剧的播放位其实是「立即预约」按钮，不能禁用；只让加载中禁用 */
+    if (state.detailLoading) btn.setAttribute('disabled', 'disabled');
     else btn.removeAttribute('disabled');
+    btn.setAttribute('data-reserve', noEps ? '1' : '');
   }
   var info = view.querySelector('.detail-info');
   if (!info) return;
@@ -2722,7 +2893,7 @@ function renderDetail() {
     + (resumeLine ? '<p class="resume-line">' + esc(resumeLine) + '</p>' : '')
     + '<p class="desc">' + esc(data.description || '') + '</p>'
     + '<div class="actions detail-actions">'
-    + '<button type="button" class="btn primary" data-focusable data-key="play" data-play="1"' + (state.detailLoading || !list(data.episodes).length ? ' disabled' : '') + '>' + playText + '</button>'
+    + '<button type="button" class="btn primary" data-focusable data-key="play" data-play="1" data-reserve="' + (!list(data.episodes).length ? '1' : '') + '"' + (state.detailLoading ? ' disabled' : '') + '>' + playText + '</button>'
     + (resume ? restartBtnHtml() : '')
     + '<button type="button" class="btn" data-focusable data-key="bookmark" data-bookmark="1">' + (data.bookmarked ? '已收藏' : '收藏') + '</button>'
     + epTriggerHtml()
@@ -3649,6 +3820,112 @@ function toggleBookmark() {
   }).catch(function (error) { toast(error.message || '操作失败', true); });
 }
 
+/* ---------------- 剧集预约（账号级，跟手机/电脑/web 同一份后端数据） ----------------
+   还没上线的剧详情页按钮变「立即预约」；点一下写到后端账号里。
+   上线检测由后端统一跑，命中后通过 window.hgReservationReady 推一个右上角气泡，
+   焦点自动锁到「立即播放」，按 OK 直接播；7 秒不操作自动收起。 */
+function reservationKey(source, id) {
+  return String(source || state.source || 'hongguo') + '|' + String(id);
+}
+function isReserved(id, source) { return !!state.reserved[reservationKey(source, id)]; }
+function setReserved(id, source, on) {
+  state.reserved[reservationKey(source, id)] = !!on;
+}
+function loadReservations() {
+  return api('reservation-list').then(function (data) {
+    var items = (data && data.items) || [];
+    var next = {};
+    for (var i = 0; i < items.length; i++) {
+      next[reservationKey(items[i].source, items[i].id)] = true;
+    }
+    state.reserved = next;
+    if (state.route === 'detail') paintDetailStatus();
+    return items;
+  }).catch(function () { return []; });
+}
+function toggleReservation() {
+  var data = state.detail;
+  if (!data || !data.id) return;
+  var source = state.source || data.source || 'hongguo';
+  var next = !isReserved(data.id, source);
+  var action = next ? 'reservation-add' : 'reservation-remove';
+  api(action, {
+    id: String(data.id), source: source,
+    title: data.title || '', cover: data.cover || ''
+  }).then(function () {
+    setReserved(data.id, source, next);
+    paintDetailStatus();
+    toast(next ? '已预约，上线后自动提醒你' : '已取消预约');
+  }).catch(function (error) { toast(error.message || '操作失败', true); });
+}
+
+/* 上线气泡：右上角弹出，焦点锁到「立即播放」。多个剧排队，一次一个。 */
+var reserveNotice = null;
+var reserveTimer = 0;
+var reserveQueue = [];
+function activeReserveNotice() {
+  if (reserveNotice && document.body && document.body.contains(reserveNotice)) return reserveNotice;
+  return null;
+}
+function closeReserveNotice() {
+  clearTimeout(reserveTimer);
+  if (reserveNotice && reserveNotice.parentNode) reserveNotice.parentNode.removeChild(reserveNotice);
+  reserveNotice = null;
+  if (reserveQueue.length) {
+    setTimeout(function () { showReserveNotice(reserveQueue.shift()); }, 300);
+  }
+}
+function showReserveNotice(item) {
+  if (!item || !item.id) return;
+  if (activeReserveNotice()) { reserveQueue.push(item); return; }
+  clearTimeout(reserveTimer);
+  var layer = document.createElement('div');
+  layer.className = 'reserve-notice';
+  layer.setAttribute('role', 'dialog');
+  layer.innerHTML = '<div class="reserve-card">'
+    + '<div class="reserve-kicker">预约提醒</div>'
+    + '<h2>您预约的剧已上线</h2>'
+    + '<p class="reserve-title">' + esc(item.title || '剧集') + '</p>'
+    + '<p class="reserve-sub">立即播放</p>'
+    + '<div class="reserve-actions">'
+    + '<button type="button" class="btn primary" data-focusable data-key="reserve:play" data-reserve-play="1">立即播放</button>'
+    + '<button type="button" class="btn" data-focusable data-key="reserve:close" data-reserve-close="1">知道了</button>'
+    + '</div></div>';
+  layer.__item = item;
+  document.body.appendChild(layer);
+  reserveNotice = layer;
+  state.focusKey = 'reserve:play';
+  var play = layer.querySelector('[data-reserve-play]');
+  if (play) focusElement(play, false);
+  /* 7 秒没操作自动消失，焦点交还页面 */
+  reserveTimer = setTimeout(function () { closeReserveNotice(); }, 7000);
+}
+/* 后端/桥接推送上线剧（原生轮询调用，或前端启动检测后调用） */
+window.hgReservationReady = function (items) {
+  if (!items || !items.length) return;
+  for (var i = 0; i < items.length; i++) {
+    setReserved(items[i].id, items[i].source, false); // 已提醒，本地先标记为处理过
+    reserveQueue.push(items[i]);
+  }
+  if (!activeReserveNotice() && reserveQueue.length) showReserveNotice(reserveQueue.shift());
+};
+function playReserved(item) {
+  closeReserveNotice();
+  if (!item || !item.id) return;
+  var seedHint = { cover: item.cover || '', title: item.title || '' };
+  openDetail(item.id, seedHint);
+  var ticket = detailTicket;
+  /* 详情一到就起播第 1 集：预约的意义就是「上线了赶紧看」。 */
+  var poll = setInterval(function () {
+    if (ticket !== detailTicket || state.route !== 'detail') { clearInterval(poll); return; }
+    if (state.detail && !state.detailLoading) {
+      clearInterval(poll);
+      if (list(state.detail.episodes).length) play(state.detail, 1, false);
+    }
+  }, 120);
+  setTimeout(function () { clearInterval(poll); }, 8000);
+}
+
 /* ---------------- 路由 ---------------- */
 function setActiveNav(tab) {
   /* 侧栏已下线，这里选不到任何 .rail-item；函数留着是因为 go() 每页都调一次，
@@ -3760,6 +4037,7 @@ window.veyraTvKey = function (code) {
 };
 
 window.hgBack = function () {
+  if (activeReserveNotice()) { closeReserveNotice(); return true; }
   if (epMenu) { closeEpMenu(); return true; }
   if (seasonPanel) { closeSeasonMenu(); restoreFocus(); return true; }
   /* 系列组是叠在制作方面板上面的一层：必须先收它。
@@ -3889,10 +4167,23 @@ document.addEventListener('click', function (event) {
 
   var playButton = target.closest('[data-play]');
   if (playButton) {
+    /* 待播剧这个位置是「立即预约」按钮，走预约而不是播放 */
+    if (playButton.getAttribute('data-reserve') === '1') { toggleReservation(); return; }
     var plan = resumePlan();
     play(state.detail, plan ? plan.episode : 1, plan ? plan.restart : false);
     return;
   }
+
+  var reservePlay = target.closest('[data-reserve-play]');
+  if (reservePlay) {
+    var notice = activeReserveNotice();
+    var noticeItem = notice && notice.__item;
+    if (!noticeItem) { closeReserveNotice(); return; }
+    playReserved(noticeItem);
+    return;
+  }
+  var reserveClose = target.closest('[data-reserve-close]');
+  if (reserveClose) { closeReserveNotice(); return; }
 
   var restart = target.closest('[data-restart]');
   if (restart) { play(state.detail, 1, true); return; }
@@ -4760,6 +5051,8 @@ function boot() {
   view.innerHTML = '<p class="empty">正在启动…</p>';
   /* 主题必须在首屏渲染前定下来，否则会先闪一下默认配色 */
   applyTheme(currentTheme());
+  /* 海报墙列数/标题字号同理，首屏前落到 body 上，CSS 按它排版 */
+  applyWallSettings();
   /* 性能档位同理：晚一步设，第一屏就会先按原图把几十张海报全解一遍 */
   if (document.body) document.body.setAttribute('data-perf', 'high');
   applyBackdropMode();
@@ -4787,6 +5080,12 @@ function boot() {
     if (results[1] && results[1].loggedIn) {
       api('refresh-account').then(function (profile) {
         if (profile && profile.loggedIn) setAccount(profile);
+      }).catch(function () { });
+      /* 预约：先拉账号里的预约列表（详情页按钮状态），再后台跑一次上线检测。
+         检测走后端，失败一律静默，不打扰用户。 */
+      loadReservations();
+      api('reservation-check').then(function (data) {
+        if (data && data.available && data.available.length) window.hgReservationReady(data.available);
       }).catch(function () { });
     }
     go('home');

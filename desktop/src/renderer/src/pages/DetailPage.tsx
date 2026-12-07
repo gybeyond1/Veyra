@@ -140,6 +140,9 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
   /** 收藏状态：进入详情时查一次，点击切换后立即回显，失败给提示（对齐手机端收藏同步） */
   const [bookmarked, setBookmarked] = useState(false);
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
+  /** 预约状态：待播剧（无选集）的播放位变「立即预约」，跟账号走 */
+  const [reserved, setReserved] = useState(false);
+  const [reserveBusy, setReserveBusy] = useState(false);
   /** 选集分组：每 40 集一组，刚好两行，避免几百集一次铺开把相关作品顶到看不见（对齐电视端） */
   const [epGroup, setEpGroup] = useState(0);
   const EP_PER_GROUP = 40;
@@ -198,6 +201,38 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
       notify(`收藏失败：${errorText(issue)}`, 'error');
     } finally {
       setBookmarkBusy(false);
+    }
+  };
+
+  // 预约状态：进入详情查一次（未登录/关后端保持未预约，不报错）
+  useEffect(() => {
+    if (!id) return;
+    let alive = true;
+    call<{ items: { id: string; source?: string }[] }>('reservation.list')
+      .then((res) => {
+        if (!alive) return;
+        const hit = (res?.items || []).some((it) => String(it.id) === String(id) && (it.source || 'hongguo') === source);
+        setReserved(hit);
+      })
+      .catch(() => { if (alive) setReserved(false); });
+    return () => { alive = false; };
+  }, [id, source]);
+
+  const toggleReservation = async () => {
+    if (reserveBusy) return;
+    const next = !reserved;
+    setReserveBusy(true);
+    try {
+      const res = next
+        ? await call<{ ok: boolean }>('reservation.add', { id, source, title, cover })
+        : await call<{ ok: boolean }>('reservation.remove', { id, source });
+      if (res && res.ok === false) throw new Error('请先登录');
+      setReserved(next);
+      notify(next ? '已预约，上线后自动提醒你' : '已取消预约');
+    } catch (issue) {
+      notify(`预约失败：${errorText(issue)}`, 'error');
+    } finally {
+      setReserveBusy(false);
     }
   };
 
@@ -327,10 +362,16 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
             <button
               type="button"
               className="primary big"
-              disabled={!episodes.length}
-              onClick={() => onPlay(episodes[0], cover, detail?.description || fallback?.description || '')}
+              disabled={loading || reserveBusy}
+              onClick={() => {
+                if (!episodes.length) { void toggleReservation(); return; }
+                onPlay(episodes[0], cover, detail?.description || fallback?.description || '');
+              }}
+              title={!episodes.length ? (reserved ? '点击取消预约' : '待播剧：立即预约，上线后自动提醒') : undefined}
             >
-              立即播放
+              {loading ? '加载中…'
+                : episodes.length ? '立即播放'
+                : (reserved ? '★ 已预约 · 点此取消' : '⏰ 立即预约')}
             </button>
             <button
               type="button"

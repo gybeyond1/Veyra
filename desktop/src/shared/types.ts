@@ -2,6 +2,16 @@
 
 import type { CategoryOption } from './siteCategories';
 
+/** 剧集预约条目（账号级，四端共用） */
+export interface ReservationItem {
+  id: string;
+  source: string;
+  title: string;
+  cover?: string;
+  addedAt?: number;
+  notifiedAt?: number;
+}
+
 export interface AccountUser {
   id: string;
   username: string;
@@ -354,6 +364,13 @@ export interface Api {
   'library.bookmarkState': (payload: { id: string }) => Promise<{ bookmarked: boolean }>;
   /** 切换收藏（返回切换后的状态） */
   'library.bookmarkToggle': (payload: { id: string; title: string; cover?: string; description?: string }) => Promise<{ bookmarked: boolean }>;
+
+  /** 剧集预约：账号级，跟手机/电视/web 同一份后端数据 */
+  'reservation.list': () => Promise<{ items: ReservationItem[] }>;
+  'reservation.add': (payload: { id: string; source?: string; title?: string; cover?: string }) => Promise<{ ok: boolean }>;
+  'reservation.remove': (payload: { id: string; source?: string }) => Promise<{ ok: boolean }>;
+  /** 后台上线检测：返回刚确认上线、未提醒过的预约（后端会标记已提醒） */
+  'reservation.check': () => Promise<{ available: ReservationItem[] }>;
 
   /** 评论头像本地池：冷启动种子 + 成功加载缓存的缩略图（data URL）；加载失败/慢时用池内头像兜底 */
   'avatar.pool': () => Promise<string[]>;

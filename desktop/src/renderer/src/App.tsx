@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { AppSettings, DownloadTask, RemoteTask, SessionState } from '@shared/types';
+import type { AppSettings, DownloadTask, RemoteTask, ReservationItem, SessionState } from '@shared/types';
 import { call, errorText } from './api';
 import TopBar from './components/TopBar';
 import AvatarDock from './components/AvatarDock';
@@ -63,6 +63,8 @@ export default function App() {
   /** 头像在左下角，点开是设置弹窗 */
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
+  /** 预约上线气泡：后端检测到已上线剧后推送，7 秒不操作自动消失 */
+  const [reserveNotice, setReserveNotice] = useState<ReservationItem | null>(null);
   /** 列表页滚动位置记忆：从详情/播放返回时回到「从哪里进的」，不回到顶部 */
   const mainRef = useRef<HTMLElement>(null);
   const scrollPos = useRef<Record<string, number>>({ home: 0, library: 0 });
@@ -93,6 +95,29 @@ export default function App() {
   const notify = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
     setToast({ text, tone });
     window.setTimeout(() => setToast((current) => (current?.text === text ? null : current)), 3200);
+  }, []);
+
+  const closeReserveNotice = useCallback(() => setReserveNotice(null), []);
+  // openDetail / play / 当前详情 id 的引用：预约气泡要用，但那两个回调定义在下面，用 ref 避开声明顺序
+  const openDetailRef = useRef<((id: string, fallback?: DetailFallback) => void) | null>(null);
+  const playRef = useRef<((id: string, episode: number, title: string, cover?: string) => void) | null>(null);
+  const detailIdRef = useRef<string>('');
+  detailIdRef.current = detailId;
+  const playReserved = useCallback((item: ReservationItem) => {
+    setReserveNotice(null);
+    if (!item?.id) return;
+    // 先打开详情（带封面/标题兜底），详情一到就起播第 1 集
+    openDetailRef.current?.(String(item.id), { title: item.title || '剧集', cover: item.cover || '' });
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      tries += 1;
+      if (!detailIdRef.current || String(detailIdRef.current) !== String(item.id) || tries > 60) {
+        window.clearInterval(timer);
+        return;
+      }
+      window.clearInterval(timer);
+      playRef.current?.(String(item.id), 1, item.title || '剧集', item.cover || '');
+    }, 120);
   }, []);
 
   const refreshTasks = useCallback(async () => {
@@ -201,6 +226,7 @@ export default function App() {
     setBackView(view === 'library' ? 'library' : 'home');
     setView('detail');
   }, [view]);
+  openDetailRef.current = openDetail;
 
   const startSearch = useCallback((value: string) => {
     setKeyword(value);
@@ -216,6 +242,33 @@ export default function App() {
     },
     [source],
   );
+  playRef.current = play;
+
+  // 预约：登录后后台跑一次上线检测（失败静默）；多部剧排队，一次弹一个
+  const reserveQueue = useRef<ReservationItem[]>([]);
+  useEffect(() => {
+    if (!session.user) return;
+    let alive = true;
+    call<{ available: ReservationItem[] }>('reservation.check')
+      .then((res) => {
+        if (!alive) return;
+        const items = res?.available || [];
+        if (!items.length) return;
+        reserveQueue.current.push(...items);
+        if (!reserveNotice) setReserveNotice(reserveQueue.current.shift() || null);
+      })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [session.user]);
+
+  // 气泡 7 秒不操作自动消失，关掉后若还有排队就弹下一个
+  useEffect(() => {
+    if (!reserveNotice) return;
+    const timer = window.setTimeout(() => {
+      setReserveNotice(reserveQueue.current.shift() || null);
+    }, 7000);
+    return () => window.clearTimeout(timer);
+  }, [reserveNotice]);
 
   /** 当前私密源：下载任务按它隔离（公开模式忽略） */
   const privateSite = settings?.privateSite || 'huangguoai';
@@ -498,6 +551,21 @@ export default function App() {
             });
           }}
         />
+      )}
+
+      {reserveNotice && (
+        <div className="reserve-notice" role="dialog" aria-label="预约上线提醒">
+          <div className="reserve-card">
+            <div className="reserve-kicker">预约提醒</div>
+            <h2>您预约的剧已上线</h2>
+            <p className="reserve-title">{reserveNotice.title || '剧集'}</p>
+            <p className="reserve-sub">立即播放</p>
+            <div className="reserve-actions">
+              <button type="button" className="primary" onClick={() => playReserved(reserveNotice)}>立即播放</button>
+              <button type="button" className="ghost" onClick={() => setReserveNotice(reserveQueue.current.shift() || null)}>知道了</button>
+            </div>
+          </div>
+        </div>
       )}
 
       {toast && <div className={`toast ${toast.tone}`}>{toast.text}</div>}

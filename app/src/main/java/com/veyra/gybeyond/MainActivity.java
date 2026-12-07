@@ -53,6 +53,7 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
 import java.net.HttpURLConnection;
+import java.net.URLEncoder;
 import java.net.InetSocketAddress;
 import java.net.Proxy;
 import java.net.URL;
@@ -1937,6 +1938,36 @@ public final class MainActivity extends Activity {
                 return fitW > 0 ? CoverShrink.fit(data, fitW) : data;
             }
             case "library": return store.library();
+            /* 剧集预约：跟账号走，读写与上线检测都在后端。未登录/无后端时给空结果，
+               不让详情页因为这条支路报错。 */
+            case "reservation-list": {
+                if (account == null || !account.isLoggedIn()) return new JSONObject().put("items", new JSONArray());
+                try { return account.api("GET", "api/reservations", null); }
+                catch (Exception error) { Log.w(TAG, "预约列表读取失败", error); return new JSONObject().put("items", new JSONArray()); }
+            }
+            case "reservation-add": {
+                if (account == null || !account.isLoggedIn()) return new JSONObject().put("ok", false);
+                JSONObject body = new JSONObject();
+                body.put("id", args.optString("id"));
+                body.put("source", args.optString("source", "hongguo"));
+                body.put("title", args.optString("title"));
+                body.put("cover", args.optString("cover"));
+                try { return account.api("POST", "api/reservations", body); }
+                catch (Exception error) { Log.w(TAG, "预约添加失败", error); return new JSONObject().put("ok", false); }
+            }
+            case "reservation-remove": {
+                if (account == null || !account.isLoggedIn()) return new JSONObject().put("ok", false);
+                try {
+                    String q = "api/reservations?id=" + URLEncoder.encode(args.optString("id"), "UTF-8")
+                            + "&source=" + URLEncoder.encode(args.optString("source", "hongguo"), "UTF-8");
+                    return account.api("DELETE", q, null);
+                } catch (Exception error) { Log.w(TAG, "预约取消失败", error); return new JSONObject().put("ok", false); }
+            }
+            case "reservation-check": {
+                if (account == null || !account.isLoggedIn()) return new JSONObject().put("available", new JSONArray());
+                try { return account.api("POST", "api/reservations/check", new JSONObject()); }
+                catch (Exception error) { Log.w(TAG, "预约上线检测失败", error); return new JSONObject().put("available", new JSONArray()); }
+            }
             case "open-binge": {
                 // 刷剧是手机端独有的全屏 feed。BingeActivity 只在手机包里编译，
                 // 所以这里按类名起（和 QrScanActivity 一样），电视端靠编译期常量挡掉 ——
