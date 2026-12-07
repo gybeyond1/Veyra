@@ -49,6 +49,14 @@ FALLBACK = """
 .producer-grid > *{width:calc(16.666% - 1.2rem)}
 .diag-row{display:flex;flex-wrap:wrap;align-items:baseline}
 .diag-row > *{margin-right:1.2rem}
+/* 九宫格 T9 搜索页：grid 在老内核塌成一列，改 flex 三列 */
+.t9-top{display:flex}
+.t9-grid{display:flex;flex-wrap:wrap;height:auto}
+.t9-grid > .t9-key{width:30.33%;height:10.6rem;margin:0 1.5% 1rem 0}
+.t9-grid > .t9-key:nth-child(3n){margin-right:0}
+.t9-kp-wrap,.t9-qr-wrap{min-height:0}
+.t9-cand-list{height:auto}
+.t9-cand{min-height:5.6rem;flex:none}
 /* 没有 mask 就没有渐隐：顶栏改成实底，别让海报从标题下面透出来（默认黑主题） */
 #topbar{background:#17181A}
 """

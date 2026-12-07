@@ -460,12 +460,15 @@ final class SiteRepository {
         return suggestionItemsFor(seasonBase(query), suggestionQueries(seasonBase(query)));
     }
 
-    /** 联想浮层用轻量版：只查 宽词 + 主体第 + 主体季（3 个请求，快）。 */
+    /** 联想浮层用轻量版：只查 宽词 + 主体第 + 主体季（3 个请求，快）。
+     *  纯字母输入是九宫格拼音首字母（如 jbxp），上游 suggestion 直接做拼音匹配，
+     *  不能再拼「第/季」后缀——否则 jbxp第 之类查不到，且会拖慢。单请求即可。 */
     private JSONArray suggestionItemsLight(String query) throws Exception {
         String base = seasonBase(query);
         java.util.LinkedHashSet<String> queries = new java.util.LinkedHashSet<>();
         queries.add(base);
-        if (base.length() <= 8) { queries.add(base + "第"); queries.add(base + "季"); }
+        boolean pinyin = base.matches("[a-zA-Z0-9]+");
+        if (!pinyin && base.length() <= 8) { queries.add(base + "第"); queries.add(base + "季"); }
         return suggestionItemsFor(base, queries);
     }
 
@@ -539,10 +542,15 @@ final class SiteRepository {
             // 联想浮层：优先红果联想接口（真实短剧名建议，轻量 3 查询，快），失败回退网页查询
             try {
                 JSONArray suggestList = suggestionItemsLight(query);
+                /* 纯字母=九宫格拼音首字母（jbxp），上游已按拼音匹配，标题是汉字不可能 contains "jbxp"，
+                   必须跳过字面过滤，否则候选永远为空。汉字查询仍按主体过滤，防止联想跑偏。 */
+                boolean pinyinQuery = baseQuery.matches("[a-zA-Z0-9]+");
                 java.util.LinkedHashMap<String, JSONObject> filtered = new java.util.LinkedHashMap<>();
                 for (int i = 0; i < suggestList.length(); i++) {
                     JSONObject it = suggestList.optJSONObject(i);
-                    if (it != null && it.optString("title").contains(baseQuery)) filtered.putIfAbsent(it.optString("id"), it);
+                    if (it == null) continue;
+                    if (!pinyinQuery && !it.optString("title").contains(baseQuery)) continue;
+                    filtered.putIfAbsent(it.optString("id"), it);
                 }
                 if (filtered.size() > 0) {
                     JSONArray items = new JSONArray();

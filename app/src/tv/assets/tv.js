@@ -150,6 +150,8 @@ var state = {
   feed: null,           /* { id, items, nextPage, loading, error } */
   feedId: '',
   search: { query: '', items: null, filter: 'all', pending: false, lastQuery: '' },
+  /* 九宫格 T9 输入：拼音首字母串 + 候选。扫码推来的汉字直接走完整搜索，不经这里。 */
+  t9: { str: '', focusKey: '5', fanIdx: 1, cands: [], loading: false, requestId: 0 },
   library: null,
   libraryTab: 'history',
   nas: null,            /* NAS 下载任务列表 */
@@ -2465,6 +2467,152 @@ function searchQrMarkup() {
     + '<p class="cap">Veyra 扫码直接搜 · 微信扫码输剧名<br>文字直接推到电视搜索</p>';
 }
 
+/* ================= 九宫格 T9 拼音首字母输入 =================
+   电视软键盘唤不出来，搜索页改成九宫格：数字键聚焦弹扇形候选，方向键选字母，
+   确认键输入、焦点回落到 5。输入的是拼音首字母（如 jbxp），走轻量 suggest 出候选标题；
+   扫码推来的汉字剧名走原来的 runSearch 完整搜索。 */
+var T9_KEYS = [
+  { n: '1', letters: '，。：？' },   /* 4 个常用符号 */
+  { n: '2', letters: 'ABC' }, { n: '3', letters: 'DEF' },
+  { n: '4', letters: 'GHI' }, { n: '5', letters: 'JKL' }, { n: '6', letters: 'MNO' },
+  { n: '7', letters: 'PQRS' }, { n: '8', letters: 'TUV' }, { n: '9', letters: 'WXYZ' }
+];
+/* 扇形方向（与概念图一致）：3 候选上/左/右，4 候选上/右/下/左 */
+function t9FanDirs(len) { return len === 4 ? ['up', 'right', 'down', 'left'] : ['up', 'left', 'right']; }
+function t9KeyOf(n) {
+  for (var i = 0; i < T9_KEYS.length; i++) if (T9_KEYS[i].n === n) return T9_KEYS[i];
+  return T9_KEYS[4];
+}
+function t9Letters(n) { return t9KeyOf(n).letters.split(''); }
+
+/* 九宫格面板 HTML。数字键带 data-focusable，扇形层绝对定位在聚焦键上方。 */
+function t9PanelMarkup() {
+  var html = '<div class="t9-panel">'
+    + '<div class="t9-title">九宫格输入 · 拼音首字母</div>'
+    + '<div class="t9-str" id="t9-str">' + (state.t9.str ? esc(state.t9.str) : '按数字键开始') + '</div>'
+    + '<div class="t9-grid">';
+  for (var i = 0; i < T9_KEYS.length; i++) {
+    var k = T9_KEYS[i];
+    var on = k.n === state.t9.focusKey;
+    html += '<div class="t9-key' + (on ? ' is-focus' : '') + '" data-focusable data-key="t9:' + k.n + '">'
+      + '<b class="t9-num">' + k.n + '</b><span class="t9-letters">' + esc(k.letters) + '</span>';
+    if (on) {
+      var ls = t9Letters(k.n), dirs = t9FanDirs(ls.length);
+      for (var j = 0; j < ls.length; j++) {
+        html += '<span class="t9-fan ' + dirs[j] + (j === state.t9.fanIdx ? ' on' : '') + '">' + esc(ls[j]) + '</span>';
+      }
+    }
+    html += '</div>';
+  }
+  html += '</div>'
+    + '<div class="t9-tip">方向键选字母 · 确认输入 · 返回退格</div>'
+    + '</div>';
+  return html;
+}
+
+/* 候选标题卡片 HTML */
+function t9CandMarkup() {
+  var html = '<div class="t9-cands">'
+    + '<div class="t9-title">候选标题' + (state.t9.loading ? ' · 搜索中' : '') + '</div>'
+    + '<div class="t9-cand-list">';
+  if (state.t9.loading && !state.t9.cands.length) {
+    html += '<div class="t9-cand-empty">正在联想…</div>';
+  } else if (!state.t9.cands.length) {
+    html += '<div class="t9-cand-empty">' + (state.t9.str ? '没有匹配候选' : '输入字母后显示候选') + '</div>';
+  } else {
+    for (var i = 0; i < state.t9.cands.length; i++) {
+      var c = state.t9.cands[i];
+      html += '<div class="t9-cand' + (i === 0 ? ' first' : '') + '" data-focusable data-key="t9cand:' + i + '">'
+        + '<span class="t9-cand-i">' + (i + 1) + '</span><span class="t9-cand-t">' + esc(c.title) + '</span>'
+        + '</div>';
+    }
+  }
+  html += '</div></div>';
+  return html;
+}
+
+/* 输入一个字母/符号 → 触发联想 */
+function t9Input(ch) {
+  state.t9.str += ch;
+  t9Suggest();
+  updateT9Panels();
+}
+function t9Backspace() {
+  state.t9.str = state.t9.str.slice(0, -1);
+  if (!state.t9.str) { state.t9.cands = []; }
+  else t9Suggest();
+  updateT9Panels();
+}
+function t9Clear() {
+  state.t9.str = ''; state.t9.cands = []; state.t9.loading = false;
+  updateT9Panels();
+}
+
+/* 调轻量 suggest（suggestionItemsLight 已支持拼音首字母，单请求） */
+function t9Suggest() {
+  var q = state.t9.str.trim();
+  if (!q) { state.t9.cands = []; state.t9.loading = false; return; }
+  var id = ++state.t9.requestId;
+  state.t9.loading = true;
+  api('search', { query: q, suggest: true }).then(function (data) {
+    if (id !== state.t9.requestId) return;   /* 丢弃过期响应 */
+    var items = list(data && data.items);
+    state.t9.cands = items.slice(0, 8);
+    state.t9.loading = false;
+    updateT9Panels();
+  }).catch(function () {
+    if (id !== state.t9.requestId) return;
+    state.t9.loading = false;
+    state.t9.cands = [];
+    updateT9Panels();
+  });
+}
+
+/* 只刷新左上/中上两块，不动下半屏结果（避免输入时结果卡片闪动） */
+function updateT9Panels() {
+  var kp = document.getElementById('t9-kp');
+  var cd = document.getElementById('t9-cd');
+  if (kp) kp.innerHTML = t9PanelMarkup();
+  if (cd) cd.innerHTML = t9CandMarkup();
+  if (state.route === 'search') { restoreFocus(); }
+}
+
+/* 选中候选 → 走完整搜索，结果进下半屏（季集合合并照旧） */
+function t9PickCand(i) {
+  var c = state.t9.cands[i];
+  if (!c) return;
+  var title = c.title;
+  state.t9.str = title;   /* 输入框显示选中的剧名 */
+  updateT9Panels();
+  runSearch(title);
+}
+
+/* 判断焦点是否在九宫格区域 */
+function t9FocusInfo() {
+  var el = document.querySelector('.is-focused');
+  if (!el) return null;
+  var key = el.getAttribute && el.getAttribute('data-key');
+  if (!key) return null;
+  if (key.indexOf('t9:') === 0) return { type: 'key', n: key.slice(3) };
+  if (key.indexOf('t9cand:') === 0) return { type: 'cand', i: parseInt(key.slice(7), 10) };
+  return null;
+}
+
+/* 输入一个字母后，焦点回落到数字 5（用户要求：每次确定接方向键后焦点自动回到 5） */
+function t9ReturnToFive() {
+  state.t9.focusKey = '5';
+  state.t9.fanIdx = 1;
+  var el = document.querySelector('[data-key="t9:5"]');
+  if (el) focusElement(el, true);
+}
+
+/* 返回键在九宫格里的处理：有输入→退格；否则交还全局 */
+function t9HandleBack() {
+  if (state.route !== 'search' || !t9FocusInfo()) return false;
+  if (state.t9.str) { t9Backspace(); return true; }
+  return false;
+}
+
 function renderSearch() {
   resetFirstScreen();
   var filters = filterList();
@@ -2473,19 +2621,20 @@ function renderSearch() {
   var loading = state.search.items === null;
   var hasResults = !!(state.search.items && state.search.items.length);
 
-  /* 搜索页顶栏只放三颗按钮（靠右），搜索框和二维码在下面 */
+  /* 搜索页：上半屏三卡（九宫格 / 候选 / 扫码）+ 下半屏结果大卡片 */
   toplineMarkup('');
   var html = ''
-    + '<div class="search-head">'
-    + '<div class="search-main">'
-    + '<div class="search-box" data-focusable data-key="search-box" tabindex="0">'
-    + '<input id="search-input" type="text" value="' + esc(query) + '" placeholder="输入剧名，或手机扫码输入" autocomplete="off">'
+    + '<div class="t9-top">'
+    + '<div class="t9-kp-wrap" id="t9-kp">' + t9PanelMarkup() + '</div>'
+    + '<div class="t9-cd-wrap" id="t9-cd">' + t9CandMarkup() + '</div>'
+    + '<div class="t9-qr-wrap">'
+    + '<div class="t9-title">扫码搜索</div>'
+    + searchQrMarkup()
     + '</div>'
-    + '<p class="search-hint">按 OK 调出键盘；也可以扫右边的二维码，用手机把字推过来</p>'
-    + '</div>'
-    + '<div class="search-qr">' + searchQrMarkup() + '</div>'
     + '</div>';
 
+  /* 下半屏：一个 RESULTS 大卡片，把结果整体裹住，高度随数量自适应 */
+  html += '<div class="t9-results">';
   if (query) {
     var chips = '<div class="chips">';
     for (var i = 0; i < filters.length; i++) {
@@ -2493,11 +2642,10 @@ function renderSearch() {
       chips += '<button type="button" class="chip' + (active ? ' is-active' : '') + '" data-focusable data-key="filter:' + esc(filters[i][0]) + '" data-filter="' + esc(filters[i][0]) + '">' + esc(filters[i][1]) + '</button>';
     }
     chips += '</div>';
-    html += chips;
+    html += '<div class="t9-results-head"><b>搜索结果</b><span>' + esc(query) + '</span></div>' + chips;
   }
   if (loading && query) html += '<p class="empty">正在搜索「' + esc(query) + '」…</p>';
   else if (!query) {
-    /* 没搜过时别留一整页黑：把搜过的关键词摆出来，按一下就能重搜 */
     var recent = recentSearches();
     if (recent.length) {
       html += '<p class="search-count">最近搜索</p><div class="chips">';
@@ -2506,12 +2654,11 @@ function renderSearch() {
       }
       html += '</div>';
     } else {
-      html += '<p class="empty">输入关键词开始搜索</p>';
+      html += '<p class="empty">用上方九宫格输入拼音首字母，或扫码搜剧</p>';
     }
   }
   else if (!items.length) html += '<p class="empty">没有找到「' + esc(query) + '」</p>';
   else {
-    /* 上次的结果一直留在页面上，直到下次搜索覆盖它 */
     html += '<p class="search-count">' + esc(query) + ' · ' + items.length + ' 部作品'
       + (loading ? ' · 正在更新…' : '') + '</p>';
     var entries = seriesGroups(items, query);
@@ -2523,22 +2670,14 @@ function renderSearch() {
         cards += seriesCardMarkup(entries[e]);
       } else cards += cardMarkup(entries[e].item, e);
     }
-    html += cards ? ('<div class="grid">' + cards + '</div>') : '<p class="empty">没有找到匹配的影片</p>';
+    html += cards ? ('<div class="grid t9-result-grid">' + cards + '</div>') : '<p class="empty">没有找到匹配的影片</p>';
     fillSeriesGapsTv(entries, query);
   }
+  html += '</div>'; /* /.t9-results */
   view.innerHTML = html;
   paintCovers(view);
   syncBackdropFromFocus();
 
-  var input = document.getElementById('search-input');
-  if (input) {
-    input.onkeydown = function (event) {
-      if (event.keyCode === 13) { event.preventDefault(); runSearch(input.value.trim()); }
-    };
-    input.onblur = function () {
-      try { window.AndroidHost.setTvCapture(true); } catch (error) { }
-    };
-  }
   restoreFocus();
   applyPendingRestore();
 }
@@ -2653,6 +2792,9 @@ function restoreSearch() {
 
 function runSearch(query) {
   if (!query) { toast('先输入剧名'); return; }
+  /* 完整搜索（点候选 / 扫码推汉字 / 最近搜索）时，把剧名显示在九宫格输入行。
+     扫码推来的是汉字，不是拼音——但走的是同一条完整搜索，不做 suggest。 */
+  state.t9.str = query;
   /* 新搜索开始：旧结果先留在屏幕上，等新结果回来再整体覆盖 */
   state.search.lastQuery = state.search.query;
   state.search.query = query;
@@ -3958,7 +4100,7 @@ function go(tab, restore) {
     if (!state.feed) loadFeed(state.feedId || categoryList()[0][0], true, false);
   } else if (tab === 'search') {
     state.route = 'search';
-    state.focusKey = mem ? mem.focusKey : 'search-box';
+    state.focusKey = mem ? mem.focusKey : 't9:5';
     setActiveNav('search'); renderSearch();
   } else if (tab === 'library') {
     state.route = 'library';
@@ -3991,6 +4133,31 @@ window.veyraTvKey = function (code) {
     if (!inLayer.length) return;   /* 层里还在加载：这一次按键直接吃掉 */
     focusElement(inLayer[0], false);
     return;
+  }
+
+  /* ---- 九宫格 T9 输入拦截（搜索页上半屏三卡）---- */
+  if (state.route === 'search' && !overlay) {
+    var t9i = t9FocusInfo();
+    if (t9i) {
+      var isOK = (code === 23 || code === 66 || code === 160);
+      if (t9i.type === 'key') {
+        var key = state.t9.focusKey;
+        var ls = t9Letters(key), dirs = t9FanDirs(ls.length);
+        var dirOf = { 19: 'up', 20: 'down', 21: 'left', 22: 'right' };
+        if (dirOf[code]) {
+          var idx = dirs.indexOf(dirOf[code]);
+          if (idx >= 0 && idx < ls.length) { t9Input(ls[idx]); t9ReturnToFive(); }
+          return;
+        }
+        if (isOK) {
+          var pick = ls[state.t9.fanIdx] || ls[0];
+          t9Input(pick); t9ReturnToFive();
+          return;
+        }
+      } else if (t9i.type === 'cand') {
+        if (isOK) { t9PickCand(t9i.i); return; }
+      }
+    }
   }
 
   /* 参数行上左右 = 调值（不是移焦点）。长按会连发，正好用来快速拖到底。
@@ -4037,6 +4204,7 @@ window.veyraTvKey = function (code) {
 };
 
 window.hgBack = function () {
+  if (t9HandleBack()) return true;   /* 九宫格输入中：退格 */
   if (activeReserveNotice()) { closeReserveNotice(); return true; }
   if (epMenu) { closeEpMenu(); return true; }
   if (seasonPanel) { closeSeasonMenu(); restoreFocus(); return true; }

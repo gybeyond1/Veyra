@@ -32,3 +32,7 @@ desktop/release/
 # mpv 播放内核二进制（几十 MB，打包前用 npm run fetch:mpv 拉取）
 desktop/resources/mpv/*.exe
 desktop/resources/mpv/*.dll
+
+# 本地 agent 规则（记忆写死，不进版本库）
+CLAUDE.md
+AGENTS.md

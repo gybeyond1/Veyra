@@ -422,6 +422,52 @@ app.get('/api/web/hongguo/home', async (_req, res) => {
   try { res.json(await hgCatalog.home()); } catch (e) { sendHongguoError(res, e); }
 });
 
+/* ---- 轻量联想 /api/suggest ----
+   九宫格每输入一个拼音首字母就调一次：单次请求、短超时、只回精简候选。
+   上游 suggestion 原生支持拼音首字母（jbxp -> 聚宝仙盆），实测 ~0.3s。
+   和完整搜索（穷举 23 条季变体 + 多段串行）彻底分开，输入阶段不再等半天。 */
+const suggestCache = new Map(); // q -> { at, items }
+const SUGGEST_TTL_MS = 60 * 1000;
+function parseSuggest(body) {
+  let json;
+  try { json = JSON.parse(body); } catch (e) { return []; }
+  const rows = json.suggestionList || json.searchList || [];
+  const out = [];
+  const seen = new Set();
+  for (const row of rows) {
+    const video = row && row.video_data || {};
+    const id = String(video.series_id || row.keyword || '').trim();
+    const title = String(video.series_title || row.name || '').trim();
+    if (!/^\d{1,30}$/.test(id) || !title || seen.has(id)) continue;
+    seen.add(id);
+    const count = Number(video.episode_cnt) || 0;
+    out.push({
+      id, title,
+      cover: String(video.series_cover || video.cover || '').trim(),
+      episodeCount: count,
+      badge: String(video.episode_right_text || '') || (count > 0 ? '全 ' + count + ' 集' : ''),
+    });
+  }
+  return out;
+}
+app.get('/api/suggest', (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (!q) return res.json({ items: [] });
+  const hit = suggestCache.get(q);
+  if (hit && Date.now() - hit.at < SUGGEST_TTL_MS) {
+    return res.json({ items: hit.items, query: q, cached: true });
+  }
+  const url = 'https://hongguoduanju.com/api/search/suggestion?query='
+    + encodeURIComponent(q) + '&count=8';
+  curlGet(url, 6000, (err, body) => {
+    if (err) return res.json({ items: [], query: q, error: 'suggest 请求失败' });
+    const items = parseSuggest(body).slice(0, 8);
+    suggestCache.set(q, { at: Date.now(), items });
+    if (suggestCache.size > 200) suggestCache.delete(suggestCache.keys().next().value);
+    res.json({ items, query: q });
+  });
+});
+
 // 搜索缓存：一次搜索后端要打十几次上游（联想 + 按季穷举），5 分钟内重复搜索直接复用。
 const searchCache = new Map(); // q -> { at, data }
 const SEARCH_TTL_MS = 5 * 60 * 1000;
