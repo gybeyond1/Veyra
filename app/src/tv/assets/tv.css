@@ -1128,21 +1128,23 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 
 /* ============ 九宫格 T9 搜索页 ============
    上半屏三卡：九宫格(正方形) / 候选(竖矩形) / 扫码(正方形)；下半屏结果大卡片。 */
-.t9-top{display:flex;gap:2.4rem;align-items:stretch;margin-bottom:2.4rem;justify-content:center}
+/* 上半屏三卡：左右两卡贴内容区左右边（与下方 .t9-results 同一左右边界），中间候选自适应填满。
+   #stage 左右 padding 是 4.6rem/5.2rem，三卡和下方大卡片都在这个内容盒里，自然对齐。 */
+.t9-top{display:flex;gap:2.4rem;align-items:stretch;margin-bottom:2.4rem;justify-content:space-between}
 .t9-kp-wrap,.t9-cd-wrap,.t9-qr-wrap{
   background:var(--panel,#191b1e);border:.2rem solid var(--line,#2c2f33);border-radius:1.6rem;
   padding:1.8rem;position:relative;overflow:visible;
 }
-.t9-kp-wrap{flex:0 0 44rem;width:44rem;min-height:46rem}
-.t9-cd-wrap{flex:0 0 34rem;width:34rem;min-height:46rem}
-.t9-qr-wrap{flex:0 0 44rem;width:44rem;min-height:46rem;display:flex;flex-direction:column;align-items:center;text-overflow:ellipsis}
+.t9-kp-wrap{flex:0 0 52rem;width:52rem;min-height:52rem}
+.t9-cd-wrap{flex:1 1 auto;min-width:0;min-height:52rem}
+.t9-qr-wrap{flex:0 0 52rem;width:52rem;min-height:52rem;display:flex;flex-direction:column;align-items:center;text-overflow:ellipsis}
 .t9-title{font-size:1.8rem;color:var(--accent,#ffb400);font-weight:700;margin-bottom:1.2rem;white-space:nowrap}
 .t9-str{
   font-size:2.2rem;color:var(--text,#fff);font-weight:700;letter-spacing:.2rem;
   min-height:3.4rem;line-height:3.4rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 }
-/* 九宫格 3x3 */
-.t9-grid{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(3,1fr);gap:1rem;height:32rem;margin-top:.8rem}
+/* 12 宫格 3x4（position:relative 作为扇形 SVG 层的定位基准） */
+.t9-grid{display:grid;grid-template-columns:repeat(3,1fr);grid-template-rows:repeat(4,1fr);gap:.9rem;height:38rem;margin-top:.8rem;position:relative}
 .t9-key{
   position:relative;background:var(--card,#202329);border:.2rem solid var(--line,#33373d);
   border-radius:1.2rem;display:flex;flex-direction:column;align-items:center;justify-content:center;
@@ -1153,20 +1155,23 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .t9-letters{font-size:1.3rem;color:var(--muted,#9aa0a6);letter-spacing:.2rem;margin-top:.4rem}
 .t9-key.is-focus .t9-num,.t9-key.is-focus .t9-letters{color:var(--accent,#ffb400)}
 .t9-tip{font-size:1.4rem;color:var(--muted,#8a9099);margin-top:1.2rem;text-align:center}
-/* 扇形候选：以聚焦键中心为圆心，上/左/右 或 上/右/下/左 四个环形扇区 */
-.t9-fan{
-  position:absolute;width:5.6rem;height:5.6rem;line-height:5.6rem;text-align:center;
-  font-size:2rem;font-weight:800;color:var(--muted,#cfd3d9);
-  background:var(--card,#242830);border:.2rem solid var(--line,#3a3f47);
-  border-radius:50%;z-index:5;box-shadow:0 .4rem 1.6rem rgba(0,0,0,.6);
-}
-.t9-fan.on{background:var(--accent,#ffb400);border-color:var(--accent,#ffb400);color:#1a1a1a}
-.t9-fan.up{top:-4.6rem;left:50%;margin-left:-2.8rem}
-.t9-fan.down{bottom:-4.6rem;left:50%;margin-left:-2.8rem}
-.t9-fan.left{left:-4.6rem;top:50%;margin-top:-2.8rem}
-.t9-fan.right{right:-4.6rem;top:50%;margin-top:-2.8rem}
+/* 扇形候选：覆盖在九宫格上的 SVG 环形扇区层，仅按 OK 展开后绘制。
+   pointer-events:none 让焦点/点击穿透到数字键；overflow:visible 允许扇区溢出格子。 */
+.t9-fan-layer{position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;z-index:6;overflow:visible}
+.t9-fan-seg{fill:var(--card,#2b3038);stroke:var(--line,#5a616b);stroke-width:.5}
+.t9-fan-seg.on{fill:var(--accent,#ffb400);stroke:var(--accent,#ffb400);stroke-width:.6}
+.t9-fan-txt{font-size:2.2rem;font-weight:800;fill:var(--muted,#cfd3d9);text-anchor:middle;dominant-baseline:central}
+.t9-fan-txt.on{fill:#1a1a1a}
+/* 扇形中心圆：当前数字本身，默认选中（金色实心） */
+.t9-fan-center{fill:var(--card,#2b3038);stroke:var(--line,#5a616b);stroke-width:.5}
+.t9-fan-center.on{fill:var(--accent,#ffb400);stroke:var(--accent,#ffb400);stroke-width:.7}
+.t9-fan-center-txt{font-size:2.6rem;font-weight:800;fill:var(--muted,#cfd3d9);text-anchor:middle;dominant-baseline:central}
+.t9-fan-center-txt.on{fill:#1a1a1a}
+/* 删除 / 清空键：与数字键区分 */
+.t9-key.t9-act .t9-num{font-size:2.4rem}
+.t9-key.t9-act .t9-letters{color:var(--accent,#ffb400)}
 /* 候选竖矩形：标题列表 */
-.t9-cand-list{display:flex;flex-direction:column;gap:.8rem;height:36rem;overflow:hidden}
+.t9-cand-list{display:flex;flex-direction:column;gap:.8rem;height:42rem;overflow:hidden}
 .t9-cand{
   display:flex;align-items:center;gap:1rem;background:var(--card,#202329);
   border:.2rem solid transparent;border-radius:1rem;padding:1rem 1.2rem;
@@ -1179,10 +1184,10 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .t9-cand-empty{font-size:1.6rem;color:var(--muted,#7d838b);padding:2rem 0;text-align:center}
 /* 扫码卡：二维码放大填满 */
 .t9-qr-wrap .qr,
-.t9-qr-wrap .search-qr .qr{width:32rem;height:32rem}
+.t9-qr-wrap .search-qr .qr{width:38rem;height:38rem}
 .t9-qr-wrap .qr svg{width:100%;height:100%;display:block}
 .t9-qr-wrap .cap,.t9-qr-wrap .search-qr .cap{font-size:1.4rem;color:var(--muted,#9aa0a6);text-align:center;margin-top:1.2rem;line-height:1.5}
-.t9-qr-wrap .empty-qr{width:32rem;min-height:32rem;display:flex;align-items:center;justify-content:center;font-size:1.6rem;color:var(--muted)}
+.t9-qr-wrap .empty-qr{width:38rem;min-height:38rem;display:flex;align-items:center;justify-content:center;font-size:1.6rem;color:var(--muted)}
 /* 下半屏结果大卡片：整体裹住，高度随结果数量自适应 */
 .t9-results{
   background:var(--panel,#191b1e);border:.2rem solid var(--line,#2c2f33);border-radius:1.6rem;

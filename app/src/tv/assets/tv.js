@@ -151,7 +151,7 @@ var state = {
   feedId: '',
   search: { query: '', items: null, filter: 'all', pending: false, lastQuery: '' },
   /* 九宫格 T9 输入：拼音首字母串 + 候选。扫码推来的汉字直接走完整搜索，不经这里。 */
-  t9: { str: '', focusKey: '5', fanIdx: 1, cands: [], loading: false, requestId: 0 },
+  t9: { str: '', focusKey: '5', fanIdx: -1, fanOpen: false, cands: [], loading: false, requestId: 0 },
   library: null,
   libraryTab: 'history',
   nas: null,            /* NAS 下载任务列表 */
@@ -2475,7 +2475,10 @@ var T9_KEYS = [
   { n: '1', letters: '，。：？' },   /* 4 个常用符号 */
   { n: '2', letters: 'ABC' }, { n: '3', letters: 'DEF' },
   { n: '4', letters: 'GHI' }, { n: '5', letters: 'JKL' }, { n: '6', letters: 'MNO' },
-  { n: '7', letters: 'PQRS' }, { n: '8', letters: 'TUV' }, { n: '9', letters: 'WXYZ' }
+  { n: '7', letters: 'PQRS' }, { n: '8', letters: 'TUV' }, { n: '9', letters: 'WXYZ' },
+  { n: 'del', letters: '', action: 'del' },   /* 第10键：删除一格 */
+  { n: '0', letters: '！.@' },                 /* 第11键：3 个符号候选 */
+  { n: 'clr', letters: '', action: 'clr' }     /* 第12键：清空全部 */
 ];
 /* 扇形方向（与概念图一致）：3 候选上/左/右，4 候选上/右/下/左 */
 function t9FanDirs(len) { return len === 4 ? ['up', 'right', 'down', 'left'] : ['up', 'left', 'right']; }
@@ -2485,29 +2488,74 @@ function t9KeyOf(n) {
 }
 function t9Letters(n) { return t9KeyOf(n).letters.split(''); }
 
-/* 九宫格面板 HTML。数字键带 data-focusable，扇形层绝对定位在聚焦键上方。 */
+/* 扇形几何：环形扇区（与概念图一致）。角度 0°=右、逆时针为负（上=-90）。 */
+function t9Polar(cx, cy, r, deg) {
+  var a = deg * Math.PI / 180;
+  return [cx + r * Math.cos(a), cy + r * Math.sin(a)];
+}
+function t9Sector(cx, cy, ri, ro, a0, a1) {
+  var large = (a1 - a0) > 180 ? 1 : 0;
+  var p1 = t9Polar(cx, cy, ro, a0), p2 = t9Polar(cx, cy, ro, a1);
+  var p3 = t9Polar(cx, cy, ri, a1), p4 = t9Polar(cx, cy, ri, a0);
+  return 'M ' + p1[0].toFixed(2) + ' ' + p1[1].toFixed(2)
+    + ' A ' + ro + ' ' + ro + ' 0 ' + large + ' 1 ' + p2[0].toFixed(2) + ' ' + p2[1].toFixed(2)
+    + ' L ' + p3[0].toFixed(2) + ' ' + p3[1].toFixed(2)
+    + ' A ' + ri + ' ' + ri + ' 0 ' + large + ' 0 ' + p4[0].toFixed(2) + ' ' + p4[1].toFixed(2) + ' Z';
+}
+/* 3 扇区顺序：上/左/右；4 扇区顺序：上/右/下/左（与 t9FanDirs 一致） */
+var T9_DIR3 = [{ a0: -135, a1: -45, mid: -90 }, { a0: 135, a1: 225, mid: 180 }, { a0: -45, a1: 45, mid: 0 }];
+var T9_DIR4 = [{ a0: -135, a1: -45, mid: -90 }, { a0: -45, a1: 45, mid: 0 }, { a0: 45, a1: 135, mid: 90 }, { a0: 135, a1: 225, mid: 180 }];
+
+/* 九宫格面板 HTML。数字键带 data-focusable；扇形用独立 SVG 层，仅 fanOpen 时绘制。 */
 function t9PanelMarkup() {
   var html = '<div class="t9-panel">'
     + '<div class="t9-title">九宫格输入 · 拼音首字母</div>'
-    + '<div class="t9-str" id="t9-str">' + (state.t9.str ? esc(state.t9.str) : '按数字键开始') + '</div>'
-    + '<div class="t9-grid">';
+    + '<div class="t9-str" id="t9-str">' + esc(state.t9.str) + '</div>'
+    + '<div class="t9-grid" id="t9-grid">';
   for (var i = 0; i < T9_KEYS.length; i++) {
     var k = T9_KEYS[i];
     var on = k.n === state.t9.focusKey;
-    html += '<div class="t9-key' + (on ? ' is-focus' : '') + '" data-focusable data-key="t9:' + k.n + '">'
-      + '<b class="t9-num">' + k.n + '</b><span class="t9-letters">' + esc(k.letters) + '</span>';
-    if (on) {
-      var ls = t9Letters(k.n), dirs = t9FanDirs(ls.length);
-      for (var j = 0; j < ls.length; j++) {
-        html += '<span class="t9-fan ' + dirs[j] + (j === state.t9.fanIdx ? ' on' : '') + '">' + esc(ls[j]) + '</span>';
-      }
-    }
-    html += '</div>';
+    var num = k.action === 'del' ? '⌫' : (k.action === 'clr' ? '✕' : k.n);
+    var sub = k.action === 'del' ? '删除' : (k.action === 'clr' ? '清空' : esc(k.letters));
+    html += '<div class="t9-key' + (on ? ' is-focus' : '') + (k.action ? ' t9-act' : '') + '" data-focusable data-key="t9:' + k.n + '">'
+      + '<b class="t9-num">' + num + '</b><span class="t9-letters">' + sub + '</span>'
+      + '</div>';
   }
-  html += '</div>'
-    + '<div class="t9-tip">方向键选字母 · 确认输入 · 返回退格</div>'
+  html += '<svg class="t9-fan-layer" id="t9-fan-layer" viewBox="0 0 100 100" preserveAspectRatio="none"></svg>'
+    + '</div>'
     + '</div>';
   return html;
+}
+
+/* 按 OK 展开扇形后，以聚焦数字键为圆心画环形扇区（3 或 4 个字母扇区）。 */
+function t9DrawFan() {
+  var svg = document.getElementById('t9-fan-layer');
+  var grid = document.getElementById('t9-grid');
+  if (!svg || !grid) return;
+  var k = t9KeyOf(state.t9.focusKey);
+  if (!state.t9.fanOpen || k.action) { svg.innerHTML = ''; return; }
+  var key = grid.querySelector('[data-key="t9:' + state.t9.focusKey + '"]');
+  if (!key) { svg.innerHTML = ''; return; }
+  var ls = t9Letters(state.t9.focusKey);
+  var dirs = ls.length === 4 ? T9_DIR4 : T9_DIR3;
+  var cx = key.offsetLeft + key.offsetWidth / 2;
+  var cy = key.offsetTop + key.offsetHeight / 2;
+  var ro = Math.min(key.offsetWidth, key.offsetHeight) * 0.72;
+  var ri = ro * 0.46;
+  svg.setAttribute('viewBox', '0 0 ' + grid.offsetWidth + ' ' + grid.offsetHeight);
+  var out = '';
+  for (var i = 0; i < ls.length; i++) {
+    var d = dirs[i];
+    var on = (i === state.t9.fanIdx);
+    var p = t9Polar(cx, cy, (ri + ro) / 2, d.mid);
+    out += '<path class="t9-fan-seg' + (on ? ' on' : '') + '" data-i="' + i + '" d="' + t9Sector(cx, cy, ri, ro, d.a0, d.a1) + '"/>';
+    out += '<text class="t9-fan-txt' + (on ? ' on' : '') + '" x="' + p[0].toFixed(2) + '" y="' + p[1].toFixed(2) + '">' + esc(ls[i]) + '</text>';
+  }
+  /* 中心圆：显示当前数字本身，默认选中（fanIdx=-1）。按确认直接键入这个数字。 */
+  var centerOn = (state.t9.fanIdx < 0);
+  out += '<circle class="t9-fan-center' + (centerOn ? ' on' : '') + '" cx="' + cx + '" cy="' + cy + '" r="' + (ri * 0.92).toFixed(2) + '"/>';
+  out += '<text class="t9-fan-center-txt' + (centerOn ? ' on' : '') + '" x="' + cx + '" y="' + cy + '">' + esc(state.t9.focusKey) + '</text>';
+  svg.innerHTML = out;
 }
 
 /* 候选标题卡片 HTML */
@@ -2574,6 +2622,7 @@ function updateT9Panels() {
   var cd = document.getElementById('t9-cd');
   if (kp) kp.innerHTML = t9PanelMarkup();
   if (cd) cd.innerHTML = t9CandMarkup();
+  t9DrawFan();
   if (state.route === 'search') { restoreFocus(); }
 }
 
@@ -2589,6 +2638,7 @@ function t9PickCand(i) {
 
 /* 判断焦点是否在九宫格区域 */
 function t9FocusInfo() {
+  /* 扇形层自己不带焦点（pointer-events:none），焦点永远在数字键或候选上 */
   var el = document.querySelector('.is-focused');
   if (!el) return null;
   var key = el.getAttribute && el.getAttribute('data-key');
@@ -2599,17 +2649,19 @@ function t9FocusInfo() {
 }
 
 /* 输入一个字母后，焦点回落到数字 5（用户要求：每次确定接方向键后焦点自动回到 5） */
-function t9ReturnToFive() {
-  state.t9.focusKey = '5';
-  state.t9.fanIdx = 1;
-  var el = document.querySelector('[data-key="t9:5"]');
+/* 输入完成：焦点停留在当前数字键（不跳回 5），方便同一个键连续输入；扇形收起、中心默认选中 */
+function t9AfterInput() {
+  state.t9.fanIdx = -1;
+  state.t9.fanOpen = false;
+  var el = document.querySelector('[data-key="t9:' + state.t9.focusKey + '"]');
   if (el) focusElement(el, true);
+  t9DrawFan();
 }
 
-/* 返回键在九宫格里的处理：有输入→退格；否则交还全局 */
+/* 返回键在九宫格里的处理：扇形开着→收起；否则有输入→退格；再 otherwise 交还全局 */
 function t9HandleBack() {
   if (state.route !== 'search' || !t9FocusInfo()) return false;
-  if (state.t9.str) { t9Backspace(); return true; }
+  if (state.t9.fanOpen) { state.t9.fanOpen = false; updateT9Panels(); return true; }
   return false;
 }
 
@@ -4135,24 +4187,53 @@ window.veyraTvKey = function (code) {
     return;
   }
 
-  /* ---- 九宫格 T9 输入拦截（搜索页上半屏三卡）---- */
+  /* ---- 九宫格 T9 输入拦截（搜索页上半屏三卡）----
+     扇形默认关闭：方向键交给全局 move() 正常切数字键/切卡片，只有 OK 展开扇形。
+     扇形展开后：方向键选字母（高亮扇区），OK 输入并收起，返回收起不输入。 */
   if (state.route === 'search' && !overlay) {
     var t9i = t9FocusInfo();
     if (t9i) {
       var isOK = (code === 23 || code === 66 || code === 160);
+      var dirOf = { 19: 'up', 20: 'down', 21: 'left', 22: 'right' };
       if (t9i.type === 'key') {
-        var key = state.t9.focusKey;
-        var ls = t9Letters(key), dirs = t9FanDirs(ls.length);
-        var dirOf = { 19: 'up', 20: 'down', 21: 'left', 22: 'right' };
-        if (dirOf[code]) {
-          var idx = dirs.indexOf(dirOf[code]);
-          if (idx >= 0 && idx < ls.length) { t9Input(ls[idx]); t9ReturnToFive(); }
-          return;
-        }
-        if (isOK) {
-          var pick = ls[state.t9.fanIdx] || ls[0];
-          t9Input(pick); t9ReturnToFive();
-          return;
+        /* 用真实焦点键 t9i.n 判断，不能用 state.t9.focusKey（它可能停在 5） */
+        var curN = t9i.n;
+        var k = t9KeyOf(curN);
+        /* 删除 / 清空键：按 OK 直接执行，不弹扇形；方向键照常导航 */
+        if (k.action) {
+          if (isOK) {
+            if (k.action === 'del') t9Backspace();
+            else if (k.action === 'clr') t9Clear();
+            return;
+          }
+          /* 方向键落到下面的 move() 做正常导航 */
+        } else {
+          var ls = t9Letters(curN);
+          var dirs = t9FanDirs(ls.length);
+          if (state.t9.fanOpen) {
+            /* 扇形开着：方向键选字母（只高亮，不输入） */
+            if (dirOf[code]) {
+              var idx = dirs.indexOf(dirOf[code]);
+              if (idx >= 0 && idx < ls.length) { state.t9.fanIdx = idx; t9DrawFan(); }
+              return;
+            }
+            if (isOK) {
+              /* fanIdx=-1 → 中心数字本身；否则选中的扇区字母 */
+              var pick = state.t9.fanIdx < 0 ? curN : (ls[state.t9.fanIdx] || curN);
+              state.t9.fanOpen = false;
+              t9Input(pick); t9AfterInput();
+              return;
+            }
+          } else {
+            /* 扇形关着：OK 展开（中心数字默认选中）；方向键不拦截，落到 move() 导航 */
+            if (isOK) {
+              state.t9.focusKey = curN;   /* 同步真实焦点，供扇形绘制/键盘定位 */
+              state.t9.fanOpen = true;
+              state.t9.fanIdx = -1;
+              updateT9Panels();
+              return;
+            }
+          }
         }
       } else if (t9i.type === 'cand') {
         if (isOK) { t9PickCand(t9i.i); return; }
@@ -4204,7 +4285,7 @@ window.veyraTvKey = function (code) {
 };
 
 window.hgBack = function () {
-  if (t9HandleBack()) return true;   /* 九宫格输入中：退格 */
+  if (t9HandleBack()) return true;   /* 九宫格输入中：收起扇形 */
   if (activeReserveNotice()) { closeReserveNotice(); return true; }
   if (epMenu) { closeEpMenu(); return true; }
   if (seasonPanel) { closeSeasonMenu(); restoreFocus(); return true; }
