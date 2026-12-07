@@ -3489,7 +3489,7 @@ function popReturningDetail() {
   return true;
 }
 
-function openDetail(id) {
+function openDetail(id, seedHint) {
   if (id == null) return;
   var ticket = ++detailTicket;
   var wanted = String(id);
@@ -3527,6 +3527,11 @@ function openDetail(id) {
       if (!seedTitle) seedTitle = seasonPick.getAttribute('data-title') || '';
     }
   }
+  /* 季选择点击时 closeSeasonMenu() 已经把 .season-item 从 DOM 移走了，上面那句兜底
+     只能覆盖「从别处残留的同 id 季按钮」这类巧合；常规路径靠调用方在关菜单前
+     读出来的 seedHint。显式传入的封面/标题优先级最高，详情接口那张坏 cover 必须被它盖掉。 */
+  if (seedHint && seedHint.cover) seedCover = seedHint.cover;
+  if (seedHint && seedHint.title && !seedTitle) seedTitle = seedHint.title;
   applyBackdropMode();
   if (seed && seed.src) setBackdrop(seed.src, seed.getAttribute('data-cover'));
   else if (seedCover) {
@@ -3818,13 +3823,19 @@ document.addEventListener('click', function (event) {
   var seasonPick = target.closest('[data-season-id]');
   if (seasonPick) {
     var seasonId = seasonPick.getAttribute('data-season-id');
+    /* closeSeasonMenu() 会把整个 .season-item 从 DOM 里删掉，openDetail 事后再按
+       data-season-id 去找就拿不到封面了 —— 详情接口的 cover 常是「非空但坏」的
+       URL，seed 一空就没东西覆盖它，大图和背景一起破/黑。所以关菜单前先把这张
+       季按钮上的封面和标题抠出来，作为显式 seed 传给 openDetail。 */
+    var seasonCover = seasonPick.getAttribute('data-cover') || '';
+    var seasonTitle = seasonPick.getAttribute('data-title') || '';
     closeSeasonMenu();
     /* 在另一季的详情页里换季，同样是「下一层」：返回要回到刚才那一季 */
     if (seasonId && state.route === 'detail' && String((state.detail && state.detail.id) || '') !== String(seasonId)) {
       keepReturningDetail();
       parkDetailOverlays();
     }
-    if (seasonId) openDetail(seasonId);
+    if (seasonId) openDetail(seasonId, { cover: seasonCover, title: seasonTitle });
     return;
   }
   var seriesCard = target.closest('[data-series]');
