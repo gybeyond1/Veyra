@@ -3448,14 +3448,19 @@ function renderDetail() {
   const loading = state.detailLoading;
   const emptyEp = !loading && !asArray(data.episodes).filter(item => Number(item.number) > 0).length;
   window.AndroidHost?.setDetailMode?.(true);
-  const meta = loading ? '正在获取内容…' : [data.score, detailMetaText(data)].filter(Boolean).join(' · ');
+  /* 首帧即使还在等剧集，也用 seed 里已有的集数/评分为 meta，别显示「正在获取内容…」；
+     剧集区是唯一必须等异步的部分。 */
+  const meta = [data.score, detailMetaText(data)].filter(Boolean).join(' · ') || (loading ? '正在获取内容…' : '');
+  /* 外面卡片那张已解码的封面：直接给详情封面/背景带上 src，命中 loadCoverInto「已有 src 放行」，
+     跳过 getCover 往返 + 解码，点进来就是那张图本身，不再闪灰白。 */
+  const seedSrc = state.coverSeedSrc && data.cover ? ` src="${esc(state.coverSeedSrc)}"` : '';
   content.innerHTML = `<div class="detail-page detail-v2">
-    <div class="detail-blur-bg" aria-hidden="true"><img data-cover="${esc(data.cover)}" alt=""></div>
-    <div class="detail-art"><img data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><div class="detail-v2-head"><div class="detail-v2-head-inner"><h1>${esc(data.title)}</h1>
+    <div class="detail-blur-bg" aria-hidden="true"><img${seedSrc} data-cover="${esc(data.cover)}" alt=""></div>
+    <div class="detail-art"><img${seedSrc} data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><div class="detail-v2-head"><div class="detail-v2-head-inner"><h1>${esc(data.title)}</h1>
     <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span><span class="detail-meta-producer" data-producer-slot></span></p></div></div>
     <div class="detail-ep-head detail-desc-head"><h2>简介</h2></div>
     <div class="detail-desc-wrap"><p class="detail-description">${esc(indentDescription(data.description || ''))}</p></div>
-    <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${loading ? '正在加载…' : emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
+    <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
     ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes">${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
   hydrateImages();
   ensureDetailFilled();
@@ -4764,6 +4769,15 @@ async function goDetail(id, trigger, seed) {
     detailCard = null;
   }
   const entrySource = fromDetail || (bannerChanging && trigger?.closest('.hero')) ? null : HGCardTransition.capture(trigger);
+  /* 复用外面那张已解码封面的 data URL：capture 已拿到卡片 img 的 currentSrc。
+     详情封面/背景直接带这个 src，loadCoverInto 见「已有 src」就放行，零解码等待、
+     不再从灰白 shimmer 过渡进来。详情互跳没有转场 capture，也从种子卡片找一张已加载的图兜底。 */
+  let seedCoverSrc = entrySource?.image || '';
+  if (!seedCoverSrc && trigger) {
+    const seedImg = trigger.closest?.('.film-card,.history-card,.hero,.category-spotlight')?.querySelector?.('.hero-slide:last-child img,img[data-cover]');
+    if (seedImg?.naturalWidth) seedCoverSrc = seedImg.currentSrc || seedImg.src || '';
+  }
+  state.coverSeedSrc = seedCoverSrc;
   rememberScreen();
   if (!fromDetail) {
     state.previous = {
@@ -4788,6 +4802,14 @@ async function goDetail(id, trigger, seed) {
   if (state.detail && state.detail.title) rememberTitleCover(state.detail.title, reliableDetailCover(state.detail));
   scroll.scrollTop = 0;
   updateCompact();
+  /* 首帧直出：先等本地缓存（本地桥接，通常几十毫秒），命中就用完整详情数据渲染，
+     不再先画一屏「正在获取内容…/正在加载…/正在获取选集…」骨架再重绘。
+     fresh 请求与缓存并行发出，不额外增加整体等待时间。 */
+  const refreshing = api('detail', { id });
+  const cached = await api('cached', { key: `detail:${id}` }).catch(() => null);
+  if (token !== routeToken) return;
+  const hasDetailData = Boolean(cached?.data);
+  if (hasDetailData) { state.detail = keepCardFields(cached.data, state.detail); state.detailLoading = false; }
   renderDetail();
   if (entrySource) {
     detailCard = new HGCardTransition({
@@ -4797,11 +4819,6 @@ async function goDetail(id, trigger, seed) {
     });
     detailCard.open();
   }
-  const refreshing = api('detail', { id });
-  const cached = await api('cached', { key: `detail:${id}` }).catch(() => null);
-  if (token !== routeToken) return;
-  let hasDetailData = Boolean(cached?.data);
-  if (hasDetailData) { state.detail = keepCardFields(cached.data, state.detail); state.detailLoading = false; renderDetail(); }
   api('bookmark-state', { id }).then(saved => { if (token === routeToken) { state.bookmarked = saved; if (state.detail) renderDetail(); } }).catch(() => {});
   try { const fresh = await refreshing; if (token === routeToken) { state.detail = keepCardFields(fresh, state.detail); state.detailLoading = false; renderDetail(); } }
   catch (error) { if (!hasDetailData && token === routeToken) { state.detailLoading = false; renderError(error, 'detail'); } }
