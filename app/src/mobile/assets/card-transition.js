@@ -178,7 +178,12 @@
       if (p === this.lastShape) return;
       this.lastShape = p;
       this.extras.style.opacity = String((1 - p) * (1 - p));
-      if (this.copy) this.copy.style.opacity = String(p * p);
+      /* 正文延后到卡片接近铺满(p>0.72)才淡入：中间态只留封面+标题+模糊背景，
+         不再把被压扁的简介/按钮/选集数字放慢给人看。返回时同一条曲线反向收起，
+         正文先淡出、再收卡片。模糊背景不藏——它本就是详情页的沉浸底，
+         藏着会让放大中的卡片变纯白块，reveal 落地时还会突然跳出来。 */
+      const contentFade = clamp((p - 0.72) / 0.28);
+      if (this.copy) this.copy.style.opacity = String(contentFade);
       if (this.back) this.back.style.opacity = String(p * p);
       const sourceArt = { x: this.source.art.x - this.source.bounds.x, y: this.source.art.y - this.source.bounds.y,
         w: this.source.art.w, h: this.source.art.h };
@@ -224,12 +229,12 @@
         this.reveal();
       };
       if (this.reduced) { finish(); return; }
-      /* 缓一点的展开/收起：从原来的 300/34（高刚度临界阻尼，约 250ms 就到位，手感生硬）
-         改成接近临界阻尼的低刚度弹簧。开详情 120/22，约 400ms 顺滑铺满、无回弹突停；
-         返回 200/28，约 280ms 收回但仍比原来从容。阻尼比≈1，靠降低刚度延长时间而不是
-         靠欠阻尼回弹，避免 overshootClamping 把回弹钳成「到位后突然停住」的另一种生硬。 */
+      /* 展开/收起弹簧：折中刚度，到位约 300ms（比最初 300/34 的 250ms 略缓，比上一版
+         120/22 的 393ms 利落），阻尼比≈1 无回弹突停。配合 draw() 里正文延后淡入 ——
+         上一版只调慢弹簧，反而把「缩着整页详情内容」的中间态放慢给人看，又乱又难看；
+         现在中间态只有封面+标题+模糊底，铺满后才淡入正文。 */
       this.spring = FlipToolkit.spring({
-        config: { stiffness: closing ? 200 : 120, damping: closing ? 28 : 22, overshootClamping: true },
+        config: { stiffness: closing ? 240 : 180, damping: closing ? 26 : 24, overshootClamping: true },
         onUpdate: p => this.draw(interpolate(start, target, clamp(p))), onComplete: finish
       });
     }
