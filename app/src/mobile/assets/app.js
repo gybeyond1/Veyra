@@ -923,7 +923,9 @@ function getCover(url, w = 0) {
 /* 按图片用途给目标宽度：轮播大图 960、详情海报 640、其余网格小图 300。 */
 function coverWidthFor(image) {
   if (image.classList.contains('hero-image') || image.closest('.hero-slide,.category-spotlight')) return 960;
-  if (image.closest('.detail-art')) return 640;
+  // 详情封面缩略图只有 150×208，用 300 与列表封面同宽 → 命中外面已加载过的 url@300 缓存，
+  // 点进来即刻出图；用 640 会缓存 miss 重新取图，出现「外面有封面、进来却要等」的空窗。
+  if (image.closest('.detail-art')) return 300;
   return 300;
 }
 async function loadCoverInto(image) {
@@ -957,6 +959,17 @@ async function loadCoverInto(image) {
     poster?.classList.add('has-image');
     delete image.dataset.retryAfter;
     if (image.classList.contains('hero-image')) applyBannerPalette(image);
+    // 详情封面加载完就把它交给同一页的模糊背景，背景不必再发一次取图/解码：
+    // 两者同源同宽，直接复用 src，封面一出来背景就跟着出，消除「背景慢半拍」。
+    if (image.closest('.detail-art')) {
+      const bg = image.closest('.detail-page')?.querySelector('.detail-blur-bg img[data-cover]');
+      if (bg && !bg.getAttribute('src') && bg.dataset.cover === url) {
+        bg.dataset.loading = '1';
+        bg.onload = bg.onerror = null;
+        bg.src = data;
+        delete bg.dataset.loading;
+      }
+    }
   } catch (error) {
     coverRequests.delete(coverKey(url) + '@' + coverW);
     if (image.isConnected) {
@@ -3442,7 +3455,7 @@ function renderDetail() {
     <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span><span class="detail-meta-producer" data-producer-slot></span></p></div></div>
     <div class="detail-ep-head detail-desc-head"><h2>简介</h2></div>
     <div class="detail-desc-wrap"><p class="detail-description">${esc(indentDescription(data.description || ''))}</p></div>
-    <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${loading ? '正在加载…' : emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : resumeLabel()}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
+    <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${loading ? '正在加载…' : emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
     ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes">${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
   hydrateImages();
   ensureDetailFilled();
@@ -3507,6 +3520,22 @@ function renderDetailExtras(host, result, data) {
     detailRelatedGroups.map((block, index) => block.group ? relatedGroupCard(block, index) : relatedCard(block.item)).join('')
   }</div></section>`;
   hydrateImages();
+  /* 相关作品等海报加载好再整体淡入：主内容（封面/背景/标题/简介/剧集）先出，
+     这里不抢跑。海报没到位时 .detail-extras 保持透明，避免深色模糊底上出现大块白片。
+     第一张海报到位即显示，网络差时 3.5s 兜底，绝不让它永远不出现。 */
+  if (!host.classList.contains('detail-extras')) return;
+  const imgs = [...host.querySelectorAll('img[data-cover]')];
+  if (!imgs.length) return;
+  host.classList.add('is-waiting');
+  let shown = false;
+  const show = () => { if (!shown) { shown = true; host.classList.remove('is-waiting'); } };
+  let loaded = 0;
+  imgs.forEach(img => {
+    const tick = () => { if (++loaded >= 1) show(); };
+    if (img.naturalWidth > 0) tick();
+    else { img.addEventListener('load', tick, { once: true }); img.addEventListener('error', tick, { once: true }); }
+  });
+  setTimeout(show, 3500);
 }
 
 /*
@@ -4932,7 +4961,15 @@ function resumeEpisode() { const plan = resumePlan(); return plan ? plan.episode
 function resumeRestart() { const plan = resumePlan(); return plan ? plan.restart : false; }
 function resumeLabel() {
   const plan = resumePlan();
-  return plan ? `继续播放 第${plan.episode}集` : '立即播放';
+  if (!plan) return '立即播放';
+  // 短剧按集算：显示「还剩多少集」，不写剩余分钟。
+  // 总集数优先取 episodeCount，其次取已加载的 episodes 长度。
+  const episodes = asArray(state.detail && state.detail.episodes).length;
+  const total = Math.max(Number(state.detail && state.detail.episodeCount) || 0, episodes);
+  if (total > 0 && plan.episode <= total) {
+    return `继续播放 · 还剩${total - plan.episode + 1}集`;
+  }
+  return `继续播放 第${plan.episode}集`;
 }
 
 async function openPlayer(episode = 1, restart = false) {

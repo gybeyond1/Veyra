@@ -1224,7 +1224,7 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .detail-v2 .detail-v2-head-inner{width:100%;min-width:0}
 .detail-v2 .detail-copy h1{
   font-size:20px;line-height:1.32;font-weight:800;letter-spacing:-.01em;
-  margin:0 0 8px;color:#f5f1ea;text-shadow:0 2px 10px rgba(0,0,0,.55);
+  margin:0 0 8px;color:#f5f1ea;
   display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden
 }
 .detail-v2 .detail-copy p{color:rgba(245,241,234,.82)}
@@ -1241,16 +1241,34 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .detail-v2 .detail-desc-wrap{margin-top:0}
 .detail-v2 .detail-description{color:rgba(245,241,234,.86);text-shadow:0 1px 6px rgba(0,0,0,.5)}
 .detail-v2 .detail-buttons{margin:18px 0 20px}
-.detail-v2 .detail-play{background:#3d7dff;color:#fff}
+/* 播放按钮：照实机参考图——淡蓝底 + 深蓝字 + 实心播放三角，扁平不透明 */
+.detail-v2 .detail-play{
+  background:#a8c8f7;color:#1a3a5c;border:0;
+  display:flex;align-items:center;justify-content:center;gap:8px;
+  font-weight:700
+}
+.detail-v2 .detail-play .play-icon{
+  width:18px;height:18px;flex:none;fill:currentColor;stroke:none
+}
 .detail-v2 .detail-producer-chip span{color:#f5f1ea}
 .detail-v2 .detail-ep-head h2,.detail-v2 .detail-section h2{color:#f5f1ea;text-shadow:0 1px 6px rgba(0,0,0,.5)}
 .detail-v2 .detail-ep-count,.detail-v2 .detail-section h2+.detail-related-grid .film-info{color:rgba(245,241,234,.7)}
 .detail-v2 .episode-grid button{background:rgba(255,255,255,.1);color:#f5f1ea;border:1px solid rgba(255,255,255,.14)}
 .detail-v2 .episode-grid button.active{background:#e9c46a;color:#2b1d04;border-color:#e9c46a}
 .detail-v2 .bookmark-button,.detail-v2 .detail-restart,.detail-v2 .detail-download,
-.detail-v2 .detail-ep-head .ep-range-btn,.detail-v2 .detail-ep-head span[style]{
+.detail-v2 .detail-ep-head .ep-picker-trigger,.detail-v2 .detail-ep-head span[style]{
   background:rgba(255,255,255,.1)!important;color:#f5f1ea!important;
   border-color:rgba(255,255,255,.18)!important
 }
+/* 分组下拉菜单同样压暗，跟详情页沉浸底协调 */
+.detail-v2 .ep-picker-menu{background:rgba(30,24,20,.96);border-color:rgba(255,255,255,.16)}
+.detail-v2 .ep-picker-menu button{color:#f5f1ea}
+.detail-v2 .ep-picker-menu button.selected{background:rgba(72,132,255,.42);color:#fff}
+/* 相关作品等海报加载好再整体淡入，加载中不出现白片 */
+.detail-v2 .detail-extras{transition:opacity .3s ease}
+.detail-v2 .detail-extras.is-waiting{opacity:0}
+.detail-v2 .detail-related-card .poster{background:rgba(255,255,255,.07)}
+.detail-v2 .detail-related-card .poster.loading:before{display:none}
+.detail-v2 .detail-related-card .poster-letter{color:rgba(245,241,234,.35)}
 .detail-v2 .detail-related-card .film-title{color:#f5f1ea}
 .detail-v2 .detail-related-card .film-info{color:rgba(245,241,234,.7)}
