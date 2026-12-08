@@ -5248,8 +5248,79 @@ let touching = false;   // 手指是否仍按在屏幕上：切页轨道的兜�
 
 // 目标页 DOM 缓存：key -> 节点克隆。滑动提交后写入，命中即免骨架。
 const swipePageCache = new Map();
+
+/* 【页面快照持久化】内存缓存 App 一重启就清空，冷启动第一次切到没访问过的子项仍是骨架，
+   加载过一遍才流畅。这里把真内容页的 DOM 快照落到 localStorage：冷启动先还原快照秒出
+   真内容（标题/布局/列表都在），fresh 数据回来由各 go*() 覆盖——用户要的「最新数据持久化、
+   新数据再覆盖」。图片 src 是 base64，绝不能落盘：存时去掉 src 只留 data-cover，落位后
+   hydrateImages 走原生 cover 磁盘缓存补图。带 LRU + 单条体积上限，防 localStorage 超限。 */
+const SNAP_KEY = 'veyra.swipe.snap.v1';
+const SNAP_MAX = 10;
+const SNAP_ITEM_MAX = 400000;
+let swipeSnapStore = null;
+function swipeSnapStoreGet() {
+  if (swipeSnapStore) return swipeSnapStore;
+  try {
+    swipeSnapStore = JSON.parse(localStorage.getItem(SNAP_KEY) || '{}');
+    if (!swipeSnapStore || typeof swipeSnapStore !== 'object' || Array.isArray(swipeSnapStore)) swipeSnapStore = {};
+  } catch (e) { swipeSnapStore = {}; }
+  return swipeSnapStore;
+}
+function swipeSnapStoreFlush() {
+  try { localStorage.setItem(SNAP_KEY, JSON.stringify(swipeSnapStore)); } catch (e) { }
+}
+function swipeSnapSave(key, node) {
+  if (!key || !node || node.classList.contains('skeleton-home') || node.classList.contains('swipe-skel')) return;
+  try {
+    const clone = node.cloneNode(true);
+    clone.querySelectorAll('img').forEach(img => {
+      img.removeAttribute('src');            // base64 不落盘，落位后按 data-cover 重新补图
+      // data-cover 正常是远端 URL（落位后据此补图）；个别源/老数据直接塞了 base64，
+      // 那种无法靠 URL 补图，落盘只会把 localStorage 撑爆，直接去掉让其走 fallback。
+      const dc = img.getAttribute('data-cover');
+      if (dc && dc.slice(0, 5) === 'data:') img.removeAttribute('data-cover');
+      delete img.dataset.loading;
+      delete img.dataset.retryAfter;
+      const poster = img.closest('.poster');
+      if (poster) poster.classList.remove('has-image', 'loading', 'fallback');
+    });
+    clone.querySelectorAll('video').forEach(v => { v.removeAttribute('src'); v.removeAttribute('poster'); });
+    const html = clone.outerHTML;
+    if (!html || html.length > SNAP_ITEM_MAX) return;
+    const store = swipeSnapStoreGet();
+    store[key] = { html, ts: Date.now() };
+    const keys = Object.keys(store);
+    if (keys.length > SNAP_MAX) {
+      keys.sort((a, b) => (store[a].ts || 0) - (store[b].ts || 0));
+      for (let i = 0; i < keys.length - SNAP_MAX; i++) delete store[keys[i]];
+    }
+    swipeSnapStoreFlush();
+  } catch (e) { }
+}
+function swipeSnapNode(key) {
+  const item = swipeSnapStoreGet()[key];
+  if (!item || !item.html) return null;
+  try {
+    const box = document.createElement('div');
+    box.innerHTML = item.html;
+    const node = box.firstElementChild;
+    if (!node || node.classList.contains('skeleton-home') || node.classList.contains('swipe-skel')) return null;
+    return node;
+  } catch (e) { return null; }
+}
+// 冷启动：把持久化的真内容页预热进内存缓存，第一次滑动就能命中，不再先闪骨架。
+function swipeSnapRestore() {
+  const store = swipeSnapStoreGet();
+  for (const key of Object.keys(store)) {
+    if (swipePageCache.has(key)) continue;
+    const node = swipeSnapNode(key);
+    if (node) swipePageCache.set(key, node);
+  }
+}
+
 let swipePrefetchBusy = false;
 let prefetchRetryTimer = 0;
+let prefetchDeferCount = 0;   // 封面在途门控的让行次数，超过上限强制预取一次（防冷启动永远取不到）
 // swipeSaveGuard： adopting 窗口内禁止 swipeSaveCurrent（见下方说明）
 // swipeAdopting： 告诉下一次 go*()“目标页 DOM 已经就位，别再渲染一遍”
 let swipeSaveGuard = false;
@@ -5319,24 +5390,28 @@ async function swipePrefetch(keyOrFn, prepare, render) {
       swipeOffstage.appendChild(clone);
       await swipePrimeImages(clone);  // 等离屏补图真正完成再入缓存：缓存里才有「已加载」的海报
       swipePageCache.set(key, clone);
+      swipeSnapSave(key, clone);      // 同步落一份持久化快照，冷启动可直接还原（new 数据后再覆盖）
       while (swipePageCache.size > 12) swipePageCache.delete(swipePageCache.keys().next().value);
     }
   } catch (error) { }
   swipePrefetchBusy = false;
 }
 
-async function swipePrefetchAll() {
+async function swipePrefetchAll(force = false) {
   if (swipePrefetchBusy || document.hidden || state.route === 'detail') return;
-  /* 网络繁忙降级：前台还有一堆封面/数据在途时不再后台预取其它底栏页。
-     后端合并、上游卡的时候，预取会和前台抢线程池、抢内存（每页克隆完整 DOM + 预解码
-     24 张海报），把本来就卡的界面拖到闪退。前台在途请求清零后再补预取，用户体验不受影响。 */
-  if (coverRequests.size > 8) {
+  /* 网络繁忙降级：前台还有一堆封面/数据在途时先让一让，别和前台抢线程池/内存
+     （每页克隆完整 DOM + 预解码 24 张海报），后端卡时抢资源曾把界面拖到闪退。
+     但冷启动封面常驻在途，无限推迟会让「剧场/漫剧」永远预取不到、滑动一直出骨架。
+     故加 retry 计数：让几轮（前台优先），仍清不掉就强制跑一次，快照兜住首滑。 */
+  if (!force && coverRequests.size > 8 && prefetchDeferCount < 3) {
+    prefetchDeferCount++;
     if (!prefetchRetryTimer) prefetchRetryTimer = setTimeout(() => {
       prefetchRetryTimer = 0;
       swipePrefetchAll().catch(() => { });
-    }, 2500);
+    }, 1800);
     return;
   }
+  prefetchDeferCount = 0;
   const homeJob = ['home', async () => {
     // 私密首页的数据是我们自己按「两个源站分类」拼的，本地快照就是它的缓存：
     // 不用再去问后端那个已经不再用于渲染的 /home（慢，而且形态对不上）
@@ -5467,7 +5542,9 @@ function swipeSaveCurrent() {
   // 但缓存仍持有引用，不会丢失、也无需重新加载图片。
   swipeCleanCloneImages(node);
   node.querySelectorAll('*').forEach(el => { if (el.style && el.style.visibility === 'hidden') el.style.visibility = ''; });
-  swipePageCache.set(swipeCacheKey(), node);
+  const ck = swipeCacheKey();
+  swipePageCache.set(ck, node);
+  swipeSnapSave(ck, node);   // 落位保存当前页时同步更新持久化快照（含最新数据）
   if (swipePageCache.size > 12) swipePageCache.delete(swipePageCache.keys().next().value);
 }
 
@@ -6739,8 +6816,13 @@ function startHome() {
   window.__bingeRestore && window.__bingeRestore();
   // 记忆没恢复成（内容源换了 / 私密模式 / 剧单失效）：立刻把首页还给传统形态
   if (state.binge) armBingeBootFallback(); else clearBingeBoot();
+  // 【快照还原】冷启动先把上次会话持久化的真内容页灌回内存缓存，第一次滑动直接命中，
+  // 不再先闪一帧骨架；fresh 数据到了各 go*() 会覆盖成最新内容。
+  try { swipeSnapRestore(); } catch (ignore) { }
   goHome().then(() => {
     window.__bingeRestore && window.__bingeRestore();   // 兜底：万一第一次没恢复成
+    // 首页就绪后立刻补预取（不再死等 5 秒），只补快照里还没有的页
+    scheduleSwipePrefetch(400);
   }).catch(() => { });
   setTimeout(() => checkUpdate(false), 3000);
 }
