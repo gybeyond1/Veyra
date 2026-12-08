@@ -4821,7 +4821,10 @@ async function goDetail(id, trigger, seed) {
   setRoute('detail'); state.detail = { ...state.sourceItem }; state.detailLoading = true; state.bookmarked = false;
   // title→cover 记录：NAS 老任务后端没存封面，下载列表渲染时按剧名兜底
   if (state.detail && state.detail.title) rememberTitleCover(state.detail.title, reliableDetailCover(state.detail));
-  scroll.scrollTop = 0;
+  /* 【修复·进详情跳一下】不要把真实列表归零放在 await 之前：缓存往返这几十毫秒里
+     转场层还没建立、真实 #scroll 仍可见，归零会让列表肉眼可见地跳到顶部；等转场层
+     起来后又用 translateY(-scrollTop) 快照还原回中段——慢放就是「跳一下又回来」。
+     归零推迟到下面转场层建立之后，那时真实 #scroll 已被 card-transition-active 遮住。 */
   updateCompact();
   /* 首帧直出：先等本地缓存（本地桥接，通常几十毫秒），命中就用完整详情数据渲染，
      不再先画一屏「正在获取内容…/正在加载…/正在获取选集…」骨架再重绘。
@@ -4839,6 +4842,13 @@ async function goDetail(id, trigger, seed) {
       onClose: () => { returnFromDetail(); trigger?.focus({ preventScroll: true }); }
     });
     detailCard.open();
+    /* open()→prepare() 已同步把真实列表 DOM 搬进转场快照、并给 #app 加 card-transition-active
+       把真实 #scroll 隐藏；此刻再把真实滚动位置归零，用户看不到跳变。转场快照的位置用的是
+       state.previous.scrollTop（上面归零前就记好了），不受这次归零影响。 */
+    scroll.scrollTop = 0;
+  } else {
+    /* 无转场层（详情互跳/banner 切换）：没有快照遮挡，直接归零即可。 */
+    scroll.scrollTop = 0;
   }
   api('bookmark-state', { id }).then(saved => { if (token === routeToken) { state.bookmarked = saved; if (state.detail) renderDetail(); } }).catch(() => {});
   try { const fresh = await refreshing; if (token === routeToken) { state.detail = keepCardFields(fresh, state.detail); state.detailLoading = false; renderDetail(); } }
