@@ -7,6 +7,23 @@ let requestNumber = 0;
 let contentSource = 'hongguo';
 let contentReady;
 const bridgeInstance = Date.now() + '-' + Math.random().toString(36).slice(2);
+/*
+ * View Transitions：底栏页、剧场/漫剧榜单、我的子页互相切换时的整页交叉淡入。
+ * 老 WebView（Chrome≤87）没有 startViewTransition，直接执行更新降级；
+ * 同一时刻只允许一个 VT，快速连点时后续切换走直接更新，避免打断动画。
+ */
+const supportsViewTransition = () => typeof document.startViewTransition === 'function';
+let vtRunning = false;
+function withViewTransition(update) {
+  if (!supportsViewTransition() || vtRunning) { update(); return; }
+  vtRunning = true;
+  let vt;
+  try { vt = document.startViewTransition(() => { update(); }); }
+  catch (e) { vtRunning = false; update(); return; }
+  const unlock = () => { vtRunning = false; };
+  vt.finished?.then(unlock, unlock);
+  vt.ready?.catch(unlock);
+}
 const privateMode = () => contentSource === 'huangguo';
 /* 当前私密源 id：切源后整个页面会 reload，所以启动时读一次就固定了 */
 const currentSiteId = () => (state.privateSite && state.privateSite.id) || '';
@@ -5959,9 +5976,11 @@ scroll.addEventListener('touchcancel', () => {
 function navigateDock(tab, keepScroll = false, toTop = false) {
   try { swipeSaveCurrent(); } catch (ignore) { }   // 点底栏离开时也存一份，滑动回来能直接秒出
   if (state.route === 'detail') state.previous = null;
-  if (tab === 'home') goHome(keepScroll, toTop);
-  else if (tab === 'library') goLibrary('history', keepScroll, toTop);
-  else goCategory(tab, state.sub[tab], false, keepScroll, toTop);
+  withViewTransition(() => {
+    if (tab === 'home') goHome(keepScroll, toTop);
+    else if (tab === 'library') goLibrary('history', keepScroll, toTop);
+    else goCategory(tab, state.sub[tab], false, keepScroll, toTop);
+  });
 }
 
 function tapDock(button) {
@@ -6393,7 +6412,12 @@ function showMergeInProgress(id) {
   const nav = event.target.closest('[data-nav]');
   if (nav) { tapDock(nav); return; }
   const libraryTab = event.target.closest('[data-library-tab]');
-  if (libraryTab) { state.libraryTab = libraryTab.dataset.libraryTab; syncLibraryTabs(); paintLibraryBody(); scroll.scrollTop = 0; return; }
+  if (libraryTab) {
+    withViewTransition(() => {
+      state.libraryTab = libraryTab.dataset.libraryTab; syncLibraryTabs(); paintLibraryBody(); scroll.scrollTop = 0;
+    });
+    return;
+  }
   if (event.target.closest('[data-all-history]')) { state.libraryQuery = ''; goLibrary('history'); return; }
   const continueCard = event.target.closest('[data-continue-id]');
   if (continueCard) { resumeFromHome(continueCard.dataset.continueId).catch(error => toast(error.message || '续播失败，请重试', true)); return; }
@@ -6420,7 +6444,10 @@ function showMergeInProgress(id) {
   const tagChoice = event.target.closest('[data-tag-slug]');
   if (tagChoice) { goTag(tagChoice.dataset.tagSlug, tagChoice.dataset.tagName); return; }
   const sub = event.target.closest('[data-sub]');
-  if (sub) { goCategory(state.tab, Number(sub.dataset.sub), !!sub.closest('#compact-category')); return; }
+  if (sub) {
+    withViewTransition(() => goCategory(state.tab, Number(sub.dataset.sub), !!sub.closest('#compact-category')));
+    return;
+  }
   const relatedGroupCardEl = event.target.closest('[data-related-group]');
   if (relatedGroupCardEl) {
     openGroupList(detailRelatedGroups, Number(relatedGroupCardEl.dataset.relatedGroup));

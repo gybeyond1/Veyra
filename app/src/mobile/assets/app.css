@@ -100,6 +100,10 @@ button,a,input,[role=tab]{-webkit-tap-highlight-color:transparent}button{transit
 .card-transition-background{position:absolute;inset:calc(-2px + var(--status-bar-height)) 0 0;overflow:hidden;padding-top:60px}.card-transition-stage>.app-top{z-index:2}
 .card-transition-background>div{min-height:100%;padding-bottom:110px}
 .card-transition-surface{position:absolute;left:0;top:0;z-index:13;overflow:hidden;background:var(--bg);transform-origin:0 0;will-change:transform;contain:layout paint}
+/* 栈式 push：详情整页从右推进、列表快照往左退。不要 contain，否则阴影被裁；
+   列表层单独提合成层，视差位移只走 transform。 */
+.card-transition-stage .card-transition-background{will-change:transform}
+.card-transition-surface.card-transition-push{contain:layout style;will-change:transform,box-shadow;backface-visibility:hidden}
 .card-transition-body{position:relative;transform-origin:0 0}
 .card-transition-page{position:relative;min-height:100%}
 .card-transition-page .detail-art{background:transparent}
@@ -121,6 +125,14 @@ button,a,input,[role=tab]{-webkit-tap-highlight-color:transparent}button{transit
 .card-transition-title{position:absolute;left:0;top:0;z-index:3;transform-origin:0 0;line-height:1.16;font-weight:700;pointer-events:none}
 
 .card-transition-extras{position:absolute;left:0;top:0;z-index:5;pointer-events:none}
+
+/* View Transitions：底栏页/榜单/子页切换时，只让内容区 #scroll 交叉淡入，
+   页头与底栏不参与快照（保持稳定，不跟着闪）。老 WebView 无 VT 时这些规则不生效。 */
+#scroll{view-transition-name:page-switch}
+::view-transition-old(page-switch){animation:page-switch-out 240ms cubic-bezier(.4,0,.2,1) both}
+::view-transition-new(page-switch){animation:page-switch-in 300ms cubic-bezier(.2,.8,.2,1) both}
+@keyframes page-switch-out{to{opacity:0;transform:scale(.985)}}
+@keyframes page-switch-in{from{opacity:0;transform:scale(1.015)}}
 
 .hero-cover-button{position:absolute;inset:0;width:100%;height:100%;z-index:2;padding:0;border:0;border-radius:inherit;background:transparent}.hero-copy{z-index:3;pointer-events:none}.hero-copy .hero-action{pointer-events:auto}.hero-index{z-index:3;pointer-events:none}
 
