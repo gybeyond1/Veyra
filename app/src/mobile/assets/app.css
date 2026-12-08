@@ -87,9 +87,16 @@ button,a,input,[role=tab]{-webkit-tap-highlight-color:transparent}button{transit
 /* The fullscreen detail and its return target form one card transition. */
 #app.route-detail>#scroll{position:relative;z-index:12;background:var(--bg)}
 #app.route-detail>#dock{visibility:hidden;pointer-events:none}
-#app.route-detail.card-transition-active>#dock{visibility:visible}
+/* 删掉旧的 #app.route-detail.card-transition-active>#dock{visibility:visible}：
+   打开详情转场时它把底栏强制显示出来，在模糊底下面露出一条「首页/剧场/漫剧/我的」
+   残条。返回底栏页时 route 已不是 route-detail，底栏本就可见，不需要这条。 */
 #app.card-transition-active>#scroll{visibility:hidden;pointer-events:none}
 .card-transition-stage{position:absolute;inset:0;z-index:8;overflow:hidden;background:var(--bg);pointer-events:none}
+/* hero 大卡展开时盖住白色列表快照的沉浸模糊底：和详情页 .detail-blur-bg 同一套参数，
+   卡片内外同色，消除放大过程中底部那条白色列表/导航条。z-index 压在列表快照(默认)之上、
+   页头(2)之下。 */
+.card-transition-backdrop{position:absolute;inset:0;z-index:1;overflow:hidden;background:var(--bg)}
+.card-transition-backdrop img{position:absolute;top:-8%;left:-8%;width:116%;height:116%;object-fit:cover;filter:blur(16px) saturate(1.4) brightness(1.05);transform:scale(1.14);object-position:center 30%}
 .card-transition-background{position:absolute;inset:calc(-2px + var(--status-bar-height)) 0 0;overflow:hidden;padding-top:60px}.card-transition-stage>.app-top{z-index:2}
 .card-transition-background>div{min-height:100%;padding-bottom:110px}
 .card-transition-surface{position:absolute;left:0;top:0;z-index:13;overflow:hidden;background:var(--bg);transform-origin:0 0;will-change:transform;contain:layout paint}

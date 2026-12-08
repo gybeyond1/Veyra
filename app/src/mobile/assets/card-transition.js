@@ -20,20 +20,30 @@
       const title = element.querySelector('.film-title,.history-copy strong,.hero-copy h2,.category-spotlight-copy h2,h2');
       const bounds = element.getBoundingClientRect();
       if (!bounds.width || !bounds.height) return null;
+      /* hero / category-spotlight 是整屏大卡：标题就压在海报上、还自带「本周焦点/立即观看/
+         01/01」角标。这套 morph 转场是为「小海报卡片→详情」设计的，拿大卡当起点会让
+         标题替身压在海报自带文字上、角标跟着放大和详情页内容打架。对这两种大卡：
+         不取标题替身（由详情页 h1 接管）、不克隆 hero 专属 extras。 */
+      const heroEntry = Boolean(element.closest('.hero,.category-spotlight'));
+      /* hero 大卡：标题替身不从「压在海报上的 hero h2」起步（会跟海报自带剧名重叠），
+         改为从目标位置直接显示；它的文字仍取详情页 h1，由 prepare 的 title 变量提供。 */
+      const sourceTitle = heroEntry ? null : title;
       const header = document.querySelector('#app > .app-top').cloneNode(true);
       stripIds(header);
       return {
-        element, bounds: rect(bounds), art: rect(art.getBoundingClientRect()),
-        title: title ? rect(title.getBoundingClientRect()) : null,
-        titleSize: title ? parseFloat(getComputedStyle(title).fontSize) : 12,
-        titleText: title?.textContent || '',
-        titleColor: title ? getComputedStyle(title).color : getComputedStyle(element).color,
+        element, heroEntry, bounds: rect(bounds), art: rect(art.getBoundingClientRect()),
+        title: sourceTitle ? rect(sourceTitle.getBoundingClientRect()) : null,
+        titleSize: sourceTitle ? parseFloat(getComputedStyle(sourceTitle).fontSize) : 12,
+        titleText: sourceTitle?.textContent || '',
+        titleColor: sourceTitle ? getComputedStyle(sourceTitle).color : getComputedStyle(element).color,
         radius: parseFloat(getComputedStyle(art).borderRadius) || 10,
         image: image?.naturalWidth ? image.currentSrc || image.src : '',
         imageWidth: image?.naturalWidth || 1, imageHeight: image?.naturalHeight || 1,
         imagePosition: position(image ? getComputedStyle(image).objectPosition : '50% 50%'), header,
         compact: document.getElementById('compact-category').cloneNode(true),
-        extras: [...element.querySelectorAll('.poster-score,.film-info,.history-status,.history-hint,.progress,.hero-label,.hero-action,.hero-index,.category-spotlight-copy button')].map(node => {
+        extras: [...element.querySelectorAll(heroEntry
+          ? '.poster-score,.history-status,.history-hint,.progress'
+          : '.poster-score,.film-info,.history-status,.history-hint,.progress,.hero-label,.hero-action,.hero-index,.category-spotlight-copy button')].map(node => {
           const style = getComputedStyle(node);
           return { node: node.cloneNode(true), rect: rect(node.getBoundingClientRect()),
             font: style.font, color: style.color, background: style.backgroundColor, radius: style.borderRadius };
@@ -84,6 +94,19 @@
       stage.appendChild(headerClone);
       const compact = this.source.compact.cloneNode(true);
       stripIds(compact); compact.classList.add('card-background-compact'); stage.appendChild(compact);
+      /* hero 大卡是浅色页面上的近全屏卡：放大时卡片外那圈白色列表快照，和详情页的
+         沉浸模糊底反差极大（慢放下就是底部一条白 + 导航条）。对 hero 入口，用一层
+         详情封面模糊底盖住列表快照，让卡片内外同色，不再有白色割裂。普通海报卡保留
+         原来的列表快照（那才是 morph 的空间感来源）。 */
+      if (this.source.heroEntry && this.source.image) {
+        const backdrop = document.createElement('div');
+        backdrop.className = 'card-transition-backdrop';
+        const backImg = document.createElement('img');
+        backImg.src = this.source.image; backImg.alt = '';
+        backdrop.appendChild(backImg);
+        stage.appendChild(backdrop);
+        this.backdrop = backdrop;
+      } else this.backdrop = null;
       const viewport = document.createElement('div');
       viewport.className = 'card-transition-background';
       const offset = document.createElement('div');
@@ -178,12 +201,11 @@
       if (p === this.lastShape) return;
       this.lastShape = p;
       this.extras.style.opacity = String((1 - p) * (1 - p));
-      /* 正文延后到卡片接近铺满(p>0.72)才淡入：中间态只留封面+标题+模糊背景，
-         不再把被压扁的简介/按钮/选集数字放慢给人看。返回时同一条曲线反向收起，
-         正文先淡出、再收卡片。模糊背景不藏——它本就是详情页的沉浸底，
-         藏着会让放大中的卡片变纯白块，reveal 落地时还会突然跳出来。 */
-      const contentFade = clamp((p - 0.72) / 0.28);
-      if (this.copy) this.copy.style.opacity = String(contentFade);
+      /* 正文不用连续 opacity 淡入：灰蒙蒙一层层压在模糊背景上，慢放尤其难看。
+         改成开关式——卡片没到 ~92% 时完全不渲染正文，到了瞬间以不透明度 1 出现，
+         交给后面的 reveal 交叉淡出去衔接真实详情页。返回时同一开关反向收起。 */
+      const contentShown = p >= 0.92 ? '1' : '0';
+      if (this.copy) this.copy.style.opacity = contentShown;
       if (this.back) this.back.style.opacity = String(p * p);
       const sourceArt = { x: this.source.art.x - this.source.bounds.x, y: this.source.art.y - this.source.bounds.y,
         w: this.source.art.w, h: this.source.art.h };
@@ -204,7 +226,9 @@
       const fontScale = mix(this.source.titleSize / this.titleSize, 1, p);
       this.label.style.transform = `translate3d(${title.x}px,${title.y}px,0) scale(${fontScale})`;
       this.label.style.color = `rgb(${this.titleColor.map((channel, index) => Math.round(mix(this.sourceColor[index], channel, p))).join(',')})`;
-      this.label.style.opacity = String(this.hasTargetTitle ? 1 : 1 - p);
+      /* hero 大卡：标题替身用 targetTitle 绝对坐标，展开早期 surface 还在 hero 原位，
+         这个坐标会落在海报上变成压字。所以 hero 入口的标题跟正文一样，接近铺满才出现。 */
+      this.label.style.opacity = this.source.heroEntry ? (p >= 0.92 ? '1' : '0') : String(this.hasTargetTitle ? 1 : 1 - p);
       this.label.style.clipPath = p < .5 ? `inset(0 ${Math.max(0, this.targetTitle.w - start.w / fontScale)}px 0 0)` : 'none';
     }
 
