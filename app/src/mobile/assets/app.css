@@ -1186,3 +1186,68 @@ html[data-theme=dark] .appearance-pop .about-ver{border-color:color-mix(in srgb,
 }
 html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .download-sheet-toolbar .dl-secondary:active{opacity:.72}
+
+/* =====================================================================
+   详情页 v2：沉浸式高斯模糊封面背景 + 顶部「左封面 / 右信息」横排等高
+   —— 只在 .detail-v2 生效，随时可摘类回退到旧详情布局。
+   模糊参数来自实机确认：blur16 / brightness1.05 / saturate1.4 /
+   scale1.14 / position-y30% / 遮罩 40%。
+   保留 .detail-art img、.detail-copy h1、[data-producer-slot]、选集、相关作品等
+   全部功能契约，转场动画照常工作。
+   ===================================================================== */
+.detail-v2{position:relative;isolation:isolate;overflow:hidden}
+/* 全屏模糊背景：封面本身，伪元素不用它——单独一层 img 走 hydrateImages 的封面加载链 */
+.detail-v2 .detail-blur-bg{position:absolute;inset:-80px;z-index:-2;pointer-events:none}
+.detail-v2 .detail-blur-bg img{
+  width:100%;height:100%;object-fit:cover;object-position:center 30%;
+  filter:blur(16px) saturate(1.4) brightness(1.05);transform:scale(1.14)
+}
+.detail-v2 .detail-blur-bg::after{content:"";position:absolute;inset:0;
+  background:linear-gradient(180deg,
+    rgba(14,11,10,.144) 0%,rgba(14,11,10,.192) 28%,
+    rgba(14,11,10,.416) 70%,rgba(14,11,10,.624) 100%)}
+/* 顶部横排：封面缩略 + 信息，等高 */
+.detail-v2 .detail-art{
+  position:absolute;left:0;top:0;width:150px;height:208px;
+  margin:0;overflow:hidden;border-radius:0 12px 12px 0;background:transparent;
+  box-shadow:0 8px 24px rgba(0,0,0,.4)
+}
+.detail-v2 .detail-art img{position:absolute;inset:0;width:100%;height:100%;
+  object-fit:cover;object-position:center 16%;-webkit-mask-image:none;mask-image:none}
+.detail-v2 .detail-art:after{display:none}
+.detail-v2 .detail-copy{
+  position:relative;margin:0;padding:18px 20px 0;
+  color:#f5f1ea
+}
+/* 顶部信息块：右移到封面右侧，与封面等高；其余内容（简介/按钮/选集/相关）恢复全宽 */
+.detail-v2 .detail-v2-head{padding-left:170px;min-height:208px;display:flex;align-items:center}
+.detail-v2 .detail-v2-head-inner{width:100%;min-width:0}
+.detail-v2 .detail-copy h1{
+  font-size:20px;line-height:1.32;font-weight:800;letter-spacing:-.01em;
+  margin:0 0 8px;color:#f5f1ea;text-shadow:0 2px 10px rgba(0,0,0,.55);
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden
+}
+.detail-v2 .detail-copy p{color:rgba(245,241,234,.82)}
+.detail-v2 .detail-meta{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;line-height:1.6;
+  margin:0 0 12px;text-shadow:0 1px 6px rgba(0,0,0,.5)
+}
+.detail-v2 .detail-meta-text{color:rgba(245,241,234,.82)}
+.detail-v2 .detail-producer-chip{color:#f5f1ea;background:rgba(255,255,255,.12);
+  border-color:rgba(255,255,255,.22);text-shadow:none}
+/* 简介 / 按钮 / 选集 / 相关：文字提亮以压在模糊底上 */
+.detail-v2 .detail-description{color:rgba(245,241,234,.86);text-shadow:0 1px 6px rgba(0,0,0,.5)}
+.detail-v2 .detail-buttons{margin:18px 0 20px}
+.detail-v2 .detail-play{background:#3d7dff;color:#fff}
+.detail-v2 .detail-producer-chip span{color:#f5f1ea}
+.detail-v2 .detail-ep-head h2,.detail-v2 .detail-section h2{color:#f5f1ea;text-shadow:0 1px 6px rgba(0,0,0,.5)}
+.detail-v2 .detail-ep-count,.detail-v2 .detail-section h2+.detail-related-grid .film-info{color:rgba(245,241,234,.7)}
+.detail-v2 .episode-grid button{background:rgba(255,255,255,.1);color:#f5f1ea;border:1px solid rgba(255,255,255,.14)}
+.detail-v2 .episode-grid button.active{background:#e9c46a;color:#2b1d04;border-color:#e9c46a}
+.detail-v2 .bookmark-button,.detail-v2 .detail-restart,.detail-v2 .detail-download,
+.detail-v2 .detail-ep-head .ep-range-btn,.detail-v2 .detail-ep-head span[style]{
+  background:rgba(255,255,255,.1)!important;color:#f5f1ea!important;
+  border-color:rgba(255,255,255,.18)!important
+}
+.detail-v2 .detail-related-card .film-title{color:#f5f1ea}
+.detail-v2 .detail-related-card .film-info{color:rgba(245,241,234,.7)}

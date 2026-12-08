@@ -3427,9 +3427,10 @@ function renderDetail() {
   const emptyEp = !loading && !asArray(data.episodes).filter(item => Number(item.number) > 0).length;
   window.AndroidHost?.setDetailMode?.(true);
   const meta = loading ? '正在获取内容…' : [data.score, detailMetaText(data)].filter(Boolean).join(' · ');
-  content.innerHTML = `<div class="detail-page">
-    <div class="detail-art"><img data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><h1>${esc(data.title)}</h1>
-    <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span><span class="detail-meta-producer" data-producer-slot></span></p>
+  content.innerHTML = `<div class="detail-page detail-v2">
+    <div class="detail-blur-bg" aria-hidden="true"><img data-cover="${esc(data.cover)}" alt=""></div>
+    <div class="detail-art"><img data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><div class="detail-v2-head"><div class="detail-v2-head-inner"><h1>${esc(data.title)}</h1>
+    <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span><span class="detail-meta-producer" data-producer-slot></span></p></div></div>
     <div class="detail-desc-wrap"><p class="detail-description">${esc(data.description || '')}</p></div>
     <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${loading ? '正在加载…' : emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : resumeLabel()}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
     ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes">${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
