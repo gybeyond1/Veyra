@@ -224,8 +224,12 @@
         this.reveal();
       };
       if (this.reduced) { finish(); return; }
+      /* 缓一点的展开/收起：从原来的 300/34（高刚度临界阻尼，约 250ms 就到位，手感生硬）
+         改成接近临界阻尼的低刚度弹簧。开详情 120/22，约 400ms 顺滑铺满、无回弹突停；
+         返回 200/28，约 280ms 收回但仍比原来从容。阻尼比≈1，靠降低刚度延长时间而不是
+         靠欠阻尼回弹，避免 overshootClamping 把回弹钳成「到位后突然停住」的另一种生硬。 */
       this.spring = FlipToolkit.spring({
-        config: { stiffness: closing ? 360 : 300, damping: 34, overshootClamping: true },
+        config: { stiffness: closing ? 200 : 120, damping: closing ? 28 : 22, overshootClamping: true },
         onUpdate: p => this.draw(interpolate(start, target, clamp(p))), onComplete: finish
       });
     }
