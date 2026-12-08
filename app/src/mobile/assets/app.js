@@ -289,6 +289,15 @@ let updatePendingVersion = '';
 let appVersion = '';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]);
+// 详情简介首行缩进：中文段落开头要有两个全角空格。已有两个全角/半角空格则不重复添加。
+// 必须在 esc 之后调用——全角空格 U+3000 不受 esc 影响，且 HTML 不会折叠它（半角空格会被折叠）。
+const indentDescription = text => {
+  const s = String(text ?? '');
+  if (!s) return s;
+  // 开头已是两个全角空格（　　）或两个半角空格（  ），原样返回
+  if (/^[\u3000 ]{2}/.test(s)) return s;
+  return '\u3000\u3000' + s.replace(/^[\u3000 ]+/, '');
+};
 const asArray = value => Array.isArray(value) ? value : [];
 const icon = name => {
   const paths = {
@@ -3431,7 +3440,8 @@ function renderDetail() {
     <div class="detail-blur-bg" aria-hidden="true"><img data-cover="${esc(data.cover)}" alt=""></div>
     <div class="detail-art"><img data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><div class="detail-v2-head"><div class="detail-v2-head-inner"><h1>${esc(data.title)}</h1>
     <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span><span class="detail-meta-producer" data-producer-slot></span></p></div></div>
-    <div class="detail-desc-wrap"><p class="detail-description">${esc(data.description || '')}</p></div>
+    <div class="detail-ep-head detail-desc-head"><h2>简介</h2></div>
+    <div class="detail-desc-wrap"><p class="detail-description">${esc(indentDescription(data.description || ''))}</p></div>
     <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${loading ? '正在加载…' : emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : resumeLabel()}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
     ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes">${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
   hydrateImages();

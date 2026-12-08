@@ -1208,15 +1208,15 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
     rgba(14,11,10,.416) 70%,rgba(14,11,10,.624) 100%)}
 /* 顶部横排：封面缩略 + 信息，等高 */
 .detail-v2 .detail-art{
-  position:absolute;left:0;top:0;width:150px;height:208px;
-  margin:0;overflow:hidden;border-radius:0 12px 12px 0;background:transparent;
+  position:absolute;left:18px;top:calc(var(--status-bar-height) + 16px);width:150px;height:208px;
+  margin:0;overflow:hidden;border-radius:12px;background:transparent;
   box-shadow:0 8px 24px rgba(0,0,0,.4)
 }
 .detail-v2 .detail-art img{position:absolute;inset:0;width:100%;height:100%;
   object-fit:cover;object-position:center 16%;-webkit-mask-image:none;mask-image:none}
 .detail-v2 .detail-art:after{display:none}
 .detail-v2 .detail-copy{
-  position:relative;margin:0;padding:18px 20px 0;
+  position:relative;margin:0;padding:calc(var(--status-bar-height) + 16px) 20px 0;
   color:#f5f1ea
 }
 /* 顶部信息块：右移到封面右侧，与封面等高；其余内容（简介/按钮/选集/相关）恢复全宽 */
@@ -1236,6 +1236,9 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .detail-v2 .detail-producer-chip{color:#f5f1ea;background:rgba(255,255,255,.12);
   border-color:rgba(255,255,255,.22);text-shadow:none}
 /* 简介 / 按钮 / 选集 / 相关：文字提亮以压在模糊底上 */
+/* 「简介」小标题：复用选集/相关作品同款标题样式，离封面 16px、离正文 8px */
+.detail-v2 .detail-desc-head{margin:16px 0 8px}
+.detail-v2 .detail-desc-wrap{margin-top:0}
 .detail-v2 .detail-description{color:rgba(245,241,234,.86);text-shadow:0 1px 6px rgba(0,0,0,.5)}
 .detail-v2 .detail-buttons{margin:18px 0 20px}
 .detail-v2 .detail-play{background:#3d7dff;color:#fff}
