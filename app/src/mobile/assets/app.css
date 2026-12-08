@@ -87,9 +87,9 @@ button,a,input,[role=tab]{-webkit-tap-highlight-color:transparent}button{transit
 /* The fullscreen detail and its return target form one card transition. */
 #app.route-detail>#scroll{position:relative;z-index:12;background:var(--bg)}
 #app.route-detail>#dock{visibility:hidden;pointer-events:none}
-/* 删掉旧的 #app.route-detail.card-transition-active>#dock{visibility:visible}：
-   打开详情转场时它把底栏强制显示出来，在模糊底下面露出一条「首页/剧场/漫剧/我的」
-   残条。返回底栏页时 route 已不是 route-detail，底栏本就可见，不需要这条。 */
+/* 返回详情转场期间：底栏随列表快照一起露出（z-index 9 在 stage 8 之上、surface 13 之下），
+   落地时它已在原位，不会「一下跳出」造成卡顿。仅 returning 生效，打开详情时不显示。 */
+#app.route-detail.card-transition-returning>#dock{visibility:visible;pointer-events:none}
 #app.card-transition-active>#scroll{visibility:hidden;pointer-events:none}
 .card-transition-stage{position:absolute;inset:0;z-index:8;overflow:hidden;background:var(--bg);pointer-events:none}
 /* hero 大卡展开时盖住白色列表快照的沉浸模糊底：和详情页 .detail-blur-bg 同一套参数，
@@ -130,6 +130,11 @@ button,a,input,[role=tab]{-webkit-tap-highlight-color:transparent}button{transit
    （前进：新页从右滑入、旧页往左退；后退反向），像原生 ViewPager。
    页头与底栏不参与快照（保持稳定，不跟着闪）。老 WebView 无 VT 时这些规则不生效。 */
 #scroll{view-transition-name:page-switch}
+/* 底栏与页头不参与内容区的 cross-fade：单独命名 + 关掉 root 的默认淡化，
+   否则 VT 期间整个 root（含底栏、页头）会被 UA 淡出淡入，底栏看着变透明。 */
+#dock{view-transition-name:vt-dock}
+::view-transition-old(root),::view-transition-new(root),
+::view-transition-old(vt-dock),::view-transition-new(vt-dock){animation:none}
 ::view-transition-old(page-switch),::view-transition-new(page-switch){
   animation-duration:320ms;animation-timing-function:cubic-bezier(.32,.72,0,1);animation-fill-mode:both
 }

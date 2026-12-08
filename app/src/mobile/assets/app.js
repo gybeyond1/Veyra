@@ -16,7 +16,9 @@ const bridgeInstance = Date.now() + '-' + Math.random().toString(36).slice(2);
 const supportsViewTransition = () => typeof document.startViewTransition === 'function';
 let vtRunning = false;
 function withViewTransition(update, dir = 1) {
-  if (!supportsViewTransition() || vtRunning) { update(); return; }
+  /* 横滑手势落位时，页面已经用跟手轨道平移到位；此时再起一个整页 VT 会和轨道冲突，
+     导致落错页/重复落同一榜（跨底栏子项尤其明显）。横滑上下文里直接更新。 */
+  if (swipeSaveGuard || swiping || !supportsViewTransition() || vtRunning) { update(); return; }
   vtRunning = true;
   document.documentElement.classList.toggle('vt-back', dir < 0);
   let vt;
@@ -5914,6 +5916,33 @@ function swipeSettleBack() {
   setTimeout(() => { scroll.style.transition = ''; scroll.style.transform = ''; }, 180);
 }
 
+/*
+ * 点击子项（剧场/漫剧榜单、我的子页）的切换：复用横滑的 inline 轨道视觉——
+ * 页头与气泡钉住、气泡玻璃透镜从旧格滑到新格、只有下方海报区左右平移。
+ * 程序化把手指横滑走一遍（开轨→推进→提交），保证点击与横滑观感完全一致。
+ * 返回 true 表示已接管； false 表示条件不满足，调用方回退到普通渲染。
+ */
+function clickSubSwitch(delta) {
+  if (Math.abs(delta) !== 1) return false;        // 只处理相邻格；跨多格回退普通渲染
+  if (swiping || swipeTrack || document.querySelector('.card-transition-stage')) return false;
+  if (!swipeOpenTrack(delta, 0)) return false;
+  const t = swipeTrack;
+  if (!t || t.mode !== 'inline') { swipeCloseTrack(false); return false; }
+  /* 目标位移：左滑(前进,delta>0)到 -width，右滑(后退)到 +width。 */
+  const target = -t.dirSign * t.width;
+  const DURATION = 300, t0 = performance.now();
+  const step = now => {
+    if (swipeTrack !== t) return;                 // 被人手/其它逻辑接管，放弃
+    const q = Math.min(1, (now - t0) / DURATION);
+    const e = 1 - Math.pow(1 - q, 3);             // easeOutCubic：快起缓收
+    swipeLayTrack(target * e);                     // 内容平移 + 气泡透镜跟手插值
+    if (q < 1) requestAnimationFrame(step);
+    else swipeCloseTrack(true);                    // 走正常提交（含 go() 落位）
+  };
+  requestAnimationFrame(step);
+  return true;
+}
+
 scroll.addEventListener('touchstart', event => {
   touching = true;
   const touch = event.touches[0];
@@ -6419,10 +6448,12 @@ function showMergeInProgress(id) {
   if (libraryTab) {
     const nextTab = libraryTab.dataset.libraryTab;
     const LIB_TAB_ORDER = ['history', 'bookmarks', 'downloads'];
-    const dir = LIB_TAB_ORDER.indexOf(nextTab) < LIB_TAB_ORDER.indexOf(state.libraryTab) ? -1 : 1;
+    const delta = LIB_TAB_ORDER.indexOf(nextTab) - LIB_TAB_ORDER.indexOf(state.libraryTab);
+    /* 相邻子项：走局部横滑轨道（页头钉住、气泡滑、只滑海报区）；否则回退普通渲染。 */
+    if (clickSubSwitch(delta)) return;
     withViewTransition(() => {
       state.libraryTab = nextTab; syncLibraryTabs(); paintLibraryBody(); scroll.scrollTop = 0;
-    }, dir);
+    }, delta < 0 ? -1 : 1);
     return;
   }
   if (event.target.closest('[data-all-history]')) { state.libraryQuery = ''; goLibrary('history'); return; }
@@ -6453,7 +6484,10 @@ function showMergeInProgress(id) {
   const sub = event.target.closest('[data-sub]');
   if (sub) {
     const nextSub = Number(sub.dataset.sub);
-    withViewTransition(() => goCategory(state.tab, nextSub, !!sub.closest('#compact-category')), nextSub < (state.sub[state.tab] || 0) ? -1 : 1);
+    const delta = nextSub - (state.sub[state.tab] || 0);
+    /* 相邻榜单：走局部横滑轨道（气泡滑、只滑海报区）；compact/跨多格回退普通渲染。 */
+    if (!sub.closest('#compact-category') && clickSubSwitch(delta)) return;
+    withViewTransition(() => goCategory(state.tab, nextSub, !!sub.closest('#compact-category')), delta < 0 ? -1 : 1);
     return;
   }
   const relatedGroupCardEl = event.target.closest('[data-related-group]');

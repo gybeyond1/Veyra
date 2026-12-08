@@ -85,8 +85,11 @@
       stripIds(clone); surface.appendChild(clone);
       this.app.appendChild(surface);
 
-      this.stage = stage; this.surface = surface;
-      this.app.classList.add('card-transition-active');
+    this.stage = stage; this.surface = surface;
+    this.app.classList.add('card-transition-active');
+    /* 返回（pop）时让真底栏在转场期间就显示：它 z-index:9 位于 stage(8) 之上、
+       surface(13) 之下，列表快照随详情滑出而露出时底栏已在原位，落地不再突然跳出。 */
+    if (this.returning) this.app.classList.add('card-transition-returning');
       /* p=0 列表态（详情在屏幕右外、列表原位），p=1 详情态（详情铺满、列表左退）。 */
       this.current = opening ? 0 : 1;
       this.paint(this.current);
@@ -159,7 +162,7 @@
        两者布局完全一致，撤层那一刻像素不变。 */
     cleanupPush() {
       clearTimeout(this.revealGuard); this.revealGuard = null;
-      this.app.classList.remove('card-transition-active');
+      this.app.classList.remove('card-transition-active', 'card-transition-returning');
       this.stage?.remove(); this.surface?.remove();
       this.stage = null; this.surface = null; this.listLayer = null;
     }
