@@ -126,13 +126,23 @@ button,a,input,[role=tab]{-webkit-tap-highlight-color:transparent}button{transit
 
 .card-transition-extras{position:absolute;left:0;top:0;z-index:5;pointer-events:none}
 
-/* View Transitions：底栏页/榜单/子页切换时，只让内容区 #scroll 交叉淡入，
+/* View Transitions：底栏页/榜单/子页切换时，内容区 #scroll 左右滑动切换
+   （前进：新页从右滑入、旧页往左退；后退反向），像原生 ViewPager。
    页头与底栏不参与快照（保持稳定，不跟着闪）。老 WebView 无 VT 时这些规则不生效。 */
 #scroll{view-transition-name:page-switch}
-::view-transition-old(page-switch){animation:page-switch-out 240ms cubic-bezier(.4,0,.2,1) both}
-::view-transition-new(page-switch){animation:page-switch-in 300ms cubic-bezier(.2,.8,.2,1) both}
-@keyframes page-switch-out{to{opacity:0;transform:scale(.985)}}
-@keyframes page-switch-in{from{opacity:0;transform:scale(1.015)}}
+::view-transition-old(page-switch),::view-transition-new(page-switch){
+  animation-duration:320ms;animation-timing-function:cubic-bezier(.32,.72,0,1);animation-fill-mode:both
+}
+/* 前进：旧页往左退出，新页从右进入 */
+::view-transition-old(page-switch){animation-name:vt-out-left}
+::view-transition-new(page-switch){animation-name:vt-in-right}
+/* 后退：旧页往右退出，新页从左进入 */
+html.vt-back::view-transition-old(page-switch){animation-name:vt-out-right}
+html.vt-back::view-transition-new(page-switch){animation-name:vt-in-left}
+@keyframes vt-out-left{to{transform:translateX(-100%)}}
+@keyframes vt-in-right{from{transform:translateX(100%)}}
+@keyframes vt-out-right{to{transform:translateX(100%)}}
+@keyframes vt-in-left{from{transform:translateX(-100%)}}
 
 .hero-cover-button{position:absolute;inset:0;width:100%;height:100%;z-index:2;padding:0;border:0;border-radius:inherit;background:transparent}.hero-copy{z-index:3;pointer-events:none}.hero-copy .hero-action{pointer-events:auto}.hero-index{z-index:3;pointer-events:none}
 
