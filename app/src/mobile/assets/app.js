@@ -4127,7 +4127,7 @@ function updateBackEnabled() {
   window.AndroidHost?.setBackEnabled(modalOpen || Boolean(producerOverlay) || !isRootColumn());
 }
 
-function setRoute(route) {
+function setRoute(route, deferDetailChrome = false) {
   stopBannerAuto();
   if (route !== 'downloads') stopDownloadsTimer();
   if (state.route === 'detail' && route !== 'detail') { detailCard?.dispose(); detailCard = null; state.detailStack.length = 0; producerOverlay && closeProducerPanel(); }
@@ -4135,9 +4135,15 @@ function setRoute(route) {
   if (state.route === 'library' && route !== 'library') searchInput.value = '';
   state.route = route;
   window.hgScheduleResourceApply?.();
-  document.getElementById('app').dataset.route = route;
+  /*
+   * deferDetailChrome：列表→详情有转场层时，route-detail 的视觉切换（隐藏页头、#scroll
+   * 顶到 0）必须等转场层建立后再做。否则从 setRoute 到转场层 open() 之间的缓存往返窗口里，
+   * 真实列表还露着，页头突然消失、内容整体上跳一截（慢放可见的「往上跳一下」）。
+   * 逻辑状态 state.route 仍立即更新，返回等行为不受影响；视觉类由 goDetail 在 open() 后补。
+   */
+  if (!deferDetailChrome) document.getElementById('app').dataset.route = route;
   window.hgThemeRefresh?.();
-  document.getElementById('app').classList.toggle('route-detail', route === 'detail');
+  if (!deferDetailChrome) document.getElementById('app').classList.toggle('route-detail', route === 'detail');
   window.AndroidHost?.setDetailMode?.(route === 'detail');
   headerSettings.hidden = true;
   // 刷剧形态的可见性跟着 route 走：回首页 → resume，离开首页 → pause（不销毁播放器）
@@ -4818,7 +4824,8 @@ async function goDetail(id, trigger, seed) {
     [...asArray(state.home?.recommend?.items), ...asArray(state.home?.newest?.items)];
   state.sourceQueue = aiGroup ? candidates.filter(item => item.category === state.sourceGroup) : [];
   state.epGroup = 0; state.epPickerOpen = false; state.detailProducer = null;
-  setRoute('detail'); state.detail = { ...state.sourceItem }; state.detailLoading = true; state.bookmarked = false;
+  /* 有转场层时把 route-detail 的视觉切换推迟到 open() 后，避免列表在转场层建立前先跳一截 */
+  setRoute('detail', Boolean(entrySource)); state.detail = { ...state.sourceItem }; state.detailLoading = true; state.bookmarked = false;
   // title→cover 记录：NAS 老任务后端没存封面，下载列表渲染时按剧名兜底
   if (state.detail && state.detail.title) rememberTitleCover(state.detail.title, reliableDetailCover(state.detail));
   /* 【修复·进详情跳一下】不要把真实列表归零放在 await 之前：缓存往返这几十毫秒里
@@ -4843,11 +4850,18 @@ async function goDetail(id, trigger, seed) {
     });
     detailCard.open();
     /* open()→prepare() 已同步把真实列表 DOM 搬进转场快照、并给 #app 加 card-transition-active
-       把真实 #scroll 隐藏；此刻再把真实滚动位置归零，用户看不到跳变。转场快照的位置用的是
-       state.previous.scrollTop（上面归零前就记好了），不受这次归零影响。 */
+       把真实 #scroll 隐藏。此刻才应用 route-detail 的视觉切换（页头隐藏/#scroll 顶到 0）
+       并归零滚动位置——真实列表已被转场层盖住，用户看不到页头消失和内容上跳。转场快照的
+       位置用的是 state.previous.scrollTop（归零前就记好了），不受影响。 */
+    const app = document.getElementById('app');
+    app.dataset.route = 'detail';
+    app.classList.add('route-detail');
     scroll.scrollTop = 0;
   } else {
-    /* 无转场层（详情互跳/banner 切换）：没有快照遮挡，直接归零即可。 */
+    /* 无转场层（详情互跳/banner 切换）：没有快照遮挡，走 setRoute 的正常视觉切换 + 归零 */
+    const app = document.getElementById('app');
+    app.dataset.route = 'detail';
+    app.classList.add('route-detail');
     scroll.scrollTop = 0;
   }
   api('bookmark-state', { id }).then(saved => { if (token === routeToken) { state.bookmarked = saved; if (state.detail) renderDetail(); } }).catch(() => {});
