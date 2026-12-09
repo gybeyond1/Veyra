@@ -70,7 +70,9 @@
     out.blur = clamp(out.blur, 0, 24);
     out.refract = clamp(out.refract, 0, 200);
     // 枚举值兜底：存档里的脏数据不能让 data-* 落到 CSS 规则之外
-    if (out.glass !== 'on' && out.glass !== 'off') out.glass = DEFAULT.glass;
+    // 玻璃总开关 UI 已移除（按钮材质=模糊/液态即开关），恒定为 on；
+    // 老存档若停在 off 会导致玻璃全关且无入口恢复，这里统一纠正。
+    if (out.glass !== 'on') out.glass = 'on';
     if (out.btnMat !== 'fuzzy' && out.btnMat !== 'liquid') out.btnMat = DEFAULT.btnMat;
     if (out.bg !== 'light' && out.bg !== 'color' && out.bg !== 'dark') out.bg = DEFAULT.bg;
     if (out.navText !== 'on' && out.navText !== 'off') out.navText = DEFAULT.navText;
@@ -132,6 +134,10 @@
       if (!changed) return;
       paint();
       save();
+      // 无论从 UI 点击还是外部 API 改，都同步一次面板选中态（含折射滑杆的禁用态）。
+      // syncSelection 在面板未渲染时会安全返回，这里调用是幂等的。
+      syncSelection();
+      updateSummary();
       if (typeof window.VeyraAppearance.onChange === 'function') window.VeyraAppearance.onChange(state);
     },
     reset: function () {
@@ -221,32 +227,31 @@
       + ' aria-pressed="' + (on ? 'true' : 'false') + '" aria-label="' + label + '"><i></i></button></div>';
   }
 
-  function slider(key, label, value, min, max, step, unit) {
+  function slider(key, label, value, min, max, step, unit, note) {
     return '<div class="ap-slider">'
       + '<div class="ap-slider-head"><span>' + label + '</span>'
       + '<b data-out="' + key + '">' + value + unit + '</b></div>'
       + '<input type="range" min="' + min + '" max="' + max + '" step="' + step + '"'
       + ' value="' + value + '" data-range="' + key + '" aria-label="' + label + '">'
+      + (note ? '<small class="ap-slider-note" data-note="' + key + '">' + note + '</small>' : '')
       + '</div>';
   }
 
   function panelHtml() {
+    /* 玻璃材质开关已移除：下面的「按钮材质」模糊/液态玻璃就是玻璃开关，
+       data-glass 在 read() 里恒为 on，避免老存档停在 off 后没有入口恢复。 */
     return '<div class="ap-sec">'
-      +   switchRow('玻璃材质', 'glass', state.glass === 'on')
-      + '</div>'
-
-      + '<div class="ap-sec">'
       +   '<span class="ap-label">按钮材质</span>'
       +   seg('btnMat', BTN_MAT, state.btnMat)
       +   '<div class="ap-seg-gap"></div>'
       +   seg('bg', BG, state.bg)
-      +   '<div class="ap-preview" aria-hidden="true">'
-      +     '<span class="ap-preview-title">VEYRA</span>'
+      +   '<div class="ap-preview">'
+      +     '<div class="ap-preview-scroll"><div class="ap-preview-art"></div></div>'
       +     previewDockHtml()
       +   '</div>'
       +   slider('specular', '高光强度', Math.round(state.specular), 40, 220, 1, '%')
       +   slider('blur', '模糊程度', state.blur.toFixed(1), 0, 24, 0.1, ' dp')
-      +   slider('refract', '折射强度', Math.round(state.refract), 0, 200, 1, '%')
+      +   slider('refract', '折射强度', Math.round(state.refract), 0, 200, 1, '%', ' ')
       +   '<button type="button" class="ap-reset" data-appearance-reset>恢复默认材质</button>'
       + '</div>'
 
@@ -262,8 +267,10 @@
 
   /* ---------- 弹窗 ---------- */
   function renderPop(pop) {
-    pop.innerHTML = '<div class="appearance-head"><h2 id="appearance-title">外观</h2></div>'
-      + '<p class="appearance-note">玻璃材质、按钮材质、背景各存一份，改了立刻生效。</p>'
+  /* 与其他设置项弹窗（账号/取址/关于等）统一为「标题 + 内容」结构：
+     只有一行标题，没有说明行、没有底部按钮；点遮罩外部或返回键关闭。
+     外观改动即时生效，不必额外点完成。 */
+  pop.innerHTML = '<div class="appearance-head"><h2 id="appearance-title">外观</h2></div>'
       + '<div class="appearance ap-panel" id="appearance-panel">' + panelHtml() + '</div>';
   }
 
@@ -281,7 +288,7 @@
     scrim = document.createElement('div');
     scrim.className = 'appearance-scrim';
     scrim.hidden = true;
-    scrim.innerHTML = '<div class="appearance-pop" role="dialog" aria-modal="true"'
+    scrim.innerHTML = '<div class="appearance-pop account-pop" role="dialog" aria-modal="true"'
       + ' aria-labelledby="appearance-title"></div>';
     document.body.appendChild(scrim);
     var pop = scrim.querySelector('.appearance-pop');
@@ -394,6 +401,19 @@
       var out = panel.querySelector('[data-out="' + key + '"]');
       if (out) out.textContent = key === 'blur' ? state.blur.toFixed(1) + ' dp' : Math.round(state[key]) + '%';
     });
+    // 折射只在「玻璃开 + 液态材质」下有透镜可作用；模糊材质/关玻璃时禁用滑杆并说明原因，
+    // 免得用户拖了没反应以为坏了。注意禁用只读状态、不改 state 里的值。
+    var refract = panel.querySelector('[data-range="refract"]');
+    var refractNote = panel.querySelector('[data-note="refract"]');
+    if (refract) {
+      var active = state.glass === 'on' && state.btnMat === 'liquid';
+      refract.disabled = !active;
+      refract.closest('.ap-slider').classList.toggle('is-disabled', !active);
+      if (refractNote) {
+        refractNote.textContent = active ? ''
+          : (state.glass === 'off' ? '玻璃材质关闭时不折射' : '模糊材质不走折射，切到液态玻璃才生效');
+      }
+    }
   }
 
   /** 设置页渲染完调用：刷新入口文案/选中态，并挂一次性全局事件。 */

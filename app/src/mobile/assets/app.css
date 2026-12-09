@@ -133,8 +133,12 @@ button,a,input,[role=tab]{-webkit-tap-highlight-color:transparent}button{transit
 /* 底栏与页头不参与内容区的 cross-fade：单独命名 + 关掉 root 的默认淡化，
    否则 VT 期间整个 root（含底栏、页头）会被 UA 淡出淡入，底栏看着变透明。 */
 #dock{view-transition-name:vt-dock}
+/* root 与底栏不参与 cross-fade：关掉 UA 默认淡化。
+   底栏 old 快照必须 display:none —— 若只设 animation:none，它会一直留在画面上，
+   把切换前的选中气泡叠在新底栏下面，看起来「下一层又多一个选中气泡」。只留 new 快照即时呈现当前态。 */
 ::view-transition-old(root),::view-transition-new(root),
-::view-transition-old(vt-dock),::view-transition-new(vt-dock){animation:none}
+::view-transition-new(vt-dock){animation:none}
+::view-transition-old(vt-dock){display:none}
 ::view-transition-old(page-switch),::view-transition-new(page-switch){
   animation-duration:320ms;animation-timing-function:cubic-bezier(.32,.72,0,1);animation-fill-mode:both
 }
@@ -289,8 +293,11 @@ html[data-theme=dark] .dl-source-badge.tv{background:#3a2c07;color:#ffd27a}
 .download-task-meta .dl-source-badge{margin-left:0;margin-right:7px;vertical-align:middle}
 .download-task-meta .dl-status{vertical-align:middle;margin-right:8px}
 .search-form{position:relative}
-.search-suggest{position:absolute;top:calc(58px + var(--status-bar-height));left:18px;right:18px;z-index:20;background:rgba(255,252,244,.04);background:color-mix(in srgb,var(--surface) 4%,transparent);-webkit-backdrop-filter:blur(2.2px) saturate(.85);backdrop-filter:blur(2.2px) saturate(.85);border:1px solid rgba(34,32,25,.09);border-color:color-mix(in srgb,var(--text) 9%,transparent);box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 10px 26px rgba(8,14,24,.12);border-radius:calc(16px * var(--corner-scale,1));overflow:hidden}.search-suggest[data-lens=on]{-webkit-backdrop-filter:url(#search-lens-suggest);backdrop-filter:url(#search-lens-suggest)}
-html[data-theme=dark] .search-suggest{background:rgba(34,40,43,.04);background:color-mix(in srgb,var(--surface) 4%,transparent);border-color:rgba(245,241,231,.09);border-color:color-mix(in srgb,var(--text) 9%,transparent);box-shadow:0 12px 28px #0008}
+/* 搜索历史 / 联想面板：始终用高斯模糊，不跟主题的液态玻璃设置走。
+   它压在首页海报上，液态透镜会扭曲放大背后封面导致文字看不清；
+   这里改用固定强模糊 + 高不透明实底，保证任何材质设置下列表都清晰可读。 */
+.search-suggest{position:absolute;top:calc(58px + var(--status-bar-height));left:18px;right:18px;z-index:20;background:color-mix(in srgb,var(--surface) 88%,transparent);-webkit-backdrop-filter:blur(28px) saturate(1.15);backdrop-filter:blur(28px) saturate(1.15);border:1px solid color-mix(in srgb,var(--text) 9%,transparent);box-shadow:inset 0 1px 0 rgba(255,255,255,.28),0 10px 26px rgba(8,14,24,.12);border-radius:calc(16px * var(--corner-scale,1));overflow:hidden}
+html[data-theme=dark] .search-suggest{background:color-mix(in srgb,var(--surface) 90%,transparent);border-color:rgba(245,241,231,.09);box-shadow:0 12px 28px #0008}
 .search-suggest-title{display:flex;align-items:center;justify-content:space-between;padding:10px 14px 6px;color:var(--muted);font-size:11px;font-weight:700}
 .ss-clear{border:0;background:none;color:var(--muted);font-size:11px;padding:2px 4px}
 .search-suggest-list{max-height:52vh;overflow:auto}
@@ -470,8 +477,21 @@ html[data-theme=dark] #dock button.drag-over{color:var(--accent)}
   -webkit-backdrop-filter:blur(3px);backdrop-filter:blur(3px);
 }
 .appearance-scrim[hidden]{display:none}
-/* 弹窗开着时锁住背后的页面滚动，避免手指在遮罩上滑动把设置页带跑 */
-body.appearance-open #scroll{overflow:hidden}
+/* 设置弹窗是第一层，层级低于第二层的设置项弹窗，点外面只关最上层。 */
+.settings-scrim{z-index:68}
+/* 点头像的第一层设置弹窗：居中、高度占约 3/4 屏、左右各留一点露出底层，点外面即可关闭。
+   列表项在弹窗内均匀铺开，避免内容少时挤成一小坨。 */
+.appearance-pop.settings-pop{
+  width:min(92vw,430px);height:74vh;max-height:74vh;
+  display:flex;flex-direction:column;
+}
+.settings-pop .settings-pop-list{
+  flex:1;display:flex;flex-direction:column;justify-content:space-evenly;
+}
+/* 弹窗开着时锁住背后的页面滚动，避免手指在遮罩上滑动把底层页面带跑。
+   设置弹窗用独立的 settings-open，这样关掉第二层弹窗（移除 appearance-open）时，
+   只要设置弹窗还在，滚动仍被锁住。 */
+body.appearance-open #scroll,body.settings-open #scroll{overflow:hidden}
 .appearance-pop{
   width:100%;max-width:430px;max-height:90vh;overflow:auto;overscroll-behavior:contain;
   padding:16px;border-radius:calc(var(--mat-radius,22px) * var(--corner-scale,1));
@@ -490,16 +510,19 @@ body.appearance-open #scroll{overflow:hidden}
 .appearance-block{margin-top:14px}
 .appearance-block:first-of-type{margin-top:0}
 .appearance-label{display:block;font-size:11px;font-weight:700;letter-spacing:.08em;color:var(--text-2);margin-bottom:9px}
+/* 分段按钮：用 App 通用的 .segmented 选中风格（accent 实底 + accent-ink 字），
+   和其他弹窗/页面完全一致；不套白底、不描边高亮、不加白光阴影。 */
 .appearance .seg{
-  display:flex;gap:4px;padding:3px;border:1px solid var(--mat-control-edge);
-  border-radius:calc(13px * var(--corner-scale,1));background:var(--mat-control);
+  display:flex;gap:4px;padding:4px;border:1px solid var(--line);
+  border-radius:calc(13px * var(--corner-scale,1));
+  background:var(--panel);
 }
 .appearance .seg button{
-  flex:1;height:34px;border:0;background:transparent;color:var(--muted);
+  flex:1;height:34px;border:0;background:none;color:var(--muted);
   border-radius:calc(10px * var(--corner-scale,1));font-size:12.5px;font-weight:700;
 }
 .appearance .seg button[aria-pressed=true]{
-  background:var(--mat-active-bg);color:var(--text);box-shadow:var(--mat-active-shadow);
+  background:var(--accent);color:var(--accent-ink);box-shadow:0 3px 9px #0002;
 }
 .mat-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
 .mat-tile{
@@ -741,14 +764,18 @@ html[data-glass=off] #app.binge #binge-fab{
    面板结构：玻璃材质开关 / 按钮材质 / 背景 / 实时预览 / 三条滑杆 / 恢复默认
             + 显示导航文字 / 界面动效。
    所有选项只写 data-* 与 CSS 变量，样式表不判断业务、只看属性。 */
-.appearance.ap-panel{display:flex;flex-direction:column;gap:10px}
+.appearance.ap-panel{display:flex;flex-direction:column;gap:0}
+/* 外观和其他设置弹窗（取址/账号等）同一质感：内容直接坐在半透明玻璃上，
+   不给每项套白卡片、不画分隔线、不加白光高亮。分组只靠留白。 */
 .ap-sec{
-  padding:13px 14px 12px;
-  border-radius:calc(14px * var(--corner-scale,1));
-  background:var(--mat-control,var(--surface));
-  border:1px solid var(--mat-control-edge,var(--line));
-  box-shadow:var(--mat-control-shadow,none);
+  padding:0;
+  margin-top:18px;
+  border-radius:0;
+  background:transparent;
+  border:0;
+  box-shadow:none;
 }
+.ap-sec:first-child{margin-top:0}
 .ap-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:30px}
 .ap-row-title{font-size:14px;font-weight:600;color:var(--text)}.diag-mode-row{padding:14px 0}.diag-mode-row .ap-row-title{display:flex;flex-direction:column;gap:3px}.diag-mode-sub{font-size:11px;font-weight:500;color:var(--muted)}
 .ap-label{display:block;font-size:13px;font-weight:600;color:var(--text);margin:2px 0 10px}
@@ -775,16 +802,27 @@ html[data-glass=off] #app.binge #binge-fab{
 .ap-switch[aria-pressed=true]{background:var(--accent)}
 .ap-switch[aria-pressed=true] i{transform:translateX(19px)}
 
-/* 预览：一张彩色底 + 一条真玻璃胶囊。滑杆一动，胶囊的模糊/高光立刻跟着变 */
+/* 预览：指定的涂鸦底图 + 一条真玻璃胶囊。底图有细密的重复线条，既美观，
+   又让胶囊的模糊/折射/高光有可参照的内容 —— 滑杆一动立刻看得出变化。 */
 .ap-preview{
-  position:relative;height:134px;margin:12px 0 2px;
+  position:relative;height:196px;margin:12px 0 2px;
   border-radius:calc(14px * var(--corner-scale,1));overflow:hidden;
   display:flex;align-items:flex-end;justify-content:center;padding-bottom:16px;
-  background:linear-gradient(105deg,#1a1e26 0%,#252b35 50%,#1a1e26 100%);
+  background-color:var(--panel);
 }
-.ap-preview-title{
-  position:absolute;top:16px;left:0;right:0;text-align:center;
-  font-size:15px;font-weight:600;color:rgba(18,24,32,.6);
+/* 可上下滑动的底图：比容器高，留出滑动空间；玻璃胶囊固定在底部不跟着滚，
+   滑底图时透过胶囊能看到内容变化，用来观察折射/模糊效果。 */
+.ap-preview-scroll{
+  position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;
+  -webkit-overflow-scrolling:touch;overscroll-behavior:contain;
+  pointer-events:auto;touch-action:pan-y;
+}
+.ap-preview-scroll::-webkit-scrollbar{display:none}
+.ap-preview-art{
+  height:360px;
+  background-image:url(preview-bg.jpg);
+  background-position:center top;
+  background-size:cover;
 }
 .ap-preview-bar{
   position:relative;display:flex;align-items:center;gap:14px;
@@ -811,13 +849,32 @@ html[data-glass=off] #app.binge #binge-fab{
 .ap-slider-head b{font-weight:600;color:var(--muted)}
 .ap-slider input[type=range]{
   -webkit-appearance:none;appearance:none;width:100%;height:24px;margin:6px 0 0;
-  background:transparent;accent-color:var(--accent);
+  background:transparent;cursor:pointer;
 }
+/* 自定义轨道+滑块：appearance:none 后浏览器不再画原生条，必须自己画，否则整条看不见。 */
+.ap-slider input[type=range]::-webkit-slider-runnable-track{
+  height:5px;border-radius:5px;background:var(--line);
+}
+.ap-slider input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none;appearance:none;width:18px;height:18px;margin-top:-6.5px;
+  border:0;border-radius:50%;background:var(--accent);
+  box-shadow:0 1px 4px #0003;
+}
+.ap-slider input[type=range]::-moz-range-track{
+  height:5px;border-radius:5px;background:var(--line);
+}
+.ap-slider input[type=range]::-moz-range-thumb{
+  width:18px;height:18px;border:0;border-radius:50%;background:var(--accent);
+  box-shadow:0 1px 4px #0003;
+}
+.ap-slider-note{display:block;margin-top:2px;font-size:11px;color:var(--muted);opacity:.85}
+.ap-slider.is-disabled .ap-slider-head{opacity:.5}
+.ap-slider.is-disabled input[type=range]{opacity:.35}
 .ap-reset{
   display:inline-flex;align-items:center;margin-top:16px;padding:9px 14px;
   border-radius:calc(10px * var(--corner-scale,1));
-  border:1px solid var(--mat-control-edge,var(--line));
-  background:var(--mat-control);color:var(--text);font-size:12.5px;font-weight:600;
+  border:1px solid var(--line);
+  background:transparent;color:var(--text);font-size:12.5px;font-weight:600;
 }
 
 /* 玻璃总开关：关掉就全部退回实底，不再采样、不再折射 */
@@ -841,13 +898,16 @@ html[data-btn-mat=fuzzy] #binge-fab{
   backdrop-filter:blur(var(--glass-blur,2.2px)) saturate(.85)!important;
 }
 
-/* 背景：彩色 = accent 两色淡淡的渐变，浅色/深色沿用 Sunny 主题底色。
-   注意 #app 自己有一层 --mat-page 实底，只给 body 画渐变是看不见的，得画在 #app 上。 */
+/* 背景：彩色 = 在主题底色上叠一层 accent 两色淡渐变，浅色/深色沿用 Sunny 主题底色。
+   注意 --mat-page 本身是「radial 渐变 + 实底色」的复合值，不能塞进 color-mix() 当颜色用
+   （那样整条声明非法被丢弃，#app 背景变透明）。正确做法：background-image 叠一层半透明
+   accent 渐变，background-color 用主题实底 --bg，主题原有的纹理底层由 body 承担。 */
 html[data-bg=color] #app{
-  background:linear-gradient(168deg,
-    color-mix(in srgb,var(--accent) 10%,var(--mat-page)) 0%,
-    var(--mat-page) 44%,
-    color-mix(in srgb,var(--accent-2,var(--accent)) 12%,var(--mat-page)) 100%);
+  background-image:linear-gradient(168deg,
+    color-mix(in srgb,var(--accent) 12%,transparent) 0%,
+    transparent 46%,
+    color-mix(in srgb,var(--accent-2,var(--accent)) 14%,transparent) 100%);
+  background-color:var(--bg);
 }
 html[data-bg=color] body{background:var(--mat-page)}
 
@@ -896,7 +956,7 @@ html[data-motion=off] *::after{
 .appearance-pop[data-sunny-glass]:not(#__vc),.confirm-panel[data-sunny-glass]:not(#__vc),.download-panel[data-sunny-glass]:not(#__vc),.update-panel[data-sunny-glass]:not(#__vc),.age-panel[data-sunny-glass]:not(#__vc),#unlock-overlay .auth-panel[data-sunny-glass]{--sunny-glass-opacity:42%}
 .binge-card:not(#__vc),.appearance-pop:not(#__vc),.confirm-panel:not(#__vc),.download-panel:not(#__vc),.update-panel:not(#__vc),.age-panel:not(#__vc),#unlock-overlay .auth-panel{position:relative}
 
-/* Sunny 的 135° 镜面边缘：保留旧 WebView 可用的四边实现，强度实时跟随高光滑杆。 */#dock[data-sunny-glass]::after:not(.__vc),.search-form[data-sunny-glass]::after:not(#__vc),#search-suggest[data-sunny-glass]::after:not(.__vc),.header-settings[data-sunny-glass]::after:not(#__vc),#binge-fab[data-sunny-glass]::after:not(.__vc),.binge-card[data-sunny-glass]::after:not(#__vc),.ap-preview-dock[data-sunny-glass]::after:not(#__vc),.appearance-pop[data-sunny-glass]::after:not(#__vc),.confirm-panel[data-sunny-glass]::after:not(#__vc),.download-panel[data-sunny-glass]::after:not(#__vc),.update-panel[data-sunny-glass]::after:not(#__vc),.age-panel[data-sunny-glass]::after:not(#__vc),#unlock-overlay .auth-panel[data-sunny-glass]::after{
+/* Sunny 的 135° 镜面边缘：保留旧 WebView 可用的四边实现，强度实时跟随高光滑杆。 */#dock[data-sunny-glass]::after:not(.__vc),.search-form[data-sunny-glass]::after:not(#__vc),.header-settings[data-sunny-glass]::after:not(#__vc),#binge-fab[data-sunny-glass]::after:not(.__vc),.binge-card[data-sunny-glass]::after:not(#__vc),.ap-preview-dock[data-sunny-glass]::after:not(#__vc),.appearance-pop[data-sunny-glass]::after:not(#__vc),.confirm-panel[data-sunny-glass]::after:not(#__vc),.download-panel[data-sunny-glass]::after:not(#__vc),.update-panel[data-sunny-glass]::after:not(#__vc),.age-panel[data-sunny-glass]::after:not(#__vc),#unlock-overlay .auth-panel[data-sunny-glass]::after{
   content:"";position:absolute;inset:-1px;border-radius:inherit;pointer-events:none;z-index:3;
   background:
     linear-gradient(180deg,rgba(255,255,255,var(--glass-hi-strong,.56)),rgba(255,255,255,var(--glass-hi,.28)) 1.5px,transparent 1.5px),
@@ -933,10 +993,9 @@ html[data-glass=off] [data-sunny-glass]::after{display:none}
 
 /* 外观预览：真实 #dock 的克隆结构，共用玻璃变量与动态折射引擎。 */
 .ap-preview,.ap-preview *{pointer-events:none}
-.ap-preview-title{color:color-mix(in srgb,var(--text) 55%,transparent)}
-html[data-bg=light] .ap-preview{background:linear-gradient(115deg,#f6f1e6,#dfe8ee)}
-html[data-bg=color] .ap-preview{background:linear-gradient(105deg,color-mix(in srgb,var(--accent) 38%,#a8d0d2),color-mix(in srgb,var(--accent-2,var(--accent)) 42%,#e4c1a4))}
-html[data-bg=dark] .ap-preview{background:linear-gradient(115deg,#11151c,#302b3a)}
+/* 底图滚动层要能手指滑动；玻璃胶囊保持禁用（它是预览，不响应点击）。 */
+.ap-preview-scroll,.ap-preview-scroll *{pointer-events:auto}
+.ap-preview-dock,.ap-preview-dock *{pointer-events:none;z-index:2}
 .ap-preview-dock{
   position:relative;display:grid;grid-template-columns:repeat(4,1fr);align-items:center;
   width:100%;height:64px;padding:0 5px;border-radius:calc(22px * var(--corner-scale,1));
@@ -965,6 +1024,23 @@ html[data-motion=off] .ap-preview-dock > i{transition:none}
 .tv-login-code{width:196px;height:196px;margin:16px auto 10px;padding:8px;background:#fff;border-radius:10px;overflow:hidden}
 .tv-login-code svg{display:block;width:100%;height:100%}
 .tv-login-note{margin:8px 0 0;font-size:12px;line-height:1.6;color:var(--muted);text-align:center}
+
+/* 手机登录落地页：二维码 + 两个实心按钮（对齐参考图）。
+   登录/注册表单页：三个输入框 + 登录按钮 + 灰色小字注册入口 + 返回。 */
+#auth-landing[hidden],#auth-form-wrap[hidden]{display:none}
+#auth-landing{padding-top:6px}
+.auth-landing-acts{display:flex;flex-direction:column;gap:12px;margin-top:18px}
+.auth-landing-acts[hidden]{display:none}
+.auth-landing-acts .auth-submit{width:100%;height:46px}
+#tv-login-code{margin-top:8px}
+/* 落地页二维码下的一行提示（另一台设备扫码授权）也说清楚，避免只剩一个「显示二维码」按钮 */
+#tv-login-note{margin-top:12px}
+/* 表单页底部小字：灰色、下划线、居中，跟参考图「还没有账号？注册」一致 */
+.auth-mini-link{display:block;width:100%;margin:14px auto 0;padding:4px;border:0;background:none;color:var(--muted);font-size:12.5px;font-weight:500;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.auth-mini-link[hidden]{display:none}
+.auth-mini-link:hover{color:var(--accent)}
+.auth-mini-link:disabled{opacity:.55}
+#auth-back{margin-top:9px;text-decoration:none;color:var(--muted)}
 
 /* ================= 远程服务器（SMB / WebDAV / FTP）=================
  * 设置里一个弹窗解决：列表 → 表单。字段直接用 .settings-input 那套底，不再新造输入框观感。
@@ -1311,3 +1387,82 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .detail-v2 .detail-related-card .poster-letter{color:rgba(245,241,234,.35)}
 .detail-v2 .detail-related-card .film-title{color:#f5f1ea}
 .detail-v2 .detail-related-card .film-info{color:rgba(245,241,234,.7)}
+
+/* ========== 登录页：对齐 WebUI 手机端（压暗海报墙 + 扇形海报 + 浅色登录卡）========== */
+#auth-overlay{
+  display:block;overflow:auto;overflow-y:auto;-webkit-overflow-scrolling:touch;
+  padding:calc(env(safe-area-inset-top, 0px) + 44px) 16px 24px;
+  background:#0b0e16;
+}
+/* 压暗海报墙：6×5 网格斜放 + 径向遮罩，固定不滚动。图片由 JS 填充 */
+.auth-bg{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:0}
+.auth-bg-wall{position:absolute;left:-30%;top:-30%;width:160%;height:160%;display:grid;grid-template-columns:repeat(6,1fr);grid-template-rows:repeat(5,1fr);gap:8px;transform:rotate(-13deg);transform-origin:center center;opacity:.9}
+.auth-bg-wall img{width:100%;height:100%;object-fit:cover;border-radius:9px;filter:brightness(.42) saturate(.8);box-shadow:0 6px 18px rgba(0,0,0,.45)}
+.auth-bg-shade{position:absolute;inset:0;background:radial-gradient(120% 85% at 50% 24%,rgba(11,14,22,.5) 0%,rgba(11,14,22,.72) 55%,rgba(11,14,22,.94) 100%)}
+/* 品牌区 */
+.auth-brand{position:relative;z-index:1;color:#fff;text-align:center;padding:2px 0 4px}
+.auth-brand-title{display:flex;align-items:center;justify-content:center;gap:10px;margin:0 0 6px}
+.auth-brand-logo{display:block;width:32px;height:32px;flex:none;border-radius:8px;object-fit:cover;box-shadow:0 6px 18px rgba(0,0,0,.4)}
+.auth-brand-title h1{margin:0;font-size:22px;line-height:1.2;font-weight:600;letter-spacing:0}
+.auth-brand-sub{font-size:12.5px;color:#9aa5bb;margin:0 0 12px}
+/* 7 张扇形堆叠海报 */
+.auth-posters{position:relative;height:112px;width:280px;max-width:100%;margin:0 auto 12px}
+.auth-posters .pst{position:absolute;bottom:3px;width:58px;height:88px;border-radius:8px;overflow:hidden;transform-origin:bottom center;box-shadow:0 10px 26px rgba(0,0,0,.6);background:#222}
+.auth-posters .pst img{width:100%;height:100%;object-fit:cover;display:block}
+.auth-posters .p0{left:0;transform:rotate(-18deg) scale(.78);opacity:.72;z-index:1}
+.auth-posters .p1{left:34px;transform:rotate(-11deg) scale(.87);opacity:.84;z-index:2}
+.auth-posters .p2{left:70px;transform:rotate(-4deg) scale(.94);opacity:.94;z-index:3}
+.auth-posters .p3{left:106px;bottom:5px;width:64px;height:96px;transform:rotate(2deg);z-index:6;box-shadow:0 0 0 2px #12e3c8,0 12px 30px rgba(0,0,0,.7);border-radius:9px}
+.auth-posters .p4{left:146px;transform:rotate(9deg) scale(.94);opacity:.94;z-index:5}
+.auth-posters .p5{left:184px;transform:rotate(16deg) scale(.85);opacity:.84;z-index:4}
+.auth-posters .p6{left:222px;transform:rotate(22deg) scale(.76);opacity:.7;z-index:3}
+/* 三个卖点 */
+.auth-feats{position:relative;z-index:1;display:flex;justify-content:center;gap:18px;margin:0 0 16px;flex-wrap:wrap}
+.auth-feat{display:flex;align-items:center;gap:6px;font-size:12px;color:#dbe2ef;font-weight:600}
+.auth-feat svg{width:18px;height:18px;color:#12e3c8}
+/* 浅色登录卡浮在海报墙之上 */
+#auth-overlay .auth-panel{
+  position:relative;z-index:1;width:100%;max-width:440px;margin:0 auto;
+  padding:22px 20px 18px;border-radius:18px;background:#f7f8fa;
+  color:#1a1e26;box-shadow:0 16px 40px rgba(0,0,0,.4);
+}
+#auth-overlay .auth-panel h2{margin:0 0 6px;text-align:center;font-size:20px;font-weight:600;color:#1a1e26}
+#auth-overlay .auth-panel .auth-panel>p,
+#auth-overlay .auth-panel #auth-subtitle{text-align:center;color:#737373;font-size:13px;margin:0 0 18px}
+#auth-overlay .auth-panel #auth-subtitle:empty{display:none}
+#auth-overlay .auth-panel label{color:#3a4050}
+#auth-overlay .auth-panel input{background:#fff;border-color:#dfe3ea;color:#1a1e26}
+#auth-overlay .auth-panel input::placeholder{color:#9aa2b1}
+#auth-overlay .auth-panel .auth-submit{background:#12b8a6;color:#fff}
+#auth-overlay .auth-panel .auth-footnote{color:#8b93a3}
+#auth-overlay .auth-panel .auth-mini-link{color:#5c6472}
+#auth-overlay .auth-panel .auth-mini-link:hover{color:#12b8a6}
+/* 二维码白底更贴合浅卡 */
+#auth-overlay .tv-login-code{background:#fff;box-shadow:0 2px 12px rgba(0,0,0,.08)}
+#auth-overlay .tv-login-note{color:#5c6472}
+/* 登录卡底部：联系开发者 + 版本号（对齐 WebUI 手机端） */
+#auth-overlay .auth-contact{text-align:center;margin-top:18px;padding-top:14px;border-top:1px solid #e7e9f1;font-size:12px;color:#9aa1b2}
+#auth-overlay .auth-contact a{color:#00bfa8;text-decoration:none}
+#auth-overlay .auth-ver{text-align:center;font-size:11px;color:#c0c6d3;margin-top:10px;letter-spacing:1px}
+/* 登录卡上下缩紧：减少不必要的垂直留白（不动背景/品牌区） */
+#auth-overlay .auth-panel{padding:18px 20px 14px}
+#auth-overlay .auth-panel h2{margin-bottom:4px}
+#auth-overlay .auth-panel #auth-subtitle{margin-bottom:12px}
+#auth-overlay .tv-login-code{width:150px;height:150px;margin:10px auto 8px;padding:6px}
+#auth-overlay .auth-landing-acts{gap:10px;margin-top:12px}
+#auth-overlay .auth-landing-acts .auth-submit{height:42px}
+#auth-overlay .auth-panel .auth-submit{height:42px}
+#auth-overlay .auth-panel input{height:42px;margin-bottom:11px}
+#auth-overlay .auth-mini-link{margin-top:10px}
+#auth-overlay .auth-contact{margin-top:12px;padding-top:10px}
+#auth-overlay .auth-ver{margin-top:7px}
+/* 注册卡再缩紧一档：四个字段 + 动态码，仅收紧表单内部垂直间距，不动背景/品牌区/按钮高度 */
+#auth-overlay[data-mode=register] .auth-panel{padding:14px 20px 12px}
+#auth-overlay[data-mode=register] .auth-panel h2{margin-bottom:2px}
+#auth-overlay[data-mode=register] #auth-subtitle{margin-bottom:8px}
+#auth-overlay[data-mode=register] #auth-form label{margin-bottom:4px;font-size:11.5px}
+#auth-overlay[data-mode=register] .auth-panel input{height:38px;margin-bottom:7px}
+#auth-overlay[data-mode=register] .auth-mini-link{margin-top:6px}
+#auth-overlay[data-mode=register] .auth-footnote{margin-top:8px}
+#auth-overlay[data-mode=register] .auth-contact{margin-top:8px;padding-top:8px}
+#auth-overlay[data-mode=register] .auth-ver{margin-top:5px}

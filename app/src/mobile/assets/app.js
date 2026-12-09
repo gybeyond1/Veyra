@@ -475,7 +475,9 @@ function setAuthPending(pending, mode = authMode) {
   submit.classList.toggle('is-loading', pending);
   submit.setAttribute('aria-busy', String(pending));
   submit.textContent = pending ? (mode === 'login' ? '正在登录…' : '正在注册…') : (mode === 'login' ? '登录' : '注册并登录');
-  document.querySelectorAll('[data-auth-mode]').forEach(button => { button.disabled = pending; });
+  ['act-login','act-register-top','auth-back','auth-to-register'].forEach(id => {
+    const b = document.getElementById(id); if (b) b.disabled = pending;
+  });
 }
 function tvDevice() {
   return window.VEYRA_DEVICE === 'tv' || document.documentElement.dataset.device === 'tv';
@@ -484,14 +486,17 @@ function tvDevice() {
 /** 电视登录页：只有二维码。遥控器敲账号密码不现实，注册也只在手机上做。 */
 function showTvLoginPanel() {
   const panel = authOverlay.querySelector('.auth-panel');
-  const tabs = panel?.querySelector('.auth-tabs');
-  const form = document.getElementById('auth-form');
   const footnote = panel?.querySelector('.auth-footnote');
-  if (tabs) tabs.hidden = true;
-  if (form) form.hidden = true;
+  const landing = document.getElementById('auth-landing');
+  const formWrap = document.getElementById('auth-form-wrap');
+  const acts = document.querySelector('.auth-landing-acts');
+  if (landing) landing.hidden = false;
+  if (formWrap) formWrap.hidden = true;
+  if (acts) acts.hidden = true;        // 电视端只有二维码，不显示登录/注册按钮
   if (footnote) footnote.hidden = true;
   document.getElementById('auth-title').textContent = '登录电视';
-  document.getElementById('auth-subtitle').textContent = '用手机上的 Veyra 扫一下，账号直接同步过来';
+  const subtitle = document.getElementById('auth-subtitle');
+  if (subtitle) { subtitle.textContent = '用手机上的 Veyra 扫一下，账号直接同步过来'; subtitle.hidden = false; }
   document.getElementById('tv-login').hidden = false;
   requestTvLoginQr();
 }
@@ -567,30 +572,51 @@ window.hgTvLogin = (ok) => {
   }).catch(() => { });
 };
 
-function showAuth(mode = 'login') {
+// 登录页海报墙：用 7 张真实短剧封面循环拼满 6×5 网格，只填一次。
+// 图片和扇形海报同源（都在 mobile/assets），零网络请求、离线可见。
+function paintAuthPosterWall() {
+  const wall = document.getElementById('auth-bg-wall');
+  if (!wall || wall.childElementCount) return;
+  let html = '';
+  for (let i = 0; i < 30; i++) html += '<img src="login-poster-' + (i % 7) + '.jpg" alt="">';
+  wall.innerHTML = html;
+}
+
+// 默认进二维码落地页：二维码 + 登录/注册两个实心按钮。
+// mode: 'scan'(二维码页) | 'login'(账号密码表单) | 'register'(注册表单)
+function showAuth(mode = 'scan') {
   if (authPending) mode = authMode;
   authMode = mode;
+  authOverlay.dataset.mode = mode;
   authOverlay.hidden = false;
+  paintAuthPosterWall();
   updateBackEnabled();
   if (tvDevice()) { showTvLoginPanel(); return; }
   const scan = mode === 'scan';
-  const form = document.getElementById('auth-form');
+  const landing = document.getElementById('auth-landing');
+  const formWrap = document.getElementById('auth-form-wrap');
   const panel = authOverlay.querySelector('.auth-panel');
   const footnote = panel?.querySelector('.auth-footnote');
-  const scanBox = document.getElementById('tv-login');
-  if (form) form.hidden = scan;
+  if (landing) landing.hidden = !scan;
+  if (formWrap) formWrap.hidden = scan;
   if (footnote) footnote.hidden = scan;
-  if (scanBox) scanBox.hidden = !scan;
-  document.getElementById('auth-title').textContent = scan ? '扫码登录' : mode === 'login' ? '登录应用账号' : '注册应用账号';
+  // 标题/副标题跟着页面走；二维码页不要那串「扫码后可续播」说明。
+  const meta = {
+    scan:     ['登录 Veyra', ''],
+    login:    ['登录 Veyra', '输入服务器地址、账号与密码登录'],
+    register: ['注册 Veyra', '创建账号后即可在手机、电视与电脑登录']
+  }[mode] || ['登录 Veyra', ''];
+  document.getElementById('auth-title').textContent = meta[0];
   const subtitle = document.getElementById('auth-subtitle');
-  if (subtitle) subtitle.textContent = scan ? '用另一台已登录的 Veyra 扫下面的码，账号直接同步过来' : '登录后同步收藏和观看历史';
+  if (subtitle) { subtitle.textContent = meta[1]; subtitle.hidden = !meta[1]; }
   setAuthPending(authPending, mode);
   document.getElementById('auth-password').autocomplete = mode === 'login' ? 'current-password' : 'new-password';
   const codeField = document.getElementById('auth-code');
   const codeLabel = document.getElementById('auth-code-label');
   if (codeField) { codeField.hidden = mode !== 'register'; codeField.required = mode === 'register'; codeField.value = ''; }
   if (codeLabel) codeLabel.hidden = mode !== 'register';
-  document.querySelectorAll('[data-auth-mode]').forEach(button => button.classList.toggle('selected', button.dataset.authMode === mode));
+  const toReg = document.getElementById('auth-to-register');
+  if (toReg) toReg.hidden = mode !== 'login';
   document.getElementById('auth-error').hidden = true;
   if (scan) startLoginHostAndRender();
 }
@@ -602,8 +628,10 @@ function hideAuth() {
   const panel = authOverlay.querySelector('.auth-panel');
   const footnote = panel?.querySelector('.auth-footnote');
   if (footnote) footnote.hidden = false;
-  const scanBox = document.getElementById('tv-login');
-  if (scanBox) scanBox.hidden = true;
+  const landing = document.getElementById('auth-landing');
+  if (landing) landing.hidden = false;
+  const formWrap = document.getElementById('auth-form-wrap');
+  if (formWrap) formWrap.hidden = true;
 }
 avatarButton.addEventListener('click', () => {
   /* 底栏三页（首页 / 剧场 / 我的，含私密模式）头像是同一个设置入口：
@@ -611,7 +639,10 @@ avatarButton.addEventListener('click', () => {
   goSettings();
 });
 headerSettings.addEventListener('click', goSettings);
-document.querySelectorAll('[data-auth-mode]').forEach(button => button.addEventListener('click', () => showAuth(button.dataset.authMode)));
+document.getElementById('act-login')?.addEventListener('click', () => showAuth('login'));
+document.getElementById('act-register-top')?.addEventListener('click', () => showAuth('register'));
+document.getElementById('auth-to-register')?.addEventListener('click', () => showAuth('register'));
+document.getElementById('auth-back')?.addEventListener('click', () => showAuth('scan'));
 document.getElementById('tv-login-start')?.addEventListener('click', () => {
   if (tvDevice()) requestTvLoginQr();
   else startLoginHostAndRender();
@@ -2229,22 +2260,29 @@ async function submitDownloadTo(target, remoteId) {
 
 /* 设置主界面。私密内容源的切换只保留在「黄果网络通道」弹窗里（第一项「内容源」），
    这里不再单独放一个入口 —— 两处打开的是同一个弹窗，重复一项只会让人以为设了两个东西。 */
-function renderSettings() {
-  /* v0.31.115：去掉三个分组标题，按「账号 → 取址 → 内容与网络 → 远程服务器 → 外观 → 关于」排列。 */
-  content.innerHTML = `<div class="settings-page"><h1>设置</h1>
-    <section><button type="button" class="settings-link" data-account-management="1"><span><strong>账号管理</strong><small>${state.account.loggedIn ? esc(state.account.username) : '登录或注册账号'}</small></span>${icon('arrow')}</button></section>
+/* 设置项列表（纯条目 HTML）。设置页现在以弹窗呈现，路由页仅在旧链路 restore 时兜底，
+   两处共用这一份列表，避免改一处漏一处。按「账号 → 取址 → 内容与网络 → 远程服务器 → 外观 → 关于」排列。 */
+function settingsListHtml() {
+  return `<section><button type="button" class="settings-link" data-account-management="1"><span><strong>账号管理</strong><small>${state.account.loggedIn ? esc(state.account.username) : '登录或注册账号'}</small></span>${icon('arrow')}</button></section>
     <section><button type="button" class="settings-link" data-diagnose-open><span><strong>取址方式</strong><small data-route-summary>本地优先 · 关掉后端也能播</small></span>${icon('arrow')}</button></section>
     <section><button type="button" class="settings-link" data-proxy-open><span><strong>内容与网络</strong><small data-proxy-summary>${privateMode() ? '私密模式 · ' : '公开模式 · '}${esc(proxySummaryText())}</small></span>${icon('arrow')}</button></section>
     <section><button type="button" class="settings-link" data-remote-open><span><strong>远程服务器</strong><small data-remote-summary>${esc(remoteSummaryText())}</small></span>${icon('arrow')}</button></section>
     ${window.renderAppearance ? window.renderAppearance() : ''}
-    <section><button type="button" class="settings-link" data-about-open><span><strong>关于 Veyra</strong><small>项目地址 · GPL-3.0 开源</small></span>${icon('arrow')}</button></section></div>`;
-  if (window.bindAppearance) window.bindAppearance();
+    <section><button type="button" class="settings-link" data-about-open><span><strong>关于 Veyra</strong><small>项目地址 · GPL-3.0 开源</small></span>${icon('arrow')}</button></section>`;
+}
+/* 摘要异步刷新：弹窗和路由页都要刷新，root 限定查询范围避免抓到别的弹窗里的同名字段。 */
+function refreshSettingsSummaries(root = document) {
   api('hot-update-status').then(window.hgHotUpdateStatus).catch(() => {});
-  loadRemoteServers(true).catch(() => {});   // 设置页摘要要显示「已配置几台」
+  loadRemoteServers(true).catch(() => {});   // 摘要要显示「已配置几台」
   api('get-link-route', {}).then(route => {
-    const el = document.querySelector('[data-route-summary]');
+    const el = root.querySelector('[data-route-summary]');
     if (el) el.textContent = route.priority === 2 ? '后端优先 · 拿不到再走本地' : '本地优先 · 关掉后端也能播';
   }).catch(() => {});
+}
+function renderSettings() {
+  content.innerHTML = `<div class="settings-page"><h1>设置</h1>${settingsListHtml()}</div>`;
+  if (window.bindAppearance) window.bindAppearance();
+  refreshSettingsSummaries();
 }
 
 const PROXY_MODE_NAMES = { 1: '仅直连', 2: '仅代理', 3: '走后端转发' };
@@ -2549,7 +2587,7 @@ var aboutPop = null;
 function buildAboutPopHtml() {
   return `<div class="appearance-pop account-pop" role="dialog" aria-modal="true" aria-labelledby="about-title">
     <div class="appearance-head"><h2 id="about-title">关于 Veyra</h2></div>
-    <div class="about-ver">当前版本 v${esc(appVersion || '0.31.120')}</div>
+    ${appVersion ? '<div class="about-ver">当前版本 v' + esc(appVersion) + '</div>' : ''}
     <p class="appearance-note">项目地址：<button type="button" class="settings-url" data-open-url="https://github.com/gybeyond1/Veyra">github.com/gybeyond1/Veyra</button> <button type="button" class="about-update-btn" data-check-update>检查更新</button></p>
     <p class="appearance-note">Veyra 基于开源项目二次开发，遵循 GPL-3.0 开源协议发布，完整源码、自建后端与 Docker 部署说明见仓库。</p>
   </div>`;
@@ -4242,7 +4280,7 @@ window.hgPredictiveBackStart = fromRight => {
      所以不能让详情卡进入「预测性返回」的拖拽态 —— 以前没拦，commit 分支
      只关了浮层就 return，卡片永远停在缩小+左移的中间帧上，整个详情页错位。 */
   if (producerOverlay) return false;
-  if (!downloadOverlay.hidden || (window.__veyraAppearanceOpen && window.__veyraAppearanceOpen()) || (window.__veyraAccountOpen && window.__veyraAccountOpen()) || (window.__veyraProxyOpen && window.__veyraProxyOpen()) || (window.__veyraAboutOpen && window.__veyraAboutOpen()) || (window.__veyraDiagOpen && window.__veyraDiagOpen()) || (window.__veyraRemoteOpen && window.__veyraRemoteOpen()) || (window.__veyraRemotePickOpen && window.__veyraRemotePickOpen())) return false;
+  if (!downloadOverlay.hidden || (window.__veyraAppearanceOpen && window.__veyraAppearanceOpen()) || (window.__veyraAccountOpen && window.__veyraAccountOpen()) || (window.__veyraProxyOpen && window.__veyraProxyOpen()) || (window.__veyraAboutOpen && window.__veyraAboutOpen()) || (window.__veyraDiagOpen && window.__veyraDiagOpen()) || (window.__veyraRemoteOpen && window.__veyraRemoteOpen()) || (window.__veyraRemotePickOpen && window.__veyraRemotePickOpen()) || (window.__veyraSettingsOpen && window.__veyraSettingsOpen())) return false;
   if (state.route === 'detail' && detailCard && authOverlay.hidden && confirmOverlay.hidden && updateOverlay.hidden && unlockOverlay.hidden) {
     detailCard.fromRight = fromRight;
     return detailCard.begin();
@@ -4365,7 +4403,7 @@ window.hgPredictiveBackCommit = () => {
     closeProducerPanel();
     return true;
   }
-  if (!downloadOverlay.hidden || (window.__veyraAppearanceOpen && window.__veyraAppearanceOpen()) || (window.__veyraAccountOpen && window.__veyraAccountOpen()) || (window.__veyraProxyOpen && window.__veyraProxyOpen()) || (window.__veyraAboutOpen && window.__veyraAboutOpen()) || (window.__veyraRemoteOpen && window.__veyraRemoteOpen()) || (window.__veyraRemotePickOpen && window.__veyraRemotePickOpen())) {
+  if (!downloadOverlay.hidden || (window.__veyraAppearanceOpen && window.__veyraAppearanceOpen()) || (window.__veyraAccountOpen && window.__veyraAccountOpen()) || (window.__veyraProxyOpen && window.__veyraProxyOpen()) || (window.__veyraAboutOpen && window.__veyraAboutOpen()) || (window.__veyraRemoteOpen && window.__veyraRemoteOpen()) || (window.__veyraRemotePickOpen && window.__veyraRemotePickOpen()) || (window.__veyraSettingsOpen && window.__veyraSettingsOpen())) {
     if (detailCard?.phase === 'dragging') detailCard.cancel();
     return window.hgBack();
   }
@@ -4700,14 +4738,50 @@ async function goLibrary(tab = 'history', keepScroll = false, toTop = false) {
   catch (error) { if (token === routeToken) renderError(error, 'library'); }
 }
 
-function goSettings() {
-  state.settingsReturn = captureScreen();
-  /* 设置是独立页面，不归属任何一个底栏页：从首页进来底栏就还亮在首页，
-     从剧场进来就还亮在剧场，不因为打开设置就跳到「我的」。返回时由
-     restoreScreen(settingsReturn) 把页面和底栏原样还原。 */
-  setRoute('settings');
+/* ---- 设置弹窗（第一层）----
+   点头像/设置图标弹出，浮在当前底栏页之上；底层路由保持不动，关掉即回到原页面。
+   设置项弹窗（账号/取址/代理/远程/关于/外观）是第二层，scrim z-index 更高，点外面只关第二层。 */
+let settingsPop = null;
+function ensureSettingsPop() {
+  if (settingsPop && document.body.contains(settingsPop)) return settingsPop;
+  settingsPop = document.createElement('div');
+  settingsPop.className = 'appearance-scrim settings-scrim';
+  settingsPop.hidden = true;
+  settingsPop.innerHTML = '<div class="appearance-pop settings-pop" role="dialog" aria-modal="true" aria-labelledby="settings-pop-title">'
+    + '<div class="appearance-head"><h2 id="settings-pop-title">设置</h2></div>'
+    + '<div class="settings-pop-list"></div></div>';
+  document.body.appendChild(settingsPop);
+  /* 点 scrim 外部关闭设置弹窗；弹窗内的设置项按钮交给 document 级分发（各 openXxxPop）。
+     第二层弹窗打开时它盖在本层之上，点外面只会命中第二层 scrim，天然实现逐层关闭。 */
+  settingsPop.addEventListener('click', event => {
+    if (event.target === settingsPop) closeSettingsPop();
+  });
+  return settingsPop;
+}
+function openSettingsPop() {
+  ensureSettingsPop();
+  settingsPop.querySelector('.settings-pop-list').innerHTML = settingsListHtml();
+  settingsPop.hidden = false;
+  document.body.classList.add('settings-open');
+  if (window.bindAppearance) window.bindAppearance();
+  refreshSettingsSummaries(settingsPop);
   refreshPrivateStatus();
-  renderSettings();
+  updateBackEnabled();
+}
+function closeSettingsPop() {
+  if (!settingsPop || settingsPop.hidden) return;
+  settingsPop.hidden = true;
+  document.body.classList.remove('settings-open');
+  updateBackEnabled();
+}
+window.__veyraSettingsOpen = () => !!(settingsPop && !settingsPop.hidden);
+window.__veyraSettingsBack = () => { if (settingsPop && !settingsPop.hidden) { closeSettingsPop(); return true; } return false; };
+
+function goSettings() {
+  /* 设置以弹窗浮在当前页之上，不再 setRoute('settings') 整页跳转、也不再需要返回按钮。
+     保留 settingsReturn 供「从设置里进账号管理/下载管理」这类仍走路由的二级页面返回。 */
+  state.settingsReturn = captureScreen();
+  openSettingsPop();
 }
 
 // 进设置页时刷新一次私密解锁状态（只更新状态，不触发重渲染循环）
@@ -4948,6 +5022,8 @@ window.hgBack = () => {
   if (window.__veyraDiagBack && window.__veyraDiagBack()) return true;
   if (window.__veyraRemoteBack && window.__veyraRemoteBack()) return true;
   if (window.__veyraRemotePickBack && window.__veyraRemotePickBack()) return true;
+  /* 二级设置项弹窗都关掉后，才轮到设置弹窗本身（逐层返回）。 */
+  if (window.__veyraSettingsBack && window.__veyraSettingsBack()) return true;
   if (producerOverlay) {
     /* 同上：只关浮层，别把详情卡留在拖拽中间帧 */
     if (detailCard?.phase === 'dragging') detailCard.cancel();
@@ -6834,6 +6910,8 @@ api('app-version').then(version => {
   appVersion = String(version || '');
   const label = content.querySelector('.app-version-text');
   if (label) label.textContent = `版本 v${appVersion}`;
+  const authVer = document.getElementById('auth-ver');
+  if (authVer) authVer.textContent = `veyra v${appVersion}`;
   setAvailableUpdate(updateAvailable);
 }).catch(() => {});
 api('cached-update').then(result => { if (result.status === 'available') setAvailableUpdate(result); }).catch(() => {});

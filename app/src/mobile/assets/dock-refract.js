@@ -30,7 +30,8 @@
     { selector: '#dock', depth: 18, push: 14 },
     { selector: '#dock-blob b', depth: 12, push: 9 },
     { selector: '.search-form', depth: 12, push: 9 },
-    { selector: '#search-suggest', depth: 16, push: 11 },
+    /* #search-suggest 刻意不走折射：搜索历史/联想面板要压在首页海报上，
+       液态透镜会把背后封面扭曲放大、文字看不清。改由 app.css 固定强高斯模糊。 */
     { selector: '.header-settings', depth: 10, push: 7 },
     { selector: '#binge-fab', depth: 12, push: 9 },
     { selector: '.binge-card', depth: 16, push: 11 },
