@@ -5839,36 +5839,22 @@ function swipeOpenTrack(delta, dx) {
       track.mode = 'inline';
       track.pinned = kids.slice(0, ti + 1);      // 页头 = tab 栏及其上方全部区块
       track.moving = kids.slice(ti + 1);          // 内容 = tab 栏下方全部
-      // 页头壳：克隆整个页面节点、删掉内容区只留页头 —— DOM 上下文完整，布局与原页绝对一致，
-      // 固定在页面原位（fixed 用视口坐标，含滚动偏移），拖动全程纹丝不动。
-      const pageRect = pageNode.getBoundingClientRect();
-      const shell = pageNode.cloneNode(true);
-      const shellTab = shell.querySelector(SWIPE_TAB_BAR_SELECTOR);
-      if (shellTab) {
-        let sib = shellTab.nextElementSibling;
-        while (sib) { const next = sib.nextElementSibling; sib.remove(); sib = next; }
-        /*
-         * 不要写 margin:0。
-         * 壳是整页节点的克隆，原位靠 top 摆好；原节点自带的外边距（.category-page 那类
-         * 上边距）被清掉后，壳会比原页头高/低十几像素 —— 拖动全程都能看出来，
-         * 松手壳一撤又归位，就是用户说的「整页往下沉一下再回去」。
-         */
-        shell.style.cssText += `;position:fixed;left:${Math.round(pageRect.left)}px;top:${Math.round(pageRect.top)}px;width:${Math.round(pageRect.width)}px;z-index:14;pointer-events:none;`;
-        document.body.appendChild(shell);
-        track.clones.push(shell);
-        /*
-         * 壳是 position:fixed，自己就建立了 BFC —— 子元素（.segmented 的 margin-top:14px）
-         * 不再和父级折叠，壳里整块内容比原页低 14px。滑动全程 tab 偏下、松手壳一撤
-         * 又弹回去，就是「上面两个子项下移一下」的来源。
-         * 别去改 margin：壳里对了原页又错。按两边矩形差把壳整体提上去。
-         */
-        const shellDrift = Math.round(tab.getBoundingClientRect().top - shellTab.getBoundingClientRect().top);
-        if (shellDrift) shell.style.top = `${Math.round(pageRect.top) + shellDrift}px`;
-        // 壳里的 tab 栏是克隆体：只要它的透镜跟手，不要再绑一套手势（它也收不到 pointer 事件）
-        shellTab.setAttribute('data-seg-no-gesture', '');
-        track.tabAnim = swipeBuildTabAnim(shellTab, resolve.step);
+      /*
+       * 页头不克隆、整个横滑只保留同一枚 tab 栏 —— 底槽椭圆不再三状态硬切。
+       *
+       * 以前这里 cloneNode 出一份 fixed 壳钉在 body 上：滑之前看真页头、滑过程中看壳、
+       * 滑完换成目标页头，三个状态是三个不同的 DOM，底槽（.segmented 那条浅色圆角长条
+       * + .seg-blob 的椭圆光晕）在开轨和落位各被硬替换一次 —— 就是用户说的硬切。
+       * 现在原页头原地不动、只把层级抬到目标页之上（panel 是 fixed z-index:1），
+       * 透镜直接在这枚真实 tab 栏上跟手插值；落位后旧页删掉、目标页头接手，胶囊
+       * 的位置/样式已经连续，不再有替换感。也顺带免掉壳 fixed 带来的 BFC 下沉、14px
+       * margin 折叠、margin:0 偏移那一串历史补偿。
+       */
+      for (const el of track.pinned) {
+        el.style.position = 'relative';
+        el.style.zIndex = '14';
       }
-      for (const el of track.pinned) el.style.visibility = 'hidden';   // 原页头让位给壳
+      track.tabAnim = swipeBuildTabAnim(tab, resolve.step);
       /*
        * 目标页的页头也得摘掉。
        * 壳里已经钉着一份页头，目标页若带着自己的「我的 / 观看历史·我的收藏」一起
@@ -5913,7 +5899,12 @@ function swipeLayTrack(dx) {
 
 // 收拾：把为跟手临时加的行内样式/克隆全部撤掉
 function swipeClearTabs(t) {
-  for (const el of t.pinned || []) el.style.visibility = '';
+  for (const el of t.pinned || []) {
+    el.style.visibility = '';
+    // 页头抬层级只为跟手期间盖住目标页；收拾时一并撤掉，别把 relative/z-index 留在真页上。
+    el.style.position = '';
+    el.style.zIndex = '';
+  }
   // 目标页页头必须在 SegGlass 重新测量之前恢复：量到隐藏态会得到 0 宽度，
   // 高亮落位后就直接消失。
   for (const el of t.panelHeader || []) el.style.visibility = '';
@@ -5936,8 +5927,18 @@ function swipeClearTabs(t) {
       seg.setDragging(false); seg.setFollow(false); seg.clearHover(); seg.sync(false);
     }
   }
-  // 页头壳里的透镜提前释放：它是克隆体，随壳一起移除，这里只需把「拖动态」撤干净
-  try { t.tabAnim?.seg?.blob && (t.tabAnim.seg.blob.style.transition = ''); } catch (ignore) { }
+  // 透镜现在建在真实页头栏上（不再有克隆壳）：撤掉跟手态并把透镜归位到当前选中格，
+  // 否则取消滑动后 bar 会一直卡在 .dragging（transition:none），下次切换就是硬跳。
+  if (t.tabAnim && t.tabAnim.seg) {
+    try {
+      const seg = t.tabAnim.seg;
+      seg.blob.style.transition = '';
+      seg.setDragging(false);
+      seg.setFollow(false);
+      seg.clearHover();
+      seg.animate();
+    } catch (ignore) { }
+  }
   for (const c of t.clones || []) c.remove();
 }
 
