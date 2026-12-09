@@ -3319,22 +3319,21 @@ function renderListing() {
  * 电视端走同一套分组（tv.js 的 EP_PAGE），两边集数分档保持一致。 */
 const DETAIL_EP_PAGE = 20;
 
-function detailMetaText(data) {
+function detailMetaText(data, hideEmpty = false) {
+  const total = asArray(data.episodes).filter(item => Number(item.number) > 0).length;
+  // 未上线剧（零集）标题下不要再显示「全0集」——本来就没上线，0 集是必然的，写了只会像坏了。
+  if (hideEmpty && !total) return '';
   const label = String(data.episodeLabel || '').trim();
   if (label) return label;
-  const total = asArray(data.episodes).length;
   return total ? `共 ${total} 集` : '';
 }
 
 function detailEpisodeSection(data) {
   const episodes = asArray(data.episodes).filter(item => Number(item.number) > 0);
-  /* 一集都没有：站方还没上线（App 详情回「更新至 0 集」），或者片源全下线。
-     空着不吭声的话，页面看着像坏了；给一句话说清楚，再留个重试。 */
-  if (!episodes.length) return `<div class="detail-empty">
-    <p class="detail-empty-title">暂时没有可播放的剧集</p>
-    <p class="detail-empty-note">这部剧可能还没上线，或者片源已经下线了。过一阵子再来看看。</p>
-    ${data.detailNote ? `<p class="detail-empty-trace">${esc(data.detailNote)}</p>` : ''}
-    <button type="button" class="detail-empty-retry" data-retry="detail">重新获取</button></div>`;
+  /* 一集都没有：剧还没上线，集数本来就取不到、也加载不出来。
+     这里不再显示「暂时没有可播放的剧集」那个虚线框（连同诊断行、重新获取按钮），
+     让「立即预约」和「相关作品」直接相邻——未上线的剧留个空框只会显得页面坏了。 */
+  if (!episodes.length) return '';
   const groups = Math.ceil(episodes.length / DETAIL_EP_PAGE);
   const group = Math.min(Math.max(0, Number(state.epGroup) || 0), groups - 1);
   state.epGroup = group;
@@ -3358,7 +3357,11 @@ function detailEpisodeSection(data) {
 function paintEpisodeSection() {
   const host = document.getElementById('detail-episodes');
   if (!host || !state.detail) return;
-  host.innerHTML = detailEpisodeSection(state.detail);
+  const html = detailEpisodeSection(state.detail);
+  host.innerHTML = html;
+  // 未上线剧零集时内容为空：整个容器隐藏，连 2px margin 都不留，
+  // 让「立即预约」和「相关作品」直接相邻。
+  host.hidden = !html;
 }
 
 /* ---------------- 剧集预约（账号级，与电视/电脑/web 同一份后端数据） ----------------
@@ -3471,7 +3474,7 @@ function renderDetail() {
   window.AndroidHost?.setDetailMode?.(true);
   /* 首帧即使还在等剧集，也用 seed 里已有的集数/评分为 meta，别显示「正在获取内容…」；
      剧集区是唯一必须等异步的部分。 */
-  const meta = [data.score, detailMetaText(data)].filter(Boolean).join(' · ') || (loading ? '正在获取内容…' : '');
+  const meta = [data.score, detailMetaText(data, emptyEp)].filter(Boolean).join(' · ') || (loading ? '正在获取内容…' : '');
   /* 外面卡片那张已解码的封面：直接给详情封面/背景带上 src，命中 loadCoverInto「已有 src 放行」，
      跳过 getCover 往返 + 解码，点进来就是那张图本身，不再闪灰白。 */
   const seedSrc = state.coverSeedSrc && data.cover ? ` src="${esc(state.coverSeedSrc)}"` : '';
@@ -3482,7 +3485,7 @@ function renderDetail() {
     <div class="detail-ep-head detail-desc-head"><h2>简介</h2></div>
     <div class="detail-desc-wrap"><p class="detail-description">${esc(indentDescription(data.description || ''))}</p></div>
     <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
-    ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes">${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
+    ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes" ${emptyEp ? 'hidden' : ''}>${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
   hydrateImages();
   ensureDetailFilled();
   paintProducerInline(data.id);
@@ -3505,18 +3508,23 @@ function scheduleDetailExtras(data) {
   const cached = detailExtrasCache.get(data.id);
   if (cached) { renderDetailExtras(document.getElementById('detail-extras'), cached, data); paintProducerInline(data.id); return; }
   const result = { related: [], producer: null, id: data.id };
-  let pending = 2;
-  const settle = () => {
-    if (--pending > 0) return;
+  /* 制作方独立于「相关作品」渲染：未上线的剧 related 接口常慢/失败（甚至挂起），
+     若用 pending=2 等两者都回来才写缓存，制作方会被一起卡住 —— 明明数据是有的，
+     页面却不出「制作方 · XXX」。producer 一回来就单独落缓存并填胶囊，related 自管。 */
+  const paintProducer = () => {
+    if (token !== detailExtrasToken || !result.producer) return;
+    detailExtrasCache.set(data.id, result);
+    if (state.detail && String(state.detail.id) === String(data.id)) paintProducerInline(data.id);
+  };
+  api('producer', { id: data.id }).then(res => {
+    if (res && res.name) { result.producer = res; paintProducer(); }
+  }).catch(() => { });
+  api('related', { id: data.id, title: data.title || '' }).then(res => {
+    result.related = asArray(res.items);
     if (token !== detailExtrasToken) return;
     detailExtrasCache.set(data.id, result);
-    if (state.detail && String(state.detail.id) === String(data.id)) {
-      renderDetailExtras(document.getElementById('detail-extras'), result, data);
-      paintProducerInline(data.id);
-    }
-  };
-  api('related', { id: data.id, title: data.title || '' }).then(res => { result.related = asArray(res.items); settle(); }).catch(settle);
-  api('producer', { id: data.id }).then(res => { if (res && res.name) result.producer = res; settle(); }).catch(settle);
+    if (state.detail && String(state.detail.id) === String(data.id)) renderDetailExtras(document.getElementById('detail-extras'), result, data);
+  }).catch(() => { });
 }
 
 /** 制作方紧跟在「共 N 集」右边，做成一颗小胶囊，点了看同制作方的其他作品。 */
