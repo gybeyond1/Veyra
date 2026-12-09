@@ -92,6 +92,11 @@
     h.progress = (from, to, ratio) => {
       const items = listOf(bar), rects = h.rects();
       if (!items.length || rects[from] == null || rects[to] == null) return;
+      // 标记「程序化跟手中」：本函数会给按钮加 dim/drag-over 类，触发本栏的
+      // MutationObserver。若不屏蔽，MO 见 h.dragging 为 false 就调 animate() 把透镜
+      // 强行归位到旧 .selected —— 内容横滑时胶囊「滑一点点就弹回原位、落位再硬切」的根因。
+      // progress 由 app.js 每帧驱动，最后一帧由 swipeCloseTrack 显式收尾，这里只管置位。
+      h.progressing = true;
       const q = Math.max(0, Math.min(1, ratio || 0));
       const mix = (a, b) => a + (b - a) * q;
       const A = rects[from], B = rects[to];
@@ -130,7 +135,12 @@
       listOf(bar).forEach(b => b.classList.remove('drag-over', 'dim', 'holding'));
     };
 
-    h.setDragging = on => bar.classList.toggle('dragging', !!on);
+    h.setDragging = on => {
+      bar.classList.toggle('dragging', !!on);
+      // 退出跟手态时一并撤销程序化进度标记：否则 MO 会一直以为还在跟手，
+      // 落位后真正的 .selected 变化也不再让透镜归位。
+      if (!on) h.progressing = false;
+    };
     // 横滑切页跟手专用态：只关弹簧过渡、不放大透镜本体（放大是手指按住「拿起」才有的效果，
     // 若横滑跟手也放大，落位那一刻透镜会从放大态缩回正常态，又闪一下）。
     h.setFollow = on => bar.classList.toggle('seg-follow', !!on);
@@ -278,7 +288,7 @@
     h.__suppress = () => suppressUntil;
 
     /* selected 类由 app.js 切换，这里同步透镜位置 */
-    const mo = new MutationObserver(() => { if (!h.dragging) h.animate(); });
+    const mo = new MutationObserver(() => { if (!h.dragging && !h.progressing) h.animate(); });
     listOf(bar).forEach(b => mo.observe(b, { attributes: true, attributeFilter: ['class'] }));
     bar.__segMO = mo;
   }
