@@ -580,14 +580,9 @@ html[data-theme=dark] .seg-blob b{
     inset 0 0 0 1px rgba(255,255,255,.06),
     0 10px 26px rgba(8,14,24,.16);
 }
-/* 被手指「拿起」：整体撑大一点（左右各 6px、上下各 4px），像拿起一块更厚的玻璃。
- * 只改尺寸，绝不动 background/box-shadow —— 与 dock 同源，避免松手落位时颜色回弹。 */
-.segmented.dragging .seg-blob b,.compact-tabs.dragging .seg-blob b{
-  width:calc(100% + 12px);
-  height:calc(100% + 8px);
-  margin:-4px -6px;
-  border-radius:calc(18px * var(--corner-scale,1));
-}
+/* 选中胶囊尺寸恒定：不再因手指「拿起 / 拖动 / 跟手」而撑大。
+ * 之前这里给 .dragging 态加了 +12/+8px，导致子项切换时胶囊先胀大一圈、落位再缩回；
+ * 剧场/漫剧四个榜单共用这枚透镜，全部中招。删掉后透镜只做位移，尺寸始终贴合文字。 */
 /* 按钮只是文字：底色/阴影全交给透镜，彻底杜绝“按钮自己那一层”造成的跳色 */
 .segmented button,.compact-tabs button{
   position:relative;z-index:1;

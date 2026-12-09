@@ -213,8 +213,9 @@
       const target = h.hovered;
       h.pointerId = null; h.dragging = false;
       try { bar.releasePointerCapture(e.pointerId); } catch (_) { }
-      h.release();
-      if (cancelled) { suppressUntil = 0; return; }
+
+      if (cancelled) { h.release(); suppressUntil = 0; return; }
+
       const cur = currentOf(bar);
       let hit = target;
       if (!hit && e && !wasDragging) {
@@ -223,6 +224,29 @@
         const btn = el ? el.closest('button') : null;
         hit = btn && bar.contains(btn) ? btn : null;
       }
+
+      /*
+       * 手指按住焦点拖动切格：胶囊已经跟手滑到目标格了。此时绝不能再 h.release()
+       * 让它按「旧 selected」弹回去、也不能让 app.js 的 clickSubSwitch 再跑一遍
+       * tabAnim 从旧格滑到新格 —— 那两次叠加就是用户说的「划过来了还再滑一下」。
+       * 做法：松手这里就把 selected 瞬时落到目标格（胶囊不动），并打一次性标记，
+       * app.js 读到后跳过程序化胶囊动画，只让内容区横滑过去。
+       */
+      const gestureSwitch = wasDragging && hit && hit !== cur;
+      if (gestureSwitch) {
+        window.__segGestureSwitch = true;
+        setTimeout(() => { window.__segGestureSwitch = false; }, 0);
+        const mo = bar.__segMO;
+        // 屏蔽这次 selected 变化触发的弹簧归位：断连→改类→瞬时落位→重连
+        if (mo) mo.disconnect();
+        listOf(bar).forEach(b => b.classList.toggle('selected', b === hit));
+        h.setDragging(false); h.setFollow(false); h.clearHover();
+        h.paint(hit, false);                      // 瞬时落到新格，无动画
+        if (mo) listOf(bar).forEach(b => mo.observe(b, { attributes: true, attributeFilter: ['class'] }));
+      } else {
+        h.release();
+      }
+
       if (wasDragging) buzz(6);
       // 一律自己派发 click：pointer capture 会把浏览器补发的 click 重定向到栏身上，
       // 届时 closest('[data-library-tab]') 取不到按钮——轻点就会「没反应」。

@@ -5680,6 +5680,10 @@ function swipeBlocked() {
 // 在两格之间连续插值（位置、宽度、某格文字同步变深），而不是松手才硬跳过去。
 // 透镜与静止选中态是同一个元素，所以不存在"拖动中一个样、落地又一个样"。
 function swipeBuildTabAnim(bar, step) {
+  // 手指按住子项焦点拖动切换时，seg-glass 已把胶囊跟手带到目标格并瞬时落位；
+  // 这里若再建一套 tabAnim 从旧格滑到新格，就是「划过来了还再滑一下」的根因。跳过它，
+  // 内容区横滑照常执行，落位时 swipeClearTabs 会把目标页 tab 直接同步到新格。
+  if (window.__segGestureSwitch) return null;
   if (!bar || !step || !window.SegGlass) return null;
   const [from, to] = step;
   const items = [...bar.querySelectorAll('button')];
