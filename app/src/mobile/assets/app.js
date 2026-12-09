@@ -5295,6 +5295,10 @@ document.addEventListener('pointerdown', event => {
   const t = event.target;
   if (!(t instanceof Element)) return;
   if (t === active || active.contains(t)) return;
+  // 搜索历史/联想面板与搜索框是一体的浮层：在面板内上下滑动或点空白时不能 blur 输入框，
+  // 否则 blur→200ms 后 hideSearchSuggest 会把面板关掉（用户只是想滚动看更多词条）。
+  // 只有点面板以外才允许失焦关闭。面板内词条/删除/清空/联想卡由 document click 显式处理，不受影响。
+  if (t.closest('#search-suggest')) return;
   // 点到别的可输入控件、或表单内提交按钮：让原生处理焦点，不主动 blur
   const hit = t.closest('input, textarea, [contenteditable="true"], button[type="submit"], form button');
   if (hit && (isTextEntry(hit) || hit.closest('form') === active.closest('form'))) return;
@@ -6640,7 +6644,10 @@ function showMergeInProgress(id) {
     try {
       setAccount(await api('logout'));
       state.library = await api('library');
+      // 退出后回到全屏登录页：把所有设置相关弹窗逐层关掉，否则设置弹窗会浮在登录页上（截图里二维码/海报透出来、字看不清）。
       if (accountPop && !accountPop.hidden) closeAccountPop();
+      if (typeof window.__veyraAppearanceBack === 'function') window.__veyraAppearanceBack();
+      closeSettingsPop();
       setRoute('settings'); renderSettings();
       showAuth(); // 退出登录后锁住：未登录状态强制回到全屏登录页
       toast('已退出登录');
