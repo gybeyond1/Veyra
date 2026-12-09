@@ -2859,7 +2859,6 @@ function renderDiagPop() {
       <span class="ap-row-title">本地优先<span class="diag-mode-sub">${localFirst ? '关掉后端也能播' : '先问后端，拿不到再走本地'}</span></span>
       <button type="button" class="ap-switch" data-route-toggle role="switch" aria-pressed="${localFirst}" aria-label="本地优先"><i></i></button>
     </div>
-    <div class="remote-actions"><button type="button" class="remote-secondary" data-diag-close>完成</button></div>
   </div>`;
 }
 
@@ -5283,14 +5282,23 @@ document.addEventListener('focusout', event => {
     api('input-edit', { active: false }).catch(() => {});
   }
 });
-// 点击非输入区域时强制失焦输入框：软键盘收起后输入框往往仍聚焦，若不失焦则长按放行状态泄漏到全局（任意位置长按都弹系统菜单并震动）
+// 点击非输入区域时强制失焦输入框：软键盘收起后输入框往往仍聚焦，若不失焦则长按放行状态泄漏到全局（任意位置长按都弹系统菜单并震动）。
+// 但如果点的是「另一个输入框 / 提交按钮」，不能在这里 blur：pointerdown 早于 focus，
+// 先 blur 会让键盘收起、页面回弹，再 focus 新框就变成「点密码/登录先收键盘」的卡顿。
+// 这类目标交给浏览器原生转移焦点即可（键盘保持、不回弹）。
+function isTextEntry(node) {
+  return !!node && (node.tagName === 'INPUT' || node.tagName === 'TEXTAREA' || node.isContentEditable);
+}
 document.addEventListener('pointerdown', event => {
   const active = document.activeElement;
-  if (!active) return;
-  if (active.tagName !== 'INPUT' && active.tagName !== 'TEXTAREA' && !active.isContentEditable) return;
+  if (!isTextEntry(active)) return;
   const t = event.target;
   if (!(t instanceof Element)) return;
-  if (t !== active && !active.contains(t)) active.blur();
+  if (t === active || active.contains(t)) return;
+  // 点到别的可输入控件、或表单内提交按钮：让原生处理焦点，不主动 blur
+  const hit = t.closest('input, textarea, [contenteditable="true"], button[type="submit"], form button');
+  if (hit && (isTextEntry(hit) || hit.closest('form') === active.closest('form'))) return;
+  active.blur();
 }, true);
 
 document.addEventListener('submit', async event => {

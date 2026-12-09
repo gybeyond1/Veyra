@@ -804,10 +804,15 @@ html[data-glass=off] #app.binge #binge-fab{
 
 /* 预览：指定的涂鸦底图 + 一条真玻璃胶囊。底图有细密的重复线条，既美观，
    又让胶囊的模糊/折射/高光有可参照的内容 —— 滑杆一动立刻看得出变化。 */
+/* 外观面板：功能项之间留出舒适间距，避免拥挤。仅作用于外观弹窗，不影响取址等弹窗的 ap-row。 */
+#appearance-panel .ap-row + .ap-row{margin-top:14px}
+#appearance-panel .ap-slider{margin-top:18px}
+#appearance-panel .ap-slider[hidden]{display:none}
+#appearance-panel .ap-sec + .ap-sec{margin-top:22px}
 .ap-preview{
-  position:relative;height:196px;margin:12px 0 2px;
+  position:relative;height:104px;margin:16px 0 2px;
   border-radius:calc(14px * var(--corner-scale,1));overflow:hidden;
-  display:flex;align-items:flex-end;justify-content:center;padding-bottom:16px;
+  display:flex;align-items:flex-end;justify-content:center;padding-bottom:10px;
   background-color:var(--panel);
 }
 /* 可上下滑动的底图：比容器高，留出滑动空间；玻璃胶囊固定在底部不跟着滚，
@@ -897,19 +902,6 @@ html[data-btn-mat=fuzzy] #binge-fab{
   -webkit-backdrop-filter:blur(var(--glass-blur,2.2px)) saturate(.85)!important;
   backdrop-filter:blur(var(--glass-blur,2.2px)) saturate(.85)!important;
 }
-
-/* 背景：彩色 = 在主题底色上叠一层 accent 两色淡渐变，浅色/深色沿用 Sunny 主题底色。
-   注意 --mat-page 本身是「radial 渐变 + 实底色」的复合值，不能塞进 color-mix() 当颜色用
-   （那样整条声明非法被丢弃，#app 背景变透明）。正确做法：background-image 叠一层半透明
-   accent 渐变，background-color 用主题实底 --bg，主题原有的纹理底层由 body 承担。 */
-html[data-bg=color] #app{
-  background-image:linear-gradient(168deg,
-    color-mix(in srgb,var(--accent) 12%,transparent) 0%,
-    transparent 46%,
-    color-mix(in srgb,var(--accent-2,var(--accent)) 14%,transparent) 100%);
-  background-color:var(--bg);
-}
-html[data-bg=color] body{background:var(--mat-page)}
 
 /* 显示导航文字 */
 html[data-nav-text=off] #dock button>span:not(.nav-icon){display:none}
@@ -1442,7 +1434,8 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 #auth-overlay .tv-login-note{color:#5c6472}
 /* 登录卡底部：联系开发者 + 版本号（对齐 WebUI 手机端） */
 #auth-overlay .auth-contact{text-align:center;margin-top:18px;padding-top:14px;border-top:1px solid #e7e9f1;font-size:12px;color:#9aa1b2}
-#auth-overlay .auth-contact a{color:#00bfa8;text-decoration:none}
+#auth-overlay .auth-contact a,
+#auth-overlay .auth-contact .auth-contact-link{color:#00bfa8;text-decoration:none;display:inline;padding:0;border:0;background:none;font:inherit;cursor:pointer}
 #auth-overlay .auth-ver{text-align:center;font-size:11px;color:#c0c6d3;margin-top:10px;letter-spacing:1px}
 /* 登录卡上下缩紧：减少不必要的垂直留白（不动背景/品牌区） */
 #auth-overlay .auth-panel{padding:18px 20px 14px}
@@ -1466,3 +1459,14 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 #auth-overlay[data-mode=register] .auth-footnote{margin-top:8px}
 #auth-overlay[data-mode=register] .auth-contact{margin-top:8px;padding-top:8px}
 #auth-overlay[data-mode=register] .auth-ver{margin-top:5px}
+/* 弹窗内所有文字提到清晰档：--muted 在半透明玻璃上对比度太低、字发虚看不清。
+   统一覆盖成 --text-2（浅色主题更深、深色主题更亮，随主题自动适配），一次命中
+   说明行/副标题/次要字/图标，不动主界面配色。 */
+.appearance-pop,
+.confirm-panel,
+.download-panel,
+.update-panel,
+.age-panel,
+#unlock-overlay .auth-panel{
+  --muted:var(--text-2);
+}

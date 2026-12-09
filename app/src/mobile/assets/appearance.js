@@ -2,11 +2,11 @@
  *
  * 渲染链路只有一条：state → paint() → HTML data-* + CSS 变量。样式表只读、不判断业务。
  *   data-glass=on|off      → 玻璃全关时退回实底（不模糊、不折射）
- *   data-btn-mat=fuzzy|liquid → 按钮材质：模糊 vs 液态玻璃（后者额外吃折射透镜）
- *   data-bg=light|color|dark  → 背景：浅色 / 彩色（accent 渐变）/ 深色
- *   data-theme=light|dark     → 明暗，由 bg 派生（dark→dark，其余→light）
+ *   data-btn-mat=fuzzy|liquid → 液态玻璃开关：开=液态玻璃(吃折射透镜)/关=模糊
+ *   data-bg=light|dark    → 背景：浅色 / 深色（暗色模式开关，color 档已移除）
+ *   data-theme=light|dark → 明暗，由 bg 派生（dark→dark，light→light）
  *   data-nav-text=on|off   → 底栏是否显示文字
- *   data-motion=standard|reduce|off → 界面动效；WAAPI 动画通过 motion()/motionDuration() 读同一档位
+ *   data-motion=standard|off → 界面动效（开=标准/关=关闭）；WAAPI 动画通过 motion()/motionDuration() 读同一档位
  *   --glass-blur / --glass-hi / --glass-hi-strong / --glass-refract
  *
  * 字段职责（重构要点）：
@@ -25,7 +25,7 @@
   var DEFAULT = {
     glass: 'on',
     btnMat: 'liquid',
-    bg: 'color',
+    bg: 'light',
     specular: 138,
     // 默认沿用首页底栏原本的 2.2dp：不在用户没要求的情况下改掉他们已经认可的观感
     blur: 2.2,
@@ -74,9 +74,13 @@
     // 老存档若停在 off 会导致玻璃全关且无入口恢复，这里统一纠正。
     if (out.glass !== 'on') out.glass = 'on';
     if (out.btnMat !== 'fuzzy' && out.btnMat !== 'liquid') out.btnMat = DEFAULT.btnMat;
-    if (out.bg !== 'light' && out.bg !== 'color' && out.bg !== 'dark') out.bg = DEFAULT.bg;
+    // 「彩色背景」档已移除：老存档停在 color 的迁移到 light（暗色模式关=浅色）
+    if (out.bg === 'color') out.bg = 'light';
+    if (out.bg !== 'light' && out.bg !== 'dark') out.bg = DEFAULT.bg;
     if (out.navText !== 'on' && out.navText !== 'off') out.navText = DEFAULT.navText;
-    if (out.motion !== 'standard' && out.motion !== 'reduce' && out.motion !== 'off') out.motion = DEFAULT.motion;
+    // 「减少」档已移除（多动画 bug）：老存档停在 reduce 的迁移到 standard（开关=开）
+    if (out.motion === 'reduce') out.motion = 'standard';
+    if (out.motion !== 'standard' && out.motion !== 'off') out.motion = DEFAULT.motion;
     return out;
   }
 
@@ -117,10 +121,9 @@
     hasSaved: function () { return !!rawSaved(); },
     /* 动效档位，供 WAAPI 动画读取（CSS 的 animation/transition 规则管不到 element.animate）。 */
     motion: function () { return state.motion; },
-    /* 把一个标准时长按当前动效档位换算：standard 原样、reduce 压到 120ms、off 直接 0。 */
+    /* 把一个标准时长按当前动效开关换算：开(standard) 原样、关(off) 直接 0。 */
     motionDuration: function (ms) {
       if (state.motion === 'off') return 0;
-      if (state.motion === 'reduce') return Math.min(120, ms);
       return ms;
     },
     set: function (patch) {
@@ -159,13 +162,9 @@
     });
   }
 
-  var BTN_MAT = { fuzzy: '模糊', liquid: '液态玻璃' };
-  var BG = { light: '浅色背景', color: '彩色背景', dark: '深色背景' };
-  var MOTION = { standard: '标准', reduce: '减少', off: '关闭' };
-
   function summaryText() {
-    return (BTN_MAT[state.btnMat] || '液态玻璃')
-      + ' · ' + (BG[state.bg] || '彩色背景')
+    return (state.btnMat === 'liquid' ? '液态玻璃' : '模糊')
+      + ' · ' + (state.bg === 'dark' ? '暗色' : '浅色')
       + ' · 高光 ' + Math.round(state.specular) + '%'
       + ' · 模糊 ' + state.blur.toFixed(1) + 'dp';
   }
@@ -210,17 +209,6 @@
     return clone.outerHTML;
   }
 
-  function seg(group, options, current) {
-    var html = '<div class="seg ap-seg" data-group="' + group + '" role="group">';
-    for (var id in options) {
-      html += '<button type="button" data-value="' + id + '" aria-pressed="'
-        + (id === current ? 'true' : 'false') + '">'
-        + (id === current ? '<i class="ap-tick">' + CHECK + '</i>' : '')
-        + '<span>' + options[id] + '</span></button>';
-    }
-    return html + '</div>';
-  }
-
   function switchRow(label, key, on) {
     return '<div class="ap-row"><span class="ap-row-title">' + label + '</span>'
       + '<button type="button" class="ap-switch" data-switch="' + key + '" role="switch"'
@@ -238,30 +226,26 @@
   }
 
   function panelHtml() {
-    /* 玻璃材质开关已移除：下面的「按钮材质」模糊/液态玻璃就是玻璃开关，
-       data-glass 在 read() 里恒为 on，避免老存档停在 off 后没有入口恢复。 */
+    /* 三组分段统一改为开关：液态玻璃(开=liquid/关=fuzzy)、暗色模式(开=dark/关=light)、
+       界面动效(开=standard/关=off)。玻璃总开关 data-glass 在 read() 里恒为 on。 */
     return '<div class="ap-sec">'
-      +   '<span class="ap-label">按钮材质</span>'
-      +   seg('btnMat', BTN_MAT, state.btnMat)
-      +   '<div class="ap-seg-gap"></div>'
-      +   seg('bg', BG, state.bg)
+      +   switchRow('液态玻璃', 'btnMat', state.btnMat === 'liquid')
+      +   switchRow('暗色模式', 'bg', state.bg === 'dark')
+      +   switchRow('显示导航文字', 'navText', state.navText === 'on')
+      +   switchRow('界面动效', 'motion', state.motion === 'standard')
+      + '</div>'
+
+      + '<div class="ap-sec">'
+      +   slider('specular', '高光强度', Math.round(state.specular), 40, 220, 1, '%')
+      +   slider('blur', '模糊程度', state.blur.toFixed(1), 0, 24, 0.1, ' dp')
+      +   slider('refract', '折射强度', Math.round(state.refract), 0, 200, 1, '%', ' ')
+      + '</div>'
+
+      + '<div class="ap-sec">'
       +   '<div class="ap-preview">'
       +     '<div class="ap-preview-scroll"><div class="ap-preview-art"></div></div>'
       +     previewDockHtml()
       +   '</div>'
-      +   slider('specular', '高光强度', Math.round(state.specular), 40, 220, 1, '%')
-      +   slider('blur', '模糊程度', state.blur.toFixed(1), 0, 24, 0.1, ' dp')
-      +   slider('refract', '折射强度', Math.round(state.refract), 0, 200, 1, '%', ' ')
-      +   '<button type="button" class="ap-reset" data-appearance-reset>恢复默认材质</button>'
-      + '</div>'
-
-      + '<div class="ap-sec">'
-      +   switchRow('显示导航文字', 'navText', state.navText === 'on')
-      + '</div>'
-
-      + '<div class="ap-sec">'
-      +   '<span class="ap-label">界面动效</span>'
-      +   seg('motion', MOTION, state.motion)
       + '</div>';
   }
 
@@ -312,9 +296,13 @@
       if (sw) {
         var key = sw.dataset.switch;
         var on = sw.getAttribute('aria-pressed') !== 'true';
-        window.VeyraAppearance.set(key === 'glass'
-          ? { glass: on ? 'on' : 'off' }
-          : { navText: on ? 'on' : 'off' });
+        var patch = {};
+        if (key === 'glass') patch.glass = on ? 'on' : 'off';
+        else if (key === 'motion') patch.motion = on ? 'standard' : 'off';
+        else if (key === 'btnMat') patch.btnMat = on ? 'liquid' : 'fuzzy';
+        else if (key === 'bg') patch.bg = on ? 'dark' : 'light';
+        else patch.navText = on ? 'on' : 'off';
+        window.VeyraAppearance.set(patch);
         syncSelection();
         updateSummary();
         return;
@@ -392,7 +380,11 @@
     });
     panel.querySelectorAll('[data-switch]').forEach(function (button) {
       var key = button.dataset.switch;
-      var on = key === 'glass' ? state.glass === 'on' : state.navText === 'on';
+      var on = key === 'glass' ? state.glass === 'on'
+        : key === 'motion' ? state.motion === 'standard'
+        : key === 'btnMat' ? state.btnMat === 'liquid'
+        : key === 'bg' ? state.bg === 'dark'
+        : state.navText === 'on';
       button.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
     panel.querySelectorAll('[data-range]').forEach(function (range) {
@@ -401,18 +393,13 @@
       var out = panel.querySelector('[data-out="' + key + '"]');
       if (out) out.textContent = key === 'blur' ? state.blur.toFixed(1) + ' dp' : Math.round(state[key]) + '%';
     });
-    // 折射只在「玻璃开 + 液态材质」下有透镜可作用；模糊材质/关玻璃时禁用滑杆并说明原因，
-    // 免得用户拖了没反应以为坏了。注意禁用只读状态、不改 state 里的值。
+    // 折射只在「玻璃开 + 液态材质」下有透镜可作用；模糊材质/关玻璃时整条隐藏，
+    // 不留一条拖了没反应的灰滑杆占地方。切回液态玻璃自动恢复显示。不改 state 里的值。
     var refract = panel.querySelector('[data-range="refract"]');
-    var refractNote = panel.querySelector('[data-note="refract"]');
     if (refract) {
       var active = state.glass === 'on' && state.btnMat === 'liquid';
-      refract.disabled = !active;
-      refract.closest('.ap-slider').classList.toggle('is-disabled', !active);
-      if (refractNote) {
-        refractNote.textContent = active ? ''
-          : (state.glass === 'off' ? '玻璃材质关闭时不折射' : '模糊材质不走折射，切到液态玻璃才生效');
-      }
+      var wrap = refract.closest('.ap-slider');
+      if (wrap) wrap.hidden = !active;
     }
   }
 
