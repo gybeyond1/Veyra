@@ -76,7 +76,9 @@
     if (root.dataset.glass === 'off' || root.dataset.btnMat === 'fuzzy') return 0;
     var raw = rootNumber('--glass-refract', 158);
     if (raw <= 0) return 0;
-    return Math.max(0, Math.min(2.2, raw / 158));
+    /* 滑杆量程 0–200、默认 158=默认倍率 1.0；上限按真实量程 200/158≈1.266 计算。
+       原先 clamp 到 2.2 是虚标：滑杆拉满也只有 1.27，永远到不了 2.2。 */
+    return Math.max(0, Math.min(200 / 158, raw / 158));
   }
 
   function blurValue() {

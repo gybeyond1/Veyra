@@ -17,8 +17,10 @@ const supportsViewTransition = () => typeof document.startViewTransition === 'fu
 let vtRunning = false;
 function withViewTransition(update, dir = 1) {
   /* 横滑手势落位时，页面已经用跟手轨道平移到位；此时再起一个整页 VT 会和轨道冲突，
-     导致落错页/重复落同一榜（跨底栏子项尤其明显）。横滑上下文里直接更新。 */
-  if (swipeSaveGuard || swiping || !supportsViewTransition() || vtRunning) { update(); return; }
+     导致落错页/重复落同一榜（跨底栏子项尤其明显）。横滑上下文里直接更新。
+     界面动效=关闭时也直接更新：VT 是 CSS 伪元素动画，data-motion 的 * 规则管不到它。 */
+  const motion = window.VeyraAppearance && window.VeyraAppearance.motion();
+  if (motion === 'off' || swipeSaveGuard || swiping || !supportsViewTransition() || vtRunning) { update(); return; }
   vtRunning = true;
   document.documentElement.classList.toggle('vt-back', dir < 0);
   let vt;
@@ -787,18 +789,16 @@ updateLaterButton.addEventListener('click', () => {
 });
 
 window.hgTheme = info => {
-  // 外观（明暗/质感/配色/圆角）现在由 appearance.js 管理并存在 localStorage：
-  // 用户在本机选过就以本地为准，否则跟随原生传来的系统主题，并把结果记下来当初始值。
+  // 外观由 appearance.js 管理并存 localStorage。明暗的唯一来源是 appearance 的 bg 字段：
+  // 本机从没存过外观 → 用系统明暗定初始背景（dark/dark，其余/light）；
+  // 存过 → 用户说了算，系统变化不再覆盖。旧代码写 state.theme 但 paint 根本不读它，是断的。
   //
-  // 原生回的是 { dark: false } 这种对象，不是布尔值。以前这个对象被直接当条件用，
-  // 对象恒为真 → 永远判成深色；只是外观模块一直在，这条路径从没走到，才没暴露。
+  // 原生回的是 { dark: false } 这种对象，不是布尔值。以前对象被直接当条件用恒为真 → 永远判深色；
   // 电视版不加载 appearance.js，必须自己把字段取出来。
   const isDark = !!(info && typeof info === 'object' ? info.dark : info);
   const A = window.VeyraAppearance;
   if (A) {
-    let saved = null;
-    try { saved = localStorage.getItem('veyra.appearance.v1'); } catch (e) {}
-    if (!saved) A.set({ theme: isDark ? 'dark' : 'light' });
+    if (!A.hasSaved()) A.set({ bg: isDark ? 'dark' : 'light' });
     return;
   }
   document.documentElement.dataset.theme = isDark ? 'dark' : 'light';

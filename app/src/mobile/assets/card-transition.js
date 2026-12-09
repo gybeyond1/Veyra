@@ -40,7 +40,12 @@
       Object.assign(this, options);
       this.phase = 'ready';
       this.revealing = false;
-      this.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      /* 动效档位以 App 内「界面动效」设置为准（无设置时回退到系统 prefers-reduced-motion）。
+         WAAPI 的 element.animate 不受 CSS data-motion 规则约束，必须在这里显式读。 */
+      const A = window.VeyraAppearance;
+      this.motion = A ? A.motion() : (matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduce' : 'standard');
+      this.reduced = this.motion !== 'standard';
+      this.duration = A ? A.motionDuration(DURATION) : (this.reduced ? Math.min(120, DURATION) : DURATION);
       this.onClick = event => {
         if (this.phase !== 'opened' && !event.target.closest('[data-back]')) {
           event.preventDefault(); event.stopImmediatePropagation();
@@ -130,12 +135,12 @@
         { transform: `translate3d(${detailFrom}px,0,0)`, boxShadow: from > 0.02 && from < 0.999 ? EDGE_SHADOW : 'none' },
         { transform: `translate3d(${detailTo}px,0,0)`, boxShadow: target > 0.02 && target < 0.999 ? EDGE_SHADOW : 'none' }
       ];
-      this.animation = this.surface.animate(frames, { duration: DURATION, easing: EASE, fill: 'forwards' });
+      this.animation = this.surface.animate(frames, { duration: this.duration, easing: EASE, fill: 'forwards' });
       if (this.listLayer) {
         this.listLayer.animate([
           { transform: `translate3d(${listFrom}px,0,0)` },
           { transform: `translate3d(${listTo}px,0,0)` }
-        ], { duration: DURATION, easing: EASE, fill: 'forwards' });
+        ], { duration: this.duration, easing: EASE, fill: 'forwards' });
       }
       this.animation.onfinish = finish;
     }

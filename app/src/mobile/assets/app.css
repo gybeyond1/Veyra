@@ -138,6 +138,12 @@ button,a,input,[role=tab]{-webkit-tap-highlight-color:transparent}button{transit
 ::view-transition-old(page-switch),::view-transition-new(page-switch){
   animation-duration:320ms;animation-timing-function:cubic-bezier(.32,.72,0,1);animation-fill-mode:both
 }
+/* 界面动效：VT 是伪元素动画，data-motion 的 * 规则命中不了 ::view-transition-*，得单独覆盖。
+   off 档 JS 侧已直接跳过 VT，这里的 animation:none 是双保险（别处直接调 startViewTransition 时兜底）。 */
+html[data-motion=reduce]::view-transition-old(page-switch),
+html[data-motion=reduce]::view-transition-new(page-switch){animation-duration:120ms}
+html[data-motion=off]::view-transition-old(page-switch),
+html[data-motion=off]::view-transition-new(page-switch){animation:none}
 /* 前进：旧页往左退出，新页从右进入 */
 ::view-transition-old(page-switch){animation-name:vt-out-left}
 ::view-transition-new(page-switch){animation-name:vt-in-right}
@@ -512,7 +518,9 @@ body.appearance-open #scroll{overflow:hidden}
 /* 深色下色点换用该配色的深色版（与 --accent 实际应用的值一致） */
 html[data-theme=dark] .color-dot{background:var(--dot-d,var(--dot,#ccc))}
 .color-dot[aria-pressed=true]{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--accent)}
+/* 外观弹窗内部过渡同时响应 App 的「界面动效」设置与系统减弱动效 */
 @media(prefers-reduced-motion:reduce){.appearance *{transition:none!important}}
+html[data-motion=reduce] .appearance *,html[data-motion=off] .appearance *{transition:none!important}
 
 /* v0.18.111 第二轮改动：黄果网络通道弹窗加高 + 点头像换头像 + 用户名下方显示用户组 */
 .appearance-pop.proxy-pop{height:auto}
@@ -824,11 +832,13 @@ html[data-glass=off] .ap-preview-bar{
 }
 
 /* 按钮材质：模糊 = 小半径厚磨砂、不折射；液态玻璃 = 吃 --glass-blur + 折射透镜 */
+/* 模糊材质也吃 --glass-blur 滑杆：原先写死 blur(2.2px)，导致选「模糊」后拖模糊滑杆无反应。
+   与液态材质的区别只在液态额外挂 SVG 折射透镜，模糊度本身两者都该跟随滑杆。 */
 html[data-btn-mat=fuzzy] #dock,
 html[data-btn-mat=fuzzy] #dock-blob b,
 html[data-btn-mat=fuzzy] #binge-fab{
-  -webkit-backdrop-filter:blur(2.2px) saturate(.85)!important;
-  backdrop-filter:blur(2.2px) saturate(.85)!important;
+  -webkit-backdrop-filter:blur(var(--glass-blur,2.2px)) saturate(.85)!important;
+  backdrop-filter:blur(var(--glass-blur,2.2px)) saturate(.85)!important;
 }
 
 /* 背景：彩色 = accent 两色淡淡的渐变，浅色/深色沿用 Sunny 主题底色。
@@ -895,8 +905,8 @@ html[data-motion=off] *::after{
     linear-gradient(0deg,rgba(255,255,255,var(--glass-hi,.28)),transparent 1.5px);
 }
 html[data-btn-mat=fuzzy] #app [data-sunny-glass],html[data-btn-mat=fuzzy] #age-gate [data-sunny-glass],html[data-btn-mat=fuzzy] .appearance-scrim [data-sunny-glass]:not(#__vc){
-  -webkit-backdrop-filter:blur(2.2px) saturate(.85)!important;
-  backdrop-filter:blur(2.2px) saturate(.85)!important;
+  -webkit-backdrop-filter:blur(var(--glass-blur,2.2px)) saturate(.85)!important;
+  backdrop-filter:blur(var(--glass-blur,2.2px)) saturate(.85)!important;
 }
 html[data-glass=off] #app [data-sunny-glass],html[data-glass=off] #age-gate [data-sunny-glass],html[data-glass=off] .appearance-scrim [data-sunny-glass]:not(#__vc){
   background:var(--surface);

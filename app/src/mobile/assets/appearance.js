@@ -1,15 +1,21 @@
-/* 外观设置 —— 按参考稿（流影「玻璃材质」页）重排：
- *   玻璃材质开关 / 按钮材质（模糊·液态玻璃）/ 背景（浅色·彩色·深色）/ 实时预览
- *   / 高光强度 · 模糊程度 · 折射强度 三条滑杆 / 恢复默认材质
- *   / 显示导航文字 / 界面动效（标准·减少·关闭）
+/* 外观设置 —— 设置项的单一真源。
  *
- * 四件事都落成 HTML 上的 data-* 与 CSS 变量，样式表只消费、不判断：
+ * 渲染链路只有一条：state → paint() → HTML data-* + CSS 变量。样式表只读、不判断业务。
  *   data-glass=on|off      → 玻璃全关时退回实底（不模糊、不折射）
  *   data-btn-mat=fuzzy|liquid → 按钮材质：模糊 vs 液态玻璃（后者额外吃折射透镜）
  *   data-bg=light|color|dark  → 背景：浅色 / 彩色（accent 渐变）/ 深色
+ *   data-theme=light|dark     → 明暗，由 bg 派生（dark→dark，其余→light）
  *   data-nav-text=on|off   → 底栏是否显示文字
- *   data-motion=standard|reduce|off → 界面动效
+ *   data-motion=standard|reduce|off → 界面动效；WAAPI 动画通过 motion()/motionDuration() 读同一档位
  *   --glass-blur / --glass-hi / --glass-hi-strong / --glass-refract
+ *
+ * 字段职责（重构要点）：
+ *   - bg 是明暗的唯一来源；原先的 theme 字段是写进存档却从不驱动渲染的僵尸，已移除。
+ *     系统明暗由 app.js 的 hgTheme 在「本机无存档」时落到 bg 上，之后一律用户说了算。
+ *   - material/color/corner 是旧版四维的兼容层：UI 已不暴露，但老存档可能带值且
+ *     sunny-theme.css 仍在消费，保留读取只为让老用户主题不突变，不再有独立设置项。
+ *   - motion 之外新增 motion()/motionDuration()，让 View Transition 与栈式转场这些
+ *     WAAPI 动画能真正响应「界面动效」设置（CSS 的 animation/transition 规则管不到它们）。
  */
 (function () {
   'use strict';
@@ -26,8 +32,7 @@
     refract: 158,
     navText: 'on',
     motion: 'standard',
-    // 兼容旧四维：材质/配色/圆角仍由 Sunny 令牌层消费，只是不再占设置页的位置
-    theme: 'light',
+    // 旧四维兼容层（无 UI 入口，仅消费老存档，避免老用户主题突变）
     material: 'soft',
     color: 'veyra',
     corner: 'default'
@@ -40,31 +45,43 @@
     return Math.max(min, Math.min(max, value));
   }
 
+  function rawSaved() {
+    try { return localStorage.getItem(KEY) || localStorage.getItem(LEGACY_KEY); }
+    catch (error) { return null; }
+  }
+
   function read() {
     var out = {};
     for (var key in DEFAULT) out[key] = DEFAULT[key];
-    try {
-      var raw = localStorage.getItem(KEY) || localStorage.getItem(LEGACY_KEY);
-      if (raw) {
+    var raw = rawSaved();
+    if (raw) {
+      try {
         var saved = JSON.parse(raw);
         for (var name in DEFAULT) {
           if (saved[name] !== undefined && saved[name] !== null) out[name] = saved[name];
         }
-        // 旧版本只存了 theme；新的「背景」三选一以它为准
+        // 旧版只存了 theme；新的「背景」三选一以它为准
         if (saved.bg === undefined && saved.theme) out.bg = saved.theme === 'dark' ? 'dark' : 'light';
         // 旧版默认配色是 blue，UI 无配色选项，存档里的 blue 都是旧默认值，迁移到品牌金
         if (out.color === 'blue') out.color = 'veyra';
-      }
-    } catch (error) { }
+      } catch (error) { }
+    }
     out.specular = clamp(out.specular, 40, 220);
     out.blur = clamp(out.blur, 0, 24);
     out.refract = clamp(out.refract, 0, 200);
+    // 枚举值兜底：存档里的脏数据不能让 data-* 落到 CSS 规则之外
+    if (out.glass !== 'on' && out.glass !== 'off') out.glass = DEFAULT.glass;
+    if (out.btnMat !== 'fuzzy' && out.btnMat !== 'liquid') out.btnMat = DEFAULT.btnMat;
+    if (out.bg !== 'light' && out.bg !== 'color' && out.bg !== 'dark') out.bg = DEFAULT.bg;
+    if (out.navText !== 'on' && out.navText !== 'off') out.navText = DEFAULT.navText;
+    if (out.motion !== 'standard' && out.motion !== 'reduce' && out.motion !== 'off') out.motion = DEFAULT.motion;
     return out;
   }
 
   var state = read();
 
   function paint() {
+    // 明暗由 bg 派生，theme 字段不再参与（旧字段已从 state 移除）
     var dark = state.bg === 'dark';
     root.dataset.theme = dark ? 'dark' : 'light';
     root.dataset.bg = state.bg;
@@ -94,6 +111,16 @@
 
   window.VeyraAppearance = {
     get: function () { var out = {}; for (var key in state) out[key] = state[key]; return out; },
+    /* 本机是否存过外观：系统明暗跟随只在「从没存过」时接管，存过之后用户说了算。 */
+    hasSaved: function () { return !!rawSaved(); },
+    /* 动效档位，供 WAAPI 动画读取（CSS 的 animation/transition 规则管不到 element.animate）。 */
+    motion: function () { return state.motion; },
+    /* 把一个标准时长按当前动效档位换算：standard 原样、reduce 压到 120ms、off 直接 0。 */
+    motionDuration: function (ms) {
+      if (state.motion === 'off') return 0;
+      if (state.motion === 'reduce') return Math.min(120, ms);
+      return ms;
+    },
     set: function (patch) {
       var changed = false;
       for (var key in patch) {
