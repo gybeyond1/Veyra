@@ -5314,7 +5314,18 @@ function swipeSnapRestore() {
   for (const key of Object.keys(store)) {
     if (swipePageCache.has(key)) continue;
     const node = swipeSnapNode(key);
-    if (node) swipePageCache.set(key, node);
+    if (!node) continue;
+    swipePageCache.set(key, node);
+    /* 快照存盘时删掉了 img 的 src（base64 不落盘），只剩 data-cover。
+       若就这么进缓存，冷启动第一次横滑到本页时封面全是空壳，要等落位后
+       goCategory 的 hydrateImages 才补 src —— 于是「标题先出、封面到位后一下跳出」。
+       这里和正常预取（swipePrefetch → swipePrimeImages）走同一条预热：
+       先挂到离屏容器（isConnected 为真补图才落到节点自身），提前设 src 并解码，
+       缓存里从此是「带图」节点，滑动过程中封面就跟着页面到位。 */
+    try {
+      swipeOffstage.appendChild(node);
+      swipePrimeImages(node).catch(() => { });
+    } catch (ignore) { }
   }
 }
 
@@ -5778,6 +5789,11 @@ function swipeOpenTrack(delta, dx) {
     ? Math.round(contentTop - box.top + scroll.scrollTop)
     : Math.round(scrollPadTop + scroll.scrollTop);
   content.appendChild(panel);
+  /* 兜底补图：快照节点可能还没预热完（冷启动立刻就滑）就进了 panel，
+     此时它的 img 只有 data-cover、没有 src。开轨节点已 isConnected，
+     立即补图让封面在横滑过程中就位，而不是等落位后 hydrateImages 才跳出来。
+     已带 src / 正在加载的图由 paintCoversIn 内部跳过，零重复开销。 */
+  try { paintCoversIn(panel); } catch (ignore) { }
   panel.style.position = 'fixed';
   panel.style.left = '0';
   panel.style.top = `${panelTop}px`;
