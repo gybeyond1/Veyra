@@ -140,11 +140,11 @@ button,a,input,[role=tab]{-webkit-tap-highlight-color:transparent}button{transit
 ::view-transition-new(vt-dock){animation:none}
 ::view-transition-old(vt-dock){display:none}
 /* 底栏快照伪元素显式裁剪成与 #dock 一致的圆角：UA 默认给快照 border-radius:0、overflow:visible，
-   真机上折射滤镜的矩形区域会溢出成方角。双保险：JS 侧还会在 VT 期间给 #dock 加 clip-path。 */
+   真机上折射滤镜的矩形区域会溢出成方角。
+   注意：不要再给 #dock 本身加 clip-path —— 它会连 #dock 向下的 box-shadow 一起裁掉，
+   导致切换期间底栏下方阴影消失、切完突然出现，看起来像「突然冒出一层遮罩」。 */
 ::view-transition-group(vt-dock),::view-transition-image-pair(vt-dock),
 ::view-transition-new(vt-dock){border-radius:calc(22px * var(--corner-scale,1))}
-::view-transition-image-pair(vt-dock){isolation:auto}
-html.vt-switching #dock{clip-path:inset(0 round calc(22px * var(--corner-scale,1)))}
 ::view-transition-old(page-switch),::view-transition-new(page-switch){
   animation-duration:320ms;animation-timing-function:cubic-bezier(.32,.72,0,1);animation-fill-mode:both
 }
