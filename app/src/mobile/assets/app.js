@@ -3979,6 +3979,10 @@ function openProducerPanel(name, mediaId, current) {
     busy = false;
   };
   more.addEventListener('click', () => { hasMore = true; load(); });
+  /* 先把当前这一季画出来：rows 一开始就塞了当前季（计数已算 1 部），
+     但 paintRows 原本只在接口捞到新作品时才调用。接口返回空时列表会一片空白、
+     状态却显示「共 1 部」。这里先画一次，接口有新增再由 load 里的 paintRows 重绘。 */
+  if (rows.length) paintRows();
   load();
 }
 
