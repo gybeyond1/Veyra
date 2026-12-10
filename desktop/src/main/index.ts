@@ -15,6 +15,15 @@ import { emitEvent } from './bus';
 
 installFileLogger();
 
+// 兜底：媒体流等异步回调里万一漏出异常（如客户端切集时的 write-after-end），
+// 只记日志不让单个流异常冒到 Electron 弹「主进程崩溃」框、拖垮整个应用。
+process.on('uncaughtException', (error) => {
+  console.error('[fatal] 主进程未捕获异常：', error);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[fatal] 主进程未处理的 Promise 拒绝：', reason);
+});
+
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();

@@ -927,12 +927,19 @@ async function streamDecrypt(res: http.ServerResponse, enc: { url: string; key: 
   });
   proc.stdout?.pipe(res);
   // 换集 / 关掉播放页：把 ffmpeg 一起收掉，别在后台继续拉流
-  res.on('close', () => {
+  const killProc = () => {
     try {
       if (!proc.killed) proc.kill();
     } catch {
       /* 已经退出 */
     }
+  };
+  res.on('close', killProc);
+  // 客户端中途断开（切集/关页）会让 pipe 写进已关闭的响应抛 EPIPE。
+  // 接住并停掉流，别让异常冒到 Electron 主进程弹崩溃框。
+  res.on('error', () => {
+    if (proc.stdout) proc.stdout.unpipe(res);
+    killProc();
   });
   proc.on('error', (error) => {
     console.warn('[media] 流式解密启动失败：', error.message);
@@ -943,6 +950,13 @@ async function streamDecrypt(res: http.ServerResponse, enc: { url: string; key: 
       const last = stderr.split('\n').map((line) => line.trim()).filter(Boolean).pop() || '';
       console.warn(`[media] 流式解密退出 ${code} ${last}`);
     }
+    // 这里不能再 res.end()：exit 只代表 ffmpeg 进程退了，stdout 缓冲区里
+    // 可能还有数据正要 pipe 给 res，抢先 end 会触发 ERR_STREAM_WRITE_AFTER_END。
+    // 收尾统一交给 pipe（stdout 'end' 时自动 end res），下面 'close' 事件再兜底。
+  });
+  // stdout 'close' 在所有 data/end 之后触发，此时 pipe 已把数据刷完，
+  // 万一因进程被 kill 没走正常 'end'，这里兜底 end，不与 write 抢跑。
+  proc.stdout?.on('close', () => {
     if (!res.writableEnded) res.end();
   });
 }

@@ -23,10 +23,14 @@ function withViewTransition(update, dir = 1) {
   if (motion === 'off' || swipeSaveGuard || swiping || !supportsViewTransition() || vtRunning) { update(); return; }
   vtRunning = true;
   document.documentElement.classList.toggle('vt-back', dir < 0);
+  /* VT 期间给底栏套圆角裁剪：真机 WebView 把 #dock 拍成位图快照时，SVG 位移折射滤镜
+     （backdrop-filter:url(#...lens)）的矩形滤镜区域会溢出圆角，切换瞬间四角露出方形块。
+     clip-path 强制快照沿圆角裁切，切完移除。拖动透镜时不会触发 VT，不影响 blob 外扩。 */
+  document.documentElement.classList.add('vt-switching');
   let vt;
   try { vt = document.startViewTransition(() => { update(); }); }
-  catch (e) { document.documentElement.classList.remove('vt-back'); vtRunning = false; update(); return; }
-  const unlock = () => { document.documentElement.classList.remove('vt-back'); vtRunning = false; };
+  catch (e) { document.documentElement.classList.remove('vt-back', 'vt-switching'); vtRunning = false; update(); return; }
+  const unlock = () => { document.documentElement.classList.remove('vt-back', 'vt-switching'); vtRunning = false; };
   vt.finished?.then(unlock, unlock);
   vt.ready?.catch(unlock);
 }
