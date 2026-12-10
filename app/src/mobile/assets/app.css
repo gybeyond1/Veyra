@@ -473,8 +473,7 @@ html[data-theme=dark] #dock button.drag-over{color:var(--accent)}
 .appearance-entry{cursor:pointer}
 .appearance-scrim{
   position:fixed;inset:0;z-index:70;display:grid;place-items:center;
-  padding:20px 16px;background:rgba(14,12,8,.52);
-  -webkit-backdrop-filter:blur(18px) saturate(.9);backdrop-filter:blur(18px) saturate(.9);
+  padding:20px 16px;background:rgba(14,12,8,.42);
 }
 .appearance-scrim[hidden]{display:none}
 /* 设置弹窗是第一层，层级低于第二层的设置项弹窗，点外面只关最上层。 */
@@ -1351,9 +1350,10 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 /* 播放按钮：照实机参考图——淡蓝底 + 深蓝字 + 实心播放三角，扁平不透明 */
 .detail-v2 .detail-play{
   background:#a8c8f7;color:#1a3a5c;border:0;
-  display:flex;align-items:center;justify-content:center;gap:8px;
-  font-weight:700
+  display:flex;align-items:center;justify-content:center;gap:6px;
+  font-weight:700;font-size:13px;white-space:nowrap;padding:0 8px
 }
+.detail-v2 .detail-play span{white-space:nowrap}
 .detail-v2 .detail-play .play-icon{
   width:18px;height:18px;flex:none;fill:currentColor;stroke:none
 }

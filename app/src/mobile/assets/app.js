@@ -4168,8 +4168,15 @@ function restoreScreen(snapshot) {
 }
 
 function updateBackEnabled() {
-  const modalOpen = [unlockOverlay, authOverlay, confirmOverlay, mergeOverlay, updateOverlay, downloadOverlay].some(overlay => !overlay.hidden);
-  window.AndroidHost?.setBackEnabled(modalOpen || Boolean(producerOverlay) || !isRootColumn());
+  const overlayOpen = [unlockOverlay, authOverlay, confirmOverlay, mergeOverlay, updateOverlay, downloadOverlay].some(overlay => !overlay.hidden);
+  /* 设置弹窗及其二级弹窗（账号/取址/外观/关于等）也必须把系统返回键交给 JS，
+     否则在首页时 setBackEnabled(false)，按返回/侧滑直接退出 App，而不是逐层关弹窗。
+     hgBack() 里已经按「二级弹窗→设置弹窗→页面」逐层关，这里只负责让系统把返回键送进来。 */
+  const popOpen = typeof document !== 'undefined' && (
+    document.body.classList.contains('settings-open')
+    || document.body.classList.contains('appearance-open')
+  );
+  window.AndroidHost?.setBackEnabled(overlayOpen || popOpen || Boolean(producerOverlay) || !isRootColumn());
 }
 
 function setRoute(route, deferDetailChrome = false) {
@@ -5016,6 +5023,7 @@ function returnFromDetail() {
 window.hgBack = () => {
   if (window.__veyraAppearanceBack && window.__veyraAppearanceBack()) return true;
   if (window.__veyraAccountBack && window.__veyraAccountBack()) return true;
+  if (window.__veyraSourceBack && window.__veyraSourceBack()) return true;
   if (window.__veyraProxyBack && window.__veyraProxyBack()) return true;
   if (window.__veyraAboutBack && window.__veyraAboutBack()) return true;
   if (window.__veyraDiagBack && window.__veyraDiagBack()) return true;
@@ -5093,7 +5101,9 @@ function resumePlan() {
   const progress = state.detailProgress;
   if (!progress) return null;
   const episode = Number(progress.episode) || 0;
-  if (episode < 1) return null;
+  /* 只有真正播过至少一集才算「继续播放」：停在第 1 集（含只看几秒）时剩余集数=总集数，
+     这种跟没播过一样应显示「立即播放」。看完第 1 集 completed 顺延到第 2 集仍算续播。 */
+  if (episode < 2 && !progress.completed) return null;
   if (progress.completed) {
     const total = Number(progress.episodeCount) || 0;
     if (total > 0 && episode >= total) return null; // 全剧看完，回详情自己选集
