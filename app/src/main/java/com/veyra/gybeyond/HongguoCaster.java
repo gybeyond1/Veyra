@@ -141,8 +141,12 @@ final class HongguoCaster {
             }
         }
 
-        // [2] 漫剧：celebrity/list?list_type=3
-        if (actors.length() == 0) {
+        /* [2] celebrity/list?list_type=3
+           漫剧：video_detail 无 celebrities，这里取全部分组作为演员表；
+           真人剧：video_detail 已给演员+角色，但不含出品方，这里只补「出品方」一组，
+                  其余分组不要（否则和 role 演员重复、还会冒出编剧/导演）。
+           实测真人剧该接口也返回出品方，演员名与 video_detail 一致。 */
+        if (actors.length() == 0 || contentType == 1) {
             LinkedHashMap<String, String> ex = new LinkedHashMap<>();
             ex.put("series_id", seriesId);
             ex.put("list_type", "3");
@@ -151,11 +155,18 @@ final class HongguoCaster {
             JSONObject j = getJson("/reading/user/celebrity/list/v1/", ex);
             JSONObject data = j == null ? null : j.optJSONObject("data");
             JSONArray groups = data == null ? null : data.optJSONArray("main_creator_user_list");
+            boolean producerOnly = actors.length() > 0;   // 真人剧已有演员 → 只补出品方
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (int i = 0; i < actors.length(); i++) {
+                JSONObject a = actors.optJSONObject(i);
+                if (a != null) seen.add(optStr(a, "name", ""));
+            }
             if (groups != null) {
                 for (int g = 0; g < groups.length(); g++) {
                     JSONObject grp = groups.optJSONObject(g);
                     if (grp == null) continue;
                     String duty = optStr(grp, "group_type", "");
+                    if (producerOnly && !"出品方".equals(duty)) continue;
                     JSONArray us = grp.optJSONArray("ugc_user_infos");
                     if (us == null) continue;
                     for (int u = 0; u < us.length(); u++) {
@@ -164,7 +175,8 @@ final class HongguoCaster {
                         JSONObject b = ui.optJSONObject("base_info");
                         b = b == null ? new JSONObject() : b;
                         String name = optStr(b, "user_name", "");
-                        if (name.isEmpty()) continue;
+                        if (name.isEmpty() || seen.contains(name)) continue;
+                        seen.add(name);
                         JSONObject a = new JSONObject();
                         a.put("name", name).put("duty", duty).put("role", "")
                                 .put("avatar", https(optStr(b, "user_avatar", "")))

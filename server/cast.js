@@ -127,18 +127,26 @@ async function getCast(seriesId) {
     }
   }
 
-  // —— 漫剧：celebrity/list?list_type=3（主演/配角/出品方分组）——
-  if (!actors.length) {
+  /* —— celebrity/list?list_type=3（主演/配角/出品方分组）——
+     漫剧：video_detail 没有 celebrities，这里取全部分组作为演员表；
+     真人剧：video_detail 已给出演员+角色，但不含出品方，这里只补「出品方」一组，
+             其余分组不要（否则和 role 演员重复、还会冒出编剧/导演）。
+     实测真人剧该接口也返回出品方，且演员名与 video_detail 一致。 */
+  if (!actors.length || contentType === 1) {
     const j = await apiGet('/reading/user/celebrity/list/v1/', {
       series_id: sid, list_type: '3', offset: '0', count: '50',
     });
     const groups = (j && j.data && j.data.main_creator_user_list) || [];
+    const producerOnly = actors.length > 0;   // 真人剧已有演员 → 只补出品方
+    const seen = new Set(actors.map(a => a.name));
     for (const g of groups) {
       const duty = String(g.group_type || '').trim();
+      if (producerOnly && duty !== '出品方') continue;
       for (const u of (Array.isArray(g.ugc_user_infos) ? g.ugc_user_infos : [])) {
         const b = u.base_info || {};
         const name = String(b.user_name || '').trim();
-        if (!name) continue;
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
         actors.push({
           name,
           duty,
