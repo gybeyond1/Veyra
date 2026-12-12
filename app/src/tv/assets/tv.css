@@ -1255,11 +1255,13 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
    改成整块随面板一起滚，标题完整、焦点框不会被切。 */
 .cast-works{display:block;overflow:visible;padding-bottom:1rem}
 .cast-works .cast-status{font-size:1.5rem;color:rgba(255,255,255,.55);padding:1rem}
-/* 用固定列宽 + 统一 margin 排布，左右对齐、每行张数一致。
-   flex-wrap 在老内核对 last-child 的 margin 处理不一致，会参差；
-   这里改成 inline-block 横向排列，靠行高自然换行，列宽恒定。 */
-.cast-work{display:inline-block;vertical-align:top;width:13rem;margin:0 1.6rem 1.6rem 0;border:0;background:none;color:var(--text);padding:0;text-align:left;cursor:pointer;border-radius:.4rem}
-.cast-works .cast-work:nth-child(5n){margin-right:0}
+/* 作品卡均铺整行、左右贴齐。
+   之前 inline-block + 固定 13rem 宽，5 张只占 650px、右边空 78px（用户说「贴着左边，
+   右边还有一截」）。改成 5 列 grid：列宽 1fr 自动平分作品区(约 792px)，卡片铺满整行、
+   间距均匀，右边不再留白。老内核只认 grid-column-gap（不用 flex gap），项目里
+   .season-grid/.producer-grid 已用同款 grid，兼容性有先例。 */
+.cast-works.has-works{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-column-gap:1.6rem;grid-row-gap:1.6rem}
+.cast-work{display:block;width:100%;margin:0;border:0;background:none;color:var(--text);padding:0;text-align:left;cursor:pointer;border-radius:.4rem}
 /* aspect-ratio 是 Chrome 88+ 才有的，老内核不认 -> 图片高度塌成 0 -> 作品卡又变看不见。
    卡片定宽 13rem，按 3:4 给固定高 17.3rem，老内核稳撑。 */
 .cast-work img{display:block;width:100%;height:17.3rem;object-fit:cover;border-radius:.4rem;background:var(--panel)}

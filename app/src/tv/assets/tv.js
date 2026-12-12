@@ -3610,6 +3610,8 @@ function openCastPanel(index) {
       if (panelEl && castPanel === layer) { state.focusKey = 'cast:panel'; focusElement(panelEl, false); }
       return;
     }
+    /* 有作品才切到 5 列 grid 均铺整行；无作品时保持 block 让状态文字正常占位 */
+    host.classList.add('has-works');
     host.innerHTML = works.map(function (w, wi) {
       var cover = String(w.cover || '').replace(/"/g, '&quot;');
       var sid = String(w.seriesId || '');
