@@ -4105,6 +4105,9 @@ function keepReturningDetail() {
     producer: state.detailProducer,
     related: state.detailRelated,
     groups: state.detailGroups,
+    /* 演员数据必须一起进快照：进新剧后 loadDetailCast 会把 state.detailCast 覆盖成
+       新剧的演员，返回时若不还原，标题出品方按钮与演员卡都会读到错的剧。 */
+    castDetail: state.detailCast,
     extrasId: state.detailExtrasId,
     epGroup: state.epGroup,
     overlay: overlay
@@ -4158,12 +4161,17 @@ function popReturningDetail() {
   state.detailProducer = snap.producer;
   state.detailRelated = snap.related;
   state.detailGroups = snap.groups;
+  state.detailCast = snap.castDetail || null;
   state.detailExtrasId = snap.extrasId;
   state.epGroup = snap.epGroup;
   state.detailLoading = false;
   document.body.classList.add('route-detail');
   view.innerHTML = snap.html;
   stage.scrollTop = snap.scrollTop || 0;
+  /* view.innerHTML 只恢复 HTML 结构，paintDetailCast 里 cards[i].onclick 这些
+     JS 动态绑定的处理器不会跟着回来 —— 返回后点演员头像没反应就是这个原因。
+     用快照里的 detailCast 重画一遍演员区，把 onclick / 头像 / 出品方按钮都重新绑好。 */
+  if (state.detailCast) paintDetailCast();
   if (snap.overlay) {
     if (snap.overlay.producer) {
       snap.overlay.producer.style.visibility = '';

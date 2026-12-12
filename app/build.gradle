@@ -10,8 +10,8 @@ android {
         applicationId 'com.veyra.gybeyond'
         minSdk 26
         targetSdk 36
-        versionCode 694
-        versionName "0.31.210"
+        versionCode 695
+        versionName "0.31.211"
         testInstrumentationRunner 'com.veyra.gybeyond.PlaybackTestRunner'
     }
 

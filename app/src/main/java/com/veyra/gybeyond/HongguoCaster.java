@@ -233,7 +233,9 @@ final class HongguoCaster {
                     }
                     JSONObject stat = v.optJSONObject("stat");
                     JSONObject w = new JSONObject();
-                    w.put("title", title).put("cover", https(optStr(c, "cover", "")))
+                    /* 作品封面是 p*-reading-sign 的带签名 HEIC，浏览器/原生 cover 桥都解不出；
+                       与服务端 cast.js 同款换成 byteimg 的 JPEG 模板，作品弹窗封面才加载得出来。 */
+                    w.put("title", title).put("cover", HongguoApi.normalizeCover(https(optStr(c, "cover", ""))))
                             .put("seriesId", sid).put("copyright", "")
                             .put("subTitle", sub.toString())
                             .put("playCnt", stat == null ? 0 : stat.optLong("play_cnt", 0));
@@ -264,7 +266,8 @@ final class HongguoCaster {
                         String title = optStr(v, "title", "");
                         if (title.isEmpty()) continue;
                         JSONObject w = new JSONObject();
-                        w.put("title", title).put("cover", https(optStr(v, "cover", "")))
+                        /* 同上：真人剧作品封面也要 HEIC→JPEG，否则作品弹窗里是一片灰块。 */
+                        w.put("title", title).put("cover", HongguoApi.normalizeCover(https(optStr(v, "cover", ""))))
                                 .put("seriesId", optStr(v, "series_id", ""))
                                 .put("copyright", optStr(v, "copyright", ""))
                                 .put("subTitle", optStr(v, "sub_title", ""))

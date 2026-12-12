@@ -1328,7 +1328,7 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
   color:#f5f1ea
 }
 /* 顶部信息块：右移到封面右侧，与封面等高；其余内容（简介/按钮/选集/相关）恢复全宽 */
-.detail-v2 .detail-v2-head{padding-left:var(--pc-head-left,170px);min-height:208px;display:flex;align-items:flex-start}
+.detail-v2 .detail-v2-head{padding-left:var(--pc-head-left,193px);min-height:208px;display:flex;align-items:flex-start}
 .detail-v2 .detail-v2-head-inner{width:100%;min-width:0;min-height:208px;display:flex;flex-direction:column}
 .detail-v2 .detail-copy h1{
   font-size:27px;line-height:1.25;font-weight:800;letter-spacing:-.02em;
@@ -1475,9 +1475,13 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
    左半个圆露在矩形外、右半个嵌进矩形；矩形左侧直角、右侧直角切在屏幕边（无圆角）；
    渐变横向从左(#ffd98a)到右(透明)，越靠近头像越实、越靠屏幕边越透，文字压在左侧实色上。
    出品方已从演员条上移到这里（演员条只留演员），点卡片复用演员弹窗看简介+作品。 */
-/* --pc-head-left 由 JS 按头像实际左缘动态设置，保证标题/共N集与头像最左侧严格同 x；
-   170px 是封面右侧的兜底值（JS 未跑时的静态高度不塌陷）。 */
-.detail-v2{--pc-head-left:170px}
+/* 标题/共N集左缘严格对齐出品方头像最左侧。
+   头像左缘 = 卡片 body 左缘 - 28（圆心压矩形左边缘、直径56）；卡片贴右边，
+   只要卡片宽度恒定，这个值就是常数，首帧即可一步到位、不必等异步名字。
+   .dpcard-text 固定 91px（≈「出品方 · 查看作品」自然宽）让卡片恒宽 170px，
+   故 avatar 左缘恒为 193px；长名字 ellipsis，不改变卡片宽度。
+   以前用 JS 在 cast 回来后量测再写变量，首帧 170 会先画一帧、再跳到目标 —— 用户看到的「往右移一下」。 */
+.detail-v2{--pc-head-left:193px}
 .detail-v2 .detail-producer-card{margin:auto -20px 0 0;min-height:56px;display:flex;justify-content:flex-end;align-items:center}
 html[data-mode=private] .detail-producer-card{display:none}
 .dpcard{position:relative;display:inline-flex;align-items:center;max-width:100%;border:0;background:none;padding:0;margin:0;
@@ -1485,7 +1489,9 @@ html[data-mode=private] .detail-producer-card{display:none}
 .dpcard-body{display:flex;align-items:center;gap:8px;height:56px;padding:0 22px 0 40px;
   background:linear-gradient(90deg,#ffd98a 0%,#f0a24b 42%,rgba(232,134,58,0) 100%);
   border:0;border-radius:0;box-shadow:0 6px 18px #0004}
-.dpcard-text{display:flex;flex-direction:column;gap:2px;min-width:0;text-align:left}
+/* 固定文字区宽度 = 「出品方 · 查看作品」自然宽(≈91px)，卡片因此恒宽 170px、
+   头像左缘恒为 193px，标题首帧即可对齐、不随异步名字跳动。名字超长走 ellipsis。 */
+.dpcard-text{display:flex;flex-direction:column;gap:2px;width:91px;min-width:0;text-align:left}
 .dpcard-name{font-size:15px;font-weight:700;white-space:nowrap;color:#3a2410;overflow:hidden;text-overflow:ellipsis}
 .dpcard-sub{font-size:10.5px;color:#5a3a18;white-space:nowrap;letter-spacing:.2px;font-weight:600}
 .dpcard-arrow{font-size:17px;color:#4a2e12;margin-left:4px;font-weight:700}
