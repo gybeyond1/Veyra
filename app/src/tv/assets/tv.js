@@ -1774,6 +1774,13 @@ function pickNearest(current, all, direction, banded) {
   for (var i = 0; i < all.length; i++) {
     var el = all[i];
     if (el === current) continue;
+    /* 可聚焦的大容器（演员作品弹窗的 .cast-panel 本身带 data-focusable，
+       只在「暂无作品」时兜底聚焦）几何上包住里面所有卡：它的中心正好落在
+       第一排中间那张卡的右侧，按右键会被当成「最近的下一个」选中，焦点看着
+       就跳到面板上消失了；它又与每一行都重叠，banded 判定也拦不住。
+       当前焦点若已在某个容器内部，这个容器就不该再作为方向键的目标 —— 
+       方向键只在「同一层」的兄弟之间走。 */
+    if (el.contains && el.contains(current)) continue;
     /* 侧栏与内容区互不参与距离比较，只有显式的左/右才能跨过去 */
     if (inRail(el) !== onRail) continue;
     /* 顶栏（胶囊 + 三颗按钮）是固定的一行，跟下面滚动的海报墙不是同一层。

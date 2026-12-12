@@ -1475,13 +1475,15 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
    左半个圆露在矩形外、右半个嵌进矩形；矩形左侧直角、右侧直角切在屏幕边（无圆角）；
    渐变横向从左(#ffd98a)到右(透明)，越靠近头像越实、越靠屏幕边越透，文字压在左侧实色上。
    出品方已从演员条上移到这里（演员条只留演员），点卡片复用演员弹窗看简介+作品。 */
-/* 标题/共N集左缘严格对齐出品方头像最左侧。
-   头像左缘 = 卡片 body 左缘 - 28（圆心压矩形左边缘、直径56）；卡片贴右边，
-   只要卡片宽度恒定，这个值就是常数，首帧即可一步到位、不必等异步名字。
-   .dpcard-text 固定 91px（≈「出品方 · 查看作品」自然宽）让卡片恒宽 170px，
-   故 avatar 左缘恒为 193px；长名字 ellipsis，不改变卡片宽度。
-   以前用 JS 在 cast 回来后量测再写变量，首帧 170 会先画一帧、再跳到目标 —— 用户看到的「往右移一下」。 */
-.detail-v2{--pc-head-left:193px}
+/* 标题/共N集左缘严格对齐出品方头像最左侧（用户要的「位移后」样式），首帧即到位。
+   头像左缘 = 视口宽 - 卡片宽 - 28（圆心压矩形左边缘、直径56）：
+     .dpcard-text 固定 91px 让卡片 body 恒宽 ≈170.5px，卡片 margin:auto -20px 贴屏幕右边，
+     所以 avatar 左缘 ≈ 100vw - 170.5 - 28 = 100vw - 198.5px。
+   .detail-copy 左右 padding 各 20px，head 的 padding-left 是相对 copy 内容框，
+   故 --pc-head-left = avatar 左缘 - 20 = 100vw - 218.5px。
+   之前写死 193px 只对 412dp 恰好对齐：大屏(428dp)上标题比头像左缘差 16px，看着像「没移到位」。
+   用 calc 随视口算，任何屏宽首帧就落在头像左缘，一步到位、不随异步名字跳动。 */
+.detail-v2{--pc-head-left:calc(100vw - 218.5px)}
 .detail-v2 .detail-producer-card{margin:auto -20px 0 0;min-height:56px;display:flex;justify-content:flex-end;align-items:center}
 html[data-mode=private] .detail-producer-card{display:none}
 .dpcard{position:relative;display:inline-flex;align-items:center;max-width:100%;border:0;background:none;padding:0;margin:0;

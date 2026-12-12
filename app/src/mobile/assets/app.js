@@ -3766,9 +3766,9 @@ function paintProducerCard(id) {
     + `</span><span class="dpcard-arrow">›</span></span></button>`;
   loadCastAvatar(slot.querySelector('.dpcard-av'));
   slot.querySelector('.dpcard').onclick = () => showActorDetail(p);
-  /* 标题/共N集左缘对齐头像：卡片宽度已由 CSS 固定(.dpcard-text 恒宽 91px)，
-     头像左缘恒为 193px，CSS 里 --pc-head-left:193px 首帧即对齐，无需 JS 异步测量。
-     以前在这里等 cast 回来量一次写变量，标题会先画默认 170 再跳到目标 —— 即「往右移一下」。 */
+  /* 标题/共N集左缘对齐头像左缘由 CSS 的 --pc-head-left:calc(100vw - 218.5px) 首帧算好，
+     卡片宽度固定(.dpcard-text 恒宽 91px)，无需等 cast 回来量测，任何屏宽都不跳。
+     名字超长走 ellipsis，不改变卡片宽度，所以标题位置也不受异步名字影响。 */
 }
 
 function renderDetailExtras(host, result, data) {

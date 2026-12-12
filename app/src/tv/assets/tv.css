@@ -1244,18 +1244,28 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .cast-works-title{font-size:2rem;margin:1.6rem 0 1.2rem}
 /* flex 的 gap 比 grid-gap 支持更晚，老一点的内核不认 -> 作品卡贴成一坨。
    跟演员条一样改用 margin-right，最后一张不留。 */
-.cast-works{display:flex;overflow:hidden;flex-wrap:wrap;max-height:44vh;overflow-y:auto;padding-bottom:1rem}
+/* 作品区不再自己套 max-height/overflow：面板 .cast-panel 已经 max-height:88% +
+   overflow:auto 负责整体滚动。这里再来一层 44vh 就把第二排卡片的标题裁在
+   滚动区里（截图里第二排剧名看不到）；overflow:hidden 又把焦点光晕的上边切掉。
+   改成整块随面板一起滚，标题完整、焦点框不会被切。 */
+.cast-works{display:block;overflow:visible;padding-bottom:1rem}
 .cast-works .cast-status{font-size:1.5rem;color:rgba(255,255,255,.55);padding:1rem}
-.cast-work{flex:0 0 13rem;width:13rem;margin-right:1.6rem;margin-bottom:1.6rem;border:0;background:none;color:var(--text);padding:0;text-align:left;cursor:pointer;border-radius:1rem}
-.cast-works .cast-work:last-child{margin-right:0}
+/* 用固定列宽 + 统一 margin 排布，左右对齐、每行张数一致。
+   flex-wrap 在老内核对 last-child 的 margin 处理不一致，会参差；
+   这里改成 inline-block 横向排列，靠行高自然换行，列宽恒定。 */
+.cast-work{display:inline-block;vertical-align:top;width:13rem;margin:0 1.6rem 1.6rem 0;border:0;background:none;color:var(--text);padding:0;text-align:left;cursor:pointer;border-radius:.4rem}
+.cast-works .cast-work:nth-child(5n){margin-right:0}
 /* aspect-ratio 是 Chrome 88+ 才有的，老内核不认 -> 图片高度塌成 0 -> 作品卡又变看不见。
    卡片定宽 13rem，按 3:4 给固定高 17.3rem，老内核稳撑。 */
-.cast-work img{width:100%;height:17.3rem;object-fit:cover;border-radius:1rem;background:var(--panel)}
+.cast-work img{display:block;width:100%;height:17.3rem;object-fit:cover;border-radius:.4rem;background:var(--panel)}
 .cast-work .name{display:block;width:100%;font-size:1.4rem;line-height:1.4;margin-top:.6rem;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* 参演作品标题跑马灯：复用首页卡片同款机制（聚焦后由 tv.js 的 startMarquee 套 .mq-track 三段并 rAF 滚动） */
 .cast-work .name .mq-track{display:inline-block;white-space:nowrap;will-change:transform}
 .cast-work .name .mq-track > span{display:inline-block;vertical-align:baseline;white-space:nowrap}
 .cast-work .name .mq-blank{height:1px;font-size:0;line-height:0;overflow:hidden}
 .cast-work .name.is-scrolling{text-overflow:clip}
-.cast-work.is-focused img{box-shadow:0 0 0 .35rem var(--halo,rgba(18,227,200,.35)),0 0 0 .7rem var(--focus,#12e3c8)}
+/* 焦点框做成完整矩形：整张卡（封面+剧名）一个框，四边都在。
+   之前只给 img 描 box-shadow，溢出被 .cast-works 的 overflow 切掉顶边，看着像框断了。
+   用 outline（不影响布局、四边完整）配 halo，老内核也稳。 */
+.cast-work.is-focused{position:relative;outline:.35rem solid var(--focus,#12e3c8);outline-offset:.2rem;box-shadow:0 0 0 .55rem var(--halo,rgba(18,227,200,.35))}
 .cast-work:disabled{opacity:.45}
