@@ -1985,8 +1985,9 @@ function groupCastWorksWeb(works){
   works.forEach((w,idx)=>{
     const base=wgBase(w.title);
     if(!base||base.length<4){entries.push({kind:'single',w,idx});return}
-    if(!groups.has(base))groups.set(base,{base,items:[],order:idx});
-    groups.get(base).items.push({w,season:wgSeason(w)||0,idx});
+    const key=base.slice(0,4); // 开头4字相同即同系列，合为一个合集（不要求整串相同）
+    if(!groups.has(key))groups.set(key,{base,items:[],order:idx});
+    groups.get(key).items.push({w,season:wgSeason(w)||0,idx});
   });
   groups.forEach(g=>{
     if(g.items.length<=1){entries.push({kind:'single',w:g.items[0].w,idx:g.items[0].idx});return}

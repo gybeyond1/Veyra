@@ -3776,8 +3776,11 @@ function groupCastWorksTv(works) {
     var w = works[i];
     var base = relatedBase(w.title);
     if (!base || base.length < 4) { entries.push({ kind: 'single', w: w, idx: i }); continue; }
-    if (!groups[base]) { groups[base] = { base: base, items: [], order: i }; keys.push(base); }
-    groups[base].items.push({ w: w, season: relatedSeason(w) || 0, idx: i });
+    /* 归族键取剧名主体前 4 字：开头 4 字相同即同系列，合为一个合集；
+       不要求剥季号后整串完全相同（垫底漫画家两部也能归到一起）。 */
+    var key = base.slice(0, 4);
+    if (!groups[key]) { groups[key] = { base: base, items: [], order: i }; keys.push(key); }
+    groups[key].items.push({ w: w, season: relatedSeason(w) || 0, idx: i });
   }
   for (var k = 0; k < keys.length; k++) {
     var g = groups[keys[k]];
