@@ -1803,6 +1803,66 @@ function pickNearest(current, all, direction, banded) {
   return best;
 }
 
+/* ===== 详情页纵向衔接：选集 → 演员 → 相关作品 =====
+   演员卡从整行最左排起、选集在右栏、相关作品通栏铺满。pickNearest 的 banded
+   判定要求上下移动横向必须重叠（sameColumn），于是从选集 11/12 往下时，
+   左侧的演员卡全部被排除，焦点直接落到横向重叠的相关作品 —— 演员被跳过；
+   反过来从相关作品按上，也只有最左那两张卡横向压到演员才回得去。
+   这里按「焦点在哪个区块 + 是否已经在区块边缘」显式接住跨区块的上下移动，
+   区块内部（选集两排之间、演员卡左右、相关作品各排之间）仍走原来的几何逻辑。 */
+function epGridOf(el) { return el && el.closest ? el.closest('.eps') : null; }
+function inLastRow(el, scope) {
+  if (!el || !scope) return true;
+  var nodes = scope.querySelectorAll('[data-focusable]');
+  var top = el.offsetTop, max = top;
+  for (var i = 0; i < nodes.length; i++) max = Math.max(max, nodes[i].offsetTop);
+  return Math.abs(top - max) <= 2;
+}
+function inFirstRow(el, scope) {
+  if (!el || !scope) return true;
+  var nodes = scope.querySelectorAll('[data-focusable]');
+  var top = el.offsetTop, min = top;
+  for (var i = 0; i < nodes.length; i++) min = Math.min(min, nodes[i].offsetTop);
+  return Math.abs(top - min) <= 2;
+}
+function nearestByX(cands, ref) {
+  var box = ref.getBoundingClientRect();
+  var cx = (box.left + box.right) / 2;
+  var best = null, bestD = Infinity;
+  for (var i = 0; i < cands.length; i++) {
+    var b = cands[i].getBoundingClientRect();
+    var d = Math.abs((b.left + b.right) / 2 - cx);
+    if (d < bestD) { bestD = d; best = cands[i]; }
+  }
+  return best;
+}
+
+/* 返回 true 表示这次跨区块上下移动已被接住。 */
+function bridgeDetailVertical(current, direction) {
+  if (state.route !== 'detail' || activeOverlay()) return false;
+  var castBlock = view.querySelector('[data-cast-block]');
+  if (!castBlock || castBlock.hidden) return false;
+  var castCards = castBlock.querySelectorAll('[data-cast-i]');
+  if (!castCards.length) return false;
+  var epsGrid = epGridOf(current);
+  var castArea = current.closest ? current.closest('.detail-cast') : null;
+  var relGrid = current.closest ? current.closest('.detail-related .grid') : null;
+  var target = null;
+  if (direction === 'down' && epsGrid && inLastRow(current, epsGrid)) {
+    target = nearestByX(castCards, current);
+  } else if (direction === 'down' && castArea) {
+    var relWrap = view.querySelector('.detail-related .grid');
+    target = nearestByX(relWrap ? relWrap.querySelectorAll('[data-focusable]') : [], current);
+  } else if (direction === 'up' && relGrid && inFirstRow(current, relGrid)) {
+    target = nearestByX(castCards, current);
+  } else if (direction === 'up' && castArea) {
+    var epsWrap = view.querySelector('[data-eps-block] .eps');
+    target = nearestByX(epsWrap ? epsWrap.querySelectorAll('[data-focusable]') : [], current);
+  }
+  if (target) { focusElement(target, true, direction); return true; }
+  return false;
+}
+
 function move(direction) {
   var all = focusables();
   if (!all.length) return;
@@ -1883,6 +1943,9 @@ function move(direction) {
      分类条（离得更近）—— 而用户按上就是想回上一排。 */
   if (direction === 'up' || direction === 'down') {
     if (stepToRow(current, direction)) return;
+    /* 详情页：选集 ↔ 演员 ↔ 相关作品 的跨区块上下衔接。只处理边缘，
+       区块内部（选集两排间、演员卡左右、相关作品各排间）仍由下面的 pickNearest 管。 */
+    if (bridgeDetailVertical(current, direction)) return;
   }
   /* 屏幕上第一排再往上：出海报墙，回顶上那一行
      （左边两列去分类胶囊，最右一列去搜索/最近/设置），
@@ -3327,12 +3390,49 @@ function paintEpisodeBlock(focusFirst) {
   focusElement(first, true);
 }
 
-/* 制作方按钮 / 相关作品块：详情页第一次画和后来补画共用同一份 HTML，
-   两边各写一遍迟早会走样。 */
+/* 标题区「出品方」按钮：数据走本剧 cast 里 duty==='出品方' 的那条
+   （真人剧由后端从 celebrity/list 补、漫剧本来就有），与手机端同一条权威链路。
+   点开复用演员详情弹窗 openCastPanel（作品走 cast-works by uid/encId），
+   不再用旧的 producer 接口 —— 那个是制作方，虽然文案改了，点开还是制作方作品。
+   state.detailProducer 仍保留，供相关作品按「制作方 × 标题」分组用。 */
+function detailProducerEntry() {
+  var info = state.detailCast;
+  if (!info) return null;
+  var actors = list(info.actors);
+  for (var i = 0; i < actors.length; i++) {
+    if (actors[i].duty === '出品方') return { actor: actors[i], index: i };
+  }
+  return null;
+}
 function producerChipHtml() {
-  var producer = state.detailProducer;
-  if (!producer || !producer.name) return '';
-  return '<button type="button" class="btn producer-btn" data-focusable data-key="producer" data-producer="1">出品方 · ' + esc(producer.name) + '</button>';
+  var entry = detailProducerEntry();
+  if (!entry || !entry.actor.name) return '';
+  return '<button type="button" class="btn producer-btn" data-focusable data-key="producer" data-producer="1" data-cast-i="' + entry.index + '">出品方 · ' + esc(entry.actor.name) + '</button>';
+}
+/* cast 比 producer/related 晚到：拿到演员后补画标题按钮。已有同剧按钮只更文案，
+   不重建，免得焦点框丢在旧节点上。 */
+function paintProducerChip() {
+  if (state.route !== 'detail') return;
+  var meta = view.querySelector('.detail-info .meta');
+  if (!meta) return;
+  var chip = meta.querySelector('[data-producer]');
+  var entry = detailProducerEntry();
+  var html = producerChipHtml();
+  if (html) {
+    if (chip) {
+      var wantIndex = entry ? String(entry.index) : '';
+      if (chip.getAttribute('data-cast-i') !== wantIndex) {
+        chip.outerHTML = html;
+      } else {
+        var label = '出品方 · ' + (entry.actor.name || '');
+        if (chip.textContent !== label) chip.textContent = label;
+      }
+    } else {
+      meta.insertAdjacentHTML('beforeend', html);
+    }
+  } else if (chip && chip.parentNode) {
+    chip.parentNode.removeChild(chip);
+  }
 }
 
 function relatedBlockHtml() {
@@ -3356,17 +3456,8 @@ function relatedBlockHtml() {
    页面自己跳到下面相关作品、焦点也不见了」。 */
 function paintDetailExtras() {
   if (state.route !== 'detail' || !state.detail) return;
-  var meta = view.querySelector('.detail-info .meta');
-  if (meta) {
-    var chip = meta.querySelector('[data-producer]');
-    var producer = state.detailProducer;
-    if (producer && producer.name) {
-      if (chip) chip.textContent = '出品方 · ' + producer.name;
-      else meta.insertAdjacentHTML('beforeend', producerChipHtml());
-    } else if (chip && chip.parentNode) {
-      chip.parentNode.removeChild(chip);
-    }
-  }
+  /* 标题区「出品方」按钮改由 cast 数据驱动（见 paintProducerChip），
+     producer 接口只用来给相关作品分组，不再往标题区写制作方名字。 */
   var wrap = view.querySelector('.detail');
   if (!wrap) return;
   var old = wrap.querySelector('.detail-related');
@@ -3442,6 +3533,8 @@ function paintDetailCast() {
     loadCastAvatar(cards[i].querySelector('img'));
     cards[i].onclick = (function (idx) { return function () { openCastPanel(idx); }; })(i);
   }
+  /* cast 到齐后补画标题区出品方按钮（数据同源、点开复用演员弹窗）。 */
+  paintProducerChip();
 }
 /* 头像走 avatar 桥接，真人剧 HEIC 由原生解码成 JPEG（与手机端同一套）。 */
 function loadCastAvatar(img) {
@@ -3461,11 +3554,12 @@ function openCastPanel(index) {
   layer.id = 'cast-detail';
   layer.className = 'cast-layer';
   var label = a.duty ? a.duty : (a.role ? '饰 ' + a.role : '');
+  var worksTitle = a.duty === '出品方' ? '出品作品' : '参演作品';
   layer.innerHTML = '<section class="cast-panel" role="dialog" aria-modal="true">'
     + '<div class="cast-panel-head"><img class="cast-big-avatar" alt="">'
     + '<div><h2>' + esc(a.name || '') + '</h2><p class="cast-big-duty">' + esc(label) + '</p></div></div>'
     + '<p class="cast-big-intro">' + esc(a.intro || '暂无简介') + '</p>'
-    + '<h3 class="cast-works-title">参演作品</h3>'
+    + '<h3 class="cast-works-title">' + worksTitle + '</h3>'
     + '<div class="cast-works" data-cast-works><p class="cast-status">正在加载作品…</p></div>'
     + '<button type="button" class="btn ghost cast-close" data-focusable data-key="cast:close">返回</button>'
     + '</section>';
@@ -4622,7 +4716,16 @@ document.addEventListener('click', function (event) {
   if (producerPanel && target.id === 'producer') { closeProducerPanel(); state.focusKey = 'producer'; restoreFocus(); return; }
   if (relatedGroup && target.id === 'related-group') { closeRelatedGroup(); state.focusKey = groupReturnKey || 'producer'; restoreFocus(); return; }
   var producerBtn = target.closest('[data-producer]');
-  if (producerBtn) { openProducerPanel(); return; }
+  if (producerBtn) {
+    /* 复用演员详情弹窗：出品方作为 cast 里的一员，点开看它的简介 + 作品。
+       作品走 cast-works（uid/encId），与手机端 showActorDetail 同一套。 */
+    var pci = producerBtn.getAttribute('data-cast-i');
+    var entry = detailProducerEntry();
+    var idx = pci !== null ? Number(pci) : (entry ? entry.index : -1);
+    if (idx >= 0 && state.detailCast && list(state.detailCast.actors)[idx]) openCastPanel(idx);
+    else openProducerPanel();   /* cast 还没到/没出品方时兜底，保持按钮可点 */
+    return;
+  }
   if (accountPanel && !accountPanel.hidden && target.id === 'account') { closeAccount(); return; }
   if (themePanel && !themePanel.hidden && target.id === 'theme') { closeTheme(); return; }
   if (sourcePanel && !sourcePanel.hidden && target.id === 'source') { closeSourcePanel(); return; }

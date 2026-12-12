@@ -1209,15 +1209,18 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
    作为 .detail 直接子块，默认就铺满内容框；cast-strip 水平 padding 归零，卡片严格贴左右缘。 */
 .detail-cast{margin-top:2rem;min-width:0}
 .detail-cast[hidden]{display:none}
-.detail-cast .cast-title{font-size:1.8rem;font-weight:700;margin:0 0 .9rem;color:#f5f1ea}
-.detail-cast .cast-strip{display:flex;gap:1.6rem;overflow:hidden;padding:0 0 .8rem;min-width:0}
-.cast-card{flex:0 0 9rem;width:9rem;border:0;background:none;color:#f5f1ea;padding:0;display:flex;flex-direction:column;align-items:center;cursor:pointer;border-radius:1.2rem}
-.cast-card img{width:8rem;height:8rem;border-radius:50%;object-fit:cover;border:0;background:transparent;transition:transform .12s}
-.cast-card .cc-name{font-size:1.5rem;margin-top:.7rem;width:9rem;white-space:normal;overflow-wrap:anywhere;word-break:break-all;text-align:center;line-height:1.25;font-weight:600;color:#f5f1ea}
-.cast-card .cc-role{font-size:1.3rem;margin-top:.2rem;width:9rem;white-space:normal;overflow-wrap:anywhere;word-break:break-all;text-align:center;line-height:1.25;color:rgba(245,241,234,.82)}
+.detail-cast .cast-title{font-size:1.8rem;font-weight:700;margin:0 0 1.4rem;color:#f5f1ea}
+/* 头像放大到 9.6rem、左右间距 2.4rem。cast-strip 顶部留出 1.4rem：
+   选中态头像 scale(1.06) 再套 0.7rem 双环，往上顶出约 1rem，
+   没有这段 padding 就会被 overflow:hidden 截断；底部名字也往下让开，避免压字。 */
+.detail-cast .cast-strip{display:flex;gap:2.4rem;overflow:hidden;padding:1.4rem 0 1rem;min-width:0}
+.cast-card{flex:0 0 10.6rem;width:10.6rem;border:0;background:none;color:#f5f1ea;padding:0;display:flex;flex-direction:column;align-items:center;cursor:pointer;border-radius:1.2rem}
+.cast-card img{width:9.6rem;height:9.6rem;border-radius:50%;object-fit:cover;border:0;background:transparent;transition:transform .12s}
+.cast-card .cc-name{font-size:1.5rem;margin-top:1.6rem;width:10.6rem;white-space:normal;overflow-wrap:anywhere;word-break:break-all;text-align:center;line-height:1.25;font-weight:600;color:#f5f1ea}
+.cast-card .cc-role{font-size:1.3rem;margin-top:.2rem;width:10.6rem;white-space:normal;overflow-wrap:anywhere;word-break:break-all;text-align:center;line-height:1.25;color:rgba(245,241,234,.82)}
 .cast-card .cc-role.duty{color:rgba(245,241,234,.82)}
-.cast-card.is-producer{flex-basis:11rem;width:11rem}
-.cast-card.is-producer .cc-name,.cast-card.is-producer .cc-role{width:11rem}
+.cast-card.is-producer{flex-basis:12.6rem;width:12.6rem}
+.cast-card.is-producer .cc-name,.cast-card.is-producer .cc-role{width:12.6rem}
 .cast-card.is-focused img{transform:scale(1.06);box-shadow:0 0 0 .35rem var(--halo,rgba(18,227,200,.35)),0 0 0 .7rem var(--focus,#12e3c8)}
 /* 演员详情浮层 */
 .cast-layer{position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;background:rgba(6,8,10,.82)}

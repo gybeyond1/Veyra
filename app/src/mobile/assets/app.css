@@ -1311,9 +1311,12 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
   filter:blur(16px) saturate(1.4) brightness(1.05);transform:scale(1.14)
 }
 .detail-v2 .detail-blur-bg::after{content:"";position:absolute;inset:0;
+  /* 顶部压暗要加强且均匀：原来顶部只压 .144、到 70% 突然 .416，浅色封面的顶部亮部
+     透出来、中下段又变暗，交界处就成了「标题下面一块浅色矩形」的视觉分界。
+     改成顶部 .34 起步、全程平滑加深，浅色封面不再出现分界，白字也更清晰。 */
   background:linear-gradient(180deg,
-    rgba(14,11,10,.144) 0%,rgba(14,11,10,.192) 28%,
-    rgba(14,11,10,.416) 70%,rgba(14,11,10,.624) 100%)}
+    rgba(14,11,10,.34) 0%,rgba(14,11,10,.36) 22%,
+    rgba(14,11,10,.42) 55%,rgba(14,11,10,.6) 100%)}
 /* 顶部横排：封面缩略 + 信息，等高 */
 .detail-v2 .detail-art{
   position:absolute;left:18px;top:calc(var(--status-bar-height) + 16px);width:150px;height:208px;
