@@ -100,12 +100,10 @@ const confirmOverlay = document.getElementById('confirm-overlay');
 const mergeOverlay = document.getElementById('merge-overlay');
 const unlockOverlay = document.getElementById('unlock-overlay');
 const downloadOverlay = document.getElementById('download-overlay');
-/* 演员详情弹窗：点头像看简介+作品，点遮罩/关闭按钮收起 */
+/* 演员详情弹窗：点头像看简介+作品，点遮罩或按返回键收起（右上角小叉已去掉） */
 const castOverlay = document.getElementById('cast-overlay');
 if (castOverlay) {
   const castClose = () => { castOverlay.hidden = true; };
-  const cb = document.getElementById('cast-close');
-  if (cb) cb.onclick = castClose;
   castOverlay.addEventListener('click', (e) => { if (e.target === castOverlay) castClose(); });
 }
 const categoryIds = { adult: ['ai-duanju', 'ai-manju'], ai: ['ai-huanlian', 'ai-mogai'] };
@@ -5133,6 +5131,8 @@ window.hgBack = () => {
   if (!authOverlay.hidden) { if (state.account.loggedIn) hideAuth(); return true; }
   if (!confirmOverlay.hidden) { closeConfirmation(false); return true; }
   if (!updateOverlay.hidden) { updateOverlay.hidden = true; updateBackEnabled(); if (updateDownloading) toast('已转入后台下载，完成后会自动弹出安装', true); return true; }
+  /* 演员详情弹窗浮在详情页之上：返回先收卡片，别把卡片留在上一页。 */
+  if (castOverlay && !castOverlay.hidden) { castOverlay.hidden = true; return true; }
   if (state.binge && state.route === 'home') { exitBingeMode(); return true; }
   if (isRootColumn()) return false;
   if (state.route === 'campaign') { restoreScreen(state.campaignReturn); return true; }
@@ -7022,6 +7022,51 @@ scroll.addEventListener('scroll', () => {
   state.epPickerOpen = false;
   paintEpisodeSection();
 }, { passive: true });
+
+/* 演员横条「跟手」快速滑动：原生 overflow-x 在 WebView 里惯性很弱，配上
+   scroll-snap:proximity 会把短促快扫吸附回原卡片 —— 明明甩得很快却几乎不动。
+   这里在 touchend 按「速度」补一段 smooth 滚动：速度越快滑过越多卡片，
+   慢拖（位移主导）交给原生滚动不干预；临时关 snap 免得落点被吸回去。 */
+let castFling = null;
+content.addEventListener('touchstart', event => {
+  const strip = event.target.closest?.('.detail-cast-strip');
+  if (!strip || event.touches.length !== 1) { castFling = null; return; }
+  const t = event.touches[0];
+  castFling = { strip, x: t.clientX, y: t.clientY, at: performance.now(), v: 0, lastX: t.clientX, lastAt: performance.now(), axis: null };
+}, { passive: true });
+content.addEventListener('touchmove', event => {
+  if (!castFling || !event.touches.length) return;
+  const t = event.touches[0];
+  const dx = t.clientX - castFling.x, dy = t.clientY - castFling.y;
+  if (!castFling.axis) {
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    castFling.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+  }
+  if (castFling.axis !== 'x') return;
+  const now = performance.now(), dt = now - castFling.lastAt;
+  if (dt > 0) { castFling.v = (t.clientX - castFling.lastX) / dt; castFling.lastX = t.clientX; castFling.lastAt = now; }
+}, { passive: true });
+content.addEventListener('touchend', event => {
+  const f = castFling; castFling = null;
+  if (!f || f.axis !== 'x') return;
+  const strip = f.strip;
+  if (!strip.isConnected) return;
+  const max = strip.scrollWidth - strip.clientWidth;
+  if (max <= 4) return;
+  const elapsed = Math.max(1, performance.now() - f.at);
+  const totalV = Math.abs(f.x - (event.changedTouches[0]?.clientX ?? f.x)) / elapsed;
+  const speed = Math.max(Math.abs(f.v), totalV);          // px/ms，取瞬时/全程较大者
+  if (speed < 0.45) return;                                // 慢拖交给原生滚动
+  const card = 66 + 13;                                    // 卡片宽 + gap
+  const cards = Math.max(2, Math.min(12, Math.round(speed * 4)));
+  const dir = (event.changedTouches[0]?.clientX ?? f.x) < f.x ? 1 : -1;  // 左滑→看右边
+  const target = Math.max(0, Math.min(max, strip.scrollLeft + dir * cards * card));
+  const snap = strip.style.scrollSnapType;
+  strip.style.scrollSnapType = 'none';
+  strip.scrollTo({ left: target, behavior: 'smooth' });
+  setTimeout(() => { strip.style.scrollSnapType = snap; }, 450);
+}, { passive: true });
+content.addEventListener('touchcancel', () => { castFling = null; }, { passive: true });
 
 api('app-version').then(version => {
   appVersion = String(version || '');

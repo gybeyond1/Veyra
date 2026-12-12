@@ -1498,7 +1498,6 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .cast-panel-head img{width:58px;height:58px;border-radius:50%;object-fit:cover;border:0;flex:none;background:transparent}
 .cast-panel-head h2{font-size:18px;margin:0 0 3px}
 .cast-panel-head span{font-size:12px;color:var(--text)}
-.cast-panel-head button{margin-left:auto;align-self:flex-start;border:0;background:none;color:var(--muted);font-size:19px;padding:0 2px}
 #cast-detail-intro{color:var(--muted);font-size:13px;line-height:1.7;margin:15px 0 6px}
 .cast-panel>h3{font-size:14px;margin:16px 0 11px}
 .cast-detail-works{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:11px;max-height:46dvh;overflow:auto}
