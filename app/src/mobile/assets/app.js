@@ -4499,6 +4499,14 @@ window.hgPredictiveBackCommit = () => {
     closeProducerPanel();
     return true;
   }
+  /* 演员详情弹窗：targetSdk 36 走这条 commit。弹窗浮在详情页之上，返回必须先收
+     弹窗本身，绝不能落到下面的 detailCard.close() 把详情页退掉（否则退回上一页、
+     卡片却还留在屏幕上）。与制作方弹窗同层处理。 */
+  if (castOverlay && !castOverlay.hidden) {
+    if (detailCard?.phase === 'dragging') detailCard.cancel();
+    castOverlay.hidden = true;
+    return true;
+  }
   if (!downloadOverlay.hidden || (window.__veyraAppearanceOpen && window.__veyraAppearanceOpen()) || (window.__veyraAccountOpen && window.__veyraAccountOpen()) || (window.__veyraProxyOpen && window.__veyraProxyOpen()) || (window.__veyraAboutOpen && window.__veyraAboutOpen()) || (window.__veyraRemoteOpen && window.__veyraRemoteOpen()) || (window.__veyraRemotePickOpen && window.__veyraRemotePickOpen()) || (window.__veyraSettingsOpen && window.__veyraSettingsOpen())) {
     if (detailCard?.phase === 'dragging') detailCard.cancel();
     return window.hgBack();
