@@ -1305,7 +1305,7 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
    ===================================================================== */
 .detail-v2{position:relative;isolation:isolate;overflow:hidden}
 /* 全屏模糊背景：封面本身，伪元素不用它——单独一层 img 走 hydrateImages 的封面加载链 */
-.detail-v2 .detail-blur-bg{position:absolute;inset:-80px;z-index:-2;pointer-events:none}
+.detail-v2 .detail-blur-bg{position:absolute;inset:-80px;z-index:-2;pointer-events:none;background:#171210}
 .detail-v2 .detail-blur-bg img{
   width:100%;height:100%;object-fit:cover;object-position:center 30%;
   filter:blur(16px) saturate(1.4) brightness(1.05);transform:scale(1.14)

@@ -3545,10 +3545,16 @@ function loadCastAvatar(img) {
     if (img.isConnected && img.getAttribute('data-avatar') === url) img.src = src;
   }).catch(function () { img.style.visibility = 'hidden'; });
 }
+/* 用来「从哪来回哪去」：点标题区出品方按钮时记住 producer，点演员卡时记住 cast:i，
+   关掉弹窗/按返回就回到那颗按钮，而不是固定跳到第一个演员。 */
+var castReturnKey = '';
 function openCastPanel(index) {
   var info = state.detailCast;
   if (!info || !info.actors[index]) return;
   var a = info.actors[index];
+  /* 记住打开前的焦点：出品方按钮 / 演员卡 / 其它。标题区出品方按钮的 key 就是 'producer'。 */
+  var prevFocus = document.querySelector('.is-focused');
+  castReturnKey = (prevFocus && prevFocus.dataset && prevFocus.dataset.key) || ('cast:' + index);
   if (castPanel && castPanel.parentNode) castPanel.parentNode.removeChild(castPanel);
   var layer = document.createElement('div');
   layer.id = 'cast-detail';
@@ -3571,14 +3577,23 @@ function openCastPanel(index) {
   }).catch(function () { if (bigAv) bigAv.style.visibility = 'hidden'; });
   else if (bigAv) bigAv.style.visibility = 'hidden';
   var closeBtn = layer.querySelector('[data-key="cast:close"]');
-  if (closeBtn) closeBtn.onclick = function () { closeCastPanel(); restoreFocus(); };
-  if (closeBtn) { state.focusKey = 'cast:close'; focusElement(closeBtn, false); }
+  if (closeBtn) closeBtn.onclick = function () {
+    closeCastPanel(); state.focusKey = castReturnKey; restoreFocus();
+  };
+  /* 打开瞬间不落焦点到「返回」按钮：它在弹窗最下方（y≈720），焦点框跳过去后
+     弹窗主体（头像/名字/作品）一个高亮都没有，真机上看着就是「按了没反应、焦点不见了」。
+     跟制作方面板同一套：作品回来后把焦点交给第一张作品卡；没有作品才落返回按钮兜底。
+     注意 scope 必须收进弹窗——activeOverlay() 已认 castPanel，此时背景按钮不在 focusables 里。 */
   api('cast-works', { uid: a.uid || '', encId: a.encId || '' }).then(function (res) {
     if (castPanel !== layer) return;
     var works = list(res && res.works);
     var host = layer.querySelector('[data-cast-works]');
     if (!host) return;
-    if (!works.length) { host.innerHTML = '<p class="cast-status">暂无参演作品</p>'; return; }
+    if (!works.length) {
+      host.innerHTML = '<p class="cast-status">暂无参演作品</p>';
+      if (closeBtn && castPanel === layer) { state.focusKey = 'cast:close'; focusElement(closeBtn, false); }
+      return;
+    }
     host.innerHTML = works.map(function (w, wi) {
       var cover = String(w.cover || '').replace(/"/g, '&quot;');
       var sid = String(w.seriesId || '');
@@ -3595,10 +3610,16 @@ function openCastPanel(index) {
         openCastWork(b.dataset.sid);
       }; })(btns[i]);
     }
+    /* 焦点落在弹窗主体里的第一张可用作品，用户一眼能看到高亮。
+       全是禁用项（sid 非数字）时退回返回按钮。 */
+    var first = host.querySelector('[data-focusable]:not([disabled])');
+    if (first && castPanel === layer) { state.focusKey = first.dataset.key; focusElement(first, false); }
+    else if (closeBtn && castPanel === layer) { state.focusKey = 'cast:close'; focusElement(closeBtn, false); }
   }).catch(function () {
     if (castPanel !== layer) return;
     var host = layer.querySelector('[data-cast-works]');
     if (host) host.innerHTML = '<p class="cast-status">作品加载失败</p>';
+    if (closeBtn) { state.focusKey = 'cast:close'; focusElement(closeBtn, false); }
   });
 }
 function closeCastPanel() {
@@ -4593,7 +4614,7 @@ window.hgBack = function () {
      焦点只能在组里乱跳（看着像「卡一下回到第一张封面」），再按一次就直接掉回详情页。 */
   if (relatedGroup) { closeRelatedGroup(); state.focusKey = groupReturnKey || 'producer'; restoreFocus(); return true; }
   if (producerPanel) { closeProducerPanel(); state.focusKey = 'producer'; restoreFocus(); return true; }
-  if (castPanel) { closeCastPanel(); state.focusKey = 'cast:0'; restoreFocus(); return true; }
+  if (castPanel) { closeCastPanel(); state.focusKey = castReturnKey || 'cast:0'; restoreFocus(); return true; }
   if (otpPanel && !otpPanel.hidden) {
     closeOtp();
     if (accountPanel) { accountPanel.hidden = false; showAccountPage('privacy'); }
