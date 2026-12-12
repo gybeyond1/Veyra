@@ -3526,13 +3526,21 @@ function renderDetail() {
   /* 外面卡片那张已解码的封面：直接给详情封面/背景带上 src，命中 loadCoverInto「已有 src 放行」，
      跳过 getCover 往返 + 解码，点进来就是那张图本身，不再闪灰白。 */
   const seedSrc = state.coverSeedSrc && data.cover ? ` src="${esc(state.coverSeedSrc)}"` : '';
+  /* 模糊背景 src 锁定：进详情主干会 renderDetail() 2~3 次（缓存/bookmark/fresh），
+     每次整页重建 content.innerHTML。背景原先带 data-cover，重建后会被 hydrateImages 重新取图，
+     异步回填和重建错位就中途换成另一张图的取景——blur 后色块重分布，慢放就是「背景取图变大/变一下」，
+     转场克隆层与真实页交接还会再错一拍。背景只是 blur(16px) 装饰层，全程锁定同一张即可：
+     优先复用上一帧已解码的 src，否则用封面种子；且不再带 data-cover，彻底不参与二次取图。 */
+  const prevBg = content.querySelector('.detail-blur-bg img');
+  const bgSrc = (prevBg && prevBg.naturalWidth > 0 && prevBg.getAttribute('src')) || state.coverSeedSrc || '';
+  const bgSrcAttr = bgSrc ? ` src="${esc(bgSrc)}"` : '';
   content.innerHTML = `<div class="detail-page detail-v2">
-    <div class="detail-blur-bg" aria-hidden="true"><img${seedSrc} data-cover="${esc(data.cover)}" alt=""></div>
+    <div class="detail-blur-bg" aria-hidden="true"><img${bgSrcAttr} alt=""></div>
     <div class="detail-art"><img${seedSrc} data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><div class="detail-v2-head"><div class="detail-v2-head-inner"><h1>${esc(data.title)}</h1>
     <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span><span class="detail-meta-producer" data-producer-slot></span></p></div></div>
     <div class="detail-ep-head detail-desc-head"><h2>简介</h2></div>
     <div class="detail-desc-wrap"><p class="detail-description">${esc(indentDescription(data.description || ''))}</p></div>
-    <section class="detail-cast-section" id="detail-cast"><h2>演员</h2><div class="detail-cast-strip"></div></section>
+    ${privateMode() ? '' : '<section class="detail-cast-section" id="detail-cast"><h2>演员</h2><div class="detail-cast-strip"></div></section>'}
     <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
     ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes" ${emptyEp ? 'hidden' : ''}>${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
   hydrateImages();
