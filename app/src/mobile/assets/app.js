@@ -3537,8 +3537,8 @@ function renderDetail() {
   content.innerHTML = `<div class="detail-page detail-v2">
     <div class="detail-blur-bg" aria-hidden="true"><img${bgSrcAttr} alt=""></div>
     <div class="detail-art"><img${seedSrc} data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><div class="detail-v2-head"><div class="detail-v2-head-inner"><h1>${esc(data.title)}</h1>
-    <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span></p></div></div>
-    <div class="detail-producer-card" data-producer-card-slot></div>
+    <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span></p>
+    <div class="detail-producer-card" data-producer-card-slot></div></div></div>
     <div class="detail-ep-head detail-desc-head"><h2>简介</h2></div>
     <div class="detail-desc-wrap"><p class="detail-description">${esc(indentDescription(data.description || ''))}</p></div>
     ${privateMode() ? '' : '<section class="detail-cast-section" id="detail-cast"><h2>演员</h2><div class="detail-cast-strip"></div></section>'}

@@ -1328,17 +1328,17 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
   color:#f5f1ea
 }
 /* 顶部信息块：右移到封面右侧，与封面等高；其余内容（简介/按钮/选集/相关）恢复全宽 */
-.detail-v2 .detail-v2-head{padding-left:var(--pc-head-left,170px);min-height:208px;display:flex;align-items:center}
-.detail-v2 .detail-v2-head-inner{width:100%;min-width:0}
+.detail-v2 .detail-v2-head{padding-left:var(--pc-head-left,170px);min-height:208px;display:flex;align-items:flex-start}
+.detail-v2 .detail-v2-head-inner{width:100%;min-width:0;min-height:208px;display:flex;flex-direction:column}
 .detail-v2 .detail-copy h1{
-  font-size:20px;line-height:1.32;font-weight:800;letter-spacing:-.01em;
-  margin:0 0 8px;color:#f5f1ea;
-  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden
+  font-size:27px;line-height:1.25;font-weight:800;letter-spacing:-.02em;
+  margin:0;color:#f5f1ea;
+  display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;text-shadow:0 2px 10px #0007
 }
 .detail-v2 .detail-copy p{color:rgba(245,241,234,.82)}
 .detail-v2 .detail-meta{
-  display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;line-height:1.6;
-  margin:0 0 12px
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:15px;line-height:1.4;
+  margin:20px 0 0;color:rgba(245,241,234,.9);text-shadow:0 1px 6px #0008
 }
 .detail-v2 .detail-meta-text{color:rgba(245,241,234,.82)}
 /* 简介 / 按钮 / 选集 / 相关：文字提亮以压在模糊底上 */
@@ -1478,7 +1478,7 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 /* --pc-head-left 由 JS 按头像实际左缘动态设置，保证标题/共N集与头像最左侧严格同 x；
    170px 是封面右侧的兜底值（JS 未跑时的静态高度不塌陷）。 */
 .detail-v2{--pc-head-left:170px}
-.detail-v2 .detail-producer-card{margin:16px -20px 0 var(--pc-head-left);min-height:56px;display:flex;justify-content:flex-end;align-items:center}
+.detail-v2 .detail-producer-card{margin:auto -20px 0 0;min-height:56px;display:flex;justify-content:flex-end;align-items:center}
 html[data-mode=private] .detail-producer-card{display:none}
 .dpcard{position:relative;display:inline-flex;align-items:center;max-width:100%;border:0;background:none;padding:0;margin:0;
   color:#3a2410;-webkit-tap-highlight-color:transparent}
