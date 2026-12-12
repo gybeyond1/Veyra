@@ -3559,6 +3559,7 @@ let detailExtrasToken = 0;
    只在首次真正异步取一次；配合 CSS 常驻占位高度，下方「选集」也不再上下跳。 */
 const castCache = new Map();          // seriesId -> { actors, contentType }
 const avatarDataCache = new Map();    // avatar url -> 已解码的 dataURL
+const castWorksCache = new Map();     // 演员 uid|encId -> works[]，返回恢复卡片时同步直出
 let castToken = 0;
 function loadDetailCast(data) {
   const sec = document.getElementById('detail-cast');
@@ -3610,6 +3611,8 @@ function loadCastAvatar(img) {
 }
 function showActorDetail(a) {
   const ov = document.getElementById('cast-overlay');
+  /* 记住当前弹的是谁：从卡片里的作品跳详情 B 时压栈，返回 A 时据此恢复卡片 */
+  if (ov) ov._actor = a;
   document.getElementById('cast-title').textContent = a.name || '';
   document.getElementById('cast-detail-duty').textContent = a.duty ? a.duty : (a.role ? '饰 ' + a.role : '');
   document.getElementById('cast-detail-intro').textContent = a.intro || '暂无简介';
@@ -3625,10 +3628,8 @@ function showActorDetail(a) {
       .catch(() => { av.style.visibility = 'hidden'; });
   } else av.style.visibility = 'hidden';
   const host = document.getElementById('cast-detail-works');
-  host.innerHTML = '<div class="cast-loading">加载中…</div>';
-  ov.hidden = false;
-  api('cast-works', { uid: a.uid || '', encId: a.encId || '' }).then(res => {
-    const works = asArray(res && res.works);
+  const worksKey = (a.uid || '') + '|' + (a.encId || '');
+  const paintWorks = works => {
     if (!works.length) { host.innerHTML = '<p class="cast-none">暂无参演作品</p>'; return; }
     host.innerHTML = works.map(w => {
       // 参演作品封面是带签名的 CDN 图（部分含 HEIC），WebView 直塞 src 会裂图；
@@ -3643,8 +3644,32 @@ function showActorDetail(a) {
     }).join('');
     paintCoversIn(host);
     host.querySelectorAll('.cast-work[data-sid]').forEach(el => {
-      el.onclick = () => { ov.hidden = true; goDetail(el.dataset.sid); };
+      const sid = el.dataset.sid;
+      el.onclick = () => {
+        /* 复用首页点进详情那条「零等待」路：点击这一刻才读作品卡里已解码封面的
+           currentSrc（paintCoversIn 是异步的，绑定时还没有 naturalWidth），连同标题/封面 URL
+           一起作为种子传给详情，首帧直接出标题+封面，不再闪灰底骨架「剧集 <id>」。 */
+        const workImg = el.querySelector('img[data-cover]');
+        const coverSrc = workImg && workImg.naturalWidth ? (workImg.currentSrc || workImg.src || '') : '';
+        /* 不在这里关卡片：goDetail 压详情栈时会记下 castOpen 再关，
+           返回到这部剧时 restoreDetailFromStack 原样恢复卡片（含作品列表）。 */
+        goDetail(sid, null, {
+          id: Number(sid),
+          title: el.querySelector('.cw-title')?.textContent || '',
+          cover: workImg?.dataset.cover || '',
+          coverSrc
+        });
+      };
     });
+  };
+  const cachedWorks = castWorksCache.get(worksKey);
+  if (cachedWorks) { paintWorks(cachedWorks); ov.hidden = false; return; }
+  host.innerHTML = '<div class="cast-loading">加载中…</div>';
+  ov.hidden = false;
+  api('cast-works', { uid: a.uid || '', encId: a.encId || '' }).then(res => {
+    const works = asArray(res && res.works);
+    castWorksCache.set(worksKey, works);
+    paintWorks(works);
   }).catch(() => { host.innerHTML = '<p class="cast-none">作品加载失败</p>'; });
 }
 
@@ -4401,6 +4426,11 @@ window.hgPredictiveBackStart = fromRight => {
   if (producerOverlay) return false;
   if (window.__veyraCastOpen && window.__veyraCastOpen()) return false;
   if (!downloadOverlay.hidden || (window.__veyraAppearanceOpen && window.__veyraAppearanceOpen()) || (window.__veyraAccountOpen && window.__veyraAccountOpen()) || (window.__veyraProxyOpen && window.__veyraProxyOpen()) || (window.__veyraAboutOpen && window.__veyraAboutOpen()) || (window.__veyraDiagOpen && window.__veyraDiagOpen()) || (window.__veyraRemoteOpen && window.__veyraRemoteOpen()) || (window.__veyraRemotePickOpen && window.__veyraRemotePickOpen()) || (window.__veyraSettingsOpen && window.__veyraSettingsOpen())) return false;
+  /* 详情→详情互跳（演员作品/制作方/相关作品）的返回：落点是栈顶那部剧，
+     commit 走 restoreDetailFromStack。这里绝不能画 back-preview：
+     state.previous 是最初进详情时的首页快照，拿它预览就会先露一帧首页、
+     松手却落在详情 A，正是用户说的「瞬间回到首页再回上一部剧」。详情互跳本就没有转场层，直接不预览。 */
+  if (state.route === 'detail' && state.detailStack.length) return false;
   if (state.route === 'detail' && detailCard && authOverlay.hidden && confirmOverlay.hidden && updateOverlay.hidden && unlockOverlay.hidden) {
     detailCard.fromRight = fromRight;
     return detailCard.begin();
@@ -4989,19 +5019,27 @@ async function goDetail(id, trigger, seed) {
      而且转场对象停在 closed 状态后，它的捕获器会把整页的点击全部吞掉（按钮按下没反应）。 */
   const fromDetail = state.route === 'detail';
   if (fromDetail) {
+    /* 记录演员卡片是否开着、开着的是谁：从卡片里的作品跳进详情 B，
+       返回 A 时要把卡片原样恢复（用户是「从卡片点进另一部剧」，不是关掉卡片）。 */
+    const castWasOpen = Boolean(castOverlay && !castOverlay.hidden);
+    const castActor = castWasOpen ? (castOverlay._actor || null) : null;
     state.detailStack.push({
       detail: state.detail, sourceItem: state.sourceItem, sourceGroup: state.sourceGroup,
-      sourceQueue: [...state.sourceQueue], scrollTop: scroll.scrollTop, bookmarked: state.bookmarked
+      sourceQueue: [...state.sourceQueue], scrollTop: scroll.scrollTop, bookmarked: state.bookmarked,
+      castWasOpen, castActor
     });
     /* 转场层只服务「列表 → 详情」那一次，详情之间互跳时它已无意义 */
     detailCard?.dispose();
     detailCard = null;
+    /* 进详情 B 前收起卡片，等返回 A 时再恢复；避免卡片浮层盖在 B 上面 */
+    if (castWasOpen) castOverlay.hidden = true;
   }
   const entrySource = fromDetail || (bannerChanging && trigger?.closest('.hero')) ? null : HGCardTransition.capture(trigger);
   /* 复用外面那张已解码封面的 data URL：capture 已拿到卡片 img 的 currentSrc。
      详情封面/背景直接带这个 src，loadCoverInto 见「已有 src」就放行，零解码等待、
-     不再从灰白 shimmer 过渡进来。详情互跳没有转场 capture，也从种子卡片找一张已加载的图兜底。 */
-  let seedCoverSrc = entrySource?.image || '';
+     不再从灰白 shimmer 过渡进来。详情互跳没有转场 capture，用 seed.coverSrc（来源卡片
+     里那张已解码的 img）兜底——演员作品/制作方作品都传了它，首帧同样不闪灰底。 */
+  let seedCoverSrc = seed?.coverSrc || entrySource?.image || '';
   if (!seedCoverSrc && trigger) {
     const seedImg = trigger.closest?.('.film-card,.history-card,.hero,.category-spotlight')?.querySelector?.('.hero-slide:last-child img,img[data-cover]');
     if (seedImg?.naturalWidth) seedCoverSrc = seedImg.currentSrc || seedImg.src || '';
@@ -5086,6 +5124,11 @@ function restoreDetailFromStack() {
   renderDetail();
   scroll.scrollTop = snapshot.scrollTop || 0;
   updateCompact();
+  /* 从演员卡片里的作品跳进来又返回：卡片要原样留在 A 页，不能跟着一起关掉。
+     showActorDetail 会重取作品列表（走 cast 缓存，基本无感），头像走 avatarDataCache 直出。 */
+  if (snapshot.castWasOpen && snapshot.castActor && castOverlay) {
+    showActorDetail(snapshot.castActor);
+  }
   /* 压栈时那部剧还没加载完（用户点得快）：先按已有的画出来，再补一次完整数据 */
   if (!asArray(state.detail?.episodes).length) {
     const token = routeToken;
