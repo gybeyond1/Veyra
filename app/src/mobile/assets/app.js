@@ -3534,7 +3534,10 @@ function renderDetail() {
   const prevBg = content.querySelector('.detail-blur-bg img');
   const bgSrc = (prevBg && prevBg.naturalWidth > 0 && prevBg.getAttribute('src')) || state.coverSeedSrc || '';
   const bgSrcAttr = bgSrc ? ` src="${esc(bgSrc)}"` : '';
-  content.innerHTML = `<div class="detail-page detail-v2">
+  /* 标题/共N集左缘对齐：已算过就直接内联，首帧即最终位置，不再「先默认后跳」。 */
+  const headLeftPx = headLeftCache.get(String(data.id));
+  const headLeftStyle = headLeftPx > 0 ? ` style="--pc-head-left:${headLeftPx}px"` : '';
+  content.innerHTML = `<div class="detail-page detail-v2"${headLeftStyle}>
     <div class="detail-blur-bg" aria-hidden="true"><img${bgSrcAttr} alt=""></div>
     <div class="detail-art"><img${seedSrc} data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><div class="detail-v2-head"><div class="detail-v2-head-inner"><h1>${esc(data.title)}</h1>
     <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span></p>
@@ -3567,6 +3570,9 @@ let detailExtrasToken = 0;
    跟着重新解码。这里按剧缓存演员数据、按 URL 缓存已解码头像 dataURL，命中即同步直出，
    只在首次真正异步取一次；配合 CSS 常驻占位高度，下方「选集」也不再上下跳。 */
 const castCache = new Map();          // seriesId -> { actors, contentType }
+/* 标题/共N集左缘对齐头像的实测值，按剧缓存。renderDetail 会重建 DOM 2~3 次，
+   首帧若能直接内联已算过的值，标题就不会「先画默认 170、再跳到对齐位」。 */
+const headLeftCache = new Map();      // seriesId -> px
 const avatarDataCache = new Map();    // avatar url -> 已解码的 dataURL
 const castWorksCache = new Map();     // 演员 uid|encId -> works[]，返回恢复卡片时同步直出
 let castToken = 0;
@@ -3768,19 +3774,26 @@ function paintProducerCard(id) {
   slot.querySelector('.dpcard').onclick = () => showActorDetail(p);
   /* 标题/共N集左缘严格对齐头像最左侧：头像圆心压在矩形左边缘、直径 56，
      故 avatar 左缘 = body 左缘 - 28。卡片贴屏幕右边，宽度随出品方名字长短变化，
-     写死 padding 对不齐，所以这里量出实际 avatar 左缘写进 --pc-head-left。 */
+     写死 padding 对不齐，所以这里量出实际 avatar 左缘写进 --pc-head-left。
+     同步测量（不再 requestAnimationFrame）：卡片刚 innerHTML 出来，头像位置由
+     position:absolute left:-28 + 固定 56px 决定、文字也已同步填充，此刻量就是最终值。
+     放在下一帧会让标题先按默认 170 画一帧、再跳到对齐位，肉眼可见「整体右移一下」。 */
   const page = slot.closest('.detail-v2');
-  if (page) requestAnimationFrame(() => {
+  if (page) {
     const body = slot.querySelector('.dpcard-body');
     const copy = slot.closest('.detail-copy');
-    if (!body || !copy) return;
-    /* avatar 左缘(视口坐标) = body 左缘 - 28（圆心压在矩形左边缘、直径56）。
-       head 的 padding-left 相对 .detail-copy 内容框，而 copy 自身还有左 padding，
-       所以要扣掉 copy 的 padding-left，标题左缘才会真的落在 avatar 左缘。 */
-    const copyPad = parseFloat(getComputedStyle(copy).paddingLeft) || 0;
-    const target = body.getBoundingClientRect().left - 28 - copy.getBoundingClientRect().left - copyPad;
-    if (target > 0) page.style.setProperty('--pc-head-left', Math.round(target) + 'px');
-  });
+    if (body && copy) {
+      /* avatar 左缘(视口坐标) = body 左缘 - 28（圆心压在矩形左边缘、直径56）。
+         head 的 padding-left 相对 .detail-copy 内容框，而 copy 自身还有左 padding，
+         所以要扣掉 copy 的 padding-left，标题左缘才会真的落在 avatar 左缘。 */
+      const copyPad = parseFloat(getComputedStyle(copy).paddingLeft) || 0;
+      const target = Math.round(body.getBoundingClientRect().left - 28 - copy.getBoundingClientRect().left - copyPad);
+      if (target > 0) {
+        page.style.setProperty('--pc-head-left', target + 'px');
+        headLeftCache.set(String(id), target);  // 供后续 renderDetail 首帧内联，避免重建时再跳
+      }
+    }
+  }
 }
 
 function renderDetailExtras(host, result, data) {

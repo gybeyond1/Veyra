@@ -3561,13 +3561,14 @@ function openCastPanel(index) {
   layer.className = 'cast-layer';
   var label = a.duty ? a.duty : (a.role ? '饰 ' + a.role : '');
   var worksTitle = a.duty === '出品方' ? '出品作品' : '参演作品';
-  layer.innerHTML = '<section class="cast-panel" role="dialog" aria-modal="true">'
+  /* 不放「返回」按钮：遥控器按返回键、平板点面板外的遮罩都能关（见 hgBack / click 委托）。
+     面板本身可聚焦：作品没回来 / 暂无作品时焦点停它上面，不至于没地方落。 */
+  layer.innerHTML = '<section class="cast-panel" role="dialog" aria-modal="true" data-focusable data-key="cast:panel">'
     + '<div class="cast-panel-head"><img class="cast-big-avatar" alt="">'
     + '<div><h2>' + esc(a.name || '') + '</h2><p class="cast-big-duty">' + esc(label) + '</p></div></div>'
     + '<p class="cast-big-intro">' + esc(a.intro || '暂无简介') + '</p>'
     + '<h3 class="cast-works-title">' + worksTitle + '</h3>'
     + '<div class="cast-works" data-cast-works><p class="cast-status">正在加载作品…</p></div>'
-    + '<button type="button" class="btn ghost cast-close" data-focusable data-key="cast:close">返回</button>'
     + '</section>';
   document.body.appendChild(layer);
   castPanel = layer;
@@ -3576,13 +3577,9 @@ function openCastPanel(index) {
     if (castPanel === layer && bigAv.isConnected) bigAv.src = src;
   }).catch(function () { if (bigAv) bigAv.style.visibility = 'hidden'; });
   else if (bigAv) bigAv.style.visibility = 'hidden';
-  var closeBtn = layer.querySelector('[data-key="cast:close"]');
-  if (closeBtn) closeBtn.onclick = function () {
-    closeCastPanel(); state.focusKey = castReturnKey; restoreFocus();
-  };
-  /* 打开瞬间不落焦点到「返回」按钮：它在弹窗最下方（y≈720），焦点框跳过去后
-     弹窗主体（头像/名字/作品）一个高亮都没有，真机上看着就是「按了没反应、焦点不见了」。
-     跟制作方面板同一套：作品回来后把焦点交给第一张作品卡；没有作品才落返回按钮兜底。
+  var panelEl = layer.querySelector('.cast-panel');
+  /* 没有作品 / 加载失败时焦点落面板本身（data-key="cast:panel"，有描边）。
+     不再放「返回」按钮：遥控器返回键、平板点面板外遮罩都能关。
      注意 scope 必须收进弹窗——activeOverlay() 已认 castPanel，此时背景按钮不在 focusables 里。 */
   api('cast-works', { uid: a.uid || '', encId: a.encId || '' }).then(function (res) {
     if (castPanel !== layer) return;
@@ -3591,7 +3588,7 @@ function openCastPanel(index) {
     if (!host) return;
     if (!works.length) {
       host.innerHTML = '<p class="cast-status">暂无参演作品</p>';
-      if (closeBtn && castPanel === layer) { state.focusKey = 'cast:close'; focusElement(closeBtn, false); }
+      if (panelEl && castPanel === layer) { state.focusKey = 'cast:panel'; focusElement(panelEl, false); }
       return;
     }
     host.innerHTML = works.map(function (w, wi) {
@@ -3603,9 +3600,14 @@ function openCastPanel(index) {
          详情接口的 cover 常是「非空但坏」的 URL，没有 seed 覆盖新剧大图和模糊底就一起黑。 */
       return '<button type="button" class="cast-work" data-focusable data-key="castw:' + wi + '" data-sid="' + sid + '"'
         + ' data-cover="' + cover + '" data-title="' + title + '"' + dis + '>'
-        + '<img src="' + cover + '" alt="" loading="lazy" onerror="this.style.opacity=\'.2\'">'
+        /* 作品封面是 p*-reading-sign 的带签名 heic，浏览器直连必挂（防盗链+heic 格式），
+           之前直接塞 src 结果就是灰块。改成 data-cover + paintCovers 走原生解密管线，
+           跟制作方/相关作品面板同一套；按钮自身的 data-cover 仍留原始 URL 做进新剧的 seed。 */
+        + '<img data-cover="' + cover + '" data-cover-w="300" alt="">'
         + '<span class="name">' + esc(w.title || '') + '</span></button>';
     }).join('');
+    /* 解密填充作品封面（老内核整批填、新内核按可视区填），不填就是一片灰块 */
+    paintCovers(host);
     var btns = host.querySelectorAll('[data-sid]');
     for (var i = 0; i < btns.length; i++) {
       btns[i].onclick = (function (b) { return function () {
@@ -3619,15 +3621,15 @@ function openCastPanel(index) {
       }; })(btns[i]);
     }
     /* 焦点落在弹窗主体里的第一张可用作品，用户一眼能看到高亮。
-       全是禁用项（sid 非数字）时退回返回按钮。 */
+       全是禁用项（sid 非数字）时退回面板本身。 */
     var first = host.querySelector('[data-focusable]:not([disabled])');
     if (first && castPanel === layer) { state.focusKey = first.dataset.key; focusElement(first, false); }
-    else if (closeBtn && castPanel === layer) { state.focusKey = 'cast:close'; focusElement(closeBtn, false); }
+    else if (panelEl && castPanel === layer) { state.focusKey = 'cast:panel'; focusElement(panelEl, false); }
   }).catch(function () {
     if (castPanel !== layer) return;
     var host = layer.querySelector('[data-cast-works]');
     if (host) host.innerHTML = '<p class="cast-status">作品加载失败</p>';
-    if (closeBtn) { state.focusKey = 'cast:close'; focusElement(closeBtn, false); }
+    if (panelEl) { state.focusKey = 'cast:panel'; focusElement(panelEl, false); }
   });
 }
 function closeCastPanel() {
@@ -4774,6 +4776,9 @@ document.addEventListener('click', function (event) {
   if (epToggle) { epMenu ? closeEpMenu() : openEpMenu(); return; }
   if (producerPanel && target.id === 'producer') { closeProducerPanel(); state.focusKey = 'producer'; restoreFocus(); return; }
   if (relatedGroup && target.id === 'related-group') { closeRelatedGroup(); state.focusKey = groupReturnKey || 'producer'; restoreFocus(); return; }
+  /* 平板触摸：演员/出品方作品面板没有返回按钮，点面板外的遮罩关掉。
+     只认遮罩本身（点面板内空白不算），跟制作方/合集面板同一套。 */
+  if (castPanel && target.id === 'cast-detail') { closeCastPanel(); state.focusKey = castReturnKey || 'cast:0'; restoreFocus(); return; }
   var producerBtn = target.closest('[data-producer]');
   if (producerBtn) {
     /* 复用演员详情弹窗：出品方作为 cast 里的一员，点开看它的简介 + 作品。

@@ -1212,9 +1212,13 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .detail-cast .cast-title{font-size:1.8rem;font-weight:700;margin:0 0 1.4rem;color:#f5f1ea}
 /* 头像放大到 9.6rem、左右间距 2.4rem。cast-strip 顶部留出 1.4rem：
    选中态头像 scale(1.06) 再套 0.7rem 双环，往上顶出约 1rem，
-   没有这段 padding 就会被 overflow:hidden 截断；底部名字也往下让开，避免压字。 */
-.detail-cast .cast-strip{display:flex;gap:2.4rem;overflow:hidden;padding:1.4rem 0 1rem;min-width:0}
-.cast-card{flex:0 0 10.6rem;width:10.6rem;border:0;background:none;color:#f5f1ea;padding:0;display:flex;flex-direction:column;align-items:center;cursor:pointer;border-radius:1.2rem}
+   没有这段 padding 就会被 overflow:hidden 截断；底部名字也往下让开，避免压字。
+   间距用 margin-right 而不是 flex gap：TV 老内核（Chrome 84 以下）不认 flex gap，
+   之前写 gap:2.4rem 在真机完全无效，只剩 is-producer 卡比普通卡宽造成的
+   「只有第一、二张之间显得宽、后面挤在一起」假象。margin 老内核都认，逐张生效。 */
+.detail-cast .cast-strip{display:flex;overflow:hidden;padding:1.4rem 0 1rem;min-width:0}
+.cast-card{flex:0 0 10.6rem;width:10.6rem;margin-right:2.4rem;border:0;background:none;color:#f5f1ea;padding:0;display:flex;flex-direction:column;align-items:center;cursor:pointer;border-radius:1.2rem}
+.detail-cast .cast-card:last-child{margin-right:0}
 .cast-card img{width:9.6rem;height:9.6rem;border-radius:50%;object-fit:cover;border:0;background:transparent;transition:transform .12s}
 .cast-card .cc-name{font-size:1.5rem;margin-top:1.6rem;width:10.6rem;white-space:normal;overflow-wrap:anywhere;word-break:break-all;text-align:center;line-height:1.25;font-weight:600;color:#f5f1ea}
 .cast-card .cc-role{font-size:1.3rem;margin-top:.2rem;width:10.6rem;white-space:normal;overflow-wrap:anywhere;word-break:break-all;text-align:center;line-height:1.25;color:rgba(245,241,234,.82)}
@@ -1223,18 +1227,30 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .cast-card.is-producer .cc-name,.cast-card.is-producer .cc-role{width:12.6rem}
 .cast-card.is-focused img{transform:scale(1.06);box-shadow:0 0 0 .35rem var(--halo,rgba(18,227,200,.35)),0 0 0 .7rem var(--focus,#12e3c8)}
 /* 演员详情浮层 */
-.cast-layer{position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;background:rgba(6,8,10,.82)}
-.cast-panel{width:min(92vw,86rem);max-height:88vh;overflow:auto;padding:3rem 3.4rem;border-radius:1.8rem;background:var(--dock,#181b22);color:var(--text);box-shadow:0 2rem 5rem #0008}
+/* 老内核禁区复刻：inset / min() / vw / vh / aspect-ratio 一律不用。
+   .cast-layer 早期写 inset:0，老电视 WebView(Chrome 61) 不认 -> 没有定位锚点、
+   宽高塌成 0 -> 面板根本看不见，但 DOM 和焦点还在，能盲操点进作品（用户实测现象）。
+   改回四边显式定位，跟 .season-layer / .producer-layer 一致，老内核必定撑满。
+   面板宽度也别用 min(92vw,86rem)（min/vw 会让整条声明失效），固定 86rem 即可。 */
+.cast-layer{position:fixed;left:0;right:0;top:0;bottom:0;z-index:90;display:flex;align-items:center;justify-content:center;background:rgba(6,8,10,.82)}
+.cast-panel{width:86rem;max-width:92%;max-height:88%;overflow:auto;padding:3rem 3.4rem;border-radius:1.8rem;background:var(--dock,#181b22);color:var(--text);box-shadow:0 2rem 5rem #0008}
+/* 没有作品 / 加载失败时焦点落面板本身，得有描边才看得出来（对齐 producer-panel） */
+.cast-panel.is-focused{box-shadow:0 2rem 5rem #0008,0 0 0 .4rem var(--focus)}
 .cast-panel-head{display:flex;align-items:center;gap:2rem}
 .cast-big-avatar{width:9rem;height:9rem;border-radius:50%;object-fit:cover;border:0;flex:none;background:transparent}
 .cast-panel-head h2{font-size:3rem;margin:0 0 .5rem}
 .cast-big-duty{font-size:1.6rem;color:var(--text);margin:0}
 .cast-big-intro{font-size:1.6rem;line-height:1.7;color:rgba(255,255,255,.78);margin:2rem 0 1rem}
 .cast-works-title{font-size:2rem;margin:1.6rem 0 1.2rem}
-.cast-works{display:flex;gap:1.6rem;overflow:hidden;flex-wrap:wrap;max-height:44vh;overflow-y:auto;padding-bottom:1rem}
+/* flex 的 gap 比 grid-gap 支持更晚，老一点的内核不认 -> 作品卡贴成一坨。
+   跟演员条一样改用 margin-right，最后一张不留。 */
+.cast-works{display:flex;overflow:hidden;flex-wrap:wrap;max-height:44vh;overflow-y:auto;padding-bottom:1rem}
 .cast-works .cast-status{font-size:1.5rem;color:rgba(255,255,255,.55);padding:1rem}
-.cast-work{flex:0 0 13rem;width:13rem;border:0;background:none;color:var(--text);padding:0;text-align:left;cursor:pointer;border-radius:1rem}
-.cast-work img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:1rem;background:var(--panel)}
+.cast-work{flex:0 0 13rem;width:13rem;margin-right:1.6rem;margin-bottom:1.6rem;border:0;background:none;color:var(--text);padding:0;text-align:left;cursor:pointer;border-radius:1rem}
+.cast-works .cast-work:last-child{margin-right:0}
+/* aspect-ratio 是 Chrome 88+ 才有的，老内核不认 -> 图片高度塌成 0 -> 作品卡又变看不见。
+   卡片定宽 13rem，按 3:4 给固定高 17.3rem，老内核稳撑。 */
+.cast-work img{width:100%;height:17.3rem;object-fit:cover;border-radius:1rem;background:var(--panel)}
 .cast-work .name{display:block;width:100%;font-size:1.4rem;line-height:1.4;margin-top:.6rem;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 /* 参演作品标题跑马灯：复用首页卡片同款机制（聚焦后由 tv.js 的 startMarquee 套 .mq-track 三段并 rAF 滚动） */
 .cast-work .name .mq-track{display:inline-block;white-space:nowrap;will-change:transform}
@@ -1243,4 +1259,3 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .cast-work .name.is-scrolling{text-overflow:clip}
 .cast-work.is-focused img{box-shadow:0 0 0 .35rem var(--halo,rgba(18,227,200,.35)),0 0 0 .7rem var(--focus,#12e3c8)}
 .cast-work:disabled{opacity:.45}
-.cast-close{margin-top:2rem}
