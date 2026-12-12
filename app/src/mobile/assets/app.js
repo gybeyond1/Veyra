@@ -3532,7 +3532,7 @@ function renderDetail() {
     <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span><span class="detail-meta-producer" data-producer-slot></span></p></div></div>
     <div class="detail-ep-head detail-desc-head"><h2>简介</h2></div>
     <div class="detail-desc-wrap"><p class="detail-description">${esc(indentDescription(data.description || ''))}</p></div>
-    <section class="detail-cast-section" id="detail-cast" hidden><h2>演员</h2><div class="detail-cast-strip"></div></section>
+    <section class="detail-cast-section" id="detail-cast"><h2>演员</h2><div class="detail-cast-strip"></div></section>
     <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
     ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes" ${emptyEp ? 'hidden' : ''}>${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
   hydrateImages();
@@ -3552,19 +3552,28 @@ function renderDetail() {
 const detailExtrasCache = new Map();
 let detailExtrasToken = 0;
 
-/* 演员表：简介与选集之间，单行横向可滑动；点头像弹简介+参演作品 */
+/* 演员表：简介与选集之间，单行横向可滑动；点头像弹简介+参演作品。
+   进详情主干会多次 renderDetail()（缓存命中/bookmark/fresh 各一次），每次都重建
+   content.innerHTML。若不缓存，演员区就会「显示→清空重建→异步再显示」反复闪，头像也
+   跟着重新解码。这里按剧缓存演员数据、按 URL 缓存已解码头像 dataURL，命中即同步直出，
+   只在首次真正异步取一次；配合 CSS 常驻占位高度，下方「选集」也不再上下跳。 */
+const castCache = new Map();          // seriesId -> { actors, contentType }
+const avatarDataCache = new Map();    // avatar url -> 已解码的 dataURL
 let castToken = 0;
 function loadDetailCast(data) {
   const sec = document.getElementById('detail-cast');
   if (!sec || !data || !data.id) return;
-  sec.hidden = true;
   const strip = sec.querySelector('.detail-cast-strip');
+  if (privateMode()) { strip.innerHTML = ''; return; }
+  const cached = castCache.get(String(data.id));
+  if (cached) { renderDetailCast(sec, cached.actors, cached.contentType); return; }
   strip.innerHTML = '';
-  if (privateMode()) return;
   const token = ++castToken;
   api('cast', { id: data.id }).then(res => {
     if (token !== castToken || !res || !asArray(res.actors).length) return;
-    renderDetailCast(sec, res.actors, Number(res.contentType) || 0);
+    const val = { actors: res.actors, contentType: Number(res.contentType) || 0 };
+    castCache.set(String(data.id), val);
+    renderDetailCast(sec, val.actors, val.contentType);
   }).catch(() => {});
 }
 function renderDetailCast(sec, actors, contentType) {
@@ -3572,24 +3581,30 @@ function renderDetailCast(sec, actors, contentType) {
   strip.innerHTML = actors.map((a, i) => {
     const sub = contentType === 1004 ? (a.duty || '') : (a.role || a.name || '');
     const av = String(a.avatar || '').replace(/"/g, '&quot;');
+    // 已解码过就同步带 src 直出，零闪烁；否则留 data-avatar 走异步解码
+    const decoded = a.avatar ? avatarDataCache.get(a.avatar) : null;
+    const srcAttr = decoded ? ` src="${esc(decoded)}"` : '';
     return `<button class="detail-cast-card" type="button" data-i="${i}">`
-      + `<img data-avatar="${av}" alt="" loading="lazy">`
+      + `<img${srcAttr} data-avatar="${av}" alt="" loading="lazy">`
       + `<span class="dc-name">${esc(a.name || '')}</span>`
       + `<span class="dc-role${contentType === 1004 ? ' duty' : ''}">${esc(sub)}</span>`
       + `</button>`;
   }).join('');
-  sec.hidden = false;
   strip.querySelectorAll('.detail-cast-card').forEach(btn => {
     loadCastAvatar(btn.querySelector('img'));
     btn.onclick = () => showActorDetail(actors[+btn.dataset.i]);
   });
 }
-/* 头像统一走 avatar 桥接：真人剧 HEIC 由原生解码成 JPEG，漫剧普通图原样返回。 */
+/* 头像统一走 avatar 桥接：真人剧 HEIC 由原生解码成 JPEG，漫剧普通图原样返回。
+   解码结果按 URL 缓存，重渲染/弹窗复用，不再重复往返。 */
 function loadCastAvatar(img) {
   if (!img) return;
   const url = img.dataset.avatar || '';
   if (!url) { img.style.visibility = 'hidden'; return; }
+  const decoded = avatarDataCache.get(url);
+  if (decoded) { img.src = decoded; return; }
   api('avatar', { url }).then(src => {
+    avatarDataCache.set(url, src);
     if (img.isConnected && img.dataset.avatar === url) img.src = src;
   }).catch(() => { img.style.visibility = 'hidden'; });
 }
@@ -3602,10 +3617,13 @@ function showActorDetail(a) {
   av.onerror = () => { av.style.visibility = 'hidden'; };
   av.removeAttribute('src');
   av.style.visibility = 'visible';
-  if (a.avatar) api('avatar', { url: a.avatar })
-    .then(src => { av.src = src; })
-    .catch(() => { av.style.visibility = 'hidden'; });
-  else av.style.visibility = 'hidden';
+  if (a.avatar) {
+    const decoded = avatarDataCache.get(a.avatar);
+    if (decoded) av.src = decoded;
+    else api('avatar', { url: a.avatar })
+      .then(src => { avatarDataCache.set(a.avatar, src); av.src = src; })
+      .catch(() => { av.style.visibility = 'hidden'; });
+  } else av.style.visibility = 'hidden';
   const host = document.getElementById('cast-detail-works');
   host.innerHTML = '<div class="cast-loading">加载中…</div>';
   ov.hidden = false;

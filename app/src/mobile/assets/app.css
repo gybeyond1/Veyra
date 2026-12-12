@@ -1478,11 +1478,14 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 }
 
 /* ===== 演员表：简介与选集之间，单行横向可滑动 ===== */
-.detail-cast-section{margin:22px 0 12px}
-.detail-cast-section[hidden]{display:none}
+/* 演员区常驻占位：数据异步到达前后高度保持一致，避免下方「选集」被顶上顶下。
+   不用 hidden 属性（全局 [hidden]{display:none!important} 会让它塌成 0 高）。 */
+.detail-cast-section{margin:22px 0 12px;min-height:132px}
 /* 小标题严格复用「简介/选集」同款：19px、默认 h2 字重、#f5f1ea + 黑色阴影 */
-.detail-cast-section>h2{font-size:19px;margin:0;color:#f5f1ea;text-shadow:0 1px 6px rgba(0,0,0,.5)}
-.detail-cast-strip{display:flex;gap:13px;overflow-x:auto;overflow-y:hidden;padding:2px 0 8px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.detail-cast-section>h2{font-size:19px;margin:0 0 10px;color:#f5f1ea;text-shadow:0 1px 6px rgba(0,0,0,.5)}
+.detail-cast-strip{display:flex;gap:13px;overflow-x:auto;overflow-y:hidden;padding:2px 0 8px;scrollbar-width:none;-webkit-overflow-scrolling:touch;min-height:100px}
+/* 首帧占位圆：头像没解码出来前也是同样的圆尺寸，绝不突跳 */
+.detail-cast-card img:not([src]){background:rgba(245,241,234,.14)}
 .detail-cast-strip::-webkit-scrollbar{display:none}
 .detail-cast-card{flex:0 0 66px;width:66px;border:0;background:none;padding:0;color:#f5f1ea;display:flex;flex-direction:column;align-items:center;-webkit-tap-highlight-color:transparent}
 .detail-cast-card img{width:62px;height:62px;border-radius:50%;object-fit:cover;border:0;background:transparent;transition:transform .1s}
