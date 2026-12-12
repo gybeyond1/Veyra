@@ -1738,6 +1738,81 @@ input::placeholder {
 .detail-loading-text h1 { margin: 0 0 6px; font-size: 30px; }
 .detail-loading-text p { margin: 0; color: var(--muted); font-size: 14px; }
 
+/* 演员表：简介与选集之间，单行横向滑动 */
+.cast-section {
+  padding-top: 4px;
+}
+.cast-strip {
+  display: flex;
+  gap: 16px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 4px 2px 10px;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+}
+.cast-strip::-webkit-scrollbar { height: 6px; }
+.cast-strip::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); border-radius: 3px; }
+.cast-card {
+  flex: 0 0 84px;
+  width: 84px;
+  scroll-snap-align: start;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  color: var(--text);
+}
+.cast-avatar {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid var(--line, rgba(255,255,255,.16));
+  background: var(--panel);
+  transition: border-color .15s, transform .1s;
+}
+.cast-card:hover .cast-avatar { border-color: var(--accent, #12b8a6); }
+.cast-card:active .cast-avatar { transform: scale(.95); }
+.cast-name {
+  font-size: 12.5px;
+  margin-top: 8px;
+  max-width: 84px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cast-role {
+  font-size: 11.5px;
+  color: var(--mut, #a1a1a6);
+  margin-top: 2px;
+  max-width: 84px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cast-role.duty { color: var(--accent, #12b8a6); }
+/* 演员详情弹窗 */
+.actor-panel { max-width: 560px; }
+.actor-head { display: flex; align-items: center; gap: 14px; }
+.actor-head h3 { margin: 0 0 3px; font-size: 18px; }
+.actor-head .ghost { margin-left: auto; }
+.actor-avatar {
+  width: 60px;
+  height: 60px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 2px solid var(--line, rgba(255,255,255,.16));
+  flex: none;
+}
+.actor-duty { font-size: 12px; color: var(--accent, #12b8a6); }
+.actor-intro { color: var(--mut, #a1a1a6); font-size: 13px; line-height: 1.7; margin: 14px 0; }
+.actor-subhead { font-size: 14px; margin: 8px 0 12px; }
+.actor-works { max-height: 46vh; overflow-y: auto; }
 .episodes {
   display: flex;
   flex-direction: column;

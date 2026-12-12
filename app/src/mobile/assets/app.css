@@ -1476,3 +1476,33 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 #unlock-overlay .auth-panel{
   --muted:var(--text-2);
 }
+
+/* ===== 演员表：简介与选集之间，单行横向可滑动 ===== */
+.detail-cast-section{margin:14px 0 4px}
+.detail-cast-section[hidden]{display:none}
+.detail-cast-section>h2{font-size:15px;margin:0 0 10px;font-weight:700;color:var(--text)}
+.detail-cast-strip{display:flex;gap:13px;overflow-x:auto;overflow-y:hidden;padding:2px 0 8px;scrollbar-width:none;-webkit-overflow-scrolling:touch;scroll-snap-type:x proximity}
+.detail-cast-strip::-webkit-scrollbar{display:none}
+.detail-cast-card{flex:0 0 66px;width:66px;scroll-snap-align:start;border:0;background:none;padding:0;color:var(--text);display:flex;flex-direction:column;align-items:center;-webkit-tap-highlight-color:transparent}
+.detail-cast-card img{width:62px;height:62px;border-radius:50%;object-fit:cover;border:2px solid var(--line,rgba(255,255,255,.16));background:var(--panel);transition:transform .1s,border-color .15s}
+.detail-cast-card:active img{transform:scale(.94);border-color:var(--accent)}
+.detail-cast-card .dc-name{font-size:12px;margin-top:6px;max-width:66px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
+.detail-cast-card .dc-role{font-size:11px;margin-top:1px;max-width:66px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+.detail-cast-card .dc-role.duty{color:var(--accent)}
+/* 演员详情弹窗 */
+#cast-overlay{position:absolute;inset:0;z-index:24;display:flex;align-items:center;justify-content:center;padding:17px;background:#101010a8;overscroll-behavior:contain}
+#cast-overlay[hidden]{display:none}
+.cast-panel{position:relative;width:min(100%,430px);max-height:calc(100dvh - 40px);overflow:auto;padding:22px 18px 18px;border-radius:calc(20px * var(--corner-scale,1));background:var(--dock);color:var(--text);box-shadow:0 16px 40px #0005}
+.cast-panel-head{display:flex;align-items:center;gap:13px}
+.cast-panel-head img{width:58px;height:58px;border-radius:50%;object-fit:cover;border:2px solid var(--line,rgba(255,255,255,.16));flex:none;background:var(--panel)}
+.cast-panel-head h2{font-size:18px;margin:0 0 3px}
+.cast-panel-head span{font-size:12px;color:var(--accent)}
+.cast-panel-head button{margin-left:auto;align-self:flex-start;border:0;background:none;color:var(--muted);font-size:19px;padding:0 2px}
+#cast-detail-intro{color:var(--muted);font-size:13px;line-height:1.7;margin:15px 0 6px}
+.cast-panel>h3{font-size:14px;margin:16px 0 11px}
+.cast-detail-works{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:11px;max-height:46dvh;overflow:auto}
+.cast-detail-works .cast-loading,.cast-detail-works .cast-none{grid-column:1/-1;color:var(--muted);font-size:12px;text-align:center;padding:14px}
+.cast-work{border:0;background:none;padding:0;color:var(--text);text-align:left;display:flex;flex-direction:column;-webkit-tap-highlight-color:transparent}
+.cast-work img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:calc(9px * var(--corner-scale,1));background:var(--panel)}
+.cast-work .cw-title{font-size:12px;line-height:1.35;margin-top:5px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cast-work .cw-sub{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

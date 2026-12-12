@@ -31,6 +31,7 @@ const https = require('https');
 const downloader = require('./downloader');
 const hgApp = require('./hongguo-app');
 const hgV5 = require('./hongguo-v5');
+const hgCast = require('./cast');
 const { createHongguoContent } = require('./hongguo-content');
 const { createDeviceHub } = require('./device-hub');
 const { createStorages } = require('./storages');
@@ -564,6 +565,32 @@ app.get('/api/web/hongguo/detail', async (req, res) => {
      走后端的话后端已经按登记表自动换语义，这个字段只是让两端判断一致。 */
   res.json({ raw, vids, album: isAlbum });
   if (vids.length) mapVidsToEpisodes(id, vids);
+});
+
+// 剧集演员表：真人剧走 video_detail.celebrities，漫剧走 celebrity/list?list_type=3。
+// 只读旁路，失败返回空数组，前端静默降级，不影响详情/播放。
+app.get('/api/web/hongguo/cast', async (req, res) => {
+  const id = String(req.query.id || '').trim();
+  if (!/^\d+$/.test(id)) return res.json({ contentType: 0, actors: [] });
+  try {
+    const r = await hgCast.getCast(id);
+    res.json(r);
+  } catch (e) {
+    res.json({ contentType: 0, actors: [] });
+  }
+});
+
+// 点头像后取该演员的参演作品：漫剧用 uid，真人剧用 encId。
+app.get('/api/web/hongguo/cast-works', async (req, res) => {
+  const uid = String(req.query.uid || '').trim();
+  const encId = String(req.query.encId || '').trim();
+  if (!uid && !encId) return res.json({ works: [] });
+  try {
+    const works = await hgCast.getActorWorks(uid, encId);
+    res.json({ works });
+  } catch (e) {
+    res.json({ works: [] });
+  }
 });
 
 // 与 APP 同源：short=短剧精选，comic=漫剧热榜，slug=对应大类题材；绝不跨分类回退。

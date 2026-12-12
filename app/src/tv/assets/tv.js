@@ -192,6 +192,7 @@ var toastEl = document.getElementById('toast');
    都直接 return，调用点又只有老代码那几处，删了反而容易漏改。
    换句话说：抽屉的「逻辑」还在，只是没有入口、没有样式，点不出来。 */
 var producerPanel = null;
+var castPanel = null;   // 演员详情浮层（动态创建，与制作方面板同构）
 var themePanel = document.getElementById('theme');
 var themeGrid = document.getElementById('theme-grid');
 var themeSub = document.getElementById('theme-sub');
@@ -1253,6 +1254,7 @@ function activeOverlay() {
      背后的详情页（上下滚的是整页，而不是这一层里的卡片）。 */
   if (alive(relatedGroup)) return relatedGroup;
   if (alive(producerPanel)) return producerPanel;
+  if (alive(castPanel)) return castPanel;
   if (otpPanel && !otpPanel.hidden && alive(otpPanel)) return otpPanel;
   if (sourcePanel && !sourcePanel.hidden && alive(sourcePanel)) return sourcePanel;
   if (proxyPanel && !proxyPanel.hidden && alive(proxyPanel)) return proxyPanel;
@@ -3144,6 +3146,7 @@ function renderDetail() {
   }
   var data = state.detail;
   loadDetailExtras(String(data.id || ''), data.title || '');
+  loadDetailCast(String(data.id || ''));
 
   var producerChip = producerChipHtml();
 
@@ -3164,6 +3167,7 @@ function renderDetail() {
     + '<p class="meta">' + esc(data.score || '') + '　' + esc(data.episodeLabel || '') + producerChip + '</p>'
     + (resumeLine ? '<p class="resume-line">' + esc(resumeLine) + '</p>' : '')
     + '<p class="desc">' + esc(data.description || '') + '</p>'
+    + '<div class="detail-cast" data-cast-block hidden><h2 class="cast-title">演员</h2><div class="cast-strip" data-cast-strip></div></div>'
     + '<div class="actions detail-actions">'
     + '<button type="button" class="btn primary" data-focusable data-key="play" data-play="1" data-reserve="' + (!list(data.episodes).length ? '1' : '') + '"' + (state.detailLoading ? ' disabled' : '') + '>' + playText + '</button>'
     + (resume ? restartBtnHtml() : '')
@@ -3392,6 +3396,103 @@ function loadDetailExtras(id, title) {
     state.detailRelated = list(res && res.items);
     paintDetailExtras();
   }).catch(function () { });
+}
+
+/* ---------------- 演员表：简介与选集之间，单行横向；OK 弹详情 ---------------- */
+var castToken = 0;
+function loadDetailCast(id) {
+  var block = view.querySelector('[data-cast-block]');
+  if (!block || !id) return;
+  block.hidden = true;
+  var token = ++castToken;
+  api('cast', { id: id }).then(function (res) {
+    if (token !== castToken) return;
+    if (String((state.detail && state.detail.id) || '') !== id) return;
+    var actors = list(res && res.actors);
+    if (!actors.length) return;
+    state.detailCast = { contentType: Number((res && res.contentType) || 0), actors: actors };
+    paintDetailCast();
+  }).catch(function () { });
+}
+function paintDetailCast() {
+  if (state.route !== 'detail' || !state.detailCast) return;
+  var block = view.querySelector('[data-cast-block]');
+  if (!block) return;
+  var strip = block.querySelector('[data-cast-strip]');
+  var ct = state.detailCast.contentType;
+  strip.innerHTML = state.detailCast.actors.map(function (a, i) {
+    var sub = ct === 1004 ? (a.duty || '') : (a.role || a.name || '');
+    var av = String(a.avatar || '').replace(/"/g, '&quot;');
+    return '<button type="button" class="cast-card" data-focusable data-key="cast:' + i + '" data-cast-i="' + i + '">'
+      + '<img src="' + av + '" alt="" loading="lazy" onerror="this.style.visibility=\'hidden\'">'
+      + '<span class="cc-name">' + esc(a.name || '') + '</span>'
+      + '<span class="cc-role' + (ct === 1004 ? ' duty' : '') + '">' + esc(sub) + '</span>'
+      + '</button>';
+  }).join('');
+  block.hidden = false;
+  var cards = strip.querySelectorAll('[data-cast-i]');
+  for (var i = 0; i < cards.length; i++) {
+    cards[i].onclick = (function (idx) { return function () { openCastPanel(idx); }; })(i);
+  }
+}
+function openCastPanel(index) {
+  var info = state.detailCast;
+  if (!info || !info.actors[index]) return;
+  var a = info.actors[index];
+  if (castPanel && castPanel.parentNode) castPanel.parentNode.removeChild(castPanel);
+  var layer = document.createElement('div');
+  layer.id = 'cast-detail';
+  layer.className = 'cast-layer';
+  var label = a.duty ? a.duty : (a.role ? '饰 ' + a.role : '');
+  layer.innerHTML = '<section class="cast-panel" role="dialog" aria-modal="true">'
+    + '<div class="cast-panel-head"><img class="cast-big-avatar" src="' + String(a.avatar || '').replace(/"/g, '&quot;') + '" alt="">'
+    + '<div><h2>' + esc(a.name || '') + '</h2><p class="cast-big-duty">' + esc(label) + '</p></div></div>'
+    + '<p class="cast-big-intro">' + esc(a.intro || '暂无简介') + '</p>'
+    + '<h3 class="cast-works-title">参演作品</h3>'
+    + '<div class="cast-works" data-cast-works><p class="cast-status">正在加载作品…</p></div>'
+    + '<button type="button" class="btn ghost cast-close" data-focusable data-key="cast:close">返回</button>'
+    + '</section>';
+  document.body.appendChild(layer);
+  castPanel = layer;
+  var closeBtn = layer.querySelector('[data-key="cast:close"]');
+  if (closeBtn) closeBtn.onclick = function () { closeCastPanel(); restoreFocus(); };
+  if (closeBtn) { state.focusKey = 'cast:close'; focusElement(closeBtn, false); }
+  api('cast-works', { uid: a.uid || '', encId: a.encId || '' }).then(function (res) {
+    if (castPanel !== layer) return;
+    var works = list(res && res.works);
+    var host = layer.querySelector('[data-cast-works]');
+    if (!host) return;
+    if (!works.length) { host.innerHTML = '<p class="cast-status">暂无参演作品</p>'; return; }
+    host.innerHTML = works.map(function (w, wi) {
+      var cover = String(w.cover || '').replace(/"/g, '&quot;');
+      var sid = String(w.seriesId || '');
+      var dis = /^\d+$/.test(sid) ? '' : ' disabled';
+      return '<button type="button" class="cast-work" data-focusable data-key="castw:' + wi + '" data-sid="' + sid + '"' + dis + '>'
+        + '<img src="' + cover + '" alt="" loading="lazy" onerror="this.style.opacity=\'.2\'">'
+        + '<span>' + esc(w.title || '') + '</span></button>';
+    }).join('');
+    var btns = host.querySelectorAll('[data-sid]');
+    for (var i = 0; i < btns.length; i++) {
+      btns[i].onclick = (function (b) { return function () {
+        if (!/^\d+$/.test(b.dataset.sid)) return;
+        closeCastPanel();
+        openCastWork(b.dataset.sid);
+      }; })(btns[i]);
+    }
+  }).catch(function () {
+    if (castPanel !== layer) return;
+    var host = layer.querySelector('[data-cast-works]');
+    if (host) host.innerHTML = '<p class="cast-status">作品加载失败</p>';
+  });
+}
+function closeCastPanel() {
+  if (castPanel && castPanel.parentNode) castPanel.parentNode.removeChild(castPanel);
+  castPanel = null;
+}
+function openCastWork(sid) {
+  /* 演员作品跳详情：走 TV 端现有 openDetail(id, seedHint) */
+  if (typeof openDetail !== 'function') return;
+  openDetail(sid, null);
 }
 
 /* 相关作品排序：和手机端同一套判据。
@@ -4376,6 +4477,7 @@ window.hgBack = function () {
      焦点只能在组里乱跳（看着像「卡一下回到第一张封面」），再按一次就直接掉回详情页。 */
   if (relatedGroup) { closeRelatedGroup(); state.focusKey = groupReturnKey || 'producer'; restoreFocus(); return true; }
   if (producerPanel) { closeProducerPanel(); state.focusKey = 'producer'; restoreFocus(); return true; }
+  if (castPanel) { closeCastPanel(); state.focusKey = 'cast:0'; restoreFocus(); return true; }
   if (otpPanel && !otpPanel.hidden) {
     closeOtp();
     if (accountPanel) { accountPanel.hidden = false; showAccountPage('privacy'); }

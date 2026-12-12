@@ -1922,6 +1922,9 @@ public final class MainActivity extends Activity {
             case "producer": return repository.producer(args.optString("id"));
             case "producer-works": return repository.producerWorks(args.optString("name"),
                     args.optString("mediaId"), Math.max(1, args.optInt("page", 1)));
+            // 演员表 / 参演作品：V5 本地直连，失败由前端降级隐藏
+            case "cast": return repository.cast(args.optString("id"));
+            case "cast-works": return repository.castWorks(args.optString("uid"), args.optString("encId"));
             case "comments": return repository.comments(args.optString("id"),
                     args.optString("episodeId"), args.optString("cursor"));
             case "danmaku": return repository.danmaku(args.optString("id"),

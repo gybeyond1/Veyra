@@ -190,6 +190,18 @@ final class DualContentRepository {
         return hongguo.danmaku(id, episodeId, start, duration);
     }
 
+    /** 演员表：只有红果源有（本地 V5 签名直连，不依赖后端）。私密模式返回空。 */
+    JSONObject cast(String id) throws Exception {
+        if (privateMode()) return new JSONObject().put("contentType", 0).put("actors", new org.json.JSONArray());
+        return new HongguoCaster().cast(id);
+    }
+
+    /** 演员参演作品：漫剧用 uid，真人剧用 encId。私密模式返回空。 */
+    JSONObject castWorks(String uid, String encId) throws Exception {
+        if (privateMode()) return new JSONObject().put("works", new org.json.JSONArray());
+        return new JSONObject().put("works", new HongguoCaster().castWorks(uid, encId));
+    }
+
     /**
      * 刷剧随机池：只有红果源有（从官网分类页随机取样）。私密模式返回空结构，
      * 前端会退回首页那两栏。

@@ -100,6 +100,14 @@ const confirmOverlay = document.getElementById('confirm-overlay');
 const mergeOverlay = document.getElementById('merge-overlay');
 const unlockOverlay = document.getElementById('unlock-overlay');
 const downloadOverlay = document.getElementById('download-overlay');
+/* 演员详情弹窗：点头像看简介+作品，点遮罩/关闭按钮收起 */
+const castOverlay = document.getElementById('cast-overlay');
+if (castOverlay) {
+  const castClose = () => { castOverlay.hidden = true; };
+  const cb = document.getElementById('cast-close');
+  if (cb) cb.onclick = castClose;
+  castOverlay.addEventListener('click', (e) => { if (e.target === castOverlay) castClose(); });
+}
 const categoryIds = { adult: ['ai-duanju', 'ai-manju'], ai: ['ai-huanlian', 'ai-mogai'] };
 /* 分类 id → 显示名。榜单（hot-*）是红果站点自己的热播榜，卡片带名次角标。 */
 const CATEGORY_NAMES = {
@@ -3521,12 +3529,14 @@ function renderDetail() {
     <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span><span class="detail-meta-producer" data-producer-slot></span></p></div></div>
     <div class="detail-ep-head detail-desc-head"><h2>简介</h2></div>
     <div class="detail-desc-wrap"><p class="detail-description">${esc(indentDescription(data.description || ''))}</p></div>
+    <section class="detail-cast-section" id="detail-cast" hidden><h2>演员</h2><div class="detail-cast-strip"></div></section>
     <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
     ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes" ${emptyEp ? 'hidden' : ''}>${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
   hydrateImages();
   ensureDetailFilled();
   paintProducerInline(data.id);
   scheduleDetailExtras(data);
+  loadDetailCast(data);
 }
 
 /*
@@ -3538,6 +3548,66 @@ function renderDetail() {
  */
 const detailExtrasCache = new Map();
 let detailExtrasToken = 0;
+
+/* 演员表：简介与选集之间，单行横向可滑动；点头像弹简介+参演作品 */
+let castToken = 0;
+function loadDetailCast(data) {
+  const sec = document.getElementById('detail-cast');
+  if (!sec || !data || !data.id) return;
+  sec.hidden = true;
+  const strip = sec.querySelector('.detail-cast-strip');
+  strip.innerHTML = '';
+  if (privateMode()) return;
+  const token = ++castToken;
+  api('cast', { id: data.id }).then(res => {
+    if (token !== castToken || !res || !asArray(res.actors).length) return;
+    renderDetailCast(sec, res.actors, Number(res.contentType) || 0);
+  }).catch(() => {});
+}
+function renderDetailCast(sec, actors, contentType) {
+  const strip = sec.querySelector('.detail-cast-strip');
+  strip.innerHTML = actors.map((a, i) => {
+    const sub = contentType === 1004 ? (a.duty || '') : (a.role || a.name || '');
+    const av = String(a.avatar || '').replace(/"/g, '&quot;');
+    return `<button class="detail-cast-card" type="button" data-i="${i}">`
+      + `<img src="${av}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`
+      + `<span class="dc-name">${esc(a.name || '')}</span>`
+      + `<span class="dc-role${contentType === 1004 ? ' duty' : ''}">${esc(sub)}</span>`
+      + `</button>`;
+  }).join('');
+  sec.hidden = false;
+  strip.querySelectorAll('.detail-cast-card').forEach(btn => {
+    btn.onclick = () => showActorDetail(actors[+btn.dataset.i]);
+  });
+}
+function showActorDetail(a) {
+  const ov = document.getElementById('cast-overlay');
+  document.getElementById('cast-title').textContent = a.name || '';
+  document.getElementById('cast-detail-duty').textContent = a.duty ? a.duty : (a.role ? '饰 ' + a.role : '');
+  document.getElementById('cast-detail-intro').textContent = a.intro || '暂无简介';
+  const av = document.getElementById('cast-detail-avatar');
+  av.onerror = () => { av.style.visibility = 'hidden'; };
+  av.src = a.avatar || '';
+  const host = document.getElementById('cast-detail-works');
+  host.innerHTML = '<div class="cast-loading">加载中…</div>';
+  ov.hidden = false;
+  api('cast-works', { uid: a.uid || '', encId: a.encId || '' }).then(res => {
+    const works = asArray(res && res.works);
+    if (!works.length) { host.innerHTML = '<p class="cast-none">暂无参演作品</p>'; return; }
+    host.innerHTML = works.map(w => {
+      const cover = String(w.cover || '').replace(/"/g, '&quot;');
+      const sid = String(w.seriesId || '');
+      return `<button class="cast-work" type="button"${/^\d+$/.test(sid) ? ` data-sid="${sid}"` : ''}>`
+        + `<img src="${cover}" alt="" loading="lazy" onerror="this.style.opacity='.2'">`
+        + `<span class="cw-title">${esc(w.title || '')}</span>`
+        + (w.copyright || w.subTitle ? `<span class="cw-sub">${esc(w.copyright || w.subTitle)}</span>` : '')
+        + `</button>`;
+    }).join('');
+    host.querySelectorAll('.cast-work[data-sid]').forEach(el => {
+      el.onclick = () => { ov.hidden = true; goDetail(el.dataset.sid); };
+    });
+  }).catch(() => { host.innerHTML = '<p class="cast-none">作品加载失败</p>'; });
+}
 
 function scheduleDetailExtras(data) {
   if (!data || !data.id || privateMode()) return;

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { CategoryPayload, HomePayload, SeriesDetail, SeriesCard, CommentItem, DanmakuItem, RelatedItem, ProducerInfo, ProducerWorks } from '../shared/types';
+import type { CategoryPayload, HomePayload, SeriesDetail, SeriesCard, CommentItem, DanmakuItem, RelatedItem, ProducerInfo, ProducerWorks, CastInfo, CastWork } from '../shared/types';
 import { serverModules } from './server-modules';
 import { fetchText, requestJson } from './http';
 import * as privateSource from './private/index';
@@ -400,4 +400,19 @@ export async function producerWorks(name: string, mediaId: string, page = 1): Pr
     const res = await serverModules().local.producerWorks(name, mediaId, page);
     return { items: Array.isArray(res?.items) ? res.items : [], hasMore: Boolean(res?.hasMore) };
   } catch { return { items: [], hasMore: false }; }
+}
+
+/** 演员表：真人剧走 video_detail.celebrities，漫剧走 celebrity/list?list_type=3；失败返回空 */
+export async function cast(id: string): Promise<CastInfo> {
+  try {
+    const r = await serverModules().local.cast(id);
+    return { contentType: Number(r?.contentType || 0), actors: Array.isArray(r?.actors) ? r.actors : [] };
+  } catch { return { contentType: 0, actors: [] }; }
+}
+/** 演员参演作品：漫剧用 uid，真人剧用 encId；失败返回空 */
+export async function castWorks(uid: string, encId: string): Promise<CastWork[]> {
+  try {
+    const r = await serverModules().local.castWorks(uid, encId);
+    return Array.isArray(r) ? r : [];
+  } catch { return []; }
 }

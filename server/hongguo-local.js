@@ -707,4 +707,9 @@ async function creditsFor(ids) {
   return out;
 }
 
-module.exports = { playDirect, episodeVids, setDeriveKey, comments, danmaku, producer, related, producerWorks, HOSTS };
+// 演员表 / 参演作品：复用 cast.js（纯 Node，V5 直连，与 Web 后端同一份实现）
+const _cast = require('./cast');
+async function cast(seriesId) { return _cast.getCast(seriesId); }
+async function castWorks(uid, encId) { return _cast.getActorWorks(uid, encId); }
+
+module.exports = { playDirect, episodeVids, setDeriveKey, comments, danmaku, producer, related, producerWorks, cast, castWorks, HOSTS };

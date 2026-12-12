@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AppSettings, DownloadDispatchResult, DownloadTarget, SeriesDetail, RelatedItem, ProducerInfo } from '@shared/types';
+import type { AppSettings, DownloadDispatchResult, DownloadTarget, SeriesDetail, RelatedItem, ProducerInfo, CastInfo, CastActor, CastWork } from '@shared/types';
 import { call, errorText } from '../api';
 import Cover from '../components/Cover';
 import { pickCover, rememberCover } from '../titleCover';
@@ -116,6 +116,60 @@ function ProducerWorksModal({ producer, onClose, onOpen }: {
   );
 }
 
+/** 演员详情弹窗：圆形头像 + 简介 + 参演作品（漫剧按 uid、真人剧按 encId 取作品） */
+function ActorModal({ actor, contentType, onClose, onOpen }: {
+  actor: CastActor;
+  contentType: number;
+  onClose: () => void;
+  onOpen: (id: string, fallback: DetailFallback) => void;
+}) {
+  const [works, setWorks] = useState<CastWork[]>([]);
+  const [loading, setLoading] = useState(true);
+  useEffect(() => {
+    let alive = true;
+    setLoading(true);
+    setWorks([]);
+    call<CastWork[]>('catalog.castWorks', { uid: actor.uid, encId: actor.encId })
+      .then((res) => { if (alive && Array.isArray(res)) setWorks(res); })
+      .catch(() => undefined)
+      .finally(() => { if (alive) setLoading(false); });
+    return () => { alive = false; };
+  }, [actor.uid, actor.encId]);
+  const label = actor.duty ? actor.duty : (actor.role ? `饰 ${actor.role}` : '');
+  return (
+    <div className="pw-mask" onClick={onClose}>
+      <div className="pw-panel actor-panel" onClick={(e) => e.stopPropagation()}>
+        <div className="actor-head">
+          <img className="actor-avatar" src={actor.avatar} alt="" onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = 'hidden'; }} />
+          <div>
+            <h3>{actor.name}</h3>
+            {label && <span className="actor-duty">{label}</span>}
+          </div>
+          <button type="button" className="ghost" onClick={onClose}>关闭</button>
+        </div>
+        <p className="actor-intro">{actor.intro || '暂无简介'}</p>
+        <h4 className="actor-subhead">参演作品</h4>
+        <div className="pw-grid actor-works">
+          {works.map((w, i) => (
+            <button
+              key={i}
+              type="button"
+              className="related-card"
+              disabled={!/^\d+$/.test(w.seriesId)}
+              onClick={() => onOpen(w.seriesId, { title: w.title, cover: w.cover, description: w.copyright ? `制作方：${w.copyright}` : '' })}
+            >
+              <Cover src={w.cover} alt={w.title} />
+              <MarqueeTitle text={w.title} />
+              {(w.copyright || w.subTitle) && <span className="related-sub">{w.copyright || w.subTitle}</span>}
+            </button>
+          ))}
+          {!loading && works.length === 0 && <p className="comments-tip">暂无参演作品</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /**
  * 详情页：
  *  - 平时点集数就是「播这一集」，不做任何勾选；
@@ -137,6 +191,9 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
   const [producer, setProducer] = useState<ProducerInfo | null>(null);
   const [related, setRelated] = useState<RelatedItem[]>([]);
   const [producerOpen, setProducerOpen] = useState(false);
+  /** 演员表：主详情就绪后异步拉，失败隐藏；点头像弹出简介+作品 */
+  const [castInfo, setCastInfo] = useState<CastInfo | null>(null);
+  const [activeActor, setActiveActor] = useState<CastActor | null>(null);
   /** 收藏状态：进入详情时查一次，点击切换后立即回显，失败给提示（对齐手机端收藏同步） */
   const [bookmarked, setBookmarked] = useState(false);
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
@@ -174,6 +231,9 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
       .catch(() => undefined);
     call<RelatedItem[]>('catalog.related', { id: detail.id })
       .then((items) => { if (alive && Array.isArray(items)) setRelated(items); })
+      .catch(() => undefined);
+    call<CastInfo>('catalog.cast', { id: detail.id })
+      .then((r) => { if (alive && r && Array.isArray(r.actors) && r.actors.length) setCastInfo(r); })
       .catch(() => undefined);
     return () => { alive = false; };
   }, [detail?.id, source]);
@@ -394,6 +454,25 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
         </div>
       </section>
 
+      {/* 演员表：简介与选集之间，单行横向可滑动；点头像看简介+参演作品 */}
+      {castInfo && castInfo.actors.length > 0 && (
+        <section className="detail-section cast-section">
+          <header className="section-head"><h2>演员</h2></header>
+          <div className="cast-strip">
+            {castInfo.actors.map((a, i) => (
+              <button key={i} type="button" className="cast-card" onClick={() => setActiveActor(a)}>
+                <img className="cast-avatar" src={a.avatar} alt="" loading="lazy"
+                  onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = 'hidden'; }} />
+                <span className="cast-name">{a.name}</span>
+                <span className={'cast-role' + (a.duty ? ' duty' : '')}>
+                  {castInfo.contentType === 1004 ? a.duty : (a.role || a.name)}
+                </span>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
       <section className="episodes">
         <header className="section-head">
           <h2>选集</h2>
@@ -501,6 +580,15 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
           producer={producer}
           onClose={() => setProducerOpen(false)}
           onOpen={(rid, fb) => { setProducerOpen(false); onOpenRelated(rid, fb); }}
+        />
+      )}
+
+      {activeActor && (
+        <ActorModal
+          actor={activeActor}
+          contentType={castInfo?.contentType || 0}
+          onClose={() => setActiveActor(null)}
+          onOpen={(rid, fb) => { setActiveActor(null); onOpenRelated(rid, fb); }}
         />
       )}
     </div>

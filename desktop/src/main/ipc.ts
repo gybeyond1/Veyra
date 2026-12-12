@@ -310,6 +310,10 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
   'catalog.related': (payload: { id: string }) => catalog.related(payload.id),
   'catalog.producerWorks': (payload: { name: string; mediaId: string; page?: number }) =>
     catalog.producerWorks(payload.name, payload.mediaId || '', Number(payload.page) || 1),
+  // 演员表 / 参演作品：本地签名直连，失败由前端降级为空
+  'catalog.cast': (payload: { id: string }) => catalog.cast(payload.id),
+  'catalog.castWorks': (payload: { uid: string; encId: string }) =>
+    catalog.castWorks(payload.uid || '', payload.encId || ''),
 
   'source.state': () => source.state(),
   'source.enter': (payload: { code: string }) => source.enterPrivate(payload.code),

@@ -103,6 +103,29 @@ export interface ProducerWorks {
   hasMore: boolean;
 }
 
+/** 剧集演员：漫剧按 主演/配角/出品方 分组，真人剧用 role 标扮演角色 */
+export interface CastActor {
+  name: string;
+  duty: string;      // 漫剧: 主演/配角/出品方；真人剧为空
+  role: string;      // 真人剧: 扮演角色（已去「饰」）
+  avatar: string;
+  uid: string;
+  encId: string;
+  intro: string;
+}
+export interface CastInfo {
+  contentType: number;
+  actors: CastActor[];
+}
+export interface CastWork {
+  title: string;
+  cover: string;
+  seriesId: string;
+  copyright: string;
+  subTitle: string;
+  playCnt: number;
+}
+
 /** 红果分集评论（只读） */
 export interface CommentItem {
   id: string;
@@ -322,6 +345,9 @@ export interface Api {
   'catalog.producer': (payload: { id: string }) => Promise<ProducerInfo | null>;
   'catalog.related': (payload: { id: string }) => Promise<RelatedItem[]>;
   'catalog.producerWorks': (payload: { name: string; mediaId: string; page?: number }) => Promise<ProducerWorks>;
+  /** 演员表 / 参演作品：本地签名直连，对齐手机端 */
+  'catalog.cast': (payload: { id: string }) => Promise<CastInfo>;
+  'catalog.castWorks': (payload: { uid: string; encId: string }) => Promise<CastWork[]>;
 
   'source.state': () => Promise<SourceState>;
   'source.enter': (payload: { code: string }) => Promise<SourceState>;
