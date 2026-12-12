@@ -1212,8 +1212,8 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .cast-card{flex:0 0 9rem;width:9rem;border:0;background:none;color:var(--text);padding:0;display:flex;flex-direction:column;align-items:center;cursor:pointer;border-radius:1.2rem}
 .cast-card img{width:8rem;height:8rem;border-radius:50%;object-fit:cover;border:.25rem solid rgba(255,255,255,.22);background:var(--panel,rgba(255,255,255,.06));transition:transform .12s,border-color .12s}
 .cast-card .cc-name{font-size:1.5rem;margin-top:.7rem;max-width:9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
-.cast-card .cc-role{font-size:1.3rem;margin-top:.2rem;max-width:9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:rgba(255,255,255,.62)}
-.cast-card .cc-role.duty{color:var(--accent,#12b8a6)}
+.cast-card .cc-role{font-size:1.3rem;margin-top:.2rem;max-width:9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}
+.cast-card .cc-role.duty{color:var(--text)}
 .cast-card.is-focused img{transform:scale(1.06);border-color:var(--focus,#12e3c8);box-shadow:0 0 0 .35rem var(--halo,rgba(18,227,200,.35))}
 /* 演员详情浮层 */
 .cast-layer{position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;background:rgba(6,8,10,.82)}
@@ -1221,7 +1221,7 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .cast-panel-head{display:flex;align-items:center;gap:2rem}
 .cast-big-avatar{width:9rem;height:9rem;border-radius:50%;object-fit:cover;border:.3rem solid rgba(255,255,255,.22);flex:none;background:var(--panel)}
 .cast-panel-head h2{font-size:3rem;margin:0 0 .5rem}
-.cast-big-duty{font-size:1.6rem;color:var(--accent,#12b8a6);margin:0}
+.cast-big-duty{font-size:1.6rem;color:var(--text);margin:0}
 .cast-big-intro{font-size:1.6rem;line-height:1.7;color:rgba(255,255,255,.78);margin:2rem 0 1rem}
 .cast-works-title{font-size:2rem;margin:1.6rem 0 1.2rem}
 .cast-works{display:flex;gap:1.6rem;overflow:hidden;flex-wrap:wrap;max-height:44vh;overflow-y:auto;padding-bottom:1rem}

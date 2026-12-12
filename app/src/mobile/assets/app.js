@@ -3570,15 +3570,25 @@ function renderDetailCast(sec, actors, contentType) {
     const sub = contentType === 1004 ? (a.duty || '') : (a.role || a.name || '');
     const av = String(a.avatar || '').replace(/"/g, '&quot;');
     return `<button class="detail-cast-card" type="button" data-i="${i}">`
-      + `<img src="${av}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">`
+      + `<img data-avatar="${av}" alt="" loading="lazy">`
       + `<span class="dc-name">${esc(a.name || '')}</span>`
       + `<span class="dc-role${contentType === 1004 ? ' duty' : ''}">${esc(sub)}</span>`
       + `</button>`;
   }).join('');
   sec.hidden = false;
   strip.querySelectorAll('.detail-cast-card').forEach(btn => {
+    loadCastAvatar(btn.querySelector('img'));
     btn.onclick = () => showActorDetail(actors[+btn.dataset.i]);
   });
+}
+/* 头像统一走 avatar 桥接：真人剧 HEIC 由原生解码成 JPEG，漫剧普通图原样返回。 */
+function loadCastAvatar(img) {
+  if (!img) return;
+  const url = img.dataset.avatar || '';
+  if (!url) { img.style.visibility = 'hidden'; return; }
+  api('avatar', { url }).then(src => {
+    if (img.isConnected && img.dataset.avatar === url) img.src = src;
+  }).catch(() => { img.style.visibility = 'hidden'; });
 }
 function showActorDetail(a) {
   const ov = document.getElementById('cast-overlay');
@@ -3587,7 +3597,12 @@ function showActorDetail(a) {
   document.getElementById('cast-detail-intro').textContent = a.intro || '暂无简介';
   const av = document.getElementById('cast-detail-avatar');
   av.onerror = () => { av.style.visibility = 'hidden'; };
-  av.src = a.avatar || '';
+  av.removeAttribute('src');
+  av.style.visibility = 'visible';
+  if (a.avatar) api('avatar', { url: a.avatar })
+    .then(src => { av.src = src; })
+    .catch(() => { av.style.visibility = 'hidden'; });
+  else av.style.visibility = 'hidden';
   const host = document.getElementById('cast-detail-works');
   host.innerHTML = '<div class="cast-loading">加载中…</div>';
   ov.hidden = false;

@@ -1487,8 +1487,8 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .detail-cast-card img{width:62px;height:62px;border-radius:50%;object-fit:cover;border:2px solid var(--line,rgba(255,255,255,.16));background:var(--panel);transition:transform .1s,border-color .15s}
 .detail-cast-card:active img{transform:scale(.94);border-color:var(--accent)}
 .detail-cast-card .dc-name{font-size:12px;margin-top:6px;max-width:66px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
-.detail-cast-card .dc-role{font-size:11px;margin-top:1px;max-width:66px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
-.detail-cast-card .dc-role.duty{color:var(--accent)}
+.detail-cast-card .dc-role{font-size:11px;margin-top:1px;max-width:66px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--text)}
+.detail-cast-card .dc-role.duty{color:var(--text)}
 /* 演员详情弹窗 */
 #cast-overlay{position:absolute;inset:0;z-index:24;display:flex;align-items:center;justify-content:center;padding:17px;background:#101010a8;overscroll-behavior:contain}
 #cast-overlay[hidden]{display:none}
@@ -1496,7 +1496,7 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .cast-panel-head{display:flex;align-items:center;gap:13px}
 .cast-panel-head img{width:58px;height:58px;border-radius:50%;object-fit:cover;border:2px solid var(--line,rgba(255,255,255,.16));flex:none;background:var(--panel)}
 .cast-panel-head h2{font-size:18px;margin:0 0 3px}
-.cast-panel-head span{font-size:12px;color:var(--accent)}
+.cast-panel-head span{font-size:12px;color:var(--text)}
 .cast-panel-head button{margin-left:auto;align-self:flex-start;border:0;background:none;color:var(--muted);font-size:19px;padding:0 2px}
 #cast-detail-intro{color:var(--muted);font-size:13px;line-height:1.7;margin:15px 0 6px}
 .cast-panel>h3{font-size:14px;margin:16px 0 11px}

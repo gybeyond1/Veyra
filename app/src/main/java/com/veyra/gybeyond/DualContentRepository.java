@@ -202,6 +202,11 @@ final class DualContentRepository {
         return new JSONObject().put("works", new HongguoCaster().castWorks(uid, encId));
     }
 
+    /** 演员头像：真人剧头像是带签名的 HEIC，原生解码成 JPEG 再交给 WebView。 */
+    String avatarData(String url) throws Exception {
+        return new HeicAvatar(new okhttp3.OkHttpClient()).load(url);
+    }
+
     /**
      * 刷剧随机池：只有红果源有（从官网分类页随机取样）。私密模式返回空结构，
      * 前端会退回首页那两栏。

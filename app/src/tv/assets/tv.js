@@ -3424,7 +3424,7 @@ function paintDetailCast() {
     var sub = ct === 1004 ? (a.duty || '') : (a.role || a.name || '');
     var av = String(a.avatar || '').replace(/"/g, '&quot;');
     return '<button type="button" class="cast-card" data-focusable data-key="cast:' + i + '" data-cast-i="' + i + '">'
-      + '<img src="' + av + '" alt="" loading="lazy" onerror="this.style.visibility=\'hidden\'">'
+      + '<img data-avatar="' + av + '" alt="" loading="lazy">'
       + '<span class="cc-name">' + esc(a.name || '') + '</span>'
       + '<span class="cc-role' + (ct === 1004 ? ' duty' : '') + '">' + esc(sub) + '</span>'
       + '</button>';
@@ -3432,8 +3432,18 @@ function paintDetailCast() {
   block.hidden = false;
   var cards = strip.querySelectorAll('[data-cast-i]');
   for (var i = 0; i < cards.length; i++) {
+    loadCastAvatar(cards[i].querySelector('img'));
     cards[i].onclick = (function (idx) { return function () { openCastPanel(idx); }; })(i);
   }
+}
+/* 头像走 avatar 桥接，真人剧 HEIC 由原生解码成 JPEG（与手机端同一套）。 */
+function loadCastAvatar(img) {
+  if (!img) return;
+  var url = img.getAttribute('data-avatar') || '';
+  if (!url) { img.style.visibility = 'hidden'; return; }
+  api('avatar', { url: url }).then(function (src) {
+    if (img.isConnected && img.getAttribute('data-avatar') === url) img.src = src;
+  }).catch(function () { img.style.visibility = 'hidden'; });
 }
 function openCastPanel(index) {
   var info = state.detailCast;
@@ -3445,7 +3455,7 @@ function openCastPanel(index) {
   layer.className = 'cast-layer';
   var label = a.duty ? a.duty : (a.role ? '饰 ' + a.role : '');
   layer.innerHTML = '<section class="cast-panel" role="dialog" aria-modal="true">'
-    + '<div class="cast-panel-head"><img class="cast-big-avatar" src="' + String(a.avatar || '').replace(/"/g, '&quot;') + '" alt="">'
+    + '<div class="cast-panel-head"><img class="cast-big-avatar" alt="">'
     + '<div><h2>' + esc(a.name || '') + '</h2><p class="cast-big-duty">' + esc(label) + '</p></div></div>'
     + '<p class="cast-big-intro">' + esc(a.intro || '暂无简介') + '</p>'
     + '<h3 class="cast-works-title">参演作品</h3>'
@@ -3454,6 +3464,11 @@ function openCastPanel(index) {
     + '</section>';
   document.body.appendChild(layer);
   castPanel = layer;
+  var bigAv = layer.querySelector('.cast-big-avatar');
+  if (bigAv && a.avatar) api('avatar', { url: a.avatar }).then(function (src) {
+    if (castPanel === layer && bigAv.isConnected) bigAv.src = src;
+  }).catch(function () { if (bigAv) bigAv.style.visibility = 'hidden'; });
+  else if (bigAv) bigAv.style.visibility = 'hidden';
   var closeBtn = layer.querySelector('[data-key="cast:close"]');
   if (closeBtn) closeBtn.onclick = function () { closeCastPanel(); restoreFocus(); };
   if (closeBtn) { state.focusKey = 'cast:close'; focusElement(closeBtn, false); }

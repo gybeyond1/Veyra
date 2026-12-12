@@ -619,7 +619,36 @@ app.get('/api/web/hongguo/cover', (req, res) => {
     if (err) return res.status(502).json({ error: String(err.message || err) });
     if (result.status < 200 || result.status >= 300)
       return res.status(502).json({ error: '图床返回 ' + result.status });
-    const body = result.body;
+    let body = result.body;
+    // HEIC（真人剧头像 / 封面，ftyp box）Chromium 解不了：本机 ffmpeg 转 JPEG 再发。
+    // 与桌面端 media.ts 的 heicToJpeg 同一套思路，全程不落临时文件。
+    const isHeic = body.length > 12 && body[4] === 0x66 && body[5] === 0x74
+      && body[6] === 0x79 && body[7] === 0x70; // 'ftyp'
+    if (isHeic) {
+      const { spawn } = require('child_process');
+      const proc = spawn('ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-frames:v', '1',
+        '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { timeout: 12000 });
+      const chunks = [];
+      let err = '';
+      proc.stdout.on('data', c => chunks.push(c));
+      proc.stderr.on('data', c => { err += c.toString(); });
+      proc.on('error', () => {});
+      proc.on('close', (code) => {
+        const jpeg = Buffer.concat(chunks);
+        if (code === 0 && jpeg.length > 12 && jpeg[0] === 0xff && jpeg[1] === 0xd8) {
+          res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': jpeg.length,
+            'Cache-Control': 'public, max-age=86400', 'Access-Control-Allow-Origin': '*' });
+          return res.end(jpeg);
+        }
+        // ffmpeg 不可用/解码失败：退回原 HEIC 字节（表现同修复前）
+        res.writeHead(200, { 'Content-Type': 'image/heic', 'Content-Length': body.length,
+          'Cache-Control': 'public, max-age=86400', 'Access-Control-Allow-Origin': '*' });
+        res.end(body);
+      });
+      proc.stdin.on('error', () => {});
+      proc.stdin.end(body);
+      return;
+    }
     // 魔数校验：别把图床的 403 HTML 当图片发出去（那正是桌面端此前显示灰块的原因）
     const isImg = (body.length > 12) && (
       (body[0] === 0xff && body[1] === 0xd8) ||

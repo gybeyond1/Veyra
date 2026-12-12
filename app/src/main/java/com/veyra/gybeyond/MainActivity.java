@@ -1925,6 +1925,7 @@ public final class MainActivity extends Activity {
             // 演员表 / 参演作品：V5 本地直连，失败由前端降级隐藏
             case "cast": return repository.cast(args.optString("id"));
             case "cast-works": return repository.castWorks(args.optString("uid"), args.optString("encId"));
+            case "avatar": return repository.avatarData(args.optString("url"));
             case "comments": return repository.comments(args.optString("id"),
                     args.optString("episodeId"), args.optString("cursor"));
             case "danmaku": return repository.danmaku(args.optString("id"),
@@ -2349,7 +2350,7 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void request(String requestId, String action, String argsText) {
             ExecutorService executor = "cached".equals(action) ? localRequests
-                    : "cover".equals(action) ? coverRequests : requests;
+                    : ("cover".equals(action) || "avatar".equals(action)) ? coverRequests : requests;
             executor.execute(() -> {
                 try {
                     JSONObject args = new JSONObject(argsText);

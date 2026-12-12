@@ -406,7 +406,12 @@ export async function producerWorks(name: string, mediaId: string, page = 1): Pr
 export async function cast(id: string): Promise<CastInfo> {
   try {
     const r = await serverModules().local.cast(id);
-    return { contentType: Number(r?.contentType || 0), actors: Array.isArray(r?.actors) ? r.actors : [] };
+    const actors = Array.isArray(r?.actors) ? r.actors : [];
+    // 真人剧头像是带签名的 HEIC，Chromium 解不了：跟封面一样走本机 ffmpeg 转 JPEG 代理。
+    for (const a of actors) {
+      if (a && typeof a.avatar === 'string' && a.avatar) a.avatar = proxyCover(a.avatar);
+    }
+    return { contentType: Number(r?.contentType || 0), actors };
   } catch { return { contentType: 0, actors: [] }; }
 }
 /** 演员参演作品：漫剧用 uid，真人剧用 encId；失败返回空 */
