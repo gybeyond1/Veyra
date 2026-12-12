@@ -1482,9 +1482,9 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .detail-cast-section[hidden]{display:none}
 /* 小标题严格复用「简介/选集」同款：19px、默认 h2 字重、#f5f1ea + 黑色阴影 */
 .detail-cast-section>h2{font-size:19px;margin:0;color:#f5f1ea;text-shadow:0 1px 6px rgba(0,0,0,.5)}
-.detail-cast-strip{display:flex;gap:13px;overflow-x:auto;overflow-y:hidden;padding:2px 0 8px;scrollbar-width:none;-webkit-overflow-scrolling:touch;scroll-snap-type:x proximity}
+.detail-cast-strip{display:flex;gap:13px;overflow-x:auto;overflow-y:hidden;padding:2px 0 8px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
 .detail-cast-strip::-webkit-scrollbar{display:none}
-.detail-cast-card{flex:0 0 66px;width:66px;scroll-snap-align:start;border:0;background:none;padding:0;color:#f5f1ea;display:flex;flex-direction:column;align-items:center;-webkit-tap-highlight-color:transparent}
+.detail-cast-card{flex:0 0 66px;width:66px;border:0;background:none;padding:0;color:#f5f1ea;display:flex;flex-direction:column;align-items:center;-webkit-tap-highlight-color:transparent}
 .detail-cast-card img{width:62px;height:62px;border-radius:50%;object-fit:cover;border:0;background:transparent;transition:transform .1s}
 .detail-cast-card:active img{transform:scale(.94)}
 .detail-cast-card .dc-name{font-size:12px;margin-top:6px;max-width:66px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;color:#f5f1ea;text-shadow:0 1px 6px rgba(0,0,0,.5)}

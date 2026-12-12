@@ -106,6 +106,11 @@ if (castOverlay) {
   const castClose = () => { castOverlay.hidden = true; };
   castOverlay.addEventListener('click', (e) => { if (e.target === castOverlay) castClose(); });
 }
+/* 演员弹窗和设置/账号等弹窗走同一套返回钩子：Open 让预测返回在 Start 阶段就
+   放弃详情卡拖拽态，Back 让 hgBack 关弹窗。别在 commit/hgBack 里硬编码弹窗判断——
+   那样会漏掉 Start，详情卡进入拖拽中间帧，关弹窗后页面就错位。 */
+window.__veyraCastOpen = () => !!(castOverlay && !castOverlay.hidden);
+window.__veyraCastBack = () => { if (castOverlay && !castOverlay.hidden) { castOverlay.hidden = true; return true; } return false; };
 const categoryIds = { adult: ['ai-duanju', 'ai-manju'], ai: ['ai-huanlian', 'ai-mogai'] };
 /* 分类 id → 显示名。榜单（hot-*）是红果站点自己的热播榜，卡片带名次角标。 */
 const CATEGORY_NAMES = {
@@ -4376,6 +4381,7 @@ window.hgPredictiveBackStart = fromRight => {
      所以不能让详情卡进入「预测性返回」的拖拽态 —— 以前没拦，commit 分支
      只关了浮层就 return，卡片永远停在缩小+左移的中间帧上，整个详情页错位。 */
   if (producerOverlay) return false;
+  if (window.__veyraCastOpen && window.__veyraCastOpen()) return false;
   if (!downloadOverlay.hidden || (window.__veyraAppearanceOpen && window.__veyraAppearanceOpen()) || (window.__veyraAccountOpen && window.__veyraAccountOpen()) || (window.__veyraProxyOpen && window.__veyraProxyOpen()) || (window.__veyraAboutOpen && window.__veyraAboutOpen()) || (window.__veyraDiagOpen && window.__veyraDiagOpen()) || (window.__veyraRemoteOpen && window.__veyraRemoteOpen()) || (window.__veyraRemotePickOpen && window.__veyraRemotePickOpen()) || (window.__veyraSettingsOpen && window.__veyraSettingsOpen())) return false;
   if (state.route === 'detail' && detailCard && authOverlay.hidden && confirmOverlay.hidden && updateOverlay.hidden && unlockOverlay.hidden) {
     detailCard.fromRight = fromRight;
@@ -4499,15 +4505,7 @@ window.hgPredictiveBackCommit = () => {
     closeProducerPanel();
     return true;
   }
-  /* 演员详情弹窗：targetSdk 36 走这条 commit。弹窗浮在详情页之上，返回必须先收
-     弹窗本身，绝不能落到下面的 detailCard.close() 把详情页退掉（否则退回上一页、
-     卡片却还留在屏幕上）。与制作方弹窗同层处理。 */
-  if (castOverlay && !castOverlay.hidden) {
-    if (detailCard?.phase === 'dragging') detailCard.cancel();
-    castOverlay.hidden = true;
-    return true;
-  }
-  if (!downloadOverlay.hidden || (window.__veyraAppearanceOpen && window.__veyraAppearanceOpen()) || (window.__veyraAccountOpen && window.__veyraAccountOpen()) || (window.__veyraProxyOpen && window.__veyraProxyOpen()) || (window.__veyraAboutOpen && window.__veyraAboutOpen()) || (window.__veyraRemoteOpen && window.__veyraRemoteOpen()) || (window.__veyraRemotePickOpen && window.__veyraRemotePickOpen()) || (window.__veyraSettingsOpen && window.__veyraSettingsOpen())) {
+  if (!downloadOverlay.hidden || (window.__veyraCastOpen && window.__veyraCastOpen()) || (window.__veyraAppearanceOpen && window.__veyraAppearanceOpen()) || (window.__veyraAccountOpen && window.__veyraAccountOpen()) || (window.__veyraProxyOpen && window.__veyraProxyOpen()) || (window.__veyraAboutOpen && window.__veyraAboutOpen()) || (window.__veyraRemoteOpen && window.__veyraRemoteOpen()) || (window.__veyraRemotePickOpen && window.__veyraRemotePickOpen()) || (window.__veyraSettingsOpen && window.__veyraSettingsOpen())) {
     if (detailCard?.phase === 'dragging') detailCard.cancel();
     return window.hgBack();
   }
@@ -5119,6 +5117,7 @@ function returnFromDetail() {
 }
 
 window.hgBack = () => {
+  if (window.__veyraCastBack && window.__veyraCastBack()) return true;
   if (window.__veyraAppearanceBack && window.__veyraAppearanceBack()) return true;
   if (window.__veyraAccountBack && window.__veyraAccountBack()) return true;
   if (window.__veyraSourceBack && window.__veyraSourceBack()) return true;
@@ -5139,8 +5138,6 @@ window.hgBack = () => {
   if (!authOverlay.hidden) { if (state.account.loggedIn) hideAuth(); return true; }
   if (!confirmOverlay.hidden) { closeConfirmation(false); return true; }
   if (!updateOverlay.hidden) { updateOverlay.hidden = true; updateBackEnabled(); if (updateDownloading) toast('已转入后台下载，完成后会自动弹出安装', true); return true; }
-  /* 演员详情弹窗浮在详情页之上：返回先收卡片，别把卡片留在上一页。 */
-  if (castOverlay && !castOverlay.hidden) { castOverlay.hidden = true; return true; }
   if (state.binge && state.route === 'home') { exitBingeMode(); return true; }
   if (isRootColumn()) return false;
   if (state.route === 'campaign') { restoreScreen(state.campaignReturn); return true; }
@@ -7030,51 +7027,6 @@ scroll.addEventListener('scroll', () => {
   state.epPickerOpen = false;
   paintEpisodeSection();
 }, { passive: true });
-
-/* 演员横条「跟手」快速滑动：原生 overflow-x 在 WebView 里惯性很弱，配上
-   scroll-snap:proximity 会把短促快扫吸附回原卡片 —— 明明甩得很快却几乎不动。
-   这里在 touchend 按「速度」补一段 smooth 滚动：速度越快滑过越多卡片，
-   慢拖（位移主导）交给原生滚动不干预；临时关 snap 免得落点被吸回去。 */
-let castFling = null;
-content.addEventListener('touchstart', event => {
-  const strip = event.target.closest?.('.detail-cast-strip');
-  if (!strip || event.touches.length !== 1) { castFling = null; return; }
-  const t = event.touches[0];
-  castFling = { strip, x: t.clientX, y: t.clientY, at: performance.now(), v: 0, lastX: t.clientX, lastAt: performance.now(), axis: null };
-}, { passive: true });
-content.addEventListener('touchmove', event => {
-  if (!castFling || !event.touches.length) return;
-  const t = event.touches[0];
-  const dx = t.clientX - castFling.x, dy = t.clientY - castFling.y;
-  if (!castFling.axis) {
-    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
-    castFling.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
-  }
-  if (castFling.axis !== 'x') return;
-  const now = performance.now(), dt = now - castFling.lastAt;
-  if (dt > 0) { castFling.v = (t.clientX - castFling.lastX) / dt; castFling.lastX = t.clientX; castFling.lastAt = now; }
-}, { passive: true });
-content.addEventListener('touchend', event => {
-  const f = castFling; castFling = null;
-  if (!f || f.axis !== 'x') return;
-  const strip = f.strip;
-  if (!strip.isConnected) return;
-  const max = strip.scrollWidth - strip.clientWidth;
-  if (max <= 4) return;
-  const elapsed = Math.max(1, performance.now() - f.at);
-  const totalV = Math.abs(f.x - (event.changedTouches[0]?.clientX ?? f.x)) / elapsed;
-  const speed = Math.max(Math.abs(f.v), totalV);          // px/ms，取瞬时/全程较大者
-  if (speed < 0.45) return;                                // 慢拖交给原生滚动
-  const card = 66 + 13;                                    // 卡片宽 + gap
-  const cards = Math.max(2, Math.min(12, Math.round(speed * 4)));
-  const dir = (event.changedTouches[0]?.clientX ?? f.x) < f.x ? 1 : -1;  // 左滑→看右边
-  const target = Math.max(0, Math.min(max, strip.scrollLeft + dir * cards * card));
-  const snap = strip.style.scrollSnapType;
-  strip.style.scrollSnapType = 'none';
-  strip.scrollTo({ left: target, behavior: 'smooth' });
-  setTimeout(() => { strip.style.scrollSnapType = snap; }, 450);
-}, { passive: true });
-content.addEventListener('touchcancel', () => { castFling = null; }, { passive: true });
 
 api('app-version').then(version => {
   appVersion = String(version || '');
