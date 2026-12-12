@@ -1492,7 +1492,7 @@ function exitToTopbar(current) {
 function scrollInOverlay(el) {
   var overlay = activeOverlay();
   if (!overlay || !overlay.contains(el)) return;
-  var box = overlay.querySelector('.ep-pop, .producer-panel, .season-pop');
+  var box = overlay.querySelector('.ep-pop, .producer-panel, .season-pop, .cast-panel');
   if (!box) return;
   var eb = el.getBoundingClientRect();
   var bb = box.getBoundingClientRect();
@@ -3597,8 +3597,12 @@ function openCastPanel(index) {
     host.innerHTML = works.map(function (w, wi) {
       var cover = String(w.cover || '').replace(/"/g, '&quot;');
       var sid = String(w.seriesId || '');
+      var title = String(w.title || '').replace(/"/g, '&quot;');
       var dis = /^\d+$/.test(sid) ? '' : ' disabled';
-      return '<button type="button" class="cast-work" data-focusable data-key="castw:' + wi + '" data-sid="' + sid + '"' + dis + '>'
+      /* 把封面/标题带在卡上：点进新剧时作为 seed 传给 openDetail。
+         详情接口的 cover 常是「非空但坏」的 URL，没有 seed 覆盖新剧大图和模糊底就一起黑。 */
+      return '<button type="button" class="cast-work" data-focusable data-key="castw:' + wi + '" data-sid="' + sid + '"'
+        + ' data-cover="' + cover + '" data-title="' + title + '"' + dis + '>'
         + '<img src="' + cover + '" alt="" loading="lazy" onerror="this.style.opacity=\'.2\'">'
         + '<span class="name">' + esc(w.title || '') + '</span></button>';
     }).join('');
@@ -3606,8 +3610,12 @@ function openCastPanel(index) {
     for (var i = 0; i < btns.length; i++) {
       btns[i].onclick = (function (b) { return function () {
         if (!/^\d+$/.test(b.dataset.sid)) return;
-        closeCastPanel();
-        openCastWork(b.dataset.sid);
+        /* 从详情浮层点进另一部剧 = 往下走一层：整页连同这张弹窗存进返回栈，
+           返回时原样铺回（弹窗不关、焦点回到这张卡），不是直接删弹窗掉回首页。 */
+        openCastWork(b.dataset.sid, {
+          cover: b.dataset.cover || '', title: b.dataset.title || '',
+          key: b.dataset.key || 'castw:0'
+        });
       }; })(btns[i]);
     }
     /* 焦点落在弹窗主体里的第一张可用作品，用户一眼能看到高亮。
@@ -3626,10 +3634,26 @@ function closeCastPanel() {
   if (castPanel && castPanel.parentNode) castPanel.parentNode.removeChild(castPanel);
   castPanel = null;
 }
-function openCastWork(sid) {
-  /* 演员作品跳详情：走 TV 端现有 openDetail(id, seedHint) */
+function openCastWork(sid, hint) {
+  /* 作品就是当前这一季：不该再开一遍详情（那会把刚存的返回栈弄乱），
+     只把弹窗焦点落回这张卡即可。 */
+  if (state.route === 'detail' && state.detail
+      && String(state.detail.id) === String(sid)) {
+    state.focusKey = (hint && hint.key) || 'castw:0';
+    restoreFocus();
+    return;
+  }
+  /* 从演员/出品方弹窗点作品进新剧：和制作方/相关作品一样是「下一层」。
+     先把当前页 + 这张弹窗存进返回栈、把弹窗 park 起来（藏而不删），
+     返回时原样铺回、弹窗还开着、焦点回到刚才那张作品卡。 */
+  if (state.route === 'detail' && state.detail) {
+    keepReturningDetail();
+    parkDetailOverlays();
+    castReturnKey = (hint && hint.key) || 'castw:0';
+  }
   if (typeof openDetail !== 'function') return;
-  openDetail(sid, null);
+  /* 作品卡上的封面/标题作为 seed：详情接口 cover 常是坏 URL，没 seed 新剧大图+模糊底都黑。 */
+  openDetail(sid, hint ? { cover: hint.cover || '', title: hint.title || '' } : null);
 }
 
 /* 相关作品排序：和手机端同一套判据。
@@ -4059,12 +4083,14 @@ var detailBack = [];       /* 详情返回栈，最多留 6 层 */
 function keepReturningDetail() {
   if (state.route !== 'detail' || !state.detail) return;
   var overlay = null;
-  if (producerPanel || relatedGroup) {
+  if (producerPanel || relatedGroup || castPanel) {
     overlay = {
       producer: producerPanel || null,
       group: relatedGroup || null,
+      cast: castPanel || null,
       returnKey: groupReturnKey || 'producer',
-      groupKey: relatedGroup ? state.focusKey : ''
+      groupKey: relatedGroup ? state.focusKey : '',
+      castKey: state.focusKey || castReturnKey || 'castw:0'
     };
   }
   detailBack.push({
@@ -4091,6 +4117,7 @@ function dropOverlayNodes(overlay) {
   if (!overlay) return;
   if (overlay.producer && overlay.producer.parentNode) overlay.producer.parentNode.removeChild(overlay.producer);
   if (overlay.group && overlay.group.parentNode) overlay.group.parentNode.removeChild(overlay.group);
+  if (overlay.cast && overlay.cast.parentNode) overlay.cast.parentNode.removeChild(overlay.cast);
 }
 
 /* 浮层先藏着，不摘：返回时要原样露出来。
@@ -4110,6 +4137,7 @@ function parkDetailOverlays() {
   };
   if (relatedGroup) { mark(relatedGroup); relatedGroup = null; }
   if (producerPanel) { mark(producerPanel); producerPanel = null; }
+  if (castPanel) { mark(castPanel); castPanel = null; }
 }
 
 /* 真正离开详情（回首页 / 进播放器 / 开新剧）：藏着的那几层没用了，连节点一起扔掉 */
@@ -4148,7 +4176,17 @@ function popReturningDetail() {
       relatedGroup = snap.overlay.group;
       groupReturnKey = snap.overlay.returnKey || 'producer';
     }
-    state.focusKey = snap.overlay.group ? snap.overlay.groupKey : 'producer';
+    if (snap.overlay.cast) {
+      snap.overlay.cast.style.visibility = '';
+      snap.overlay.cast.style.display = '';
+      snap.overlay.cast.removeAttribute('data-parked');
+      castPanel = snap.overlay.cast;
+      castReturnKey = snap.overlay.castKey || 'castw:0';
+    }
+    /* 焦点回到刚才点开的那一张：系列组 → 组里的卡；演员/出品方弹窗 → 那张作品卡；
+       制作方 → producer 按钮。绝不能落回背后详情页。 */
+    state.focusKey = snap.overlay.cast ? snap.overlay.castKey
+      : snap.overlay.group ? snap.overlay.groupKey : 'producer';
   } else {
     state.focusKey = snap.focusKey;
   }
