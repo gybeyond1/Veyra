@@ -1207,13 +1207,15 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 /* ===== 演员表：简介与选集之间，单行横向，遥控器可聚焦 ===== */
 .detail-cast{flex:0 0 auto;margin-top:1.4rem;min-width:0}
 .detail-cast[hidden]{display:none}
-.detail-cast .cast-title{font-size:1.8rem;font-weight:700;margin:0 0 .9rem;color:#f5f1ea;text-shadow:0 .1rem .6rem rgba(0,0,0,.5)}
+.detail-cast .cast-title{font-size:1.8rem;font-weight:700;margin:0 0 .9rem;color:#f5f1ea}
 .detail-cast .cast-strip{display:flex;gap:1.6rem;overflow:hidden;padding:.4rem .4rem .8rem;min-width:0}
 .cast-card{flex:0 0 9rem;width:9rem;border:0;background:none;color:#f5f1ea;padding:0;display:flex;flex-direction:column;align-items:center;cursor:pointer;border-radius:1.2rem}
 .cast-card img{width:8rem;height:8rem;border-radius:50%;object-fit:cover;border:0;background:transparent;transition:transform .12s}
-.cast-card .cc-name{font-size:1.5rem;margin-top:.7rem;max-width:9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;color:#f5f1ea;text-shadow:0 .1rem .6rem rgba(0,0,0,.5)}
-.cast-card .cc-role{font-size:1.3rem;margin-top:.2rem;max-width:9rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:rgba(245,241,234,.82);text-shadow:0 .1rem .6rem rgba(0,0,0,.5)}
+.cast-card .cc-name{font-size:1.5rem;margin-top:.7rem;width:9rem;white-space:normal;overflow-wrap:anywhere;word-break:break-all;text-align:center;line-height:1.25;font-weight:600;color:#f5f1ea}
+.cast-card .cc-role{font-size:1.3rem;margin-top:.2rem;width:9rem;white-space:normal;overflow-wrap:anywhere;word-break:break-all;text-align:center;line-height:1.25;color:rgba(245,241,234,.82)}
 .cast-card .cc-role.duty{color:rgba(245,241,234,.82)}
+.cast-card.is-producer{flex-basis:11rem;width:11rem}
+.cast-card.is-producer .cc-name,.cast-card.is-producer .cc-role{width:11rem}
 .cast-card.is-focused img{transform:scale(1.06);box-shadow:0 0 0 .35rem var(--halo,rgba(18,227,200,.35)),0 0 0 .7rem var(--focus,#12e3c8)}
 /* 演员详情浮层 */
 .cast-layer{position:fixed;inset:0;z-index:90;display:flex;align-items:center;justify-content:center;background:rgba(6,8,10,.82)}

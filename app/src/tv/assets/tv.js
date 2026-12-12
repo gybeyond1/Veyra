@@ -3421,12 +3421,15 @@ function paintDetailCast() {
   var strip = block.querySelector('[data-cast-strip]');
   var ct = state.detailCast.contentType;
   strip.innerHTML = state.detailCast.actors.map(function (a, i) {
-    var sub = ct === 1004 ? (a.duty || '') : (a.role || a.name || '');
+    /* 副标题按数据本身判断：漫剧带 duty（出品方/主演/配角），真人剧带 role（饰演角色），
+       不靠 contentType、也不回落成名字（否则「姚慧下面又写姚慧」）。 */
+    var duty = a.duty || '';
+    var sub = duty || (a.role || '');
     var av = String(a.avatar || '').replace(/"/g, '&quot;');
-    return '<button type="button" class="cast-card" data-focusable data-key="cast:' + i + '" data-cast-i="' + i + '">'
+    return '<button type="button" class="cast-card' + (duty === '出品方' ? ' is-producer' : '') + '" data-focusable data-key="cast:' + i + '" data-cast-i="' + i + '">'
       + '<img data-avatar="' + av + '" alt="" loading="lazy">'
       + '<span class="cc-name">' + esc(a.name || '') + '</span>'
-      + '<span class="cc-role' + (ct === 1004 ? ' duty' : '') + '">' + esc(sub) + '</span>'
+      + '<span class="cc-role' + (duty ? ' duty' : '') + '">' + esc(sub) + '</span>'
       + '</button>';
   }).join('');
   block.hidden = false;

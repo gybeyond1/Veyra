@@ -1342,7 +1342,7 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .detail-v2 .detail-copy p{color:rgba(245,241,234,.82)}
 .detail-v2 .detail-meta{
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px;line-height:1.6;
-  margin:0 0 12px;text-shadow:0 1px 6px rgba(0,0,0,.5)
+  margin:0 0 12px
 }
 .detail-v2 .detail-meta-text{color:rgba(245,241,234,.82)}
 .detail-v2 .detail-producer-chip{color:#f5f1ea;background:rgba(255,255,255,.12);
@@ -1351,7 +1351,7 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 /* 「简介」小标题：复用选集/相关作品同款标题样式，离封面 16px、离正文 8px */
 .detail-v2 .detail-desc-head{margin:16px 0 8px}
 .detail-v2 .detail-desc-wrap{margin-top:0}
-.detail-v2 .detail-description{color:rgba(245,241,234,.86);text-shadow:0 1px 6px rgba(0,0,0,.5)}
+.detail-v2 .detail-description{color:rgba(245,241,234,.86)}
 .detail-v2 .detail-buttons{margin:18px 0 20px}
 /* 播放按钮：照实机参考图——淡蓝底 + 深蓝字 + 实心播放三角，扁平不透明 */
 .detail-v2 .detail-play{
@@ -1364,7 +1364,7 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
   width:18px;height:18px;flex:none;fill:currentColor;stroke:none
 }
 .detail-v2 .detail-producer-chip span{color:#f5f1ea}
-.detail-v2 .detail-ep-head h2,.detail-v2 .detail-section h2{color:#f5f1ea;text-shadow:0 1px 6px rgba(0,0,0,.5)}
+.detail-v2 .detail-ep-head h2,.detail-v2 .detail-section h2{color:#f5f1ea}
 .detail-v2 .detail-ep-count,.detail-v2 .detail-section h2+.detail-related-grid .film-info{color:rgba(245,241,234,.7)}
 .detail-v2 .episode-grid button{background:rgba(255,255,255,.1);color:#f5f1ea;border:1px solid rgba(255,255,255,.14)}
 .detail-v2 .episode-grid button.active{background:#e9c46a;color:#2b1d04;border-color:#e9c46a}
@@ -1482,7 +1482,7 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
    不用 hidden 属性（全局 [hidden]{display:none!important} 会让它塌成 0 高）。 */
 .detail-cast-section{margin:22px 0 12px;min-height:132px}
 /* 小标题严格复用「简介/选集」同款：19px、默认 h2 字重、#f5f1ea + 黑色阴影 */
-.detail-cast-section>h2{font-size:19px;margin:0 0 10px;color:#f5f1ea;text-shadow:0 1px 6px rgba(0,0,0,.5)}
+.detail-cast-section>h2{font-size:19px;margin:0 0 10px;color:#f5f1ea}
 .detail-cast-strip{display:flex;gap:13px;overflow-x:auto;overflow-y:hidden;padding:2px 0 8px;scrollbar-width:none;-webkit-overflow-scrolling:touch;min-height:100px}
 /* 首帧占位圆：头像没解码出来前也是同样的圆尺寸，绝不突跳 */
 .detail-cast-card img:not([src]){background:rgba(245,241,234,.14)}
@@ -1490,9 +1490,12 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .detail-cast-card{flex:0 0 66px;width:66px;border:0;background:none;padding:0;color:#f5f1ea;display:flex;flex-direction:column;align-items:center;-webkit-tap-highlight-color:transparent}
 .detail-cast-card img{width:62px;height:62px;border-radius:50%;object-fit:cover;border:0;background:transparent;transition:transform .1s}
 .detail-cast-card:active img{transform:scale(.94)}
-.detail-cast-card .dc-name{font-size:12px;margin-top:6px;max-width:66px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;color:#f5f1ea;text-shadow:0 1px 6px rgba(0,0,0,.5)}
-.detail-cast-card .dc-role{font-size:11px;margin-top:1px;max-width:66px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:rgba(245,241,234,.82);text-shadow:0 1px 6px rgba(0,0,0,.5)}
+.detail-cast-card .dc-name{font-size:12px;margin-top:6px;width:66px;white-space:normal;overflow-wrap:anywhere;word-break:break-all;text-align:center;line-height:1.25;font-weight:600;color:#f5f1ea}
+.detail-cast-card .dc-role{font-size:11px;margin-top:1px;width:66px;white-space:normal;overflow-wrap:anywhere;word-break:break-all;text-align:center;line-height:1.25;color:rgba(245,241,234,.82)}
 .detail-cast-card .dc-role.duty{color:rgba(245,241,234,.82)}
+/* 出品方名字再长也全显示：卡片放宽、名字换行，不省略号 */
+.detail-cast-card.is-producer{flex-basis:84px;width:84px}
+.detail-cast-card.is-producer .dc-name,.detail-cast-card.is-producer .dc-role{width:84px}
 /* 演员详情弹窗 */
 #cast-overlay{position:absolute;inset:0;z-index:24;display:flex;align-items:center;justify-content:center;padding:17px;background:#101010a8;overscroll-behavior:contain}
 #cast-overlay[hidden]{display:none}

@@ -3580,15 +3580,21 @@ function loadDetailCast(data) {
 function renderDetailCast(sec, actors, contentType) {
   const strip = sec.querySelector('.detail-cast-strip');
   strip.innerHTML = actors.map((a, i) => {
-    const sub = contentType === 1004 ? (a.duty || '') : (a.role || a.name || '');
+    /* 副标题按数据本身判断，不信 contentType：
+       漫剧演员带 duty（出品方/主演/配角），真人剧带 role（饰演角色）。
+       以前按 contentType 分支 + role||name 兜底，手机本地 V5 抓的 contentType
+       不一定是 1004，漫剧演员就掉进真人分支、role 为空退回 name，变成
+       「姚慧下面又写姚慧」。出品方有 duty 就该显示出品方，绝不回落成名字。 */
+    const duty = a.duty || '';
+    const sub = duty || (a.role || '');
     const av = String(a.avatar || '').replace(/"/g, '&quot;');
     // 已解码过就同步带 src 直出，零闪烁；否则留 data-avatar 走异步解码
     const decoded = a.avatar ? avatarDataCache.get(a.avatar) : null;
     const srcAttr = decoded ? ` src="${esc(decoded)}"` : '';
-    return `<button class="detail-cast-card" type="button" data-i="${i}">`
+    return `<button class="detail-cast-card${duty === '出品方' ? ' is-producer' : ''}" type="button" data-i="${i}">`
       + `<img${srcAttr} data-avatar="${av}" alt="" loading="lazy">`
       + `<span class="dc-name">${esc(a.name || '')}</span>`
-      + `<span class="dc-role${contentType === 1004 ? ' duty' : ''}">${esc(sub)}</span>`
+      + `<span class="dc-role${duty ? ' duty' : ''}">${esc(sub)}</span>`
       + `</button>`;
   }).join('');
   strip.querySelectorAll('.detail-cast-card').forEach(btn => {

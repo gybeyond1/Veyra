@@ -465,7 +465,7 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
                   onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = 'hidden'; }} />
                 <span className="cast-name">{a.name}</span>
                 <span className={'cast-role' + (a.duty ? ' duty' : '')}>
-                  {castInfo.contentType === 1004 ? a.duty : (a.role || a.name)}
+                  {a.duty || a.role || ''}
                 </span>
               </button>
             ))}
