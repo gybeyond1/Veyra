@@ -1494,6 +1494,18 @@ function scrollInOverlay(el) {
   if (!overlay || !overlay.contains(el)) return;
   var box = overlay.querySelector('.ep-pop, .producer-panel, .season-pop, .cast-panel');
   if (!box) return;
+  /* 作品弹窗往下翻后，头像/名字/简介被滚出面板顶。焦点回到第一排作品时，
+     这张卡虽已「可见」（落在面板中部），常规的最小滚动不会把它向上推，于是
+     头部一直露不出来 —— 从 A 点滚到 B 点就回不到 A 点了。
+     这里认出「焦点在作品区第一排」就主动滚回顶部，让头部信息重新出现。 */
+  if (box.classList.contains('cast-panel') && el.classList.contains('cast-work')) {
+    var worksWrap = box.querySelector('.cast-works');
+    var firstWork = worksWrap && worksWrap.querySelector('.cast-work');
+    if (firstWork && Math.abs(el.offsetTop - firstWork.offsetTop) <= 2) {
+      box.scrollTop = 0;
+      return;
+    }
+  }
   var eb = el.getBoundingClientRect();
   var bb = box.getBoundingClientRect();
   var pad = 12;
@@ -4906,7 +4918,6 @@ document.addEventListener('click', function (event) {
     return;
   }
   if (target.closest('#account-privacy')) { openPrivacy(); return; }
-  if (target.closest('#account-privacy-back')) { closePrivacy(); return; }
   if (target.closest('#account-mode')) { switchMode(); return; }
   if (target.closest('#account-source')) { openSourcePanel(); return; }
   if (target.closest('#account-proxy')) { openProxy(); return; }
@@ -5406,7 +5417,8 @@ function closeAccount() {
   restoreFocus();
 }
 
-/* 私密模式二级页：动态码/内容源/网络通道都在这里，返回键或「返回」按钮回主面板 */
+/* 私密模式二级页：动态码/内容源/网络通道都在这里，遥控器返回键回主面板。
+   三项并列一行，没有「返回」按钮（用户按遥控器返回键退出）。 */
 function openPrivacy() {
   var logged = !!(state.account && state.account.loggedIn);
   var modeBtn = document.getElementById('account-mode');

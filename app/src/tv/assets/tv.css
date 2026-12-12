@@ -682,6 +682,11 @@ body.page-windowed #stage{overflow:hidden}
 }
 .account-actions .btn{display:block;margin:0;width:100%;text-align:center}
 .account-actions #account-logout,.account-actions .btn.ghost{grid-column:1 / -1}
+/* 私密模式二级页：只有「进入私密模式 / 私密内容源 / 黄果网络通道」三项，
+   没有返回按钮（遥控器返回键退出）。三项并列一行，不再 2+1 换行。
+   字号降一档，三个按钮挤在一行也不撑破面板。 */
+.privacy-box .account-actions{grid-template-columns:repeat(3,1fr)}
+.privacy-box .account-actions .btn{font-size:1.9rem;padding:.9rem .4rem}
 /* 解码方式的文案最长（“兼容（软解）”），字号降一档，别把格子撑破 */
 .account-actions #account-decode{font-size:1.8rem}
 /* 版本号单独一行，字小一点，别把按钮挤下去 */
@@ -1264,8 +1269,9 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .cast-work .name .mq-track > span{display:inline-block;vertical-align:baseline;white-space:nowrap}
 .cast-work .name .mq-blank{height:1px;font-size:0;line-height:0;overflow:hidden}
 .cast-work .name.is-scrolling{text-overflow:clip}
-/* 焦点框做成完整矩形：整张卡（封面+剧名）一个框，四边都在。
-   之前只给 img 描 box-shadow，溢出被 .cast-works 的 overflow 切掉顶边，看着像框断了。
-   用 outline（不影响布局、四边完整）配 halo，老内核也稳。 */
-.cast-work.is-focused{position:relative;outline:.35rem solid var(--focus,#12e3c8);outline-offset:.2rem;box-shadow:0 0 0 .55rem var(--halo,rgba(18,227,200,.35))}
+/* 焦点框：整张卡（封面+剧名）一个完整圆角矩形框，四边都在。
+   outline 是直角的、不跟随圆角，用户要圆角矩形，所以改双层 box-shadow：
+   内圈 halo + 外圈 focus，都会跟随 .cast-work 的 border-radius。
+   之前用 outline 就是为了躲 overflow 裁切，现在 .cast-works 已不裁，box-shadow 四边完整。 */
+.cast-work.is-focused{position:relative;z-index:2;box-shadow:0 0 0 .35rem var(--halo,rgba(18,227,200,.35)),0 0 0 .7rem var(--focus,#12e3c8)}
 .cast-work:disabled{opacity:.45}
