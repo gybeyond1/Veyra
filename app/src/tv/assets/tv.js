@@ -3487,7 +3487,7 @@ function openCastPanel(index) {
       var dis = /^\d+$/.test(sid) ? '' : ' disabled';
       return '<button type="button" class="cast-work" data-focusable data-key="castw:' + wi + '" data-sid="' + sid + '"' + dis + '>'
         + '<img src="' + cover + '" alt="" loading="lazy" onerror="this.style.opacity=\'.2\'">'
-        + '<span>' + esc(w.title || '') + '</span></button>';
+        + '<span class="name">' + esc(w.title || '') + '</span></button>';
     }).join('');
     var btns = host.querySelectorAll('[data-sid]');
     for (var i = 0; i < btns.length; i++) {

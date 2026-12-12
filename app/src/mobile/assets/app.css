@@ -1510,5 +1510,5 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .cast-detail-works .cast-loading,.cast-detail-works .cast-none{grid-column:1/-1;color:var(--muted);font-size:12px;text-align:center;padding:14px}
 .cast-work{border:0;background:none;padding:0;color:var(--text);text-align:left;display:flex;flex-direction:column;-webkit-tap-highlight-color:transparent}
 .cast-work img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:calc(9px * var(--corner-scale,1));background:var(--panel)}
-.cast-work .cw-title{font-size:12px;line-height:1.35;margin-top:5px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.cast-work .cw-title{font-size:12px;line-height:1.35;margin-top:5px;white-space:normal;overflow-wrap:anywhere;word-break:break-all}
 .cast-work .cw-sub{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

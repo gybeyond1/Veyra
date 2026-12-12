@@ -1230,7 +1230,12 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .cast-works .cast-status{font-size:1.5rem;color:rgba(255,255,255,.55);padding:1rem}
 .cast-work{flex:0 0 13rem;width:13rem;border:0;background:none;color:var(--text);padding:0;text-align:left;cursor:pointer;border-radius:1rem}
 .cast-work img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:1rem;background:var(--panel)}
-.cast-work span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:1.4rem;line-height:1.4;margin-top:.6rem}
+.cast-work .name{display:block;width:100%;font-size:1.4rem;line-height:1.4;margin-top:.6rem;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 参演作品标题跑马灯：复用首页卡片同款机制（聚焦后由 tv.js 的 startMarquee 套 .mq-track 三段并 rAF 滚动） */
+.cast-work .name .mq-track{display:inline-block;white-space:nowrap;will-change:transform}
+.cast-work .name .mq-track > span{display:inline-block;vertical-align:baseline;white-space:nowrap}
+.cast-work .name .mq-blank{height:1px;font-size:0;line-height:0;overflow:hidden}
+.cast-work .name.is-scrolling{text-overflow:clip}
 .cast-work.is-focused img{box-shadow:0 0 0 .35rem var(--halo,rgba(18,227,200,.35)),0 0 0 .7rem var(--focus,#12e3c8)}
 .cast-work:disabled{opacity:.45}
 .cast-close{margin-top:2rem}
