@@ -1123,10 +1123,6 @@ html[data-theme=dark] .remote-test-result.fail,html[data-theme=dark] .dl-remote-
 /* ===== 详情页：制作方胶囊 + 分组选集 + 相关作品 ===== */
 .detail-meta{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .detail-meta-text{flex:none}
-.detail-meta-producer{display:inline-flex;min-width:0}
-.detail-producer-chip{display:inline-flex;align-items:center;gap:4px;max-width:100%;border:1px solid var(--line);border-radius:calc(999px * var(--corner-scale,1));background:var(--panel);color:var(--text);padding:4px 9px;font-size:11px;font-weight:700;line-height:1.2}
-.detail-producer-chip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.detail-producer-chip svg{width:11px;height:11px;opacity:.55}
 .detail-episodes{margin-top:2px}
 .detail-ep-head{display:flex;align-items:center;gap:9px;margin:22px 0 12px}
 .detail-ep-head h2{font-size:19px;margin:0}
@@ -1304,7 +1300,7 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
    —— 只在 .detail-v2 生效，随时可摘类回退到旧详情布局。
    模糊参数来自实机确认：blur16 / brightness1.05 / saturate1.4 /
    scale1.14 / position-y30% / 遮罩 40%。
-   保留 .detail-art img、.detail-copy h1、[data-producer-slot]、选集、相关作品等
+   保留 .detail-art img、.detail-copy h1、出品方卡片、选集、相关作品等
    全部功能契约，转场动画照常工作。
    ===================================================================== */
 .detail-v2{position:relative;isolation:isolate;overflow:hidden}
@@ -1332,7 +1328,7 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
   color:#f5f1ea
 }
 /* 顶部信息块：右移到封面右侧，与封面等高；其余内容（简介/按钮/选集/相关）恢复全宽 */
-.detail-v2 .detail-v2-head{padding-left:170px;min-height:208px;display:flex;align-items:center}
+.detail-v2 .detail-v2-head{padding-left:var(--pc-head-left,170px);min-height:208px;display:flex;align-items:center}
 .detail-v2 .detail-v2-head-inner{width:100%;min-width:0}
 .detail-v2 .detail-copy h1{
   font-size:20px;line-height:1.32;font-weight:800;letter-spacing:-.01em;
@@ -1345,8 +1341,6 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
   margin:0 0 12px
 }
 .detail-v2 .detail-meta-text{color:rgba(245,241,234,.82)}
-.detail-v2 .detail-producer-chip{color:#f5f1ea;background:rgba(255,255,255,.12);
-  border-color:rgba(255,255,255,.22);text-shadow:none}
 /* 简介 / 按钮 / 选集 / 相关：文字提亮以压在模糊底上 */
 /* 「简介」小标题：复用选集/相关作品同款标题样式，离封面 16px、离正文 8px */
 .detail-v2 .detail-desc-head{margin:16px 0 8px}
@@ -1363,7 +1357,6 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .detail-v2 .detail-play .play-icon{
   width:18px;height:18px;flex:none;fill:currentColor;stroke:none
 }
-.detail-v2 .detail-producer-chip span{color:#f5f1ea}
 .detail-v2 .detail-ep-head h2,.detail-v2 .detail-section h2{color:#f5f1ea}
 .detail-v2 .detail-ep-count,.detail-v2 .detail-section h2+.detail-related-grid .film-info{color:rgba(245,241,234,.7)}
 .detail-v2 .episode-grid button{background:rgba(255,255,255,.1);color:#f5f1ea;border:1px solid rgba(255,255,255,.14)}
@@ -1476,6 +1469,28 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 #unlock-overlay .auth-panel{
   --muted:var(--text-2);
 }
+
+/* ===== 标题区出品方卡片：左半圆头像咬住矩形，矩形贴屏幕右边框，左浓右透明渐变 =====
+   造型来自真机确认的 HTML 原型：圆直径=矩形高=56px、圆心压在矩形左边缘线上，
+   左半个圆露在矩形外、右半个嵌进矩形；矩形左侧直角、右侧直角切在屏幕边（无圆角）；
+   渐变横向从左(#ffd98a)到右(透明)，越靠近头像越实、越靠屏幕边越透，文字压在左侧实色上。
+   出品方已从演员条上移到这里（演员条只留演员），点卡片复用演员弹窗看简介+作品。 */
+/* --pc-head-left 由 JS 按头像实际左缘动态设置，保证标题/共N集与头像最左侧严格同 x；
+   170px 是封面右侧的兜底值（JS 未跑时的静态高度不塌陷）。 */
+.detail-v2{--pc-head-left:170px}
+.detail-v2 .detail-producer-card{margin:16px -20px 0 var(--pc-head-left);min-height:56px;display:flex;justify-content:flex-end;align-items:center}
+html[data-mode=private] .detail-producer-card{display:none}
+.dpcard{position:relative;display:inline-flex;align-items:center;max-width:100%;border:0;background:none;padding:0;margin:0;
+  color:#3a2410;-webkit-tap-highlight-color:transparent}
+.dpcard-body{display:flex;align-items:center;gap:8px;height:56px;padding:0 22px 0 40px;
+  background:linear-gradient(90deg,#ffd98a 0%,#f0a24b 42%,rgba(232,134,58,0) 100%);
+  border:0;border-radius:0;box-shadow:0 6px 18px #0004}
+.dpcard-text{display:flex;flex-direction:column;gap:2px;min-width:0;text-align:left}
+.dpcard-name{font-size:15px;font-weight:700;white-space:nowrap;color:#3a2410;overflow:hidden;text-overflow:ellipsis}
+.dpcard-sub{font-size:10.5px;color:#5a3a18;white-space:nowrap;letter-spacing:.2px;font-weight:600}
+.dpcard-arrow{font-size:17px;color:#4a2e12;margin-left:4px;font-weight:700}
+.dpcard-av{position:absolute;left:-28px;top:50%;transform:translateY(-50%);width:56px;height:56px;
+  border-radius:50%;object-fit:cover;border:2px solid #fff3d6;box-shadow:0 3px 12px #0008;z-index:1;background:#fff9ee}
 
 /* ===== 演员表：简介与选集之间，单行横向可滑动 ===== */
 /* 演员区常驻占位：数据异步到达前后高度保持一致，避免下方「选集」被顶上顶下。

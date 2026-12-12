@@ -3537,7 +3537,8 @@ function renderDetail() {
   content.innerHTML = `<div class="detail-page detail-v2">
     <div class="detail-blur-bg" aria-hidden="true"><img${bgSrcAttr} alt=""></div>
     <div class="detail-art"><img${seedSrc} data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><div class="detail-v2-head"><div class="detail-v2-head-inner"><h1>${esc(data.title)}</h1>
-    <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span><span class="detail-meta-producer" data-producer-slot></span></p></div></div>
+    <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span></p></div></div>
+    <div class="detail-producer-card" data-producer-card-slot></div>
     <div class="detail-ep-head detail-desc-head"><h2>简介</h2></div>
     <div class="detail-desc-wrap"><p class="detail-description">${esc(indentDescription(data.description || ''))}</p></div>
     ${privateMode() ? '' : '<section class="detail-cast-section" id="detail-cast"><h2>演员</h2><div class="detail-cast-strip"></div></section>'}
@@ -3545,7 +3546,7 @@ function renderDetail() {
     ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes" ${emptyEp ? 'hidden' : ''}>${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
   hydrateImages();
   ensureDetailFilled();
-  paintProducerInline(data.id);
+  paintProducerCard(data.id);
   scheduleDetailExtras(data);
   loadDetailCast(data);
 }
@@ -3575,7 +3576,7 @@ function loadDetailCast(data) {
   const strip = sec.querySelector('.detail-cast-strip');
   if (privateMode()) { strip.innerHTML = ''; return; }
   const cached = castCache.get(String(data.id));
-  if (cached) { renderDetailCast(sec, cached.actors, cached.contentType); return; }
+  if (cached) { renderDetailCast(sec, cached.actors, cached.contentType); paintProducerCard(data.id); return; }
   strip.innerHTML = '';
   const token = ++castToken;
   api('cast', { id: data.id }).then(res => {
@@ -3583,23 +3584,28 @@ function loadDetailCast(data) {
     const val = { actors: res.actors, contentType: Number(res.contentType) || 0 };
     castCache.set(String(data.id), val);
     renderDetailCast(sec, val.actors, val.contentType);
+    paintProducerCard(data.id);
   }).catch(() => {});
 }
 function renderDetailCast(sec, actors, contentType) {
   const strip = sec.querySelector('.detail-cast-strip');
-  strip.innerHTML = actors.map((a, i) => {
+  /* 出品方已上移到标题区做成独立卡片（点它复用演员弹窗看作品），演员条只留真正的演员：
+     漫剧的「出品方」组、真人剧从 celebrity/list 补的那条，都从这行剔除，避免同一部剧里
+     出品方出现两次。剔除后用新下标数组渲染，data-i 直接对应 castList，点击映射不会错位。 */
+  const castList = actors.filter(a => a.duty !== '出品方');
+  strip.innerHTML = castList.map((a, i) => {
     /* 副标题按数据本身判断，不信 contentType：
-       漫剧演员带 duty（出品方/主演/配角），真人剧带 role（饰演角色）。
+       漫剧演员带 duty（主演/配角），真人剧带 role（饰演角色）。
        以前按 contentType 分支 + role||name 兜底，手机本地 V5 抓的 contentType
        不一定是 1004，漫剧演员就掉进真人分支、role 为空退回 name，变成
-       「姚慧下面又写姚慧」。出品方有 duty 就该显示出品方，绝不回落成名字。 */
+       「姚慧下面又写姚慧」。有 duty/role 就显示，绝不回落成名字。 */
     const duty = a.duty || '';
     const sub = duty || (a.role || '');
     const av = String(a.avatar || '').replace(/"/g, '&quot;');
     // 已解码过就同步带 src 直出，零闪烁；否则留 data-avatar 走异步解码
     const decoded = a.avatar ? avatarDataCache.get(a.avatar) : null;
     const srcAttr = decoded ? ` src="${esc(decoded)}"` : '';
-    return `<button class="detail-cast-card${duty === '出品方' ? ' is-producer' : ''}" type="button" data-i="${i}">`
+    return `<button class="detail-cast-card" type="button" data-i="${i}">`
       + `<img${srcAttr} data-avatar="${av}" alt="" loading="lazy">`
       + `<span class="dc-name">${esc(a.name || '')}</span>`
       + `<span class="dc-role${duty ? ' duty' : ''}">${esc(sub)}</span>`
@@ -3607,7 +3613,7 @@ function renderDetailCast(sec, actors, contentType) {
   }).join('');
   strip.querySelectorAll('.detail-cast-card').forEach(btn => {
     loadCastAvatar(btn.querySelector('img'));
-    btn.onclick = () => showActorDetail(actors[+btn.dataset.i]);
+    btn.onclick = () => showActorDetail(castList[+btn.dataset.i]);
   });
 }
 /* 头像统一走 avatar 桥接：真人剧 HEIC 由原生解码成 JPEG，漫剧普通图原样返回。
@@ -3691,15 +3697,14 @@ function scheduleDetailExtras(data) {
   if (!data || !data.id || privateMode()) return;
   const token = ++detailExtrasToken;
   const cached = detailExtrasCache.get(data.id);
-  if (cached) { renderDetailExtras(document.getElementById('detail-extras'), cached, data); paintProducerInline(data.id); return; }
+  if (cached) { renderDetailExtras(document.getElementById('detail-extras'), cached, data); return; }
   const result = { related: [], producer: null, id: data.id };
-  /* 制作方独立于「相关作品」渲染：未上线的剧 related 接口常慢/失败（甚至挂起），
-     若用 pending=2 等两者都回来才写缓存，制作方会被一起卡住 —— 明明数据是有的，
-     页面却不出「制作方 · XXX」。producer 一回来就单独落缓存并填胶囊，related 自管。 */
+  /* 制作方字段仍要取：相关作品分组要靠它把同制作方的剧归到一起。
+     但标题下那颗「制作方」小胶囊已废弃 —— 出品方改由 cast 数据在标题区渲染成卡片，
+     所以这里 producer 一回来只落缓存供分组用，不再往标题区画胶囊。 */
   const paintProducer = () => {
     if (token !== detailExtrasToken || !result.producer) return;
     detailExtrasCache.set(data.id, result);
-    if (state.detail && String(state.detail.id) === String(data.id)) paintProducerInline(data.id);
   };
   api('producer', { id: data.id }).then(res => {
     if (res && res.name) { result.producer = res; paintProducer(); }
@@ -3712,16 +3717,47 @@ function scheduleDetailExtras(data) {
   }).catch(() => { });
 }
 
-/** 制作方紧跟在「共 N 集」右边，做成一颗小胶囊，点了看同制作方的其他作品。 */
-function paintProducerInline(id) {
-  const slot = document.querySelector('[data-producer-slot]');
+/**
+ * 标题区出品方卡片：左半圆头像咬住矩形、矩形贴屏幕右边框、左浓右透明的渐变填充。
+ * 数据走本剧 cast 里 duty==='出品方' 的那条（真人剧由后端从 celebrity/list 补、漫剧本来就有），
+ * 权威同源，不再用旧的 producer 胶囊接口；点卡片复用 showActorDetail 看简介+出品作品。
+ * cast 异步返回，命中缓存同步直出、否则等 loadDetailCast 回填；多次 renderDetail 重建 DOM 时
+ * 用 id 守卫避免旧剧数据串进新页。
+ */
+function paintProducerCard(id) {
+  const slot = document.querySelector('[data-producer-card-slot]');
   if (!slot) return;
-  const cached = detailExtrasCache.get(id);
-  const producer = cached && cached.producer;
-  if (!producer || !producer.name) { slot.innerHTML = ''; return; }
-  if (state.detailProducer && state.detailProducer.name === producer.name && slot.firstChild) return;
-  state.detailProducer = producer;
-  slot.innerHTML = `<button class="detail-producer-chip" type="button" data-producer-open="1"><span>制作方 · ${esc(producer.name)}</span>${icon('arrow')}</button>`;
+  const cached = castCache.get(String(id));
+  const p = cached && (cached.actors.find(a => a.duty === '出品方'));
+  if (!p || !p.name) { slot.innerHTML = ''; return; }
+  if (slot._pid === String(id) && slot.firstChild) return;
+  slot._pid = String(id);
+  const av = String(p.avatar || '').replace(/"/g, '&quot;');
+  const decoded = p.avatar ? avatarDataCache.get(p.avatar) : null;
+  const srcAttr = decoded ? ` src="${esc(decoded)}"` : '';
+  slot.innerHTML = `<button class="dpcard" type="button">`
+    + `<img class="dpcard-av"${srcAttr} data-avatar="${av}" alt="">`
+    + `<span class="dpcard-body"><span class="dpcard-text">`
+    + `<span class="dpcard-name">${esc(p.name)}</span>`
+    + `<span class="dpcard-sub">出品方 · 查看作品</span>`
+    + `</span><span class="dpcard-arrow">›</span></span></button>`;
+  loadCastAvatar(slot.querySelector('.dpcard-av'));
+  slot.querySelector('.dpcard').onclick = () => showActorDetail(p);
+  /* 标题/共N集左缘严格对齐头像最左侧：头像圆心压在矩形左边缘、直径 56，
+     故 avatar 左缘 = body 左缘 - 28。卡片贴屏幕右边，宽度随出品方名字长短变化，
+     写死 padding 对不齐，所以这里量出实际 avatar 左缘写进 --pc-head-left。 */
+  const page = slot.closest('.detail-v2');
+  if (page) requestAnimationFrame(() => {
+    const body = slot.querySelector('.dpcard-body');
+    const copy = slot.closest('.detail-copy');
+    if (!body || !copy) return;
+    /* avatar 左缘(视口坐标) = body 左缘 - 28（圆心压在矩形左边缘、直径56）。
+       head 的 padding-left 相对 .detail-copy 内容框，而 copy 自身还有左 padding，
+       所以要扣掉 copy 的 padding-left，标题左缘才会真的落在 avatar 左缘。 */
+    const copyPad = parseFloat(getComputedStyle(copy).paddingLeft) || 0;
+    const target = body.getBoundingClientRect().left - 28 - copy.getBoundingClientRect().left - copyPad;
+    if (target > 0) page.style.setProperty('--pc-head-left', Math.round(target) + 'px');
+  });
 }
 
 function renderDetailExtras(host, result, data) {
@@ -6918,12 +6954,6 @@ function showMergeInProgress(id) {
     state.epGroup = Number(epGroup.dataset.epGroup) || 0;
     state.epPickerOpen = false;
     paintEpisodeSection();
-    return;
-  }
-  const producerOpen = event.target.closest('[data-producer-open]');
-  if (producerOpen) {
-    const producer = state.detailProducer;
-    if (producer && producer.name) openProducerPanel(producer.name, producer.mediaId || '', state.detail || null);
     return;
   }
   const episode = event.target.closest('[data-episode]');
