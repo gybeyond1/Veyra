@@ -3652,10 +3652,34 @@ function loadCastAvatar(img) {
     if (img.isConnected && img.dataset.avatar === url) img.src = src;
   }).catch(() => { img.style.visibility = 'hidden'; });
 }
-function showActorDetail(a) {
+/**
+ * 参演作品归族：剧名主体（剥掉「第N季」/集数/标点）4 字以上且相同的合成一个合集，
+ * 组内季号升序（第一季在前、旧到新），只有一季的降级为单卡。
+ * 归族键用 relatedBase（与搜索页同源），保证「聚宝仙盆之…真BOSS」各季归到一起。
+ */
+function groupCastWorks(works) {
+  const groups = new Map();
+  const entries = [];
+  works.forEach((w, idx) => {
+    const base = relatedBase(w.title);
+    if (!base || base.length < 4) { entries.push({ kind: 'single', w, idx }); return; }
+    if (!groups.has(base)) groups.set(base, { base, items: [], order: idx });
+    groups.get(base).items.push({ w, season: relatedSeason(w) || 0, idx });
+  });
+  groups.forEach(g => {
+    if (g.items.length <= 1) { entries.push({ kind: 'single', w: g.items[0].w, idx: g.items[0].idx }); return; }
+    /* 旧到新：季号升序；无季号（第1季省略写法）排最前，同季号按原顺序 */
+    g.items.sort((a, b) => (a.season || 0) - (b.season || 0) || a.idx - b.idx);
+    entries.push({ kind: 'series', base: g.base, items: g.items, idx: g.order });
+  });
+  entries.sort((a, b) => a.idx - b.idx);
+  return entries;
+}
+
+function showActorDetail(a, restoreSeriesIdx) {
   const ov = document.getElementById('cast-overlay');
   /* 记住当前弹的是谁：从卡片里的作品跳详情 B 时压栈，返回 A 时据此恢复卡片 */
-  if (ov) ov._actor = a;
+  if (ov) { ov._actor = a; ov._seriesIdx = (restoreSeriesIdx == null ? null : restoreSeriesIdx); }
   document.getElementById('cast-title').textContent = a.name || '';
   document.getElementById('cast-detail-duty').textContent = a.duty ? a.duty : (a.role ? '饰 ' + a.role : '');
   document.getElementById('cast-detail-intro').textContent = a.intro || '暂无简介';
@@ -3672,37 +3696,79 @@ function showActorDetail(a) {
   } else av.style.visibility = 'hidden';
   const host = document.getElementById('cast-detail-works');
   const worksKey = (a.uid || '') + '|' + (a.encId || '');
+  /* 点作品卡进详情：读已解码封面的 currentSrc 做种子，首帧出标题+封面不闪灰底 */
+  const bindWorkCard = (el, w) => {
+    el.onclick = () => {
+      const sid = String(w.seriesId || '');
+      if (!/^\d+$/.test(sid)) return;
+      const workImg = el.querySelector('img[data-cover]');
+      const coverSrc = workImg && workImg.naturalWidth ? (workImg.currentSrc || workImg.src || '') : '';
+      goDetail(sid, null, {
+        id: Number(sid), title: String(w.title || ''),
+        cover: workImg?.dataset.cover || String(w.cover || ''), coverSrc
+      });
+    };
+  };
+  const singleCardHtml = w => {
+    const cover = String(w.cover || '').replace(/"/g, '&quot;');
+    const sid = String(w.seriesId || '');
+    return `<button class="cast-work" type="button"${/^\d+$/.test(sid) ? ` data-sid="${sid}"` : ''}>`
+      + `<img data-cover="${cover}" alt="">`
+      + `<span class="cw-title">${esc(w.title || '')}</span>`
+      + (w.copyright || w.subTitle ? `<span class="cw-sub">${esc(w.copyright || w.subTitle)}</span>` : '')
+      + `</button>`;
+  };
+  /* 合集卡：封面用第一季（组已按旧到新排），标题是剧名主体，角标共 N 季 */
+  const seriesCardHtml = entry => {
+    const head = entry.items[0].w;
+    const cover = String(head.cover || '').replace(/"/g, '&quot;');
+    return `<button class="cast-work cast-series" type="button" data-series="${entry.idx}">`
+      + `<img data-cover="${cover}" alt="">`
+      + `<span class="cw-series-badge">合集 · ${entry.items.length} 季</span>`
+      + `<span class="cw-title">${esc(stripSeasonTitle(head.title))}</span>`
+      + `</button>`;
+  };
   const paintWorks = works => {
     if (!works.length) { host.innerHTML = '<p class="cast-none">暂无参演作品</p>'; return; }
-    host.innerHTML = works.map(w => {
-      // 参演作品封面是带签名的 CDN 图（部分含 HEIC），WebView 直塞 src 会裂图；
-      // 统一用 data-cover 走 api('cover') 桥接，与全站封面同一套解码/缓存。
-      const cover = String(w.cover || '').replace(/"/g, '&quot;');
-      const sid = String(w.seriesId || '');
-      return `<button class="cast-work" type="button"${/^\d+$/.test(sid) ? ` data-sid="${sid}"` : ''}>`
-        + `<img data-cover="${cover}" alt="">`
-        + `<span class="cw-title">${esc(w.title || '')}</span>`
-        + (w.copyright || w.subTitle ? `<span class="cw-sub">${esc(w.copyright || w.subTitle)}</span>` : '')
-        + `</button>`;
-    }).join('');
+    const entries = groupCastWorks(works);
+    host.innerHTML = entries.map(e => e.kind === 'series' ? seriesCardHtml(e) : singleCardHtml(e.w)).join('');
     paintCoversIn(host);
-    host.querySelectorAll('.cast-work[data-sid]').forEach(el => {
-      const sid = el.dataset.sid;
+    host.querySelectorAll('.cast-work[data-sid]').forEach((el, i) => {
+      const w = works.find(x => String(x.seriesId || '') === el.dataset.sid);
+      if (w) bindWorkCard(el, w);
+    });
+    host.querySelectorAll('.cast-series').forEach(el => {
       el.onclick = () => {
-        /* 复用首页点进详情那条「零等待」路：点击这一刻才读作品卡里已解码封面的
-           currentSrc（paintCoversIn 是异步的，绑定时还没有 naturalWidth），连同标题/封面 URL
-           一起作为种子传给详情，首帧直接出标题+封面，不再闪灰底骨架「剧集 <id>」。 */
-        const workImg = el.querySelector('img[data-cover]');
-        const coverSrc = workImg && workImg.naturalWidth ? (workImg.currentSrc || workImg.src || '') : '';
-        /* 不在这里关卡片：goDetail 压详情栈时会记下 castOpen 再关，
-           返回到这部剧时 restoreDetailFromStack 原样恢复卡片（含作品列表）。 */
-        goDetail(sid, null, {
-          id: Number(sid),
-          title: el.querySelector('.cw-title')?.textContent || '',
-          cover: workImg?.dataset.cover || '',
-          coverSrc
-        });
+        const entry = entries.find(e => e.kind === 'series' && String(e.idx) === el.dataset.series);
+        if (entry) paintSeries(entry);
       };
+    });
+    /* 从合集里点季进新剧再返回：恢复展开态（首次进入 _seriesIdx 为 null，正常显示网格） */
+    if (ov._seriesIdx != null) {
+      const restore = entries.find(e => e.kind === 'series' && e.idx === ov._seriesIdx);
+      if (restore) paintSeries(restore);
+    }
+  };
+  /* 展开合集：列出该系列各季（第一季在前），顶部返回条回作品网格 */
+  const paintSeries = entry => {
+    ov._seriesIdx = entry.idx;
+    const head = entry.items[0].w;
+    host.innerHTML = `<div class="cast-series-head"><button type="button" class="cast-series-back">‹ 返回</button>`
+      + `<span>${esc(stripSeasonTitle(head.title))} · 共 ${entry.items.length} 季</span></div>`
+      + `<div class="cast-series-seasons">${entry.items.map((it, n) => {
+          const cover = String(it.w.cover || '').replace(/"/g, '&quot;');
+          const sid = String(it.w.seriesId || '');
+          return `<button class="cast-work" type="button"${/^\d+$/.test(sid) ? ` data-sid="${sid}"` : ''}>`
+            + `<img data-cover="${cover}" alt="">`
+            + `<span class="cw-title">第 ${it.season || n + 1} 季</span>`
+            + (it.w.subTitle ? `<span class="cw-sub">${esc(it.w.subTitle)}</span>` : '')
+            + `</button>`;
+        }).join('')}</div>`;
+    paintCoversIn(host);
+    host.querySelector('.cast-series-back').onclick = () => { ov._seriesIdx = null; paintWorks(castWorksCache.get(worksKey) || []); };
+    host.querySelectorAll('.cast-series-seasons .cast-work[data-sid]').forEach(el => {
+      const w = entry.items.find(it => String(it.w.seriesId || '') === el.dataset.sid);
+      if (w) bindWorkCard(el, w.w);
     });
   };
   const cachedWorks = castWorksCache.get(worksKey);
@@ -5084,10 +5150,11 @@ async function goDetail(id, trigger, seed) {
        返回 A 时要把卡片原样恢复（用户是「从卡片点进另一部剧」，不是关掉卡片）。 */
     const castWasOpen = Boolean(castOverlay && !castOverlay.hidden);
     const castActor = castWasOpen ? (castOverlay._actor || null) : null;
+    const castSeriesIdx = castWasOpen ? (castOverlay._seriesIdx ?? null) : null;
     state.detailStack.push({
       detail: state.detail, sourceItem: state.sourceItem, sourceGroup: state.sourceGroup,
       sourceQueue: [...state.sourceQueue], scrollTop: scroll.scrollTop, bookmarked: state.bookmarked,
-      castWasOpen, castActor
+      castWasOpen, castActor, castSeriesIdx
     });
     /* 转场层只服务「列表 → 详情」那一次，详情之间互跳时它已无意义 */
     detailCard?.dispose();
@@ -5188,7 +5255,7 @@ function restoreDetailFromStack() {
   /* 从演员卡片里的作品跳进来又返回：卡片要原样留在 A 页，不能跟着一起关掉。
      showActorDetail 会重取作品列表（走 cast 缓存，基本无感），头像走 avatarDataCache 直出。 */
   if (snapshot.castWasOpen && snapshot.castActor && castOverlay) {
-    showActorDetail(snapshot.castActor);
+    showActorDetail(snapshot.castActor, snapshot.castSeriesIdx ?? null);
   }
   /* 压栈时那部剧还没加载完（用户点得快）：先按已有的画出来，再补一次完整数据 */
   if (!asArray(state.detail?.episodes).length) {

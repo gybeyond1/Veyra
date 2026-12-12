@@ -1277,3 +1277,10 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
    之前用 outline 就是为了躲 overflow 裁切，现在 .cast-works 已不裁，box-shadow 四边完整。 */
 .cast-work.is-focused{position:relative;z-index:2;box-shadow:0 0 0 .35rem var(--halo,rgba(18,227,200,.35)),0 0 0 .7rem var(--focus,#12e3c8)}
 .cast-work:disabled{opacity:.45}
+/* 参演作品合集：同系列合成一张卡，右上角标共 N 季 */
+.cast-work.cast-series{position:relative}
+.cs-badge{position:absolute;top:.8rem;right:.8rem;padding:.2rem .7rem;border-radius:.6rem;background:rgba(0,0,0,.62);color:#fff;font-size:1.2rem;line-height:1.4;white-space:nowrap;z-index:1}
+/* 展开合集：返回条占满一行，下面各季自己排 5 列（老内核用 grid-column-gap，不用 flex gap） */
+.cast-series-head{grid-column:1 / -1;display:flex;align-items:center;font-size:1.8rem;color:rgba(255,255,255,.7);margin-bottom:.4rem}
+.cast-series-back{border:0;background:rgba(128,128,128,.22);color:var(--text);border-radius:.8rem;padding:.6rem 1.6rem;font-size:1.6rem;cursor:pointer;margin-right:1.6rem}
+.cast-series-seasons{grid-column:1 / -1;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-column-gap:1.6rem;grid-row-gap:1.6rem}

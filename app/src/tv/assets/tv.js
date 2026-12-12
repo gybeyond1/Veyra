@@ -3612,38 +3612,91 @@ function openCastPanel(index) {
     }
     /* 有作品才切到 5 列 grid 均铺整行；无作品时保持 block 让状态文字正常占位 */
     host.classList.add('has-works');
-    host.innerHTML = works.map(function (w, wi) {
-      var cover = String(w.cover || '').replace(/"/g, '&quot;');
-      var sid = String(w.seriesId || '');
-      var title = String(w.title || '').replace(/"/g, '&quot;');
-      var dis = /^\d+$/.test(sid) ? '' : ' disabled';
-      /* 把封面/标题带在卡上：点进新剧时作为 seed 传给 openDetail。
-         详情接口的 cover 常是「非空但坏」的 URL，没有 seed 覆盖新剧大图和模糊底就一起黑。 */
-      return '<button type="button" class="cast-work" data-focusable data-key="castw:' + wi + '" data-sid="' + sid + '"'
-        + ' data-cover="' + cover + '" data-title="' + title + '"' + dis + '>'
-        /* 作品封面是 p*-reading-sign 的带签名 heic，浏览器直连必挂（防盗链+heic 格式），
-           之前直接塞 src 结果就是灰块。改成 data-cover + paintCovers 走原生解密管线，
-           跟制作方/相关作品面板同一套；按钮自身的 data-cover 仍留原始 URL 做进新剧的 seed。 */
-        + '<img data-cover="' + cover + '" data-cover-w="300" alt="">'
-        + '<span class="name">' + esc(w.title || '') + '</span></button>';
-    }).join('');
-    /* 解密填充作品封面（老内核整批填、新内核按可视区填），不填就是一片灰块 */
-    paintCovers(host);
-    var btns = host.querySelectorAll('[data-sid]');
-    for (var i = 0; i < btns.length; i++) {
-      btns[i].onclick = (function (b) { return function () {
+    var entries = groupCastWorksTv(works);
+
+    /* 作品卡点击：封面/标题作为 seed 传给 openDetail，进新剧前压返回栈 */
+    var bindWork = function (b) {
+      b.onclick = function () {
         if (!/^\d+$/.test(b.dataset.sid)) return;
-        /* 从详情浮层点进另一部剧 = 往下走一层：整页连同这张弹窗存进返回栈，
-           返回时原样铺回（弹窗不关、焦点回到这张卡），不是直接删弹窗掉回首页。 */
         openCastWork(b.dataset.sid, {
           cover: b.dataset.cover || '', title: b.dataset.title || '',
           key: b.dataset.key || 'castw:0'
         });
-      }; })(btns[i]);
-    }
+      };
+    };
+    var singleHtml = function (w, key) {
+      var cover = String(w.cover || '').replace(/"/g, '&quot;');
+      var sid = String(w.seriesId || '');
+      var title = String(w.title || '').replace(/"/g, '&quot;');
+      var dis = /^\d+$/.test(sid) ? '' : ' disabled';
+      return '<button type="button" class="cast-work" data-focusable data-key="' + key + '" data-sid="' + sid + '"'
+        + ' data-cover="' + cover + '" data-title="' + title + '"' + dis + '>'
+        + '<img data-cover="' + cover + '" data-cover-w="300" alt="">'
+        + '<span class="name">' + esc(w.title || '') + '</span></button>';
+    };
+    /* 合集卡：封面用第一季，标题是剧名主体，角标共 N 季 */
+    var seriesHtml = function (e, key) {
+      var head = e.items[0].w;
+      var cover = String(head.cover || '').replace(/"/g, '&quot;');
+      return '<button type="button" class="cast-work cast-series" data-focusable data-key="' + key + '"'
+        + ' data-series="' + e.idx + '" data-cover="' + cover + '">'
+        + '<img data-cover="' + cover + '" data-cover-w="300" alt="">'
+        + '<span class="cs-badge">合集 · ' + e.items.length + ' 季</span>'
+        + '<span class="name">' + esc(stripSeasonTitleTv(head.title)) + '</span></button>';
+    };
+    var paintGrid = function () {
+      var html = '';
+      for (var i = 0; i < entries.length; i++) {
+        var e = entries[i];
+        html += e.kind === 'series' ? seriesHtml(e, 'casts:' + e.idx) : singleHtml(e.w, 'castw:' + e.idx);
+      }
+      host.innerHTML = html;
+      paintCovers(host);
+      var btns = host.querySelectorAll('[data-sid]');
+      for (var i2 = 0; i2 < btns.length; i2++) bindWork(btns[i2]);
+      var sers = host.querySelectorAll('.cast-series');
+      for (var j = 0; j < sers.length; j++) {
+        sers[j].onclick = (function (b) { return function () {
+          var e = null;
+          for (var m = 0; m < entries.length; m++) if (entries[m].kind === 'series' && String(entries[m].idx) === b.dataset.series) e = entries[m];
+          if (e) paintSeries(e);
+        }; })(sers[j]);
+      }
+      return host.querySelector('[data-focusable]:not([disabled])');
+    };
+    /* 展开合集：返回按钮 + 各季（第一季在前），遥控器焦点可进每一项 */
+    var paintSeries = function (e) {
+      var head = e.items[0].w;
+      var html = '<div class="cast-series-head">'
+        + '<button type="button" class="cast-series-back" data-focusable data-key="cast:series-back">‹ 返回</button>'
+        + '<span>' + esc(stripSeasonTitleTv(head.title)) + ' · 共 ' + e.items.length + ' 季</span></div>'
+        + '<div class="cast-series-seasons">';
+      for (var n = 0; n < e.items.length; n++) {
+        var it = e.items[n];
+        var cover = String(it.w.cover || '').replace(/"/g, '&quot;');
+        var sid = String(it.w.seriesId || '');
+        var title = String(it.w.title || '').replace(/"/g, '&quot;');
+        var dis = /^\d+$/.test(sid) ? '' : ' disabled';
+        html += '<button type="button" class="cast-work" data-focusable data-key="casts:' + e.idx + ':s' + n + '"'
+          + ' data-sid="' + sid + '" data-cover="' + cover + '" data-title="' + title + '"' + dis + '>'
+          + '<img data-cover="' + cover + '" data-cover-w="300" alt="">'
+          + '<span class="name">第 ' + (it.season || n + 1) + ' 季</span></button>';
+      }
+      html += '</div>';
+      host.innerHTML = html;
+      paintCovers(host);
+      var back = host.querySelector('.cast-series-back');
+      back.onclick = function () { var f = paintGrid(); if (f && castPanel === layer) { state.focusKey = f.dataset.key; focusElement(f, false); } };
+      var btns = host.querySelectorAll('[data-sid]');
+      for (var i3 = 0; i3 < btns.length; i3++) bindWork(btns[i3]);
+      var firstSea = host.querySelector('.cast-series-seasons [data-focusable]:not([disabled])');
+      if (firstSea && castPanel === layer) { state.focusKey = firstSea.dataset.key; focusElement(firstSea, false); }
+      else if (back && castPanel === layer) { state.focusKey = 'cast:series-back'; focusElement(back, false); }
+    };
+
+    var first = paintGrid();
     /* 焦点落在弹窗主体里的第一张可用作品，用户一眼能看到高亮。
        全是禁用项（sid 非数字）时退回面板本身。 */
-    var first = host.querySelector('[data-focusable]:not([disabled])');
     if (first && castPanel === layer) { state.focusKey = first.dataset.key; focusElement(first, false); }
     else if (panelEl && castPanel === layer) { state.focusKey = 'cast:panel'; focusElement(panelEl, false); }
   }).catch(function () {
@@ -3711,6 +3764,29 @@ function relatedSeason(item) {
   if (text[0] === '十') return 10 + (TV_CN_DIGITS[text[1]] || 0);
   if (text[1] === '十') return (TV_CN_DIGITS[text[0]] || 0) * 10 + (TV_CN_DIGITS[text[2]] || 0);
   return 0;
+}
+
+/* 参演作品归族：剧名主体（剥季号/集数/标点）4 字以上且相同的合成一个合集，
+   组内季号升序（第一季在前、旧到新），只有一季的降级为单卡。与手机端同源。 */
+function groupCastWorksTv(works) {
+  var groups = {};
+  var keys = [];
+  var entries = [];
+  for (var i = 0; i < works.length; i++) {
+    var w = works[i];
+    var base = relatedBase(w.title);
+    if (!base || base.length < 4) { entries.push({ kind: 'single', w: w, idx: i }); continue; }
+    if (!groups[base]) { groups[base] = { base: base, items: [], order: i }; keys.push(base); }
+    groups[base].items.push({ w: w, season: relatedSeason(w) || 0, idx: i });
+  }
+  for (var k = 0; k < keys.length; k++) {
+    var g = groups[keys[k]];
+    if (g.items.length <= 1) { entries.push({ kind: 'single', w: g.items[0].w, idx: g.items[0].idx }); continue; }
+    g.items.sort(function (a, b) { return (a.season || 0) - (b.season || 0) || a.idx - b.idx; });
+    entries.push({ kind: 'series', base: g.base, items: g.items, idx: g.order });
+  }
+  entries.sort(function (a, b) { return a.idx - b.idx; });
+  return entries;
 }
 
 function sameIpBase(a, b) {

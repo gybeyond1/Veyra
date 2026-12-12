@@ -1537,3 +1537,10 @@ html[data-mode=private] .detail-cast-section{display:none}
 .cast-work img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:calc(9px * var(--corner-scale,1));background:var(--panel)}
 .cast-work .cw-title{font-size:12px;line-height:1.35;margin-top:5px;white-space:normal;overflow-wrap:anywhere;word-break:break-all}
 .cast-work .cw-sub{font-size:11px;color:var(--muted);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 参演作品合集：同系列合成一张封面卡，右上角标共 N 季 */
+.cast-work.cast-series{position:relative}
+.cw-series-badge{position:absolute;top:6px;right:6px;padding:2px 6px;border-radius:6px;background:rgba(0,0,0,.62);color:#fff;font-size:10px;line-height:1.4;white-space:nowrap}
+/* 展开合集后的返回条 + 各季网格 */
+.cast-series-head{grid-column:1/-1;display:flex;align-items:center;gap:10px;padding:2px 0 6px;font-size:12px;color:var(--muted)}
+.cast-series-back{border:0;background:rgba(128,128,128,.16);color:var(--text);border-radius:8px;padding:5px 12px;font-size:12px;-webkit-tap-highlight-color:transparent}
+.cast-series-seasons{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:11px}

@@ -1813,6 +1813,13 @@ input::placeholder {
 .actor-intro { color: var(--mut, #a1a1a6); font-size: 13px; line-height: 1.7; margin: 14px 0; }
 .actor-subhead { font-size: 14px; margin: 8px 0 12px; }
 .actor-works { max-height: 46vh; overflow-y: auto; }
+/* 参演作品合集：同系列合成一张卡，右上角标共 N 季 */
+.related-card.cast-series { position: relative; }
+.cast-series-cover { display: block; }
+.cs-badge { position: absolute; top: 6px; right: 6px; padding: 2px 7px; border-radius: 6px; background: rgba(0,0,0,.62); color: #fff; font-size: 10px; line-height: 1.4; white-space: nowrap; z-index: 1; }
+/* 展开合集：返回条 + 各季 */
+.cast-series-head { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--mut, #a1a1a6); margin-bottom: 10px; }
+.cast-series-back { border: 1px solid var(--line, rgba(128,128,128,.3)); background: var(--panel, rgba(128,128,128,.15)); color: var(--text, inherit); border-radius: 8px; padding: 5px 12px; font-size: 12px; cursor: pointer; }
 .episodes {
   display: flex;
   flex-direction: column;

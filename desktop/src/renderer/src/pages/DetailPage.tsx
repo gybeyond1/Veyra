@@ -116,6 +116,50 @@ function ProducerWorksModal({ producer, onClose, onOpen }: {
   );
 }
 
+/* ---- 参演作品归族：剧名主体 4 字以上相同的合成一个合集，组内季号升序（旧到新） ---- */
+const WG_CN: Record<string, number> = { 一:1,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10 };
+function wgBase(title: string): string {
+  return String(title || '')
+    .replace(/[（(【[]?[全共]?\s*[0-9]{1,4}\s*集[)）】\]]?/g, '')
+    .replace(/第\s*[0-9一二三四五六七八九十百]{1,3}\s*[季部期篇]/g, '')
+    .replace(/[\s·・:：;；,，.。、!！?？\-—_|/\\"'“”‘’（）()《》【】\[\]…～]/g, '')
+    .toLowerCase();
+}
+function wgSeason(w: CastWork): number {
+  const t = String(w.title || '');
+  const d = t.match(/第\s*([0-9]{1,2})\s*[季部期篇]/);
+  if (d) return Number(d[1]);
+  const c = t.match(/第\s*([一二三四五六七八九十]{1,3})\s*[季部期篇]/);
+  if (!c) return 0;
+  const s = c[1];
+  if (s === '十') return 10;
+  if (s.length === 1) return WG_CN[s] || 0;
+  if (s[0] === '十') return 10 + (WG_CN[s[1]] || 0);
+  if (s[1] === '十') return (WG_CN[s[0]] || 0) * 10 + (WG_CN[s[2]] || 0);
+  return 0;
+}
+function wgStrip(title: string): string {
+  return String(title || '').replace(/\s*第\s*[0-9零〇一二两兩三四五六七八九十百]{1,3}\s*[季部](?=\s*[：:，,、]|\s*$)/g, '').replace(/\s*[：:]\s*$/, '').trim() || String(title || '系列');
+}
+type WorkEntry = { kind: 'single'; w: CastWork; idx: number } | { kind: 'series'; base: string; items: { w: CastWork; season: number; idx: number }[]; idx: number };
+function groupCastWorks(works: CastWork[]): WorkEntry[] {
+  const groups = new Map<string, { base: string; items: { w: CastWork; season: number; idx: number }[]; order: number }>();
+  const entries: WorkEntry[] = [];
+  works.forEach((w, idx) => {
+    const base = wgBase(w.title);
+    if (!base || base.length < 4) { entries.push({ kind: 'single', w, idx }); return; }
+    if (!groups.has(base)) groups.set(base, { base, items: [], order: idx });
+    groups.get(base)!.items.push({ w, season: wgSeason(w) || 0, idx });
+  });
+  groups.forEach(g => {
+    if (g.items.length <= 1) { entries.push({ kind: 'single', w: g.items[0].w, idx: g.items[0].idx }); return; }
+    g.items.sort((a, b) => (a.season || 0) - (b.season || 0) || a.idx - b.idx);
+    entries.push({ kind: 'series', base: g.base, items: g.items, idx: g.order });
+  });
+  entries.sort((a, b) => a.idx - b.idx);
+  return entries;
+}
+
 /** 演员详情弹窗：圆形头像 + 简介 + 参演作品（漫剧按 uid、真人剧按 encId 取作品） */
 function ActorModal({ actor, contentType, onClose, onOpen }: {
   actor: CastActor;
@@ -125,10 +169,13 @@ function ActorModal({ actor, contentType, onClose, onOpen }: {
 }) {
   const [works, setWorks] = useState<CastWork[]>([]);
   const [loading, setLoading] = useState(true);
+  /** 当前展开的合集（null = 作品网格；否则列出该系列各季，旧到新） */
+  const [openSeries, setOpenSeries] = useState<Extract<WorkEntry, { kind: 'series' }> | null>(null);
   useEffect(() => {
     let alive = true;
     setLoading(true);
     setWorks([]);
+    setOpenSeries(null);
     call<CastWork[]>('catalog.castWorks', { uid: actor.uid, encId: actor.encId })
       .then((res) => { if (alive && Array.isArray(res)) setWorks(res); })
       .catch(() => undefined)
@@ -136,6 +183,24 @@ function ActorModal({ actor, contentType, onClose, onOpen }: {
     return () => { alive = false; };
   }, [actor.uid, actor.encId]);
   const label = actor.duty ? actor.duty : (actor.role ? `饰 ${actor.role}` : '');
+  const openWork = (w: CastWork) => {
+    if (!/^\d+$/.test(w.seriesId)) return;
+    onOpen(w.seriesId, { title: w.title, cover: w.cover, description: w.copyright ? `制作方：${w.copyright}` : '' });
+  };
+  const workCard = (w: CastWork, i: number, title?: string) => (
+    <button
+      key={i}
+      type="button"
+      className="related-card"
+      disabled={!/^\d+$/.test(w.seriesId)}
+      onClick={() => openWork(w)}
+    >
+      <Cover src={w.cover} alt={w.title} />
+      <MarqueeTitle text={title || w.title} />
+      {(w.copyright || w.subTitle) && <span className="related-sub">{w.copyright || w.subTitle}</span>}
+    </button>
+  );
+  const entries = groupCastWorks(works);
   return (
     <div className="pw-mask" onClick={onClose}>
       <div className="pw-panel actor-panel" onClick={(e) => e.stopPropagation()}>
@@ -149,22 +214,28 @@ function ActorModal({ actor, contentType, onClose, onOpen }: {
         </div>
         <p className="actor-intro">{actor.intro || '暂无简介'}</p>
         <h4 className="actor-subhead">参演作品</h4>
-        <div className="pw-grid actor-works">
-          {works.map((w, i) => (
-            <button
-              key={i}
-              type="button"
-              className="related-card"
-              disabled={!/^\d+$/.test(w.seriesId)}
-              onClick={() => onOpen(w.seriesId, { title: w.title, cover: w.cover, description: w.copyright ? `制作方：${w.copyright}` : '' })}
-            >
-              <Cover src={w.cover} alt={w.title} />
-              <MarqueeTitle text={w.title} />
-              {(w.copyright || w.subTitle) && <span className="related-sub">{w.copyright || w.subTitle}</span>}
-            </button>
-          ))}
-          {!loading && works.length === 0 && <p className="comments-tip">暂无参演作品</p>}
-        </div>
+        {openSeries ? (
+          <>
+            <div className="cast-series-head">
+              <button type="button" className="cast-series-back" onClick={() => setOpenSeries(null)}>‹ 返回</button>
+              <span>{wgStrip(openSeries.items[0].w.title)} · 共 {openSeries.items.length} 季</span>
+            </div>
+            <div className="pw-grid actor-works">
+              {openSeries.items.map((it, n) => workCard(it.w, n, `第 ${it.season || n + 1} 季`))}
+            </div>
+          </>
+        ) : (
+          <div className="pw-grid actor-works">
+            {entries.map((e, i) => e.kind === 'series' ? (
+              <button key={i} type="button" className="related-card cast-series" onClick={() => setOpenSeries(e)}>
+                <span className="cast-series-cover"><Cover src={e.items[0].w.cover} alt={e.items[0].w.title} /></span>
+                <span className="cs-badge">合集 · {e.items.length} 季</span>
+                <MarqueeTitle text={wgStrip(e.items[0].w.title)} />
+              </button>
+            ) : workCard(e.w, i))}
+            {!loading && works.length === 0 && <p className="comments-tip">暂无参演作品</p>}
+          </div>
+        )}
       </div>
     </div>
   );

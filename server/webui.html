@@ -186,6 +186,13 @@ a{color:var(--teal)}
 .cast-work:hover .wt.can-scroll .mq-track{animation:cast-mq-loop linear infinite}
 @keyframes cast-mq-loop{from{transform:translateX(0)}to{transform:translateX(var(--mq-dist,-100px))}}
 .cast-work .wc{font-size:11px;color:var(--mut);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 参演作品合集：同系列合成一张卡，右上角标共 N 季 */
+.cast-work.cast-series{position:relative}
+.cs-badge{position:absolute;top:6px;right:6px;padding:2px 7px;border-radius:6px;background:rgba(0,0,0,.62);color:#fff;font-size:10px;line-height:1.4;white-space:nowrap;z-index:1}
+/* 展开合集：返回条 + 各季网格 */
+.cast-series-head{grid-column:1/-1;display:flex;align-items:center;gap:12px;font-size:12px;color:var(--mut)}
+.cast-series-back{border:1px solid var(--line);background:var(--panel);color:var(--text);border-radius:8px;padding:5px 12px;font-size:12px;cursor:pointer}
+.cast-series-seasons{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fill,minmax(88px,1fr));gap:12px}
 .ep-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(60px,1fr));gap:8px;margin-top:16px}
 .ep-toolbar{display:flex;align-items:center;gap:12px;margin-top:16px;flex-wrap:wrap}
 .ep-toolbar .chk-all{font-size:13px;color:var(--mut);display:flex;align-items:center;gap:6px}
@@ -1946,6 +1953,50 @@ function renderCast(actors,contentType){
     btn.onclick=()=>openActor(actors[+btn.dataset.i]);
   });
 }
+/* ---- 参演作品归族：剧名主体 4 字以上相同的合成一个合集，组内季号升序（旧到新） ---- */
+const WG_CN={一:1,二:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10};
+function wgBase(title){
+  return String(title||'')
+    .replace(/[（(【[]?[全共]?\s*[0-9]{1,4}\s*集[)）】\]]?/g,'')
+    .replace(/第\s*[0-9一二三四五六七八九十百]{1,3}\s*[季部期篇]/g,'')
+    .replace(/[\s·・:：;；,，.。、!！?？\-—_|/\\"'“”‘’（）()《》【】\[\]…～]/g,'')
+    .toLowerCase();
+}
+function wgSeason(item){
+  const direct=Number(item&&item.seasonIndex)||0;
+  if(direct>0)return direct;
+  const t=String((item&&item.title)||'');
+  const d=t.match(/第\s*([0-9]{1,2})\s*[季部期篇]/);
+  if(d)return Number(d[1]);
+  const c=t.match(/第\s*([一二三四五六七八九十]{1,3})\s*[季部期篇]/);
+  if(!c)return 0;
+  const s=c[1];
+  if(s==='十')return 10;
+  if(s.length===1)return WG_CN[s]||0;
+  if(s[0]==='十')return 10+(WG_CN[s[1]]||0);
+  if(s[1]==='十')return (WG_CN[s[0]]||0)*10+(WG_CN[s[2]]||0);
+  return 0;
+}
+function wgStrip(title){
+  return String(title||'').replace(/\s*第\s*[0-9零〇一二两兩三四五六七八九十百]{1,3}\s*[季部](?=\s*[：:，,、]|\s*$)/g,'').replace(/\s*[：:]\s*$/,'').trim()||String(title||'系列');
+}
+function groupCastWorksWeb(works){
+  const groups=new Map(),entries=[];
+  works.forEach((w,idx)=>{
+    const base=wgBase(w.title);
+    if(!base||base.length<4){entries.push({kind:'single',w,idx});return}
+    if(!groups.has(base))groups.set(base,{base,items:[],order:idx});
+    groups.get(base).items.push({w,season:wgSeason(w)||0,idx});
+  });
+  groups.forEach(g=>{
+    if(g.items.length<=1){entries.push({kind:'single',w:g.items[0].w,idx:g.items[0].idx});return}
+    g.items.sort((a,b)=>(a.season||0)-(b.season||0)||a.idx-b.idx);
+    entries.push({kind:'series',base:g.base,items:g.items,idx:g.order});
+  });
+  entries.sort((a,b)=>a.idx-b.idx);
+  return entries;
+}
+
 function openActor(a){
   document.getElementById('ca-name').textContent=a.name||'';
   document.getElementById('ca-duty').textContent=a.duty?a.duty:(a.role?('饰 '+a.role):'');
@@ -1961,24 +2012,54 @@ function openActor(a){
   fetch(q).then(x=>x.json()).then(d=>{
     const rows=(d&&d.works)||[];
     if(!rows.length){works.innerHTML='<div style="color:var(--mut);font-size:12px;grid-column:1/-1">暂无参演作品</div>';return}
-    works.innerHTML=rows.map(w=>{
+    const entries=groupCastWorksWeb(rows);
+    const openSid=sid=>{
+      const idx=(_items||[]).findIndex(x=>String(x.id)===String(sid));
+      document.getElementById('cast-overlay').classList.remove('open');
+      if(idx>=0){document.getElementById('detail-overlay').classList.remove('open');openDetail(idx)}
+      else{window.open('https://hongguoduanju.com/detail?series_id='+encodeURIComponent(sid),'_blank')}
+    };
+    const bindWork=el=>{
+      el.onclick=()=>{const sid=el.dataset.sid;if(sid)openSid(sid)};
+    };
+    const cardHtml=(w,title)=>{
       const sid=w.seriesId||'';
       const cover=castAvatarUrl(String(w.cover||'')).replace(/"/g,'&quot;');
       return '<div class="cast-work"'+(sid?' data-sid="'+sid+'"':'')+'>'
         +'<img src="'+cover+'" alt="" loading="lazy" onerror="this.style.visibility=\'hidden\'">'
-        +'<div class="wt"><span class="mq-track"><span class="mq-seg">'+escapeHtml(w.title||'')+'</span></span></div>'
+        +'<div class="wt"><span class="mq-track"><span class="mq-seg">'+escapeHtml(title||w.title||'')+'</span></span></div>'
         +(w.copyright?'<div class="wc">'+escapeHtml(w.copyright)+'</div>':(w.subTitle?'<div class="wc">'+escapeHtml(w.subTitle)+'</div>':''))
         +'</div>';
-    }).join('');
-    initCastMarquee(works);
-    works.querySelectorAll('.cast-work[data-sid]').forEach(el=>{
-      el.onclick=()=>{
-        const idx=(_items||[]).findIndex(x=>String(x.id)===String(el.dataset.sid));
-        document.getElementById('cast-overlay').classList.remove('open');
-        if(idx>=0){document.getElementById('detail-overlay').classList.remove('open');openDetail(idx)}
-        else{window.open('https://hongguoduanju.com/detail?series_id='+encodeURIComponent(el.dataset.sid),'_blank')}
-      };
-    });
+    };
+    const paintGrid=()=>{
+      works.innerHTML=entries.map(e=>{
+        if(e.kind==='single')return cardHtml(e.w);
+        const head=e.items[0].w, cover=castAvatarUrl(String(head.cover||'')).replace(/"/g,'&quot;');
+        return '<div class="cast-work cast-series" data-series="'+e.idx+'">'
+          +'<img src="'+cover+'" alt="" loading="lazy" onerror="this.style.visibility=\'hidden\'">'
+          +'<span class="cs-badge">合集 · '+e.items.length+' 季</span>'
+          +'<div class="wt"><span class="mq-track"><span class="mq-seg">'+escapeHtml(wgStrip(head.title))+'</span></span></div>'
+          +'</div>';
+      }).join('');
+      initCastMarquee(works);
+      works.querySelectorAll('.cast-work[data-sid]').forEach(bindWork);
+      works.querySelectorAll('.cast-series').forEach(el=>{
+        el.onclick=()=>{
+          const e=entries.find(x=>x.kind==='series'&&String(x.idx)===el.dataset.series);
+          if(e)paintSeries(e);
+        };
+      });
+    };
+    const paintSeries=e=>{
+      const head=e.items[0].w;
+      works.innerHTML='<div class="cast-series-head"><button type="button" class="cast-series-back">‹ 返回</button>'
+        +'<span>'+escapeHtml(wgStrip(head.title))+' · 共 '+e.items.length+' 季</span></div>'
+        +'<div class="cast-series-seasons">'+e.items.map((it,n)=>cardHtml(it.w,'第 '+(it.season||n+1)+' 季')).join('')+'</div>';
+      initCastMarquee(works);
+      works.querySelector('.cast-series-back').onclick=paintGrid;
+      works.querySelectorAll('.cast-series-seasons .cast-work[data-sid]').forEach(bindWork);
+    };
+    paintGrid();
   }).catch(()=>{works.innerHTML='<div style="color:var(--mut);font-size:12px">作品加载失败</div>'});
 }
 
