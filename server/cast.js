@@ -158,6 +158,20 @@ async function getCast(seriesId) {
 }
 
 /**
+ * 把带签名的 HEIC 原图地址换成网站列表在用的 JPEG 模板（与端侧 HongguoApi.normalizeCover 同款）。
+ * celebrity/works、commentapi profile 返回的 cover 是 p*-reading-sign.fqnovelpic.com/…~tplv-*.heic
+ * 的带签名 HEIC —— WebView/Chromium 都解不了，换域名 + 换模板即可拿到 200 image/jpeg。
+ * 换不动就原样返回（后面的 cover 桥接还有 ffmpeg/ImageDecoder 兜底）。
+ */
+function normalizeCover(url) {
+  const u = String(url || '').replace(/^http:/, 'https:');
+  const m = u.match(/^https:\/\/(p\d+)-reading-sign\.fqnovelpic\.com(\/.*)$/);
+  if (!m) return u;
+  let path = m[2].split('?')[0].replace(/~tplv-[^/]*$/, '~tplv-shrink:640:0.image');
+  return 'https://' + m[1] + '-novel.byteimg.com' + path;
+}
+
+/**
  * 点头像后取某演员的参演作品。
  * 漫剧角色用 uid 走 commentapi profile；真人剧用 encId 走 celebrity/works。
  * @returns {Array<{title,cover,seriesId,copyright,subTitle,playCnt}>}
@@ -179,7 +193,7 @@ async function getActorWorks(uid, encId) {
         .map(x => x && x.text).filter(Boolean).join('·');
       out.push({
         title,
-        cover: String(c.cover || '').replace(/^http:/, 'https:'),
+        cover: normalizeCover(c.cover),
         seriesId,
         copyright: '',
         subTitle: sub,
@@ -201,7 +215,7 @@ async function getActorWorks(uid, encId) {
         if (!title) continue;
         out.push({
           title,
-          cover: String(v.cover || '').replace(/^http:/, 'https:'),
+          cover: normalizeCover(v.cover),
           seriesId: String(v.series_id || ''),
           copyright: String(v.copyright || ''),
           subTitle: String(v.sub_title || ''),

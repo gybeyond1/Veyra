@@ -1772,11 +1772,11 @@ input::placeholder {
   height: 72px;
   border-radius: 50%;
   object-fit: cover;
-  border: 2px solid var(--line, rgba(255,255,255,.16));
-  background: var(--panel);
-  transition: border-color .15s, transform .1s;
+  border: 0;
+  background: transparent;
+  transition: transform .1s;
 }
-.cast-card:hover .cast-avatar { border-color: var(--accent, #12b8a6); }
+.cast-card:hover .cast-avatar { transform: scale(1.04); }
 .cast-card:active .cast-avatar { transform: scale(.95); }
 .cast-name {
   font-size: 12.5px;
@@ -1806,7 +1806,7 @@ input::placeholder {
   height: 60px;
   border-radius: 50%;
   object-fit: cover;
-  border: 2px solid var(--line, rgba(255,255,255,.16));
+  border: 0;
   flex: none;
 }
 .actor-duty { font-size: 12px; color: var(--text, #f5f5f7); }

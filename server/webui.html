@@ -168,8 +168,8 @@ a{color:var(--teal)}
 .cast-strip{display:flex;gap:14px;overflow-x:auto;overflow-y:hidden;padding:2px 2px 8px;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch}
 .cast-strip::-webkit-scrollbar{height:5px}.cast-strip::-webkit-scrollbar-thumb{background:rgba(255,255,255,.16);border-radius:3px}
 .cast-card{flex:0 0 76px;width:76px;scroll-snap-align:start;background:transparent;border:0;padding:0;cursor:pointer;font-family:inherit;color:var(--text);-webkit-tap-highlight-color:transparent}
-.cast-card img{width:72px;height:72px;border-radius:50%;object-fit:cover;border:2px solid var(--line);display:block;margin:0 auto;transition:border-color .15s,transform .1s;background:var(--panel)}
-.cast-card:hover img{border-color:var(--teal)}.cast-card:active img{transform:scale(.95)}
+.cast-card img{width:72px;height:72px;border-radius:50%;object-fit:cover;border:0;display:block;margin:0 auto;transition:transform .1s;background:transparent}
+.cast-card:hover img{transform:scale(1.04)}.cast-card:active img{transform:scale(.95)}
 .cast-card .cn{font-size:12px;text-align:center;margin-top:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cast-card .cd{font-size:11px;text-align:center;color:var(--text);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cast-card .cd.duty{color:var(--text)}
@@ -622,7 +622,7 @@ body.is-admin .set-row.admin-only{display:flex!important}
   <div class="modal" style="max-width:520px">
     <button class="modal-close" id="btn-close-cast">✕</button>
     <div style="display:flex;gap:15px;align-items:center">
-      <img id="ca-avatar" src="" style="width:64px;height:64px;border-radius:50%;object-fit:cover;flex:none;border:2px solid var(--line)">
+      <img id="ca-avatar" src="" style="width:64px;height:64px;border-radius:50%;object-fit:cover;flex:none;border:0">
       <div style="min-width:0">
         <h2 id="ca-name" style="margin:0 0 4px;font-size:18px"></h2>
         <span id="ca-duty" style="font-size:12px;color:var(--text)"></span>
@@ -852,7 +852,7 @@ body.is-admin .set-row.admin-only{display:flex!important}
       <div id="gate-err" class="lc-err"></div>
       <button type="button" class="login-dl-btn" id="act-download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3"/></svg>下载客户端</button>
       <div class="login-foot">遇到问题？<a href="https://github.com/gybeyond1/Veyra/issues" target="_blank" rel="noopener">联系开发者</a></div>
-      <div class="login-ver">veyra v0.31.192</div>
+      <div class="login-ver">veyra v0.31.193</div>
     </section>
   </div>
 </div>

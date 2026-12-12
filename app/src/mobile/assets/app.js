@@ -3610,14 +3610,17 @@ function showActorDetail(a) {
     const works = asArray(res && res.works);
     if (!works.length) { host.innerHTML = '<p class="cast-none">暂无参演作品</p>'; return; }
     host.innerHTML = works.map(w => {
+      // 参演作品封面是带签名的 CDN 图（部分含 HEIC），WebView 直塞 src 会裂图；
+      // 统一用 data-cover 走 api('cover') 桥接，与全站封面同一套解码/缓存。
       const cover = String(w.cover || '').replace(/"/g, '&quot;');
       const sid = String(w.seriesId || '');
       return `<button class="cast-work" type="button"${/^\d+$/.test(sid) ? ` data-sid="${sid}"` : ''}>`
-        + `<img src="${cover}" alt="" loading="lazy" onerror="this.style.opacity='.2'">`
+        + `<img data-cover="${cover}" alt="">`
         + `<span class="cw-title">${esc(w.title || '')}</span>`
         + (w.copyright || w.subTitle ? `<span class="cw-sub">${esc(w.copyright || w.subTitle)}</span>` : '')
         + `</button>`;
     }).join('');
+    paintCoversIn(host);
     host.querySelectorAll('.cast-work[data-sid]').forEach(el => {
       el.onclick = () => { ov.hidden = true; goDetail(el.dataset.sid); };
     });
