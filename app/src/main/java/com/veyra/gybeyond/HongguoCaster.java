@@ -52,12 +52,10 @@ final class HongguoCaster {
         LinkedHashMap<String, String> v = new LinkedHashMap<>(HongguoV5.DEVICE);
         for (String k : VERSION_KEYS) v.put(k, VER);
         v.put("version_name", VER_NAME);
-        // 换同一台落盘设备，签名头与 query 身份一致
-        try {
-            String[] who = HongguoApi.identity();
-            v.put("iid", who[1]);
-            v.put("device_id", who[0]);
-        } catch (Exception ignored) { }
+        /* 演员表固定用 HongguoV5.DEVICE 里的身份，不覆盖成落盘设备号。
+           实测：用落盘 identity() 请求 video_detail 拿不到 celebrities，
+           真人剧会掉进漫剧兜底，把「沈南乔/陆寒舟」这类角色名错显示成「主演/配角」。
+           后端 cast.js 同样用固定 DEVICE，真机实测能正确拿到 role。 */
         if (extra != null) v.putAll(extra);
         return v;
     }
