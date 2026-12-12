@@ -3146,7 +3146,8 @@ function renderDetail() {
   }
   var data = state.detail;
   loadDetailExtras(String(data.id || ''), data.title || '');
-  loadDetailCast(String(data.id || ''));
+  /* loadDetailCast 要等下面 view.innerHTML 把 [data-cast-block] 渲染出来再调，
+     否则它同步 querySelector 拿到 null 直接 return，cast 接口永远不发、演员表空白。 */
 
   var producerChip = producerChipHtml();
 
@@ -3167,7 +3168,6 @@ function renderDetail() {
     + '<p class="meta">' + esc(data.score || '') + '　' + esc(data.episodeLabel || '') + producerChip + '</p>'
     + (resumeLine ? '<p class="resume-line">' + esc(resumeLine) + '</p>' : '')
     + '<p class="desc">' + esc(data.description || '') + '</p>'
-    + '<div class="detail-cast" data-cast-block hidden><h2 class="cast-title">演员</h2><div class="cast-strip" data-cast-strip></div></div>'
     + '<div class="actions detail-actions">'
     + '<button type="button" class="btn primary" data-focusable data-key="play" data-play="1" data-reserve="' + (!list(data.episodes).length ? '1' : '') + '"' + (state.detailLoading ? ' disabled' : '') + '>' + playText + '</button>'
     + (resume ? restartBtnHtml() : '')
@@ -3176,9 +3176,13 @@ function renderDetail() {
     + '</div>'
     + '<div class="detail-eps" data-eps-block>' + epsBlockHtml() + '</div>'
     + '</div></div>'
+    /* 演员表跨整宽排在选集下面：左缘对齐海报左边、右缘对齐选集右边（整行 detail 宽）。 */
+    + '<div class="detail-cast" data-cast-block hidden><h2 class="cast-title">演员</h2><div class="cast-strip" data-cast-strip></div></div>'
     + relatedHtml
     + '</div>';
   paintCovers(view);
+  /* 演员块刚渲染进 DOM，现在才能拉演员；放上面 innerHTML 之前会拿到 null。 */
+  loadDetailCast(String(data.id || ''));
   /* 一集都没有时别把焦点停在按不动的播放按钮上：挪到「收藏」，
      按下键再由 move() 直接送进相关作品。 */
   if (!list(data.episodes).length && state.focusKey === 'play') state.focusKey = 'bookmark';
@@ -3328,7 +3332,7 @@ function paintEpisodeBlock(focusFirst) {
 function producerChipHtml() {
   var producer = state.detailProducer;
   if (!producer || !producer.name) return '';
-  return '<button type="button" class="btn producer-btn" data-focusable data-key="producer" data-producer="1">制作方 · ' + esc(producer.name) + '</button>';
+  return '<button type="button" class="btn producer-btn" data-focusable data-key="producer" data-producer="1">出品方 · ' + esc(producer.name) + '</button>';
 }
 
 function relatedBlockHtml() {
@@ -3357,7 +3361,7 @@ function paintDetailExtras() {
     var chip = meta.querySelector('[data-producer]');
     var producer = state.detailProducer;
     if (producer && producer.name) {
-      if (chip) chip.textContent = '制作方 · ' + producer.name;
+      if (chip) chip.textContent = '出品方 · ' + producer.name;
       else meta.insertAdjacentHTML('beforeend', producerChipHtml());
     } else if (chip && chip.parentNode) {
       chip.parentNode.removeChild(chip);
