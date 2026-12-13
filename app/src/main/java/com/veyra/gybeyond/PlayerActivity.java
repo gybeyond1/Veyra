@@ -224,6 +224,17 @@ public final class PlayerActivity extends Activity {
     private static final int TV_EP_PAGE = 20;
     private View speedScrim;
     private LinearLayout speedPanel;
+    /* ---- 平板平行侧栏：选集 / 评论双 tab 的常驻容器（手机/TV 不创建） ---- */
+    private LinearLayout sidePanel;
+    private FrameLayout sideContent;
+    private View sideScrim;
+    private TextView sideTabEpisodes;
+    private TextView sideTabComments;
+    private TextView sideSub;
+    private int sideTab;
+    private int sidePanelWidthDp;
+    private boolean sideRail;
+    private boolean sideClosing;
     private JSONArray queue;
     private JSONArray episodes;
     private JSONObject currentItem;
@@ -445,6 +456,8 @@ public final class PlayerActivity extends Activity {
             updateBookmarkButton();
             lastMedia = kept.media;
             resetDanmaku();
+            /* 接管的播放器未必再报一次画幅，平板侧栏/弹幕几何主动重算 */
+            if (tabletMode) updateVideoGeometry(player.getVideoSize());
             engineListener = buildEngineListener(player);
             player.addListener(engineListener);
             activeView.setPlayer(player);
@@ -606,6 +619,8 @@ public final class PlayerActivity extends Activity {
             videoHeight = size.height;
             videoLandscape = (double) size.width * size.pixelWidthHeightRatio >= size.height;
             if (fullscreenMode) applyFullscreenOrientation();
+            /* 平板：真实画幅决定黑边宽度，侧栏形态（常驻栏/抽屉）与弹幕范围随之重算 */
+            if (tabletMode) { updateDanmakuBounds(); refreshSidePanelForm(); }
         }
     }
 
@@ -1034,8 +1049,8 @@ public final class PlayerActivity extends Activity {
                 dp(tabletMode ? 14 : 10), dp(tabletMode ? 14 : 10));
         GradientDrawable background = background(0xF326292A, 13);
         background.setStroke(dp(1), 0xFF796D53);
-        speedPanel.setBackground(background);
-        speedPanel.setElevation(dp(18));
+        speedPanel.setBackground(tabletGlass(background));
+        speedPanel.setElevation(dp(tabletMode ? 28 : 18));
         TextView heading = label("播放速度", tabletMode ? 15 : 13, Color.WHITE);
         heading.setGravity(Gravity.CENTER);
         speedPanel.addView(heading, new LinearLayout.LayoutParams(-1, dp(tabletMode ? 34 : 28)));
@@ -1064,6 +1079,12 @@ public final class PlayerActivity extends Activity {
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         params.bottomMargin = navigationInsetBottom + dp(tabletMode ? 106 : 90);
         root.addView(speedPanel, params);
+        if (tabletMode && animatorsEnabled()) {
+            speedPanel.setAlpha(0f);
+            speedPanel.setTranslationY(dp(10));
+            speedPanel.animate().alpha(1f).translationY(0).setDuration(200)
+                    .setInterpolator(new PathInterpolator(.2f, .8f, .25f, 1f)).start();
+        }
     }
 
     /* ================= 弹幕与分集评论 =================
@@ -1136,7 +1157,17 @@ public final class PlayerActivity extends Activity {
             danmakuView.clear();
             danmakuView.setPosition(0);
         }
-        if (commentPanel != null) closeComments();
+        if (tabletMode && sidePanel != null && !sideClosing) {
+            /* 平板平行侧栏不随切集关闭：选集刷新高亮、评论换成新一集的，
+               边播边选/边看才成立。抽屉形态选集点选时已先关（见 buildSideEpisodes），
+               走到这里还开着的只剩常驻栏与评论抽屉；新集没有对应内容就收栏。 */
+            if (sideTab == SIDE_COMMENTS) {
+                if (currentEpisodeId().isEmpty()) closeSidePanel(); else buildSideComments();
+            } else if (sideTab == SIDE_EPISODES) {
+                if (episodes == null || episodes.length() == 0 || isAiQueue()) closeSidePanel();
+                else buildSideEpisodes();
+            }
+        } else if (commentPanel != null) closeComments();
         /* 第一段固定按 3 分钟估：这时候新一集的时长还没探到，用 player.getDuration() 会拿到上一集的 */
         if (danmakuOn) fetchDanmaku(0, 180_000L);
     }
@@ -1263,6 +1294,7 @@ public final class PlayerActivity extends Activity {
     private void renderDanmakuPanel() {
         /** 选中项会重建整个面板，先把焦点记下来，重建后放回同一个选项上。 */
         String keepTag = null;
+        boolean freshPanel = danmakuPanel == null;
         if (danmakuPanel != null) {
             View focused = danmakuPanel.findFocus();
             if (focused != null && focused.getTag() instanceof String) keepTag = (String) focused.getTag();
@@ -1280,8 +1312,8 @@ public final class PlayerActivity extends Activity {
                 dp(tvMode ? 30 : tabletMode ? 20 : 12), dp(tvMode ? 22 : tabletMode ? 16 : 10));
         GradientDrawable shell = background(0xF326292A, tvMode ? 20 : tabletMode ? 16 : 13);
         shell.setStroke(dp(tvMode ? 2 : 1), 0xFF796D53);
-        panel.setBackground(shell);
-        panel.setElevation(dp(18));
+        panel.setBackground(tabletGlass(shell));
+        panel.setElevation(dp(tabletMode ? 28 : 18));
 
         if (tvMode) {
             /* 电视上先给个标题，不然一屏色块看不出这是干什么的 */
@@ -1373,6 +1405,12 @@ public final class PlayerActivity extends Activity {
             params.bottomMargin = navigationInsetBottom + dp(tabletMode ? 112 : 96);
         }
         root.addView(panel, params);
+        if (tabletMode && freshPanel && animatorsEnabled()) {
+            panel.setAlpha(0f);
+            panel.setTranslationY(dp(10));
+            panel.animate().alpha(1f).translationY(0).setDuration(200)
+                    .setInterpolator(new PathInterpolator(.2f, .8f, .25f, 1f)).start();
+        }
 
         if (tvMode) {
             final String restore = keepTag;
@@ -1399,6 +1437,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private void toggleComments() {
+        if (tabletMode) { openSidePanel(SIDE_COMMENTS); return; }
         if (commentPanel != null) closeComments();
         else openComments();
         revealControls();
@@ -1453,6 +1492,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private void closeComments() {
+        if (tabletMode && sideTab == SIDE_COMMENTS) { closeSidePanel(); return; }
         CommentPanel panel = commentPanel;
         commentPanel = null;
         if (panel == null) {
@@ -1471,6 +1511,312 @@ public final class PlayerActivity extends Activity {
         }
         int width = Math.max(dp(200), panel.getWidth());
         panel.animate().translationX(width).setDuration(160).withEndAction(teardown).start();
+    }
+
+    /* ================= 平板平行侧栏：选集 / 评论 =================
+     *
+     * 短剧是竖屏视频，平板横屏 FIT 播放时两侧黑边各有三四百 dp——黑边本身就是
+     * 一块闲置的侧栏。上一版评论抽屉已经「吃黑边、不挪视频」，这一版把选集也
+     * 并进来，做成一个双 tab 的平行空间：黑边够宽时是无遮罩的常驻栏，视频、
+     * 手势、控件全部照常工作，边播边选集/看评论，切集不关栏、内容跟着集走；
+     * 黑边不够（竖屏、横屏视频、分屏拖窄）时降级为带遮罩的右侧抽屉，tab 与
+     * 内容不丢，旋转回来自动升级回常驻栏。视频永不移动/缩窄，弹幕层不与画面
+     * 脱钩——平行靠的是占用闲置空间，不是切分画面。
+     *
+     * 倍速/弹幕设置/投屏是一次性操作，不进侧栏，仍是浮层，只统一玻璃皮与动效
+     * （tabletGlass + 200ms 同曲线）；播放器没有清晰度面板（单地址取流）。
+     * 手机与 TV 不走这里：showEpisodes/toggleComments/close* 只在 tabletMode
+     * 时分发进来，其余路径逐字不变。 */
+    private static final int SIDE_NONE = 0;
+    private static final int SIDE_EPISODES = 1;
+    private static final int SIDE_COMMENTS = 2;
+
+    /** FIT 后画面实际占宽（dp）；画幅未知（未出首帧）时按占满算，不开常驻栏。 */
+    private float videoDisplayWidthDp() {
+        Configuration config = getResources().getConfiguration();
+        if (videoWidth <= 0 || videoHeight <= 0) return config.screenWidthDp;
+        return Math.min(config.screenWidthDp,
+                config.screenHeightDp * (float) videoWidth / videoHeight);
+    }
+
+    private float videoDisplayHeightDp() {
+        Configuration config = getResources().getConfiguration();
+        if (videoWidth <= 0 || videoHeight <= 0) return config.screenHeightDp;
+        return Math.min(config.screenHeightDp,
+                config.screenWidthDp * (float) videoHeight / videoWidth);
+    }
+
+    /** 右黑边能完整容纳侧栏（栏宽 + 右距 16 + 与画面间隙 ≥12）时的栏宽，0 = 只能抽屉。
+     *  1280×800 竖剧：黑边约 415 → 栏 387；1180×820：黑边约 359 → 栏 331；
+     *  1024×600：黑边约 343 → 抽屉。栏宽上限 400，再宽阅读/选集都用不上。 */
+    private int sideRailWidthDp() {
+        if (!tabletMode) return 0;
+        Configuration config = getResources().getConfiguration();
+        float bar = (config.screenWidthDp - videoDisplayWidthDp()) / 2f;
+        if (bar < 348 || config.screenHeightDp < 480) return 0;
+        return Math.min(400, Math.round(bar) - 28);
+    }
+
+    /** 抽屉宽沿用上一版评论的上限（横屏 440/42%、竖屏 460/58%），选集共用同一宽度。 */
+    private int sideDrawerWidthDp() {
+        Configuration config = getResources().getConfiguration();
+        boolean landscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE;
+        return Math.min(landscape ? 440 : 460,
+                Math.round(config.screenWidthDp * (landscape ? 0.42f : 0.58f)));
+    }
+
+    /** 平板面板统一玻璃皮：深色半透明 + 20dp 圆角 + 一线暖金描边，与前端详情
+     *  平行面板（20px 圆角、深色模糊底）呼应；原生无背景模糊，靠不透明度与描边立形。
+     *  手机调用时原样返回，皮色/圆角/描边逐字不变。 */
+    private GradientDrawable tabletGlass(GradientDrawable drawable) {
+        if (tabletMode) {
+            drawable.setColor(0xF216171B);
+            drawable.setCornerRadius(dp(20));
+            drawable.setStroke(dp(1), 0x59796D53);
+        }
+        return drawable;
+    }
+
+    /** 平板弹幕只飞在画面内：黑边 ≥80dp 时把弹幕层收进画面矩形居中，
+     *  不再穿过黑边、也不会钻到常驻栏底下消失。手机/TV 不动（全屏层）。 */
+    private void updateDanmakuBounds() {
+        if (!tabletMode || danmakuView == null) return;
+        Configuration config = getResources().getConfiguration();
+        float barX = (config.screenWidthDp - videoDisplayWidthDp()) / 2f;
+        float barY = (config.screenHeightDp - videoDisplayHeightDp()) / 2f;
+        int width = barX >= 80 ? dp(videoDisplayWidthDp()) : -1;
+        int height = barY >= 80 ? dp(videoDisplayHeightDp()) : -1;
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) danmakuView.getLayoutParams();
+        if (params == null || (params.width == width && params.height == height)) return;
+        params.width = width;
+        params.height = height;
+        params.gravity = Gravity.CENTER;
+        danmakuView.setLayoutParams(params);
+    }
+
+    private void openSidePanel(int tab) {
+        if (!tabletMode) return;
+        if (sideClosing) teardownSidePanel();
+        if (sideTab == tab) { closeSidePanel(); return; }
+        if (tab == SIDE_EPISODES && (episodes == null || episodes.length() == 0 || isAiQueue())) {
+            toast("当前作品没有选集");
+            return;
+        }
+        if (tab == SIDE_COMMENTS && currentEpisodeId().isEmpty()) {
+            toast("这一集没有评论");
+            return;
+        }
+        boolean fresh = sidePanel == null;
+        if (fresh) buildSidePanel();
+        sideTab = tab;
+        episodesOpen = tab == SIDE_EPISODES;
+        paintSideTabs();
+        layoutSidePanel();
+        if (tab == SIDE_EPISODES) buildSideEpisodes(); else buildSideComments();
+        if (fresh && animatorsEnabled()) {
+            /* 与前端平行面板同曲线同长（220ms cubic-bezier(.2,.8,.25,1)） */
+            sidePanel.setTranslationX(dp(sidePanelWidthDp + 16));
+            sidePanel.animate().translationX(0).setDuration(220)
+                    .setInterpolator(new PathInterpolator(.2f, .8f, .25f, 1f)).start();
+        } else if (!fresh && animatorsEnabled()) {
+            sideContent.setAlpha(0f);
+            sideContent.animate().alpha(1f).setDuration(140).start();
+        }
+        revealControls();
+    }
+
+    private void buildSidePanel() {
+        sideScrim = new View(this);
+        /* 抽屉形态才压暗画面（比手机评论的 0x66 轻一档）；常驻栏形态隐藏，
+           画面与手势完全放行，这正是「平行」与「浮层」的区别。 */
+        sideScrim.setBackgroundColor(0x4D000000);
+        sideScrim.setElevation(dp(20));
+        sideScrim.setOnClickListener(v -> closeSidePanel());
+        root.addView(sideScrim, new FrameLayout.LayoutParams(-1, -1));
+
+        sidePanel = new LinearLayout(this);
+        sidePanel.setOrientation(LinearLayout.VERTICAL);
+        sidePanel.setBackground(tabletGlass(background(0xF216171B, 20)));
+        sidePanel.setElevation(dp(24));
+        sidePanel.setClickable(true);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setPadding(dp(16), dp(14), dp(10), dp(4));
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setPadding(dp(4), dp(4), dp(4), dp(4));
+        tabs.setBackground(background(0xFF262A31, 12));
+        sideTabEpisodes = sideTabLabel("选集", SIDE_EPISODES);
+        sideTabComments = sideTabLabel("评论", SIDE_COMMENTS);
+        tabs.addView(sideTabEpisodes, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        tabs.addView(sideTabComments, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        header.addView(tabs, new LinearLayout.LayoutParams(0, -2, 1f));
+        /* 常驻栏没有遮罩可点、控件还会自动收起，必须有一颗常显的关闭键；
+           手机评论不给关闭键的理由（点外侧即收）在平行形态下不成立。 */
+        TextView close = label("✕", 15, 0xFFB9BCC4);
+        close.setGravity(Gravity.CENTER);
+        close.setContentDescription("关闭侧栏");
+        close.setOnClickListener(v -> closeSidePanel());
+        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(dp(40), dp(40));
+        closeParams.leftMargin = dp(6);
+        header.addView(close, closeParams);
+        sidePanel.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+        sideSub = label("", 13, 0xFF9AA0AA);
+        sideSub.setPadding(dp(20), dp(2), dp(20), dp(8));
+        sidePanel.addView(sideSub, new LinearLayout.LayoutParams(-1, -2));
+
+        sideContent = new FrameLayout(this);
+        sidePanel.addView(sideContent, new LinearLayout.LayoutParams(-1, 0, 1f));
+        root.addView(sidePanel, new FrameLayout.LayoutParams(dp(400), -1, Gravity.RIGHT));
+    }
+
+    private TextView sideTabLabel(String text, int tab) {
+        TextView view = label(text, 14, Color.WHITE);
+        view.setGravity(Gravity.CENTER);
+        view.setOnClickListener(v -> openSidePanel(tab));
+        return view;
+    }
+
+    private void paintSideTabs() {
+        paintSideTab(sideTabEpisodes, sideTab == SIDE_EPISODES);
+        paintSideTab(sideTabComments, sideTab == SIDE_COMMENTS);
+        if (episodeTrigger != null) episodeTrigger.setText(sideTab == SIDE_EPISODES ? "收起" : "选集");
+        if (commentButton != null)
+            commentButton.setColorFilter(sideTab == SIDE_COMMENTS ? YELLOW : Color.WHITE);
+    }
+
+    private void paintSideTab(TextView view, boolean active) {
+        if (view == null) return;
+        view.setBackground(active ? background(YELLOW, 9) : null);
+        view.setTextColor(active ? Color.BLACK : 0xFFC9C4B8);
+        view.setTypeface(null, active ? Typeface.BOLD : Typeface.NORMAL);
+    }
+
+    /** 按当前几何定形态：黑边够宽 = 常驻栏（无遮罩），否则抽屉（遮罩点外收起）。
+     *  纵向两形态一致：上避标题栏、下避控件按钮排（底栏渐变区可被栏底压住），
+     *  所以栏底不与播放/投屏/全屏键打架，也不用为它重排底栏。 */
+    private void layoutSidePanel() {
+        if (sidePanel == null) return;
+        int railWidth = sideRailWidthDp();
+        sideRail = railWidth > 0;
+        sidePanelWidthDp = sideRail ? railWidth : sideDrawerWidthDp();
+        if (sideScrim != null) sideScrim.setVisibility(sideRail ? View.GONE : View.VISIBLE);
+        FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) sidePanel.getLayoutParams();
+        params.width = dp(sidePanelWidthDp);
+        params.height = -1;
+        params.gravity = Gravity.RIGHT;
+        params.topMargin = dp(84);
+        params.bottomMargin = dp(96) + navigationInsetBottom;
+        params.rightMargin = dp(16);
+        sidePanel.setLayoutParams(params);
+        /* 标题给侧栏让位，长标题在栏左边缘前省略号收尾，不钻到栏底下 */
+        if (titleBar != null)
+            titleBar.setPadding(dp(24), dp(16), dp(sidePanelWidthDp + 32), dp(12));
+    }
+
+    /** 旋转/分屏/画幅变化后重定形态；选集列数随栏宽重排，评论内容原样保留。 */
+    private void refreshSidePanelForm() {
+        if (!tabletMode || sidePanel == null || sideClosing) return;
+        int beforeWidth = sidePanelWidthDp;
+        boolean wasRail = sideRail;
+        layoutSidePanel();
+        if (sideTab == SIDE_EPISODES && sidePanelWidthDp != beforeWidth) buildSideEpisodes();
+        if (sideRail && !wasRail && controlsShown) {
+            handler.removeCallbacks(hideControls);
+            handler.postDelayed(hideControls, 3000);
+        }
+    }
+
+    private void buildSideEpisodes() {
+        if (commentPanel != null) { commentPanel.destroy(); commentPanel = null; }
+        sideContent.removeAllViews();
+        sideSub.setText("当前第 " + currentEpisode + " 集 · 共 " + episodes.length() + " 集");
+        ScrollView scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setClipToPadding(false);
+        scroll.setPadding(dp(14), dp(2), dp(14), dp(16));
+        GridLayout grid = new GridLayout(this);
+        /* 列数随栏宽长（常驻栏约 5 列、抽屉约 6 列），格高 52 与上一版一致；
+           栏高吃满标题与底栏之间，一屏能看的行数远多于旧浮层固定的 312dp。 */
+        int contentWidth = Math.max(240, sidePanelWidthDp - 28);
+        int cols = Math.max(4, contentWidth / 68);
+        int cellWidth = contentWidth / cols - 6;
+        grid.setColumnCount(cols);
+        int currentIndex = -1;
+        for (int i = 0; i < episodes.length(); i++) {
+            JSONObject item = episodes.optJSONObject(i);
+            if (item == null) continue;
+            int number = item.optInt("number");
+            if (number == currentEpisode) currentIndex = grid.getChildCount();
+            TextView button = label(String.valueOf(number), 15,
+                    number == currentEpisode ? Color.BLACK : Color.WHITE);
+            button.setGravity(Gravity.CENTER);
+            if (number == currentEpisode) button.setTypeface(null, Typeface.BOLD);
+            button.setBackground(background(number == currentEpisode ? YELLOW : 0xFF2B2F36, 10));
+            GridLayout.LayoutParams params = new GridLayout.LayoutParams();
+            params.width = dp(cellWidth);
+            params.height = dp(52);
+            params.setMargins(dp(3), dp(3), dp(3), dp(3));
+            grid.addView(button, params);
+            button.setOnClickListener(v -> {
+                /* 常驻栏点选不关栏（边播边挑下一集）；抽屉压着画面，点选即收 */
+                if (!sideRail) closeSidePanel();
+                switchTo(new Selection(currentItem, queueIndex, number));
+            });
+        }
+        scroll.addView(grid, new FrameLayout.LayoutParams(-1, -2));
+        sideContent.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        if (currentIndex >= 0) {
+            int row = currentIndex / cols;
+            scroll.post(() -> scroll.scrollTo(0, Math.max(0, dp(row * 58 - 58))));
+        }
+    }
+
+    private void buildSideComments() {
+        if (commentPanel != null) { commentPanel.destroy(); commentPanel = null; }
+        sideContent.removeAllViews();
+        sideSub.setText("第 " + currentEpisode + " 集 · 边播边看");
+        CommentPanel panel = new CommentPanel(this, repository, currentId,
+                currentEpisodeId(), currentEpisode, tvMode);
+        panel.setEmbedded();
+        commentPanel = panel;
+        sideContent.addView(panel, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void closeSidePanel() {
+        if (sidePanel == null || sideClosing) return;
+        if (!animatorsEnabled()) { teardownSidePanel(); revealControls(); return; }
+        sideClosing = true;
+        LinearLayout closing = sidePanel;
+        if (sideScrim != null) sideScrim.setVisibility(View.GONE);
+        closing.animate().translationX(dp(sidePanelWidthDp + 16)).setDuration(180)
+                .setInterpolator(new PathInterpolator(.2f, .8f, .25f, 1f))
+                .withEndAction(() -> {
+                    if (sidePanel == closing) { teardownSidePanel(); revealControls(); }
+                })
+                .start();
+        revealControls();
+    }
+
+    /** 立即拆栏（季终浮层、重开时打断关闭动画用），不带动画与控件唤出。 */
+    private void teardownSidePanel() {
+        if (commentPanel != null) { commentPanel.destroy(); commentPanel = null; }
+        if (sidePanel != null) { sidePanel.animate().cancel(); root.removeView(sidePanel); }
+        if (sideScrim != null) root.removeView(sideScrim);
+        sidePanel = null;
+        sideScrim = null;
+        sideContent = null;
+        sideTabEpisodes = null;
+        sideTabComments = null;
+        sideSub = null;
+        sideTab = SIDE_NONE;
+        sideRail = false;
+        sideClosing = false;
+        episodesOpen = false;
+        if (episodeTrigger != null) episodeTrigger.setText("选集");
+        if (commentButton != null) commentButton.setColorFilter(Color.WHITE);
+        if (titleBar != null && tabletMode) titleBar.setPadding(dp(24), dp(16), dp(22), dp(12));
     }
 
     private void buildSeekPreview() {
@@ -1528,7 +1874,10 @@ public final class PlayerActivity extends Activity {
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) previewBubble.getLayoutParams();
         params.width = width;
         params.height = height;
-        params.leftMargin = Math.max(dp(8), Math.min(root.getWidth() - width - dp(8), thumbX - width / 2));
+        /* 平板侧栏开着时气泡右界收到栏左边缘，不钻到栏底下 */
+        int rightLimit = root.getWidth() - width - dp(8)
+                - (tabletMode && sidePanel != null && !sideClosing ? dp(sidePanelWidthDp + 16) : 0);
+        params.leftMargin = Math.max(dp(8), Math.min(rightLimit, thumbX - width / 2));
         params.topMargin = Math.max(dp(72), barLocation[1] - rootLocation[1] - height - dp(12));
         previewBubble.setLayoutParams(params);
         previewBubble.setVisibility(View.VISIBLE);
@@ -1771,6 +2120,7 @@ public final class PlayerActivity extends Activity {
         parent.addView(card,cardParams);
     }
     private void showSequelEnd(boolean list) {
+        if (tabletMode) teardownSidePanel();
         hideSequelEnd();
         revealControls();
         handler.removeCallbacks(hideControls);
@@ -2186,7 +2536,8 @@ public final class PlayerActivity extends Activity {
         mediaLayer.animate().cancel();
         incoming.animate().cancel();
         closeSpeedPanel();
-        if (episodesOpen) closeEpisodes();
+        /* 平板常驻栏切集不关（高亮在 resetDanmaku 里刷新）；抽屉/手机照旧关 */
+        if (episodesOpen && !sideRail) closeEpisodes();
         saveProgress(false);
         boolean wasAi = isAiQueue();
         int oldIndex = queueIndex;
@@ -2312,7 +2663,7 @@ public final class PlayerActivity extends Activity {
                     if (cancelled) return true;
                     if (doubleTapCandidate) {
                         lastTapAt = 0;
-                        if (episodesOpen) closeEpisodes();
+                        if (episodesOpen && !sideRail) closeEpisodes();
                         if (player != null) player.setPlayWhenReady(!player.getPlayWhenReady());
                         if (tvMode) showTvBar(); else revealControls();
                     } else {
@@ -2345,6 +2696,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private void showEpisodes() {
+        if (tabletMode) { openSidePanel(SIDE_EPISODES); return; }
         if (episodesOpen) { closeEpisodes(); return; }
         if (episodes.length() == 0 || isAiQueue()) { toast("当前作品没有选集"); return; }
         LinearLayout panel = new LinearLayout(this);
@@ -2403,6 +2755,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private void closeEpisodes() {
+        if (tabletMode && sideTab == SIDE_EPISODES) { closeSidePanel(); return; }
         if (!episodesOpen || episodePanel == null) return;
         LinearLayout closing = episodePanel;
         episodePanel = null;
@@ -2476,6 +2829,8 @@ public final class PlayerActivity extends Activity {
         closeCastPanel();
         if (seeking) stopSeekPreview();
         updateControlLayout();
+        /* 旋转/分屏：侧栏在常驻栏与抽屉之间降级/升级，内容与 tab 不丢 */
+        if (tabletMode) { updateDanmakuBounds(); refreshSidePanelForm(); }
         root.requestApplyInsets();
         updateSystemBars();
         if (seasonEnded) showSequelEnd(false);
@@ -2537,7 +2892,8 @@ public final class PlayerActivity extends Activity {
      */
     private void showCastPanel(JSONArray devices, AccountService cloud) {
         closeCastPanel();
-        closeEpisodes();
+        /* 平板投屏是盖在侧栏之上的临时浮层（elevation 更高），不拆平行侧栏 */
+        if (!tabletMode) closeEpisodes();
         closeSpeedPanel();
         revealControls();
         handler.removeCallbacks(hideControls);
@@ -2550,8 +2906,8 @@ public final class PlayerActivity extends Activity {
                 dp(tabletMode ? 22 : 18), dp(tabletMode ? 20 : 16));
         GradientDrawable shell = background(0xF7242320, 12);
         shell.setStroke(dp(1), 0xFF796D53);
-        panel.setBackground(shell);
-        panel.setElevation(dp(18));
+        panel.setBackground(tabletGlass(shell));
+        panel.setElevation(dp(tabletMode ? 28 : 18));
         panel.setClickable(true);
 
         TextView heading = label("投屏到设备", tabletMode ? 22 : 20, Color.WHITE);
@@ -2617,7 +2973,8 @@ public final class PlayerActivity extends Activity {
         panel.setScaleX(.72f);
         panel.setScaleY(.12f);
         panel.setTranslationY(dp(10));
-        panel.animate().alpha(1).scaleX(1).scaleY(1).translationY(0).setDuration(300)
+        panel.animate().alpha(1).scaleX(1).scaleY(1).translationY(0)
+                .setDuration(tabletMode ? 240 : 300)
                 .setInterpolator(new android.view.animation.PathInterpolator(.2f, .8f, .2f, 1f)).start();
     }
 
@@ -2813,13 +3170,15 @@ public final class PlayerActivity extends Activity {
         } else if (centerToggle != null) centerToggle.setVisibility(View.GONE);
         handler.removeCallbacks(hideControls);
         if (seasonEnded) { centerToggle.setVisibility(View.GONE); return; }
-        if (!episodesOpen && !seeking && gestureMode != GESTURE_HOLD && speedPanel == null)
+        /* 平板常驻栏与画面平行存在，控件照常自动收起；抽屉/手机选集开着时不收 */
+        if ((!episodesOpen || sideRail) && !seeking && gestureMode != GESTURE_HOLD && speedPanel == null)
             handler.postDelayed(hideControls, 3000);
     }
 
     private final Runnable hideControls = () -> {
         if (tvMode) return;
-        if (controls != null && !seasonEnded && !seeking && gestureMode != GESTURE_HOLD && speedPanel == null)
+        if (controls != null && !seasonEnded && !seeking && gestureMode != GESTURE_HOLD && speedPanel == null
+                && (!episodesOpen || sideRail))
             concealControls();
     };
     private final Runnable hideCenterToggle = () -> { if (centerToggle != null) centerToggle.setVisibility(View.GONE); };

@@ -41,6 +41,7 @@ final class CommentPanel extends LinearLayout {
         return thread;
     });
 
+    private final LinearLayout header;
     private final LinearLayout list;
     private final TextView status;
     private final TextView more;
@@ -67,7 +68,7 @@ final class CommentPanel extends LinearLayout {
         if (tv) background.setStroke(dp(2), 0xFF796D53);
         setBackground(background);
 
-        LinearLayout header = new LinearLayout(context);
+        header = new LinearLayout(context);
         header.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = new TextView(context);
         title.setText("评论 · 第 " + episodeNumber + " 集");
@@ -136,6 +137,14 @@ final class CommentPanel extends LinearLayout {
     void focusDefault() {
         if (firstRow != null && firstRow.isAttachedToWindow()) { firstRow.requestFocus(); return; }
         if (more != null && more.getVisibility() == VISIBLE) more.requestFocus();
+    }
+
+    /** 嵌进平板平行侧栏时调用：侧栏已有 tab 头与玻璃底，这里撤掉自带标题与背景，
+     *  只留状态行与列表，避免双层标题/双层圆角。手机/TV 独立抽屉不调用，样子不变。 */
+    void setEmbedded() {
+        setBackground(null);
+        header.setVisibility(GONE);
+        setPadding(dp(20), dp(2), dp(20), dp(16));
     }
 
     void destroy() {
