@@ -1,6 +1,7 @@
 package com.veyra.gybeyond;
 
 import android.app.Activity;
+import android.app.PictureInPictureParams;
 import android.animation.ValueAnimator;
 import android.os.Build;
 import android.content.SharedPreferences;
@@ -17,6 +18,7 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
 import android.util.Log;
+import android.util.Rational;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -322,6 +324,14 @@ public final class PlayerActivity extends Activity {
        编译期常量而不是运行时探测：tvMode 一旦是常量，javac 会把 if (tvMode) 折叠掉，
        手机包里不会留下电视那半边代码，电视包里也不会留下手机那半边。 */
     private static final boolean tvMode = BuildConfig.TV;
+    /* 平板：手机包内运行时判定（smallestScreenWidthDp>=600）。必须与 !tvMode 组合——
+       DeviceProfile.isTablet 单独用在电视上也会是 true（电视最小宽度同样 >=600dp），
+       靠 tvMode 编译期常量折叠，电视包里 tabletMode 恒 false、平板分支不进包。
+       onCreate 里定一次、整个 Activity 生命周期不变：尺寸在 buildUi 时就按它排好了，
+       分屏拖拽中途翻档只会让已建好的控件和新打开的面板尺寸不一致。 */
+    private boolean tabletMode;
+    private int videoWidth;
+    private int videoHeight;
     private boolean tvInfoShown;
     /* 控件条唤出时右上角常驻的「当前 / 总长」，控件条收起就一起消失。
        以前是用 toast 在顶部弹一下，左右快进每按一次弹一次，很吵。 */
@@ -367,6 +377,7 @@ public final class PlayerActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        tabletMode = !tvMode && DeviceProfile.isTablet(this);
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
                 WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -593,6 +604,8 @@ public final class PlayerActivity extends Activity {
     private void updateVideoGeometry(androidx.media3.common.VideoSize size) {
         resizeVideo(activeView, size);
         if (size.width > 0 && size.height > 0) {
+            videoWidth = Math.round(size.width * size.pixelWidthHeightRatio);
+            videoHeight = size.height;
             videoLandscape = (double) size.width * size.pixelWidthHeightRatio >= size.height;
             if (fullscreenMode) applyFullscreenOrientation();
         }
@@ -733,12 +746,13 @@ public final class PlayerActivity extends Activity {
         titleBar = top;
         top.setGravity(Gravity.CENTER_VERTICAL);
         /* 返回交给系统手势 / 返回键：标题栏里那颗按钮既不常用，又把标题挤得偏右 */
-        top.setPadding(dp(18), dp(12), dp(16), dp(10));
-        title = label("", tvMode ? 21 : 16, Color.WHITE);
+        top.setPadding(dp(tabletMode ? 24 : 18), dp(tabletMode ? 16 : 12),
+                dp(tabletMode ? 22 : 16), dp(tabletMode ? 12 : 10));
+        title = label("", tvMode ? 21 : tabletMode ? 19 : 16, Color.WHITE);
         title.setTypeface(null, Typeface.BOLD);
         title.setSingleLine(true);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, dp(tvMode ? 52 : 42), 1);
+        LinearLayout.LayoutParams titleParams = new LinearLayout.LayoutParams(0, dp(tvMode ? 52 : tabletMode ? 50 : 42), 1);
         titleParams.leftMargin = dp(12);
         top.addView(title, titleParams);
         /* 弹幕 / 评论不再挂标题栏右上角：它们跟播放/选集一样是「播放操作」，
@@ -753,43 +767,47 @@ public final class PlayerActivity extends Activity {
             clockParams.leftMargin = dp(16);
             top.addView(tvClock, clockParams);
         }
-        FrameLayout.LayoutParams topParams = new FrameLayout.LayoutParams(-1, dp(tvMode ? 86 : 70), Gravity.TOP);
+        FrameLayout.LayoutParams topParams = new FrameLayout.LayoutParams(-1, dp(tvMode ? 86 : tabletMode ? 82 : 70), Gravity.TOP);
         topParams.topMargin = dp(24);
         root.addView(top, topParams);
 
         loading = new ProgressBar(this);
         loading.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(YELLOW));
-        root.addView(loading, new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER));
+        int loadingSize = tabletMode ? 52 : 44;
+        root.addView(loading, new FrameLayout.LayoutParams(dp(loadingSize), dp(loadingSize), Gravity.CENTER));
         centerToggle = icon(R.drawable.player_play, "播放或暂停");
         /* 电视端暂停时的中心提示：半透明圆底 + 白色三角，不抢画面，
            但一眼能看出「现在是停着的」。手机端仍是原来的小圆钮。 */
         GradientDrawable centerBackground = background(tvMode ? 0x59101114 : 0xA8101114, 34);
         centerBackground.setStroke(dp(1), tvMode ? 0x40FFFFFF : 0x99FFFFFF);
         centerToggle.setBackground(centerBackground);
-        centerToggle.setPadding(dp(tvMode ? 26 : 8), dp(tvMode ? 26 : 8),
-                dp(tvMode ? 26 : 8), dp(tvMode ? 26 : 8));
+        int centerPadding = tvMode ? 26 : tabletMode ? 12 : 8;
+        centerToggle.setPadding(dp(centerPadding), dp(centerPadding),
+                dp(centerPadding), dp(centerPadding));
         centerToggle.setElevation(dp(10));
         centerToggle.setVisibility(View.GONE);
         centerToggle.setOnClickListener(buttonView -> {
             if (player != null) player.setPlayWhenReady(!player.getPlayWhenReady());
             revealControls();
         });
-        int centerSize = tvMode ? 116 : 62;
+        int centerSize = tvMode ? 116 : tabletMode ? 76 : 62;
         root.addView(centerToggle, new FrameLayout.LayoutParams(dp(centerSize), dp(centerSize), Gravity.CENTER));
-        message = label("", tvMode ? 18 : 14, Color.WHITE);
+        message = label("", tvMode ? 18 : tabletMode ? 16 : 14, Color.WHITE);
         message.setGravity(Gravity.CENTER);
         message.setBackground(background(0xCC16191B, 10));
-        message.setPadding(dp(16), dp(10), dp(16), dp(10));
+        message.setPadding(dp(tabletMode ? 20 : 16), dp(tabletMode ? 12 : 10),
+                dp(tabletMode ? 20 : 16), dp(tabletMode ? 12 : 10));
         message.setVisibility(View.GONE);
         root.addView(message, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
         controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
         controls.setGravity(Gravity.CENTER_HORIZONTAL);
-        controls.setPadding(dp(15), dp(38), dp(15), dp(16));
+        controls.setPadding(dp(tabletMode ? 20 : 15), dp(tabletMode ? 44 : 38),
+                dp(tabletMode ? 20 : 15), dp(tabletMode ? 20 : 16));
         controls.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
                 new int[]{0xDD000000, 0x00000000}));
-        episodeText = label("", 13, 0xFFFFD45B);
+        episodeText = label("", tabletMode ? 14 : 13, 0xFFFFD45B);
         episodeText.setVisibility(View.GONE);
         LinearLayout timeline = new LinearLayout(this);
         timeline.setGravity(Gravity.CENTER_VERTICAL);
@@ -804,12 +822,12 @@ public final class PlayerActivity extends Activity {
                 if (fromUser && seeking) updateSeekPreview(bar, progress);
             }
         });
-        timeline.addView(seekBar, new LinearLayout.LayoutParams(-1, dp(34)));
-        timeText = label("0:00 / 0:00", 11, Color.WHITE);
-        controls.addView(timeline, new LinearLayout.LayoutParams(-1, dp(37)));
+        timeline.addView(seekBar, new LinearLayout.LayoutParams(-1, dp(tabletMode ? 44 : 34)));
+        timeText = label("0:00 / 0:00", tabletMode ? 12 : 11, Color.WHITE);
+        controls.addView(timeline, new LinearLayout.LayoutParams(-1, dp(tabletMode ? 47 : 37)));
         LinearLayout buttons = new LinearLayout(this);
         buttons.setGravity(Gravity.CENTER_VERTICAL);
-        buttons.setPadding(dp(5), 0, dp(5), 0);
+        buttons.setPadding(dp(tabletMode ? 8 : 5), 0, dp(tabletMode ? 8 : 5), 0);
         GradientDrawable remote = background(0xF2292720, 12);
         remote.setStroke(dp(1), 0xFF796D53);
         buttons.setBackground(remote);
@@ -824,9 +842,10 @@ public final class PlayerActivity extends Activity {
         LinearLayout.LayoutParams nextParams = flexLp();
         nextParams.leftMargin = dp(1);
         buttons.addView(next, nextParams);
-        LinearLayout.LayoutParams timeParams = new LinearLayout.LayoutParams(dp(54), dp(38));
+        LinearLayout.LayoutParams timeParams = new LinearLayout.LayoutParams(
+                dp(tabletMode ? 68 : 54), dp(tabletMode ? 46 : 38));
         timeParams.leftMargin = dp(2);
-        timeText.setTextSize(10);
+        timeText.setTextSize(tabletMode ? 12 : 10);
         timeText.setGravity(Gravity.CENTER);
         buttons.addView(timeText, timeParams);
         landscapeSeek = new SeekBar(this);
@@ -840,7 +859,8 @@ public final class PlayerActivity extends Activity {
                 if (fromUser && seeking) updateSeekPreview(bar, progress);
             }
         });
-        buttons.addView(landscapeSeek, new LinearLayout.LayoutParams(dp(90), dp(38)));
+        buttons.addView(landscapeSeek, new LinearLayout.LayoutParams(
+                dp(tabletMode ? 150 : 90), dp(tabletMode ? 46 : 38)));
         volumeButton = icon(R.drawable.player_volume, "静音");
         volumeButton.setBackgroundColor(Color.TRANSPARENT);
         volumeButton.setOnClickListener(v -> {
@@ -849,7 +869,8 @@ public final class PlayerActivity extends Activity {
             player.setVolume(mute ? 0 : Math.max(.2f, volumeSeek.getProgress() / 100f));
             volumeButton.setImageResource(mute ? R.drawable.player_mute : R.drawable.player_volume);
         });
-        buttons.addView(volumeButton, new LinearLayout.LayoutParams(dp(34), dp(38)));
+        buttons.addView(volumeButton, new LinearLayout.LayoutParams(
+                dp(tabletMode ? 46 : 34), dp(tabletMode ? 46 : 38)));
         volumeSeek = new SeekBar(this);
         volumeSeek.setMax(100);
         volumeSeek.setProgress(100);
@@ -865,21 +886,24 @@ public final class PlayerActivity extends Activity {
             @Override public void onStartTrackingTouch(SeekBar bar) { revealControls(); }
             @Override public void onStopTrackingTouch(SeekBar bar) { revealControls(); }
         });
-        buttons.addView(volumeSeek, new LinearLayout.LayoutParams(dp(68), dp(38)));
+        buttons.addView(volumeSeek, new LinearLayout.LayoutParams(
+                dp(tabletMode ? 100 : 68), dp(tabletMode ? 46 : 38)));
         /* 竖屏也只排一排：选集 / 倍速 / 收藏 / 弹幕 / 评论 紧跟时间，投屏和全屏收在右端。
            以前拆两排是因为 360dp 宽按死尺寸加起来 430dp 放不下；现在图标按钮改成
            弹性宽度（weight=1），窄屏自动均分收窄，不会再被挤出屏幕，也不用第二排。 */
-        episodeTrigger = label("选集", 13, 0xFFF5D782);
+        episodeTrigger = label("选集", tabletMode ? 15 : 13, 0xFFF5D782);
         episodeTrigger.setGravity(Gravity.CENTER);
         episodeTrigger.setBackgroundColor(Color.TRANSPARENT);
         episodeTrigger.setOnClickListener(v -> showEpisodes());
-        buttons.addView(episodeTrigger, new LinearLayout.LayoutParams(dp(40), dp(38)));
-        speedTrigger = label("1×", 12, 0xFFF5D782);
+        buttons.addView(episodeTrigger, new LinearLayout.LayoutParams(
+                dp(tabletMode ? 56 : 40), dp(tabletMode ? 46 : 38)));
+        speedTrigger = label("1×", tabletMode ? 14 : 12, 0xFFF5D782);
         speedTrigger.setGravity(Gravity.CENTER);
         speedTrigger.setBackgroundColor(Color.TRANSPARENT);
         speedTrigger.setContentDescription("播放倍速");
         speedTrigger.setOnClickListener(v -> showSpeedPanel());
-        buttons.addView(speedTrigger, new LinearLayout.LayoutParams(dp(34), dp(38)));
+        buttons.addView(speedTrigger, new LinearLayout.LayoutParams(
+                dp(tabletMode ? 44 : 34), dp(tabletMode ? 46 : 38)));
         bookmarkButton = icon(R.drawable.player_bookmark, "收藏作品");
         bookmarkButton.setBackgroundColor(Color.TRANSPARENT);
         bookmarkButton.setOnClickListener(v -> {
@@ -919,9 +943,12 @@ public final class PlayerActivity extends Activity {
            让 24dp 的图标尽量占满槽位，窄屏也不会把右边两颗挤出屏幕。 */
         for (int i = 0; i < buttons.getChildCount(); i++) {
             View child = buttons.getChildAt(i);
-            if (child instanceof ImageButton) child.setPadding(dp(2), dp(2), dp(2), dp(2));
+            if (child instanceof ImageButton) {
+                int iconPadding = tabletMode ? 6 : 2;
+                child.setPadding(dp(iconPadding), dp(iconPadding), dp(iconPadding), dp(iconPadding));
+            }
         }
-        controls.addView(buttons, new LinearLayout.LayoutParams(-1, dp(52)));
+        controls.addView(buttons, new LinearLayout.LayoutParams(-1, dp(tabletMode ? 64 : 52)));
         root.addView(controls, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         // 电视端整条控件栏都不要：遥控器上左右是拖进度、确定是暂停，没有用鼠标去点按钮的场景
         if (tvMode) controls.setVisibility(View.GONE);
@@ -932,7 +959,7 @@ public final class PlayerActivity extends Activity {
         miniProgressFill.setBackgroundColor(YELLOW);
         miniProgress.addView(miniProgressFill, new FrameLayout.LayoutParams(0, -1, Gravity.LEFT));
         // 电视端这条黄条是常显的（也是唯一保留的进度反馈），做粗一点、通栏
-        FrameLayout.LayoutParams miniParams = new FrameLayout.LayoutParams(-1, dp(tvMode ? 5 : 3), Gravity.BOTTOM);
+        FrameLayout.LayoutParams miniParams = new FrameLayout.LayoutParams(-1, dp(tvMode ? 5 : tabletMode ? 4 : 3), Gravity.BOTTOM);
         miniParams.leftMargin = dp(tvMode ? 0 : 5);
         miniParams.rightMargin = dp(tvMode ? 0 : 5);
         miniParams.bottomMargin = collapsedProgressBottomMargin(0);
@@ -1005,24 +1032,27 @@ public final class PlayerActivity extends Activity {
         root.addView(speedScrim, new FrameLayout.LayoutParams(-1, -1));
         speedPanel = new LinearLayout(this);
         speedPanel.setOrientation(LinearLayout.VERTICAL);
-        speedPanel.setPadding(dp(10), dp(9), dp(10), dp(10));
+        speedPanel.setPadding(dp(tabletMode ? 14 : 10), dp(tabletMode ? 12 : 9),
+                dp(tabletMode ? 14 : 10), dp(tabletMode ? 14 : 10));
         GradientDrawable background = background(0xF326292A, 13);
         background.setStroke(dp(1), 0xFF796D53);
         speedPanel.setBackground(background);
         speedPanel.setElevation(dp(18));
-        TextView heading = label("播放速度", 13, Color.WHITE);
+        TextView heading = label("播放速度", tabletMode ? 15 : 13, Color.WHITE);
         heading.setGravity(Gravity.CENTER);
-        speedPanel.addView(heading, new LinearLayout.LayoutParams(-1, dp(28)));
+        speedPanel.addView(heading, new LinearLayout.LayoutParams(-1, dp(tabletMode ? 34 : 28)));
         GridLayout grid = new GridLayout(this);
         grid.setColumnCount(3);
         for (float speed : SPEEDS) {
-            TextView option = label(speedLabel(speed), 13, speed == manualSpeed ? Color.BLACK : Color.WHITE);
+            TextView option = label(speedLabel(speed), tabletMode ? 15 : 13,
+                    speed == manualSpeed ? Color.BLACK : Color.WHITE);
             option.setGravity(Gravity.CENTER);
             option.setBackground(background(speed == manualSpeed ? YELLOW : 0xFF3B4042, 8));
             GridLayout.LayoutParams params = new GridLayout.LayoutParams();
-            params.width = dp(67);
-            params.height = dp(39);
-            params.setMargins(dp(2), dp(2), dp(2), dp(2));
+            params.width = dp(tabletMode ? 84 : 67);
+            params.height = dp(tabletMode ? 48 : 39);
+            int optionMargin = tabletMode ? 3 : 2;
+            params.setMargins(dp(optionMargin), dp(optionMargin), dp(optionMargin), dp(optionMargin));
             grid.addView(option, params);
             option.setOnClickListener(v -> {
                 manualSpeed = speed;
@@ -1034,7 +1064,7 @@ public final class PlayerActivity extends Activity {
         }
         speedPanel.addView(grid);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        params.bottomMargin = navigationInsetBottom + dp(90);
+        params.bottomMargin = navigationInsetBottom + dp(tabletMode ? 106 : 90);
         root.addView(speedPanel, params);
     }
 
@@ -1065,7 +1095,8 @@ public final class PlayerActivity extends Activity {
     private void applyDanmakuSettings() {
         if (danmakuView == null) return;
         /* 电视在客厅看，同一档字号要再放大一截，否则三米外就是一排糊字 */
-        danmakuView.setFontSize(tvMode ? Math.round(danmakuSize * 1.45f) : danmakuSize);
+        danmakuView.setFontSize(tvMode ? Math.round(danmakuSize * 1.45f)
+                : tabletMode ? Math.round(danmakuSize * 1.15f) : danmakuSize);
         danmakuView.setLanes(danmakuLanes);
         danmakuView.setArea(danmakuArea);
         danmakuView.setAlphaPercent(danmakuAlpha);
@@ -1181,19 +1212,20 @@ public final class PlayerActivity extends Activity {
     private LinearLayout danmakuRow(String name) {
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(0, dp(tvMode ? 9 : 3), 0, dp(tvMode ? 9 : 3));
-        TextView heading = label(name, tvMode ? 18 : 11, 0xFFB9BCC4);
-        row.addView(heading, new LinearLayout.LayoutParams(dp(tvMode ? 104 : 44), dp(tvMode ? 58 : 32)));
+        row.setPadding(0, dp(tvMode ? 9 : tabletMode ? 6 : 3), 0, dp(tvMode ? 9 : tabletMode ? 6 : 3));
+        TextView heading = label(name, tvMode ? 18 : tabletMode ? 13 : 11, 0xFFB9BCC4);
+        row.addView(heading, new LinearLayout.LayoutParams(dp(tvMode ? 104 : tabletMode ? 56 : 44),
+                dp(tvMode ? 58 : tabletMode ? 40 : 32)));
         return row;
     }
 
     private void danmakuChip(LinearLayout row, String text, boolean active, Runnable action) {
-        TextView chip = label(text, tvMode ? 18 : 12, active ? Color.BLACK : Color.WHITE);
+        TextView chip = label(text, tvMode ? 18 : tabletMode ? 14 : 12, active ? Color.BLACK : Color.WHITE);
         chip.setGravity(Gravity.CENTER);
-        chip.setPadding(dp(tvMode ? 24 : 10), 0, dp(tvMode ? 24 : 10), 0);
-        chip.setBackground(background(active ? YELLOW : 0xFF3B4042, tvMode ? 12 : 8));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(tvMode ? 58 : 30));
-        params.rightMargin = dp(tvMode ? 10 : 6);
+        chip.setPadding(dp(tvMode ? 24 : tabletMode ? 14 : 10), 0, dp(tvMode ? 24 : tabletMode ? 14 : 10), 0);
+        chip.setBackground(background(active ? YELLOW : 0xFF3B4042, tvMode ? 12 : tabletMode ? 10 : 8));
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, dp(tvMode ? 58 : tabletMode ? 40 : 30));
+        params.rightMargin = dp(tvMode ? 10 : tabletMode ? 8 : 6);
         row.addView(chip, params);
         chip.setClickable(true);
         /* 重建面板后靠这个 tag 把焦点放回原处 */
@@ -1246,9 +1278,9 @@ public final class PlayerActivity extends Activity {
         danmakuChipSeq = 0;
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(tvMode ? 30 : 12), dp(tvMode ? 26 : 10),
-                dp(tvMode ? 30 : 12), dp(tvMode ? 22 : 10));
-        GradientDrawable shell = background(0xF326292A, tvMode ? 20 : 13);
+        panel.setPadding(dp(tvMode ? 30 : tabletMode ? 20 : 12), dp(tvMode ? 26 : tabletMode ? 16 : 10),
+                dp(tvMode ? 30 : tabletMode ? 20 : 12), dp(tvMode ? 22 : tabletMode ? 16 : 10));
+        GradientDrawable shell = background(0xF326292A, tvMode ? 20 : tabletMode ? 16 : 13);
         shell.setStroke(dp(tvMode ? 2 : 1), 0xFF796D53);
         panel.setBackground(shell);
         panel.setElevation(dp(18));
@@ -1264,10 +1296,10 @@ public final class PlayerActivity extends Activity {
 
         LinearLayout head = danmakuRow(tvMode ? "弹幕显示" : "弹幕");
         TextView badge = label(danmakuOn ? (tvMode ? "已开启" : "开") : (tvMode ? "已关闭" : "关"),
-                tvMode ? 18 : 12, danmakuOn ? Color.BLACK : Color.WHITE);
+                tvMode ? 18 : tabletMode ? 14 : 12, danmakuOn ? Color.BLACK : Color.WHITE);
         badge.setGravity(Gravity.CENTER);
-        badge.setPadding(dp(tvMode ? 26 : 14), 0, dp(tvMode ? 26 : 14), 0);
-        badge.setBackground(background(danmakuOn ? YELLOW : 0xFF3B4042, tvMode ? 12 : 8));
+        badge.setPadding(dp(tvMode ? 26 : tabletMode ? 18 : 14), 0, dp(tvMode ? 26 : tabletMode ? 18 : 14), 0);
+        badge.setBackground(background(danmakuOn ? YELLOW : 0xFF3B4042, tvMode ? 12 : tabletMode ? 10 : 8));
         badge.setClickable(true);
         badge.setTag("dchip:" + (++danmakuChipSeq));
         if (tvMode) {
@@ -1287,7 +1319,7 @@ public final class PlayerActivity extends Activity {
             if (danmakuOn) maybeFetchDanmaku(player == null ? 0 : player.getCurrentPosition());
             renderDanmakuPanel();
         });
-        head.addView(badge, new LinearLayout.LayoutParams(-2, dp(tvMode ? 58 : 30)));
+        head.addView(badge, new LinearLayout.LayoutParams(-2, dp(tvMode ? 58 : tabletMode ? 40 : 30)));
         panel.addView(head, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout sizeRow = danmakuRow("字号");
@@ -1340,7 +1372,7 @@ public final class PlayerActivity extends Activity {
             params = new FrameLayout.LayoutParams(dp(760), -2, Gravity.CENTER);
         } else {
             params = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-            params.bottomMargin = navigationInsetBottom + dp(96);
+            params.bottomMargin = navigationInsetBottom + dp(tabletMode ? 112 : 96);
         }
         root.addView(panel, params);
 
@@ -1399,10 +1431,21 @@ public final class PlayerActivity extends Activity {
             panel.post(panel::focusDefault);
             return;
         }
-        int width = Math.min(dp(340), Math.round(screen * 0.86f));
+        /* 平板评论仍是右侧抽屉（与手机同手势、同位置），只改宽度上限：
+           横屏竖剧画面居中、两侧黑边各约 (1280-450)/2=415dp，抽屉 440dp 上限
+           基本吃黑边、最多压 25dp 画面，不必为它挪动/缩窄视频；
+           竖屏画面占满宽度，抽屉 460dp 上限留出左侧大半画面继续看。
+           横屏视频（画面满宽）时抽屉半透明压在画面右缘，与手机一致。 */
+        boolean landscape = getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE;
+        int width = tabletMode
+                ? Math.min(dp(landscape ? 440 : 460),
+                        Math.round(screen * (landscape ? 0.42f : 0.58f)))
+                : Math.min(dp(340), Math.round(screen * 0.86f));
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(width, -1, Gravity.RIGHT);
-        params.topMargin = dp(72);
-        params.bottomMargin = dp(84) + navigationInsetBottom;
+        params.topMargin = dp(tabletMode ? 84 : 72);
+        params.bottomMargin = dp(tabletMode ? 96 : 84) + navigationInsetBottom;
+        if (tabletMode) params.rightMargin = dp(16);
         commentHost.addView(panel, params);
         commentHost.setVisibility(View.VISIBLE);
         commentHost.setClickable(true);
@@ -2308,37 +2351,41 @@ public final class PlayerActivity extends Activity {
         if (episodes.length() == 0 || isAiQueue()) { toast("当前作品没有选集"); return; }
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(18), dp(18), dp(18), dp(18));
+        int panelPadding = tabletMode ? 22 : 18;
+        panel.setPadding(dp(panelPadding), dp(panelPadding), dp(panelPadding), dp(panelPadding));
         GradientDrawable background = background(0xF7242320, 12);
         background.setStroke(dp(1), 0xFF796D53);
         panel.setBackground(background);
         panel.setElevation(dp(18));
         panel.setClickable(true);
-        TextView heading = label("选集", 20, Color.WHITE);
+        TextView heading = label("选集", tabletMode ? 22 : 20, Color.WHITE);
         heading.setTypeface(null, Typeface.BOLD);
         panel.addView(heading, new LinearLayout.LayoutParams(-1, dp(36)));
-        TextView current = label("当前第 " + currentEpisode + " 集", 12, 0xFFC9C4B8);
+        TextView current = label("当前第 " + currentEpisode + " 集", tabletMode ? 13 : 12, 0xFFC9C4B8);
         panel.addView(current, new LinearLayout.LayoutParams(-1, dp(30)));
         ScrollView scroll = new ScrollView(this);
         android.widget.GridLayout grid = new android.widget.GridLayout(this);
-        grid.setColumnCount(4);
+        grid.setColumnCount(tabletMode ? 5 : 4);
         for (int i = 0; i < episodes.length(); i++) {
             JSONObject item = episodes.optJSONObject(i);
             if (item == null) continue;
             int number = item.optInt("number");
-            TextView button = label(String.valueOf(number), 14, number == currentEpisode ? Color.BLACK : Color.WHITE);
+            TextView button = label(String.valueOf(number), tabletMode ? 15 : 14,
+                    number == currentEpisode ? Color.BLACK : Color.WHITE);
             button.setGravity(Gravity.CENTER);
             button.setBackground(background(number == currentEpisode ? YELLOW : 0xFF373D40, 10));
             android.widget.GridLayout.LayoutParams params = new android.widget.GridLayout.LayoutParams();
-            params.width = dp(52); params.height = dp(46); params.setMargins(dp(3), dp(3), dp(3), dp(3));
+            params.width = dp(tabletMode ? 64 : 52); params.height = dp(tabletMode ? 52 : 46);
+            params.setMargins(dp(3), dp(3), dp(3), dp(3));
             grid.addView(button, params);
             button.setOnClickListener(v -> { closeEpisodes(); switchTo(new Selection(currentItem, queueIndex, number)); });
         }
         scroll.addView(grid);
-        panel.addView(scroll, new LinearLayout.LayoutParams(-1, dp(260)));
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(286), -2, Gravity.BOTTOM | Gravity.RIGHT);
-        params.bottomMargin = navigationInsetBottom + dp(88);
-        params.rightMargin = dp(13);
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, dp(tabletMode ? 312 : 260)));
+        int panelWidth = tabletMode ? 400 : 286;
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(panelWidth), -2, Gravity.BOTTOM | Gravity.RIGHT);
+        params.bottomMargin = navigationInsetBottom + dp(tabletMode ? 104 : 88);
+        params.rightMargin = dp(tabletMode ? 16 : 13);
         episodeScrim = new View(this);
         episodeScrim.setOnClickListener(v -> closeEpisodes());
         root.addView(episodeScrim, new FrameLayout.LayoutParams(-1, -1));
@@ -2346,8 +2393,8 @@ public final class PlayerActivity extends Activity {
         episodePanel = panel;
         episodesOpen = true;
         episodeTrigger.setText("收起");
-        panel.setPivotX(dp(286));
-        panel.setPivotY(dp(380));
+        panel.setPivotX(dp(panelWidth));
+        panel.setPivotY(dp(tabletMode ? 440 : 380));
         panel.setAlpha(0);
         panel.setScaleX(.72f);
         panel.setScaleY(.12f);
@@ -2374,7 +2421,7 @@ public final class PlayerActivity extends Activity {
 
     /** 图标按钮的弹性位：竖屏窄的时候一起收窄，横屏富余的时候一起摊开。 */
     private LinearLayout.LayoutParams flexLp() {
-        return new LinearLayout.LayoutParams(0, dp(34), 1f);
+        return new LinearLayout.LayoutParams(0, dp(tabletMode ? 46 : 34), 1f);
     }
 
     /** 竖屏、横屏都只有一排控件，这里只切横屏专属的进度/音量，不再搬动按钮。 */
@@ -2386,8 +2433,21 @@ public final class PlayerActivity extends Activity {
         if (seekBar != null) ((View) seekBar.getParent()).setVisibility(landscape ? View.GONE : View.VISIBLE);
         if (timeText != null) {
             LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) timeText.getLayoutParams();
-            params.width = dp(landscape ? 77 : 56);
+            params.width = dp(tabletMode ? (landscape ? 92 : 68) : (landscape ? 77 : 56));
             timeText.setLayoutParams(params);
+        }
+        if (tabletMode && controls != null) {
+            /* 平板横屏底栏不通栏：控件簇上限 920dp 居中，拇指/视线不用横扫整幅 1280dp；
+               竖屏（约 800dp）上限不生效、仍通栏。旋转/分屏时本方法会被 onConfigurationChanged
+               再次调用，宽度按当前窗口重算，不会溢出。手机路径不进此分支。 */
+            FrameLayout.LayoutParams controlsParams =
+                    (FrameLayout.LayoutParams) controls.getLayoutParams();
+            if (controlsParams != null) {
+                controlsParams.width = Math.min(dp(920),
+                        getResources().getDisplayMetrics().widthPixels);
+                controlsParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                controls.setLayoutParams(controlsParams);
+            }
         }
         updateTitleVisibility();
     }
@@ -2488,18 +2548,19 @@ public final class PlayerActivity extends Activity {
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(18), dp(18), dp(18), dp(16));
+        panel.setPadding(dp(tabletMode ? 22 : 18), dp(tabletMode ? 22 : 18),
+                dp(tabletMode ? 22 : 18), dp(tabletMode ? 20 : 16));
         GradientDrawable shell = background(0xF7242320, 12);
         shell.setStroke(dp(1), 0xFF796D53);
         panel.setBackground(shell);
         panel.setElevation(dp(18));
         panel.setClickable(true);
 
-        TextView heading = label("投屏到设备", 20, Color.WHITE);
+        TextView heading = label("投屏到设备", tabletMode ? 22 : 20, Color.WHITE);
         heading.setTypeface(null, Typeface.BOLD);
         panel.addView(heading, new LinearLayout.LayoutParams(-1, dp(36)));
 
-        TextView sub = label("同一账号下 " + count + " 台在线，选一台开始播", 12, 0xFFC9C4B8);
+        TextView sub = label("同一账号下 " + count + " 台在线，选一台开始播", tabletMode ? 13 : 12, 0xFFC9C4B8);
         panel.addView(sub, new LinearLayout.LayoutParams(-1, dp(30)));
 
         ScrollView scroll = new ScrollView(this);
@@ -2515,15 +2576,15 @@ public final class PlayerActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(12), 0, dp(12), 0);
+            row.setPadding(dp(tabletMode ? 16 : 12), 0, dp(tabletMode ? 16 : 12), 0);
             row.setBackground(background(0xFF373D40, 10));
 
-            TextView title = label(name, 14, Color.WHITE);
+            TextView title = label(name, tabletMode ? 15 : 14, Color.WHITE);
             title.setSingleLine(true);
             title.setEllipsize(android.text.TextUtils.TruncateAt.END);
             row.addView(title, new LinearLayout.LayoutParams(0, -1, 1f));
 
-            TextView tag = label(pc ? "电脑 · 在线" : "电视 · 在线", 11, 0xFF9AA3AC);
+            TextView tag = label(pc ? "电脑 · 在线" : "电视 · 在线", tabletMode ? 12 : 11, 0xFF9AA3AC);
             LinearLayout.LayoutParams tagParams = new LinearLayout.LayoutParams(-2, -2);
             tagParams.leftMargin = dp(8);
             row.addView(tag, tagParams);
@@ -2532,17 +2593,19 @@ public final class PlayerActivity extends Activity {
                 closeCastPanel();
                 castTo(device, cloud);
             });
-            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, dp(48));
+            LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(-1, dp(tabletMode ? 56 : 48));
             rowParams.bottomMargin = dp(8);
             list.addView(row, rowParams);
         }
         scroll.addView(list);
         /* 设备多的时候面板不能长到屏幕上沿：最多露 4 行，剩下的在里面滚 */
-        panel.addView(scroll, new LinearLayout.LayoutParams(-1, Math.min(count, 4) * dp(56) + dp(2)));
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1,
+                Math.min(count, 4) * dp(tabletMode ? 64 : 56) + dp(2)));
 
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(286), -2, Gravity.BOTTOM | Gravity.RIGHT);
-        params.bottomMargin = navigationInsetBottom + dp(88);
-        params.rightMargin = dp(13);
+        int panelWidth = tabletMode ? 360 : 286;
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(panelWidth), -2, Gravity.BOTTOM | Gravity.RIGHT);
+        params.bottomMargin = navigationInsetBottom + dp(tabletMode ? 104 : 88);
+        params.rightMargin = dp(tabletMode ? 16 : 13);
 
         castScrim = new View(this);
         castScrim.setOnClickListener(v -> closeCastPanel());
@@ -2550,8 +2613,8 @@ public final class PlayerActivity extends Activity {
         root.addView(panel, params);
         castPanel = panel;
 
-        panel.setPivotX(dp(286));
-        panel.setPivotY(dp(320));
+        panel.setPivotX(dp(panelWidth));
+        panel.setPivotY(dp(tabletMode ? 380 : 320));
         panel.setAlpha(0);
         panel.setScaleX(.72f);
         panel.setScaleY(.12f);
@@ -2737,6 +2800,10 @@ public final class PlayerActivity extends Activity {
 
     private void revealControls() {
         if (controls == null) return;
+        /* PiP 小窗里不露控件：自动连播触发的 onIsPlayingChanged 也会走到这里。
+           手机/TV 从不进 PiP（supportsPictureInPicture 只声明在 mobile manifest、
+           进入口又只认 tabletMode），此守卫对它们恒为假。 */
+        if (inPictureInPicture()) return;
         if (tvMode) { showTvInfo(); return; }
         if (!controlsShown) showControlsTransition();
         else controls.setVisibility(View.VISIBLE);
@@ -2800,7 +2867,75 @@ public final class PlayerActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
+    /* ================= 平板画中画 =================
+       只在平板、且用户主动切后台（Home/最近任务）时进：onUserLeaveHint 是唯一入口，
+       返回键仍是退出（handlePlayerBack 不动），暂停/季终/未出首帧不进。
+       本类没有 startActivity，进 PiP 不会误伤站内跳转。手机不进（tabletMode 守卫），
+       TV 不进（tvMode 折叠 + supportsPictureInPicture 只写在 mobile manifest）。
+       进 PiP 后 onPause 照常回调但画面可见：下面 onPause 只存进度不暂停，
+       foreground 保持 true，预取与自动连播在小窗里继续——短剧一集一两分钟，
+       PiP 的价值正是切去回消息时不用断播、不用回来手动续。 */
+    private boolean inPictureInPicture() {
+        return Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode();
+    }
+
+    private Rational pictureInPictureAspectRatio() {
+        if (videoWidth <= 0 || videoHeight <= 0) return new Rational(9, 16);
+        float ratio = (float) videoWidth / videoHeight;
+        /* 系统允许的比例区间约 [0.418, 2.39]，超界 enterPictureInPictureMode 直接抛异常 */
+        if (ratio > 2.38f) return new Rational(238, 100);
+        if (ratio < 0.42f) return new Rational(42, 100);
+        return new Rational(videoWidth, videoHeight);
+    }
+
+    @Override protected void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        if (!tabletMode || Build.VERSION.SDK_INT < 26 || destroyed || isFinishing() || seasonEnded) return;
+        if (player == null || !player.isPlaying() || !activeFirstFrame) return;
+        closeSpeedPanel();
+        closeCastPanel();
+        closeDanmakuPanel();
+        if (commentPanel != null) closeComments();
+        closeEpisodes();
+        try {
+            enterPictureInPictureMode(new PictureInPictureParams.Builder()
+                    .setAspectRatio(pictureInPictureAspectRatio())
+                    .build());
+        } catch (RuntimeException ignored) {
+            /* 个别 ROM 禁用 PiP 时 enter 会抛/返回 false：退回普通 onPause 暂停即可 */
+        }
+    }
+
+    @android.annotation.TargetApi(26)
+    @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration newConfig) {
+        super.onPictureInPictureModeChanged(inPip, newConfig);
+        if (inPip) {
+            handler.removeCallbacks(hideControls);
+            handler.removeCallbacks(hideCenterToggle);
+            if (controls != null) controls.setVisibility(View.INVISIBLE);
+            if (titleBar != null) titleBar.setVisibility(View.INVISIBLE);
+            if (miniProgress != null) miniProgress.setVisibility(View.GONE);
+            if (centerToggle != null) centerToggle.setVisibility(View.GONE);
+            if (commentHost != null) commentHost.setVisibility(View.GONE);
+            if (danmakuView != null) {
+                danmakuView.setVisibility(View.INVISIBLE);
+                danmakuView.setAnimating(false);
+            }
+        } else {
+            if (danmakuView != null) {
+                danmakuView.setVisibility(View.VISIBLE);
+                if (player != null) danmakuView.setAnimating(player.isPlaying());
+            }
+            revealControls();
+        }
+    }
+
     @Override protected void onPause() {
+        if (inPictureInPicture()) {
+            if (player != null) saveProgress(false);
+            super.onPause();
+            return;
+        }
         foreground = false;
         cancelPrefetch();
         switching = false;
@@ -2821,6 +2956,17 @@ public final class PlayerActivity extends Activity {
         if (danmakuView != null) danmakuView.setAnimating(false);
         if (player != null) { saveProgress(false); player.pause(); }
         super.onPause();
+    }
+
+    @Override protected void onStop() {
+        /* 平板 PiP 被关掉时只走 onStop/onDestroy（onPause 在进 PiP 时已走过、且没暂停）：
+           在这里停住，避免小窗关了声音还在。非 PiP 路径 onPause 已暂停，
+           isPlaying 为 false，此分支不触发；手机/TV 的 tabletMode 恒假。 */
+        if (tabletMode && player != null && player.isPlaying()) {
+            saveProgress(false);
+            player.pause();
+        }
+        super.onStop();
     }
 
     @Override protected void onResume() {

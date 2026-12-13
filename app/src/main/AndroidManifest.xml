@@ -30,16 +30,19 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/update_paths" />
         </provider>
+        <!-- configChanges 补 screenLayout|smallestScreenSize|density：平板分屏拖拽改窗口
+             尺寸/密度时不重建播放器（与 MainActivity 同一套）。条目在 main、TV 包共用，
+             但电视屏幕尺寸固定、这三项永不触发，TV 行为不变。 -->
         <activity
             android:name=".PlayerActivity"
             android:enableOnBackInvokedCallback="true"
             android:exported="false"
-            android:configChanges="orientation|screenSize|uiMode" />
+            android:configChanges="orientation|screenSize|uiMode|screenLayout|smallestScreenSize|density" />
         <activity
             android:name=".LocalPlayerActivity"
             android:enableOnBackInvokedCallback="true"
             android:exported="false"
-            android:configChanges="orientation|screenSize|uiMode" />
+            android:configChanges="orientation|screenSize|uiMode|screenLayout|smallestScreenSize|density" />
         <!-- 不写 screenOrientation：锁定方向会让大屏设备把界面塞进一条竖条（兼容窗口），
              两侧留黑边。平板用户横着用，窗口就该等于屏幕。 -->
         <activity

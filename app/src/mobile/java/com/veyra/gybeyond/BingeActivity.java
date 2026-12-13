@@ -68,6 +68,15 @@ public class BingeActivity extends Activity {
     private String currentCover;
 
     private FrameLayout root;
+    /* 平板：解除竖屏锁 + 横屏侧边信息卡。手机恒 false，布局与手势逐字不变。
+       本类只在 mobile 源集编译，没有电视包要防。 */
+    private boolean tabletMode;
+    private FrameLayout dockView;
+    private FrameLayout dockBlob;
+    private FrameLayout fabView;
+    private final java.util.List<FrameLayout> cards = new java.util.ArrayList<>();
+    private int videoWidth;
+    private int videoHeight;
     private FrameLayout pageA;
     private FrameLayout pageB;
     private FrameLayout page;          // 当前页
@@ -102,7 +111,13 @@ public class BingeActivity extends Activity {
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        tabletMode = DeviceProfile.isTablet(this);
+        /* 手机锁竖屏（刷剧手势与卡片都是竖屏设计）；平板不锁，横握/支架时跟着转，
+           横屏排布见 applyTabletLayout。configChanges 已声明 orientation 等，
+           旋转不重建 Activity、播放不中断。 */
+        setRequestedOrientation(tabletMode
+                ? ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         try {
             repository = new DualContentRepository(this);
             store = new AppStore(this);
@@ -198,11 +213,13 @@ public class BingeActivity extends Activity {
      *  刷剧页是首页的一种表现形式，底栏就是那一条全局底栏，不做成另一个底栏。 */
     private void buildDock() {
         FrameLayout dock = new FrameLayout(this);
+        dockView = dock;
         dock.setBackground(glassDrawable(glassFill(), glassStroke(), 22));
         dock.setElevation(dp(10));
 
         // 首页态高亮块（与 #dock-blob 同族玻璃，定位到第一个 tab）
         FrameLayout blob = new FrameLayout(this);
+        dockBlob = blob;
         blob.setBackground(glassDrawable(blobFill(), glassStroke(), 17));
         dock.addView(blob);
 
@@ -222,12 +239,13 @@ public class BingeActivity extends Activity {
             iv.setImageResource(icons[i]);
             iv.setColorFilter(active ? textActive() : textDim(), PorterDuff.Mode.SRC_IN);
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            LinearLayout.LayoutParams ivp = new LinearLayout.LayoutParams(dp(22), dp(22));
+            int dockIcon = tabletMode ? 24 : 22;
+            LinearLayout.LayoutParams ivp = new LinearLayout.LayoutParams(dp(dockIcon), dp(dockIcon));
             ivp.bottomMargin = dp(3);
             item.addView(iv, ivp);
             TextView tv = new TextView(this);
             tv.setText(tabs[i]);
-            tv.setTextSize(11);
+            tv.setTextSize(tabletMode ? 12 : 11);
             tv.setTextColor(active ? textActive() : textDim());
             if (active) tv.setTypeface(boldTypeface());
             item.addView(tv);
@@ -235,41 +253,36 @@ public class BingeActivity extends Activity {
             row.addView(item);
         }
         dock.addView(row);
-        // 高亮块对齐到「首页」tab（dock 左右内边距 5px，4 等分）
-        dock.post(() -> {
-            int w = dock.getWidth();
-            if (w <= 0) return;
-            int pad = dp(5);
-            int q = (w - pad * 2) / 4;
-            FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(q, dock.getHeight() - dp(10));
-            bp.leftMargin = pad;
-            bp.topMargin = dp(5);
-            blob.setLayoutParams(bp);
-        });
         FrameLayout.LayoutParams dockParams = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(64), Gravity.BOTTOM);
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(tabletMode ? 68 : 64), Gravity.BOTTOM);
         dockParams.leftMargin = dp(14);
         dockParams.rightMargin = dp(14);
         dockParams.bottomMargin = dp(12);
         root.addView(dock, dockParams);
+        layoutDockBlob();
+        if (tabletMode) applyTabletLayout();
     }
 
     /** 切换悬浮按钮：与首页常驻按钮完全相同（同位置 right:16 / bottom:96、同 52px 圆、同浅玻璃材质、
      *  同切换箭头图标）。它就是首页那条切换按钮——点一下切回传统首页（两种首页表现形式互切）。 */
     private void buildFab() {
         FrameLayout fab = new FrameLayout(this);
+        fabView = fab;
         fab.setBackground(glassDrawable(glassFill(), glassStroke(), 26));
         fab.setElevation(dp(10));
         ImageView icon = new ImageView(this);
         icon.setImageResource(R.drawable.ic_binge_switch);
         icon.setColorFilter(textActive(), PorterDuff.Mode.SRC_IN);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        fab.addView(icon, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(52), dp(52), Gravity.END | Gravity.BOTTOM);
+        int fabIcon = tabletMode ? 24 : 22;
+        fab.addView(icon, new FrameLayout.LayoutParams(dp(fabIcon), dp(fabIcon), Gravity.CENTER));
+        int fabSize = tabletMode ? 56 : 52;
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(dp(fabSize), dp(fabSize), Gravity.END | Gravity.BOTTOM);
         params.rightMargin = dp(16);
         params.bottomMargin = dp(96);    // 与首页悬浮按钮同位置（在底栏之上）
         fab.setOnClickListener(v -> finish());
         root.addView(fab, params);
+        if (tabletMode) applyTabletLayout();
     }
 
     /** 切回传统首页：finish 并带上目标栏目，由 MainActivity 切换 tab */
@@ -303,6 +316,7 @@ public class BingeActivity extends Activity {
         // 背景与底栏同款浅玻璃（4% 表面 + 9% 描边 + 内高光），右侧留 76dp 给切换按钮，
         // 底部 90dp 落在底栏（bottom12+height64）之上。
         FrameLayout card = new FrameLayout(this);
+        cards.add(card);
         card.setBackground(glassDrawable(glassFill(), glassStroke(), 20));
         card.setElevation(dp(8));
         FrameLayout.LayoutParams cardParams = new FrameLayout.LayoutParams(
@@ -314,20 +328,21 @@ public class BingeActivity extends Activity {
 
         LinearLayout info = new LinearLayout(this);
         info.setOrientation(LinearLayout.VERTICAL);
-        info.setPadding(dp(16), dp(14), dp(16), dp(16));
+        info.setPadding(dp(tabletMode ? 20 : 16), dp(tabletMode ? 16 : 14),
+                dp(tabletMode ? 20 : 16), dp(tabletMode ? 18 : 16));
         info.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView title = new TextView(this);
         title.setTextColor(textActive());
-        title.setTextSize(18);
+        title.setTextSize(tabletMode ? 20 : 18);
         title.setTypeface(boldTypeface());
         info.addView(title, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView desc = new TextView(this);
         desc.setTextColor(textDim());
-        desc.setTextSize(12);
+        desc.setTextSize(tabletMode ? 13 : 12);
         desc.setLineSpacing(dp(2), 1f);
         desc.setMaxLines(2);
         desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -369,9 +384,9 @@ public class BingeActivity extends Activity {
     private TextView pillButton(String text, boolean primary) {
         TextView button = new TextView(this);
         button.setText(text);
-        button.setTextSize(13);
+        button.setTextSize(tabletMode ? 14 : 13);
         button.setGravity(Gravity.CENTER);
-        button.setPadding(dp(18), 0, dp(18), 0);
+        button.setPadding(dp(tabletMode ? 20 : 18), 0, dp(tabletMode ? 20 : 18), 0);
         GradientDrawable bg = new GradientDrawable();
         bg.setCornerRadius(dp(11));
         if (primary) {
@@ -385,9 +400,117 @@ public class BingeActivity extends Activity {
         }
         button.setBackground(bg);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, dp(38));
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(tabletMode ? 44 : 38));
         button.setLayoutParams(params);
         return button;
+    }
+
+    private boolean isLandscapeWindow() {
+        return getResources().getConfiguration().orientation
+                == Configuration.ORIENTATION_LANDSCAPE;
+    }
+
+    /** 视频缩放：只有「竖屏窗口 + 竖屏视频」才 ZOOM 铺满裁切（手机现状）；
+     *  横屏窗口一律 FIT 完整显示——竖剧在横屏平板上 ZOOM 会把上下裁掉大半，
+     *  FIT 后画面居中窄幅，两侧黑边交给模糊海报底与信息卡。 */
+    private void applyResizeMode() {
+        if (playerView == null) return;
+        boolean landscapeVideo = videoWidth > 0 && videoWidth > videoHeight;
+        playerView.setResizeMode(landscapeVideo || isLandscapeWindow()
+                ? AspectRatioFrameLayout.RESIZE_MODE_FIT
+                : AspectRatioFrameLayout.RESIZE_MODE_ZOOM);
+    }
+
+    /** dock 高亮块对齐到「首页」tab（dock 左右内边距 5dp，4 等分）。
+     *  dock 宽度随方向变（平板上限 560dp 居中），每次排布后都要重算。 */
+    private void layoutDockBlob() {
+        if (dockView == null || dockBlob == null) return;
+        /* dock 宽度是算出来的（手机通栏减边距 / 平板上限 560dp），不量 getWidth：
+           旋转时 post 的回调可能赶在重新 layout 之前跑，量到的是旧宽度。 */
+        int screenWidth = getResources().getDisplayMetrics().widthPixels;
+        int dockWidth = tabletMode ? Math.min(dp(560), screenWidth - dp(28))
+                : screenWidth - dp(28);
+        int pad = dp(5);
+        int q = (dockWidth - pad * 2) / 4;
+        FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(
+                q, dp(tabletMode ? 58 : 54));
+        bp.leftMargin = pad;
+        bp.topMargin = dp(5);
+        dockBlob.setLayoutParams(bp);
+    }
+
+    /** 平板排布（手机不进此方法）：
+     *  - dock 上限 560dp 居中，不通栏拉伸四个 tab；
+     *  - 竖屏：信息卡上限 600dp 靠左，右侧仍给切换按钮留位，与手机同构图；
+     *  - 横屏：竖剧画面居中窄幅（高 800dp 时宽约 450dp），右侧黑边约 415dp，
+     *    信息卡收进右侧黑边（宽 380dp、贴右下、dock 之上），不再横压画面底部；
+     *    切换按钮镜像到左下，避免与信息卡叠。上下滑换剧手势不变。 */
+    private void applyTabletLayout() {
+        if (!tabletMode) return;
+        boolean landscape = isLandscapeWindow();
+        int screenWidth = getResources().getDisplayMetrics().widthPixels;
+        if (dockView != null) {
+            FrameLayout.LayoutParams dockParams =
+                    (FrameLayout.LayoutParams) dockView.getLayoutParams();
+            dockParams.width = Math.min(dp(560), screenWidth - dp(28));
+            dockParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            dockParams.leftMargin = 0;
+            dockParams.rightMargin = 0;
+            dockView.setLayoutParams(dockParams);
+            layoutDockBlob();
+        }
+        for (FrameLayout card : cards) {
+            FrameLayout.LayoutParams cardParams =
+                    (FrameLayout.LayoutParams) card.getLayoutParams();
+            if (landscape) {
+                cardParams.width = Math.min(dp(380), Math.round(screenWidth * 0.34f));
+                cardParams.gravity = Gravity.BOTTOM | Gravity.END;
+                cardParams.leftMargin = 0;
+                cardParams.rightMargin = dp(24);
+                cardParams.bottomMargin = dp(96);
+            } else {
+                cardParams.width = Math.min(dp(600), screenWidth - dp(90));
+                cardParams.gravity = Gravity.BOTTOM | Gravity.START;
+                cardParams.leftMargin = dp(14);
+                cardParams.rightMargin = 0;
+                cardParams.bottomMargin = dp(90);
+            }
+            card.setLayoutParams(cardParams);
+        }
+        if (fabView != null) {
+            FrameLayout.LayoutParams fabParams =
+                    (FrameLayout.LayoutParams) fabView.getLayoutParams();
+            if (landscape) {
+                fabParams.gravity = Gravity.START | Gravity.BOTTOM;
+                fabParams.leftMargin = dp(16);
+                fabParams.rightMargin = 0;
+            } else {
+                fabParams.gravity = Gravity.END | Gravity.BOTTOM;
+                fabParams.leftMargin = 0;
+                fabParams.rightMargin = dp(16);
+            }
+            fabParams.bottomMargin = dp(96);
+            fabView.setLayoutParams(fabParams);
+        }
+    }
+
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        if (!tabletMode) return;
+        hideBars();
+        applyTabletLayout();
+        applyResizeMode();
+        /* 转到横屏后当前页海报要换模糊底（竖屏时是锐利裁切）；下一页在
+           populatePage/loadPoster 时会经 applyPosterMode 自动按新方向处理。 */
+        if (currentCover != null) {
+            Bitmap bitmap;
+            synchronized (posterCache) { bitmap = posterCache.get(currentCover); }
+            if (bitmap != null) {
+                boolean showFit = playerLayer == null
+                        || playerLayer.getVisibility() != View.VISIBLE;
+                applyPosterMode(page, bitmap, false, showFit);
+            }
+        }
     }
 
     /** 把视频层（playerView/message）插到当前页海报之上、卡片之下 */
@@ -447,7 +570,10 @@ public class BingeActivity extends Activity {
         ImageView poster = (ImageView) frame.getTag(R.id.binge_poster);
         ImageView fit = (ImageView) frame.getTag(R.id.binge_poster_fit);
         if (poster == null) return;
-        boolean blur = forceBlur || bitmap.getWidth() >= bitmap.getHeight() * 0.85f;
+        /* 平板横屏：竖剧画面 FIT 居中，两侧是海报区——锐利裁切海报会和画面抢，
+           与横屏视频同待遇走模糊暗化底，信息卡也落在这一侧。 */
+        boolean blur = forceBlur || (tabletMode && isLandscapeWindow())
+                || bitmap.getWidth() >= bitmap.getHeight() * 0.85f;
         if (blur) {
             poster.setImageBitmap(gaussianBlur(bitmap, 12));
             poster.setAlpha(0.72f);   // 模糊底压暗，突出完整海报与视频
@@ -628,10 +754,9 @@ public class BingeActivity extends Activity {
             }
 
             @Override public void onVideoSizeChanged(VideoSize size) {
-                // 竖屏铺满裁切，横屏按比例完整显示
-                playerView.setResizeMode(size.width > 0 && size.width > size.height
-                        ? AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        : AspectRatioFrameLayout.RESIZE_MODE_ZOOM);
+                videoWidth = size.width;
+                videoHeight = size.height;
+                applyResizeMode();
                 // 横屏视频：海报切换为高斯模糊暗化背景，视频两侧不再露出杂乱的裁切海报
                 if (size.width > size.height) {
                     Bitmap bmp;
