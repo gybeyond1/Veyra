@@ -311,6 +311,93 @@ let pendingPredictiveProgress = 0;
 let detailCard;
 /* 制作方作品弹窗：托管在这里，返回键与点遮罩都要能关掉它 */
 let producerOverlay = null;
+
+/* ---------------- B 档：横屏平行空间（决策面板）----------------
+ *
+ * 设计见 DESIGN.md：选剧是高频快速决策、播放是原生全屏，平行空间解决的是
+ * 「边逛边看详情、不丢列表位置」。实现要点：
+ * - 门控与 device-layout.css 完全一致，手机（竖屏 ~412 / 横屏 915×412）永不命中；
+ * - 面板模式下 state.route 仍为 'detail'，选集/播放/收藏/下载/演员弹窗的
+ *   document 级事件委托、detailStack、hgResume 全部原样复用；
+ * - 唯一区别是 renderDetail 的渲染容器从 #content 换成面板 body，
+ *   左列表 DOM 原样保留、滚动位置永不被面板开合触碰；
+ * - 点列表另一张卡 = 换面板内容并重置互跳栈；面板内互跳 = 叠栈；
+ * - 切 tab / 提交搜索 / 分类子榜单等换上下文的导航在 setRoute 处拆面板；
+ * - 视口不再满足门控（旋转/分屏拖窄）→ 自动转整页详情，不丢上下文。
+ */
+const tabletSplitQuery = window.matchMedia('(min-width: 960px) and (min-height: 560px) and (orientation: landscape)');
+let tabletSplit = null;   // { panel, body }，null = 面板未开（手机恒为 null）
+const TABLET_SPLIT_ROUTES = ['home', 'category', 'search', 'listing', 'library'];
+function tabletSplitEligible(route) {
+  /* 刷剧是全屏视频形态、背后没有列表可保留，明确排除；设置/下载管理等
+     任务页没有「点卡片瞄详情」的决策动作，也不开面板。 */
+  return tabletSplitQuery.matches && !state.binge && TABLET_SPLIT_ROUTES.includes(route);
+}
+function detailHost() { return tabletSplit ? tabletSplit.body : content; }
+function openTabletSplitPanel() {
+  if (tabletSplit) return tabletSplit;
+  /* 上一个面板可能还在关闭动画里（DOM 里留着 detail-cast 等 id），
+     新面板进场前先清掉，避免 getElementById 找到旧面板。 */
+  document.querySelectorAll('#tablet-detail-panel').forEach(el => el.remove());
+  const panel = document.createElement('aside');
+  panel.id = 'tablet-detail-panel';
+  panel.setAttribute('aria-label', '剧集详情');
+  panel.innerHTML = '<div class="tablet-panel-head">'
+    + '<button type="button" class="tablet-panel-back">✕ 关闭</button>'
+    + '<span class="tablet-panel-title"></span></div>'
+    + '<div class="tablet-panel-body"></div>';
+  document.getElementById('app').appendChild(panel);
+  tabletSplit = { panel, body: panel.querySelector('.tablet-panel-body') };
+  document.getElementById('app').classList.add('tablet-split');
+  panel.querySelector('.tablet-panel-back').addEventListener('click', () => {
+    if (state.detailStack.length) restoreDetailFromStack();
+    else returnFromDetail();
+  });
+  return tabletSplit;
+}
+function syncTabletSplitHead() {
+  if (!tabletSplit) return;
+  /* 顶栏按钮文案随栈深变化：一眼知道这一下是退一层还是全关 */
+  tabletSplit.panel.querySelector('.tablet-panel-back').textContent =
+    state.detailStack.length ? '‹ 返回' : '✕ 关闭';
+  tabletSplit.panel.querySelector('.tablet-panel-title').textContent =
+    (state.detail && state.detail.title) || (state.sourceItem && state.sourceItem.title) || '';
+  /* 选中卡片标识：互跳到列表里没有的剧时自然无高亮，不强行滚动列表去找 */
+  const id = String((state.sourceItem && state.sourceItem.id) ?? (state.detail && state.detail.id) ?? '');
+  content.querySelectorAll('.is-split-selected').forEach(el => el.classList.remove('is-split-selected'));
+  if (!id) return;
+  content.querySelectorAll('[data-open-id],[data-history-id]').forEach(el => {
+    if (String(el.dataset.openId || el.dataset.historyId) === id) el.classList.add('is-split-selected');
+  });
+}
+function teardownTabletSplit(animate) {
+  if (!tabletSplit) return;
+  const panel = tabletSplit.panel;
+  tabletSplit = null;
+  document.getElementById('app').classList.remove('tablet-split');
+  content.querySelectorAll('.is-split-selected').forEach(el => el.classList.remove('is-split-selected'));
+  if (animate && panel.isConnected) {
+    /* 关闭动画期间摘掉内部 id，防止与紧接着打开的详情重复 */
+    panel.removeAttribute('id');
+    panel.querySelectorAll('[id]').forEach(el => el.removeAttribute('id'));
+    panel.classList.add('is-closing');
+    setTimeout(() => panel.remove(), 190);
+  } else {
+    panel.remove();
+  }
+}
+/* 降级：面板开着时视口不再满足门控 → 转整页详情。
+   当前剧、互跳栈、返回落点全部保留，面板滚动位置近似迁移。 */
+function degradeTabletSplitToFullPage() {
+  if (!tabletSplit || state.route !== 'detail') return;
+  const panelScroll = tabletSplit.body.scrollTop;
+  teardownTabletSplit(false);
+  renderDetail();   // 容器回到 #content，setDetailMode(true) 恢复沉浸系统栏
+  scroll.scrollTop = panelScroll;
+}
+const onTabletSplitQueryChange = event => { if (!event.matches) degradeTabletSplitToFullPage(); };
+if (tabletSplitQuery.addEventListener) tabletSplitQuery.addEventListener('change', onTabletSplitQueryChange);
+else if (tabletSplitQuery.addListener) tabletSplitQuery.addListener(onTabletSplitQueryChange);
 const coverRequests = new Map();
 let bannerChanging = false;
 let bannerTimer;
@@ -1493,6 +1580,7 @@ function paintLibraryBody() {
   if (!body) { renderLibrary(); return; }
   body.innerHTML = libraryBodyHtml();
   hydrateImages();
+  if (tabletSplit) syncTabletSplitHead();
   if (state.libraryTab === 'downloads') renderLibraryDownloads();
 }
 
@@ -3102,6 +3190,8 @@ function renderSearch() {
     ${items.length ? `<div class="search-grid">${cards}</div>` : '<div class="empty-state">没有找到匹配的影片</div>'}</div>`;
   hydrateImages();
   scheduleSeriesFill(entries);
+  /* 面板开着时筛选重渲染了左列表：把选中卡片标识挂回去 */
+  if (tabletSplit) syncTabletSplitHead();
 }
 
 /**
@@ -3503,7 +3593,8 @@ function playReserved(item) {
 
 function renderDetail() {
   let data = state.detail;
-  if (!data) { renderSkeleton(); return; }
+  /* 面板模式下骨架屏不能写 #content（会把左列表冲掉） */
+  if (!data) { if (!tabletSplit) renderSkeleton(); return; }
   /* 详情封面兜底：v0.31.115 修正 —— 集数加载出来后封面消失。
      根因：fresh 详情接口带回的 cover 常常是「非空但加载不出来」的 URL（签名过期/占位路径），
      上一版只在 !data.cover（空值）时才兜底，这种坏 URL 盖掉了点进来那张卡片上的好封面。
@@ -3519,7 +3610,8 @@ function renderDetail() {
   }
   const loading = state.detailLoading;
   const emptyEp = !loading && !asArray(data.episodes).filter(item => Number(item.number) > 0).length;
-  window.AndroidHost?.setDetailMode?.(true);
+  /* 面板模式列表还在，系统栏保持浏览态；整页详情才沉浸 */
+  window.AndroidHost?.setDetailMode?.(!tabletSplit);
   /* 首帧即使还在等剧集，也用 seed 里已有的集数/评分为 meta，别显示「正在获取内容…」；
      剧集区是唯一必须等异步的部分。 */
   const meta = [data.score, detailMetaText(data, emptyEp)].filter(Boolean).join(' · ') || (loading ? '正在获取内容…' : '');
@@ -3531,10 +3623,10 @@ function renderDetail() {
      异步回填和重建错位就中途换成另一张图的取景——blur 后色块重分布，慢放就是「背景取图变大/变一下」，
      转场克隆层与真实页交接还会再错一拍。背景只是 blur(16px) 装饰层，全程锁定同一张即可：
      优先复用上一帧已解码的 src，否则用封面种子；且不再带 data-cover，彻底不参与二次取图。 */
-  const prevBg = content.querySelector('.detail-blur-bg img');
+  const prevBg = detailHost().querySelector('.detail-blur-bg img');
   const bgSrc = (prevBg && prevBg.naturalWidth > 0 && prevBg.getAttribute('src')) || state.coverSeedSrc || '';
   const bgSrcAttr = bgSrc ? ` src="${esc(bgSrc)}"` : '';
-  content.innerHTML = `<div class="detail-page detail-v2">
+  detailHost().innerHTML = `<div class="detail-page detail-v2">
     <div class="detail-blur-bg" aria-hidden="true"><img${bgSrcAttr} alt=""></div>
     <div class="detail-art"><img${seedSrc} data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><div class="detail-v2-head"><div class="detail-v2-head-inner"><h1>${esc(data.title)}</h1>
     <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span></p>
@@ -3544,8 +3636,16 @@ function renderDetail() {
     ${privateMode() ? '' : '<section class="detail-cast-section" id="detail-cast"><h2>演员</h2><div class="detail-cast-strip"></div></section>'}
     <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
     ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes" ${emptyEp ? 'hidden' : ''}>${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
-  hydrateImages();
-  ensureDetailFilled();
+  if (tabletSplit) {
+    /* 面板不在 #scroll 里，hydrateImages 的 observer 以 #scroll 为 root 永远等不到
+       intersection；和制作方浮层一样直接补图。ensureDetailFilled 是整页铺满兜底，
+       面板有自己的高度，不需要。 */
+    paintCoversIn(tabletSplit.body);
+    syncTabletSplitHead();
+  } else {
+    hydrateImages();
+    ensureDetailFilled();
+  }
   paintProducerCard(data.id);
   scheduleDetailExtras(data);
   loadDetailCast(data);
@@ -3709,7 +3809,7 @@ function showActorDetail(a, restoreSeriesIdx) {
       goDetail(sid, null, {
         id: Number(sid), title: String(w.title || ''),
         cover: workImg?.dataset.cover || String(w.cover || ''), coverSrc
-      });
+      }, { fromDetail: true });
     };
   };
   const singleCardHtml = w => {
@@ -3854,7 +3954,7 @@ function renderDetailExtras(host, result, data) {
   host.innerHTML = `<section class="detail-section"><h2>相关作品</h2><div class="detail-related-grid">${
     detailRelatedGroups.map((block, index) => block.group ? relatedGroupCard(block, index) : relatedCard(block.item)).join('')
   }</div></section>`;
-  hydrateImages();
+  if (tabletSplit) paintCoversIn(host); else hydrateImages();
   /* 相关作品等海报加载好再整体淡入：主内容（封面/背景/标题/简介/剧集）先出，
      这里不抢跑。海报没到位时 .detail-extras 保持透明，避免深色模糊底上出现大块白片。
      第一张海报到位即显示，网络差时 3.5s 兜底，绝不让它永远不出现。 */
@@ -4096,7 +4196,7 @@ function openGroupList(blocks, index) {
     if (!card || !card.dataset.producerId) return;
     const id = card.dataset.producerId;
     closeProducerPanel();
-    goDetail(id, null, { id, title: card.dataset.producerTitle || '', cover: card.dataset.producerCover || '' });
+    goDetail(id, null, { id, title: card.dataset.producerTitle || '', cover: card.dataset.producerCover || '' }, { fromDetail: true });
   });
 }
 
@@ -4211,7 +4311,7 @@ function openProducerPanel(name, mediaId, current) {
       if (card.dataset.producerId === currentId) { closeProducerPanel(); return; }
       const nextId = card.dataset.producerId;
       closeProducerPanel();
-      goDetail(nextId, null, { id: nextId, title: card.dataset.producerTitle || '', cover: card.dataset.producerCover || '' });
+      goDetail(nextId, null, { id: nextId, title: card.dataset.producerTitle || '', cover: card.dataset.producerCover || '' }, { fromDetail: true });
     }
   });
   const load = async () => {
@@ -4310,8 +4410,10 @@ function renderGridSkeleton() {
 }
 function renderError(error, retry) {
   if (state.route === 'detail') window.AndroidHost?.setDetailMode?.(false);
+  /* 面板模式下错误态写进面板，别冲掉左列表 */
+  const host = state.route === 'detail' ? detailHost() : content;
   if (/站点连接失败|站点请求失败|failed to connect|unable to resolve host|unknownhost|connectexception|sockettimeoutexception|timed? out|network is unreachable|connection reset|connection refused|网络|连接失败|无法连接/i.test(error?.message || '')) {
-    content.innerHTML = `<div class="error-state error-state--network" role="alert">
+    host.innerHTML = `<div class="error-state error-state--network" role="alert">
       <div class="error-main">
         <svg class="error-icon" viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="24" cy="24" r="21"/><path d="m12 24 6-5 6 5 6-5 6 5"/></svg>
         <h1>网络走丢了</h1>
@@ -4320,7 +4422,7 @@ function renderError(error, retry) {
     </div>`;
     return;
   }
-  content.innerHTML = `<div class="error-state">${esc(error.message || '加载失败，请稍后重试')}<button type="button" data-retry="${esc(retry)}">重试</button></div>`;
+  host.innerHTML = `<div class="error-state">${esc(error.message || '加载失败，请稍后重试')}<button type="button" data-retry="${esc(retry)}">重试</button></div>`;
 }
 
 function rememberScreen() {
@@ -4451,6 +4553,10 @@ function setRoute(route, deferDetailChrome = false) {
   stopBannerAuto();
   if (route !== 'downloads') stopDownloadsTimer();
   if (state.route === 'detail' && route !== 'detail') { detailCard?.dispose(); detailCard = null; state.detailStack.length = 0; producerOverlay && closeProducerPanel(); }
+  /* 平行面板锚定在打开它的浏览上下文上：任何切离 detail 的导航
+     （底栏切 tab、提交搜索、分类子榜单…）都拆面板，避免孤儿 DOM。
+     returnFromDetail 已先带动画拆掉，这里对它只是空转。 */
+  if (route !== 'detail' && tabletSplit) teardownTabletSplit(false);
   const libraryArea = ['library', 'settings', 'account-management'].includes(route);
   if (state.route === 'library' && route !== 'library') searchInput.value = '';
   state.route = route;
@@ -4554,6 +4660,9 @@ window.hgPredictiveBackStart = fromRight => {
      所以不能让详情卡进入「预测性返回」的拖拽态 —— 以前没拦，commit 分支
      只关了浮层就 return，卡片永远停在缩小+左移的中间帧上，整个详情页错位。 */
   if (producerOverlay) return false;
+  /* 平行面板：预览层会搬动列表节点（pageNode 还在 #content 里），绝不能画；
+     commit 直接走 hgBack 逐层关栈/关面板。 */
+  if (tabletSplit) return false;
   if (window.__veyraCastOpen && window.__veyraCastOpen()) return false;
   if (!downloadOverlay.hidden || (window.__veyraAppearanceOpen && window.__veyraAppearanceOpen()) || (window.__veyraAccountOpen && window.__veyraAccountOpen()) || (window.__veyraProxyOpen && window.__veyraProxyOpen()) || (window.__veyraAboutOpen && window.__veyraAboutOpen()) || (window.__veyraDiagOpen && window.__veyraDiagOpen()) || (window.__veyraRemoteOpen && window.__veyraRemoteOpen()) || (window.__veyraRemotePickOpen && window.__veyraRemotePickOpen()) || (window.__veyraSettingsOpen && window.__veyraSettingsOpen())) return false;
   /* 详情→详情互跳（演员作品/制作方/相关作品）的返回：落点是栈顶那部剧，
@@ -4687,6 +4796,7 @@ window.hgPredictiveBackCommit = () => {
     if (detailCard?.phase === 'dragging') detailCard.cancel();
     return window.hgBack();
   }
+  if (tabletSplit) return window.hgBack();
   if (state.route === 'detail' && state.detailStack.length) { clearPredictivePreview(); restoreDetailFromStack(); return true; }
   if (state.route === 'detail' && detailCard && downloadOverlay.hidden && authOverlay.hidden && confirmOverlay.hidden && updateOverlay.hidden && unlockOverlay.hidden) {
     detailCard.close(); return true;
@@ -5133,7 +5243,7 @@ function keepCardFields(fresh, prev) {
   });
   return fresh;
 }
-async function goDetail(id, trigger, seed) {
+async function goDetail(id, trigger, seed, opts) {
   if (state.route === 'detail' && state.sourceItem?.id === id) {
     // Retry in place; preserve the original source card and return destination.
     state.detailLoading = true; renderDetail();
@@ -5147,7 +5257,18 @@ async function goDetail(id, trigger, seed) {
      这里绝不能碰 state.previous —— 它记的是「最初从哪个列表页点进来的」，一旦被覆盖成
      route:'detail'，返回就会走 detailCard.close()：先缩回列表卡片、再跳回详情，
      而且转场对象停在 closed 状态后，它的捕获器会把整页的点击全部吞掉（按钮按下没反应）。 */
-  const fromDetail = state.route === 'detail';
+  /* 平行面板三路分工（手机/整页路径下 splitOpen/splitEnter 恒假，逻辑原样）：
+     - 面板内互跳（trigger 在面板里，或演员/制作方作品带 fromDetail 标注）→ 叠栈；
+     - 点左列表另一张卡（trigger 在 #content 里，或历史续播/预约等无 trigger 的
+       列表侧入口）→ 只换面板内容、重置栈，列表与返回落点不动；
+     - 列表侧首次点卡且满足门控 → 开面板。 */
+  const splitOpen = Boolean(tabletSplit);
+  const triggerInPanel = Boolean(splitOpen && trigger && tabletSplit.panel.contains(trigger));
+  const fromDetail = state.route === 'detail' && (!splitOpen || triggerInPanel || Boolean(opts && opts.fromDetail));
+  const splitReplace = splitOpen && state.route === 'detail' && !fromDetail;
+  const splitEnter = !splitOpen && state.route !== 'detail' && tabletSplitEligible(state.route);
+  const useSplit = splitOpen || splitEnter;
+  if (splitReplace) state.detailStack.length = 0;
   if (fromDetail) {
     /* 记录演员卡片是否开着、开着的是谁：从卡片里的作品跳进详情 B，
        返回 A 时要把卡片原样恢复（用户是「从卡片点进另一部剧」，不是关掉卡片）。 */
@@ -5156,7 +5277,11 @@ async function goDetail(id, trigger, seed) {
     const castSeriesIdx = castWasOpen ? (castOverlay._seriesIdx ?? null) : null;
     state.detailStack.push({
       detail: state.detail, sourceItem: state.sourceItem, sourceGroup: state.sourceGroup,
-      sourceQueue: [...state.sourceQueue], scrollTop: scroll.scrollTop, bookmarked: state.bookmarked,
+      sourceQueue: [...state.sourceQueue],
+      /* 面板模式下「详情滚动位置」是面板 body 的，不是左列表的 */
+      scrollTop: tabletSplit ? tabletSplit.body.scrollTop : scroll.scrollTop,
+      panelScrollTop: tabletSplit ? tabletSplit.body.scrollTop : 0,
+      bookmarked: state.bookmarked,
       castWasOpen, castActor, castSeriesIdx
     });
     /* 转场层只服务「列表 → 详情」那一次，详情之间互跳时它已无意义 */
@@ -5165,7 +5290,8 @@ async function goDetail(id, trigger, seed) {
     /* 进详情 B 前收起卡片，等返回 A 时再恢复；避免卡片浮层盖在 B 上面 */
     if (castWasOpen) castOverlay.hidden = true;
   }
-  const entrySource = fromDetail || (bannerChanging && trigger?.closest('.hero')) ? null : HGCardTransition.capture(trigger);
+  /* 面板模式禁用卡片转场：转场是「卡片放大成整页」的隐喻，分栏里没有整页可放大 */
+  const entrySource = fromDetail || useSplit || (bannerChanging && trigger?.closest('.hero')) ? null : HGCardTransition.capture(trigger);
   /* 复用外面那张已解码封面的 data URL：capture 已拿到卡片 img 的 currentSrc。
      详情封面/背景直接带这个 src，loadCoverInto 见「已有 src」就放行，零解码等待、
      不再从灰白 shimmer 过渡进来。详情互跳没有转场 capture，用 seed.coverSrc（来源卡片
@@ -5177,7 +5303,7 @@ async function goDetail(id, trigger, seed) {
   }
   state.coverSeedSrc = seedCoverSrc;
   rememberScreen();
-  if (!fromDetail) {
+  if (!fromDetail && !splitReplace) {
     state.previous = {
       route: state.route, tab: state.tab, sub: state.sub[state.tab], query: state.query,
       filter: state.filter, scrollTop: scroll.scrollTop, compactHeld: state.compactHeld,
@@ -5189,14 +5315,22 @@ async function goDetail(id, trigger, seed) {
   listingObserver?.disconnect();
   categoryObserver?.disconnect();
   state.sourceItem = seed || sourceItem(id);
-  state.sourceGroup = state.route === 'category' ? categoryId() : state.sourceItem.category || '';
+  /* 换卡时 route 还停在 detail，来源分组/播放队列要按左列表的真实路由算 */
+  const listRoute = splitReplace ? ((state.previous && state.previous.route) || 'home') : state.route;
+  state.sourceGroup = listRoute === 'category' ? categoryId() : state.sourceItem.category || '';
   const aiGroup = state.sourceGroup === 'ai-huanlian' || state.sourceGroup === 'ai-mogai';
-  const candidates = state.route === 'category' ? asArray(state.category?.items) : state.route === 'search' ? asArray(state.search?.items) : state.route === 'listing' ? asArray(state.listing?.items) :
+  const candidates = listRoute === 'category' ? asArray(state.category?.items) : listRoute === 'search' ? asArray(state.search?.items) : listRoute === 'listing' ? asArray(state.listing?.items) :
     [...asArray(state.home?.recommend?.items), ...asArray(state.home?.newest?.items)];
   state.sourceQueue = aiGroup ? candidates.filter(item => item.category === state.sourceGroup) : [];
   state.epGroup = 0; state.epPickerOpen = false; state.detailProducer = null;
   /* 有转场层时把 route-detail 的视觉切换推迟到 open() 后，避免列表在转场层建立前先跳一截 */
   setRoute('detail', Boolean(entrySource)); state.detail = { ...state.sourceItem }; state.detailLoading = true; state.bookmarked = false;
+  if (splitEnter) {
+    /* 面板立即滑入（不等详情数据），顶栏先报剧名；系统栏保持浏览态 */
+    openTabletSplitPanel();
+    syncTabletSplitHead();
+    window.AndroidHost?.setDetailMode?.(false);
+  }
   // title→cover 记录：NAS 老任务后端没存封面，下载列表渲染时按剧名兜底
   if (state.detail && state.detail.title) rememberTitleCover(state.detail.title, reliableDetailCover(state.detail));
   /* 【修复·进详情跳一下】不要把真实列表归零放在 await 之前：缓存往返这几十毫秒里
@@ -5212,6 +5346,8 @@ async function goDetail(id, trigger, seed) {
   if (token !== routeToken) return;
   const hasDetailData = Boolean(cached?.data);
   if (hasDetailData) { state.detail = keepCardFields(cached.data, state.detail); state.detailLoading = false; }
+  /* 新详情从面板顶部开始；后续 fresh/bookmark 重渲染不重置（用户可能已在读） */
+  if (tabletSplit) tabletSplit.body.scrollTop = 0;
   renderDetail();
   if (entrySource) {
     detailCard = new HGCardTransition({
@@ -5227,13 +5363,13 @@ async function goDetail(id, trigger, seed) {
     const app = document.getElementById('app');
     app.dataset.route = 'detail';
     app.classList.add('route-detail');
-    scroll.scrollTop = 0;
+    if (!useSplit) scroll.scrollTop = 0;
   } else {
     /* 无转场层（详情互跳/banner 切换）：没有快照遮挡，走 setRoute 的正常视觉切换 + 归零 */
     const app = document.getElementById('app');
     app.dataset.route = 'detail';
     app.classList.add('route-detail');
-    scroll.scrollTop = 0;
+    if (!useSplit) scroll.scrollTop = 0;
   }
   api('bookmark-state', { id }).then(saved => { if (token === routeToken) { state.bookmarked = saved; if (state.detail) renderDetail(); } }).catch(() => {});
   try { const fresh = await refreshing; if (token === routeToken) { state.detail = keepCardFields(fresh, state.detail); state.detailLoading = false; renderDetail(); } }
@@ -5253,7 +5389,9 @@ function restoreDetailFromStack() {
   state.bookmarked = Boolean(snapshot.bookmarked);
   state.epGroup = 0; state.epPickerOpen = false; state.detailProducer = null;
   renderDetail();
-  scroll.scrollTop = snapshot.scrollTop || 0;
+  /* 面板模式恢复面板滚动，左列表位置全程不动 */
+  if (tabletSplit) tabletSplit.body.scrollTop = snapshot.panelScrollTop ?? snapshot.scrollTop ?? 0;
+  else scroll.scrollTop = snapshot.scrollTop || 0;
   updateCompact();
   /* 从演员卡片里的作品跳进来又返回：卡片要原样留在 A 页，不能跟着一起关掉。
      showActorDetail 会重取作品列表（走 cast 缓存，基本无感），头像走 avatarDataCache 直出。 */
@@ -5266,7 +5404,8 @@ function restoreDetailFromStack() {
     api('detail', { id: state.detail?.id }).then(fresh => {
       if (token !== routeToken || state.sourceItem?.id !== fresh?.id) return;
       state.detail = fresh; state.detailLoading = false; renderDetail();
-      scroll.scrollTop = snapshot.scrollTop || 0;
+      if (tabletSplit) tabletSplit.body.scrollTop = snapshot.panelScrollTop ?? snapshot.scrollTop ?? 0;
+      else scroll.scrollTop = snapshot.scrollTop || 0;
     }).catch(() => {});
   }
   return true;
@@ -5274,28 +5413,40 @@ function restoreDetailFromStack() {
 
 function returnFromDetail() {
   const previous = state.previous || { route: 'home', tab: 'home' };
-  if (!previous.pageNode) { goHome(); return; }
+  if (!previous.pageNode) { teardownTabletSplit(false); goHome(); return; }
   ++routeToken;
+  /* 面板模式：左列表 DOM 一直在 #content 里，关面板即回到纯列表。
+     面板开着时列表可能被页内细化重渲染过（搜索筛选/我的子 tab），
+     那时以当前列表为准，不再用打开面板时的快照覆盖回去。 */
+  const wasSplit = Boolean(tabletSplit);
+  const listChanged = wasSplit && Boolean(content.firstElementChild)
+    && content.firstElementChild !== previous.pageNode;
+  if (wasSplit) teardownTabletSplit(true);
   setRoute(previous.route);
   state.tab = previous.tab;
   if (previous.route === 'category') state.sub[previous.tab] = previous.sub;
-  state.query = previous.query || '';
-  state.filter = previous.filter || 'all';
-  state.compactHeld = previous.compactHeld;
-  content.replaceChildren(previous.pageNode);
+  if (!listChanged) {
+    state.query = previous.query || '';
+    state.filter = previous.filter || 'all';
+    state.compactHeld = previous.compactHeld;
+  }
+  if (!listChanged && content.firstElementChild !== previous.pageNode) {
+    content.replaceChildren(previous.pageNode);
+  }
   state.previous = null;
-  content.querySelectorAll('.film-row,.filter-row,.home-tag-scroll').forEach((row, index) => {
+  if (!listChanged) content.querySelectorAll('.film-row,.filter-row,.home-tag-scroll').forEach((row, index) => {
     row.scrollLeft = previous.horizontalScroll?.[index] || 0;
   });
   document.querySelectorAll('#dock [data-nav]').forEach(button =>
     button.classList.toggle('active', button.dataset.nav === state.tab));
-  scroll.scrollTop = previous.scrollTop || 0;
   /*
    * 转场层（stage/surface）要到 close 动画结束才撤，在那之前 #scroll 的布局还夹着
    * 转场层，这次写入会被 clamp 回 0 —— 表现就是「返回首页后停在最上面」。
    * 等布局彻底恢复后再补一次；转场层里画的就是同一位置，补这一下看不出跳。
    */
-  const restoreTop = previous.scrollTop || 0;
+  /* 面板模式列表滚动从未被动过（或已被页内细化接管），不做位置恢复 */
+  if (!wasSplit) scroll.scrollTop = previous.scrollTop || 0;
+  const restoreTop = wasSplit ? 0 : (previous.scrollTop || 0);
   if (restoreTop) requestAnimationFrame(() => {
     if (state.route === previous.route && Math.abs(scroll.scrollTop - restoreTop) > 2) scroll.scrollTop = restoreTop;
   });
@@ -5936,6 +6087,8 @@ function swipeCacheKey() {
 }
 
 function swipeSaveCurrent() {
+  /* 平行面板下 route 是 detail、#content 里却是左列表，存下去会污染滑动缓存 */
+  if (tabletSplit) return;
   // 滑动提交 adopting 期间禁止保存：那时 content 已被换成目标页，
   // 再按旧的 state.route 存会把“目标页快照”写进“当前页”的 key，
   // 导致滑回来时预览显示成上一页的内容。
