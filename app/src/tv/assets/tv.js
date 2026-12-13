@@ -270,6 +270,28 @@ var THEMES = [
 ];
 var THEME_STORE = 'veyra.tv.theme';
 
+/* 老内核判定：与 tv.html 选样式表、applyWallStyle 同一个判据
+   （CSS 变量 + grid 都过关才算新内核）。不过关时页面加载的是
+   tv-legacy.css —— 变量已内联成主题黑那一套，body[data-tv-theme]
+   再怎么切，颜色都不会变，主题切换就是假切换：面板里点了粉色，
+   界面还是黑的，只有原生播放器的强调色跟着变了。所以老内核下
+   隐藏主题入口、有效主题强制回主题黑（见 currentTheme/applyTheme）。
+   注意判据必须跟选样式表一致、不能只测变量：Chromium 49~56 有
+   变量没 grid，加载的仍是内联版 legacy 样式，主题照样切不动；
+   反过来 tvlegacy 包装到新电视上加载 tv.css，主题是真能切的，
+   不能误藏。结果缓存，currentTheme 调得很频繁。 */
+var legacyKernelCache = null;
+function legacyKernel() {
+  if (legacyKernelCache !== null) return legacyKernelCache;
+  var modern = false;
+  try {
+    modern = !!(window.CSS && CSS.supports
+      && CSS.supports('color', 'var(--x)') && CSS.supports('display', 'grid'));
+  } catch (error) { modern = false; }
+  legacyKernelCache = !modern;
+  return legacyKernelCache;
+}
+
 /* ---------------- 性能档位：固定完整效果 ----------------
    以前这里有个「高性能模式」开关，关掉会削封面尺寸、减少一帧填充数、收敛动效。
    那是当时在猜卡顿来源；实测卡顿只来自主题背景的实时 filter: blur()，
@@ -316,14 +338,25 @@ function themeExists(key) {
   return false;
 }
 function currentTheme() {
+  /* 老内核有效主题恒为主题黑：存量用户以前假切换存下的粉色/自定义
+     在这里不再生效，自定义底图、高性能海报底也不会被带起来，
+     界面与 legacy 样式内联的那套颜色对齐。localStorage 里的原值
+     不清 —— 哪天 WebView 升级或换回新包，偏好还在。 */
+  if (legacyKernel()) return 'dark';
   var saved = '';
   try { saved = localStorage.getItem(THEME_STORE) || ''; } catch (error) { saved = ''; }
   return themeExists(saved) ? saved : 'dark';
 }
 function applyTheme(key) {
-  var next = themeExists(key) ? key : 'dark';
+  var legacy = legacyKernel();
+  var next = legacy ? 'dark' : (themeExists(key) ? key : 'dark');
   document.body.setAttribute('data-tv-theme', next);
-  try { localStorage.setItem(THEME_STORE, next); } catch (error) { }
+  /* 老内核不写 localStorage（保住存量偏好，理由见 currentTheme），
+     但原生那份照写 dark：播放器退出框的强调色要跟实际的黑界面一致，
+     不能留着假切换时存下的粉色。boot 里每次启动都会走到这里对齐。 */
+  if (!legacy) {
+    try { localStorage.setItem(THEME_STORE, next); } catch (error) { }
+  }
   /* 原生层也存一份：播放器里的退出确认框要按当前主题取强调色 */
   try { if (window.AndroidHost && window.AndroidHost.setTvTheme) window.AndroidHost.setTvTheme(next); } catch (error) { }
   /* 高性能模式要看海报、自定义模式要看自己的图，切主题时立刻决定背景走哪套 */
@@ -979,6 +1012,9 @@ function focusTuneRow() {
 }
 
 function openTheme() {
+  /* 老内核入口已在 boot 里隐藏，这里再挡一道：面板里除了主题还有
+     海报排版，主题切不动时整块不开，免得用户对着假切换的色卡按。 */
+  if (legacyKernel()) return;
   if (!themePanel) return;
   renderThemeGrid();
   renderWallRows();
@@ -990,7 +1026,8 @@ function closeTheme() {
   if (!themePanel) return;
   themePanel.hidden = true;
   themePanel.classList.remove('is-hero-preview');
-  state.focusKey = 'acct:theme';
+  /* 老内核主题按钮已隐藏，焦点改落解码方式，别让 restoreFocus 兜底到面板背后的海报卡 */
+  state.focusKey = legacyKernel() ? 'acct:decode' : 'acct:theme';
   restoreFocus();
   /* 没点保存就退出：把参数还原成「屏幕上那张图」那一套，
      免得下次进面板看到一组根本没生效的数字。 */
@@ -5487,7 +5524,8 @@ function openAccount() {
   paintDecodeButton();
   showAccountPage('main');
   accountPanel.hidden = false;
-  state.focusKey = 'acct:theme';
+  /* 老内核主题按钮已隐藏，焦点改落解码方式，别让 restoreFocus 兜底到面板背后的海报卡 */
+  state.focusKey = legacyKernel() ? 'acct:decode' : 'acct:theme';
   restoreFocus();
 }
 
@@ -5824,6 +5862,15 @@ window.veyraTvBgUpdated = function (dataUrl) {
 /* ---------------- 启动 ---------------- */
 function boot() {
   view.innerHTML = '<p class="empty">正在启动…</p>';
+  /* 老内核藏掉主题设置入口（假切换，见 legacyKernel 处注释）。
+     [hidden] 有 display:none !important 兜底，focusables 也会跳过
+     hidden 元素，遥控器焦点不会落到看不见的按钮上。
+     代价：同面板里的海报排版（列数/标题字号）在老内核也进不去了，
+     已存的排版值仍由 applyWallSettings 照常生效。 */
+  if (legacyKernel()) {
+    var themeBtn = document.getElementById('account-theme');
+    if (themeBtn) themeBtn.hidden = true;
+  }
   /* 主题必须在首屏渲染前定下来，否则会先闪一下默认配色 */
   applyTheme(currentTheme());
   /* 海报墙列数/标题字号同理，首屏前落到 body 上，CSS 按它排版 */

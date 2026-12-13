@@ -684,6 +684,11 @@ body.page-windowed #stage{overflow:hidden}
 }
 .account-actions .btn{display:block;margin:0;width:100%;text-align:center}
 .account-actions #account-logout,.account-actions .btn.ghost{grid-column:1 / -1}
+/* 私密模式二级页：只有「进入私密模式 / 私密内容源 / 黄果网络通道」三项，
+   没有返回按钮（遥控器返回键退出）。三项并列一行，不再 2+1 换行。
+   字号降一档，三个按钮挤在一行也不撑破面板。 */
+.privacy-box .account-actions{grid-template-columns:repeat(3,1fr)}
+.privacy-box .account-actions .btn{font-size:1.9rem;padding:.9rem .4rem}
 /* 解码方式的文案最长（“兼容（软解）”），字号降一档，别把格子撑破 */
 .account-actions #account-decode{font-size:1.8rem}
 /* 版本号单独一行，字小一点，别把按钮挤下去 */
@@ -1152,7 +1157,7 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
   border-radius:1.2rem;display:flex;flex-direction:column;align-items:center;justify-content:center;
   transition:border-color .12s,background .12s;
 }
-.t9-key.is-focused{border-color:#c89b3c;background:rgba(255,180,0,.14);box-shadow:0 0 0 .3rem rgba(8,10,13,.92))}
+.t9-key.is-focused{border-color:#c89b3c;background:rgba(255,180,0,.14);box-shadow:0 0 0 .3rem rgba(8,10,13,.92)}
 .t9-num{font-size:2.8rem;color:#E7E9EB;font-weight:800;line-height:1}
 .t9-letters{font-size:1.3rem;color:rgba(231,233,235,.66);letter-spacing:.2rem;margin-top:.4rem}
 .t9-key.is-focused .t9-num,.t9-key.is-focused .t9-letters{color:#c89b3c}
@@ -1206,6 +1211,82 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 @keyframes t9-breathe{0%,100%{opacity:.45}50%{opacity:1}}
 .t9-result-grid{margin-top:.4rem}
 
+/* ===== 演员表：简介与选集之间，单行横向，遥控器可聚焦 ===== */
+/* 演员表跨整宽排在选集下面：左缘=海报左边、右缘=选集右边（detail 整行）。
+   作为 .detail 直接子块，默认就铺满内容框；cast-strip 水平 padding 归零，卡片严格贴左右缘。 */
+.detail-cast{margin-top:2rem;min-width:0}
+.detail-cast[hidden]{display:none}
+.detail-cast .cast-title{font-size:1.8rem;font-weight:700;margin:0 0 1.4rem;color:#f5f1ea}
+/* 头像放大到 9.6rem、左右间距 2.4rem。cast-strip 顶部留出 1.4rem：
+   选中态头像 scale(1.06) 再套 0.7rem 双环，往上顶出约 1rem，
+   没有这段 padding 就会被 overflow:hidden 截断；底部名字也往下让开，避免压字。
+   间距用 margin-right 而不是 flex gap：TV 老内核（Chrome 84 以下）不认 flex gap，
+   之前写 gap:2.4rem 在真机完全无效，只剩 is-producer 卡比普通卡宽造成的
+   「只有第一、二张之间显得宽、后面挤在一起」假象。margin 老内核都认，逐张生效。 */
+.detail-cast .cast-strip{display:flex;overflow:hidden;padding:1.4rem 0 1rem;min-width:0}
+.cast-card{flex:0 0 10.6rem;width:10.6rem;margin-right:2.4rem;border:0;background:none;color:#f5f1ea;padding:0;display:flex;flex-direction:column;align-items:center;cursor:pointer;border-radius:1.2rem}
+.detail-cast .cast-card:last-child{margin-right:0}
+.cast-card img{width:9.6rem;height:9.6rem;border-radius:50%;object-fit:cover;border:0;background:transparent;transition:transform .12s}
+.cast-card .cc-name{font-size:1.5rem;margin-top:1.6rem;width:10.6rem;white-space:normal;overflow-wrap:anywhere;word-break:break-all;text-align:center;line-height:1.25;font-weight:600;color:#f5f1ea}
+.cast-card .cc-role{font-size:1.3rem;margin-top:.2rem;width:10.6rem;white-space:normal;overflow-wrap:anywhere;word-break:break-all;text-align:center;line-height:1.25;color:rgba(245,241,234,.82)}
+.cast-card .cc-role.duty{color:rgba(245,241,234,.82)}
+.cast-card.is-producer{flex-basis:12.6rem;width:12.6rem}
+.cast-card.is-producer .cc-name,.cast-card.is-producer .cc-role{width:12.6rem}
+.cast-card.is-focused img{transform:scale(1.06);box-shadow:0 0 0 .35rem rgba(8,10,13,.92),0 0 0 .7rem #FFFFFF}
+/* 演员详情浮层 */
+/* 老内核禁区复刻：inset / min() / vw / vh / aspect-ratio 一律不用。
+   .cast-layer 早期写 inset:0，老电视 WebView(Chrome 61) 不认 -> 没有定位锚点、
+   宽高塌成 0 -> 面板根本看不见，但 DOM 和焦点还在，能盲操点进作品（用户实测现象）。
+   改回四边显式定位，跟 .season-layer / .producer-layer 一致，老内核必定撑满。
+   面板宽度也别用 min(92vw,86rem)（min/vw 会让整条声明失效），固定 86rem 即可。 */
+.cast-layer{position:fixed;left:0;right:0;top:0;bottom:0;z-index:90;display:flex;align-items:center;justify-content:center;background:rgba(6,8,10,.82)}
+.cast-panel{width:86rem;max-width:92%;max-height:88%;overflow:auto;padding:3rem 3.4rem;border-radius:1.8rem;background:#181b22;color:#E7E9EB;box-shadow:0 2rem 5rem #0008}
+/* 没有作品 / 加载失败时焦点落面板本身，得有描边才看得出来（对齐 producer-panel） */
+.cast-panel.is-focused{box-shadow:0 2rem 5rem #0008,0 0 0 .4rem #FFFFFF}
+.cast-panel-head{display:flex;align-items:center;gap:2rem}
+.cast-big-avatar{width:9rem;height:9rem;border-radius:50%;object-fit:cover;border:0;flex:none;background:transparent}
+.cast-panel-head h2{font-size:3rem;margin:0 0 .5rem}
+.cast-big-duty{font-size:1.6rem;color:#E7E9EB;margin:0}
+.cast-big-intro{font-size:1.6rem;line-height:1.7;color:rgba(255,255,255,.78);margin:2rem 0 1rem}
+.cast-works-title{font-size:2rem;margin:1.6rem 0 1.2rem}
+/* flex 的 gap 比 grid-gap 支持更晚，老一点的内核不认 -> 作品卡贴成一坨。
+   跟演员条一样改用 margin-right，最后一张不留。 */
+/* 作品区不再自己套 max-height/overflow：面板 .cast-panel 已经 max-height:88% +
+   overflow:auto 负责整体滚动。这里再来一层 44vh 就把第二排卡片的标题裁在
+   滚动区里（截图里第二排剧名看不到）；overflow:hidden 又把焦点光晕的上边切掉。
+   改成整块随面板一起滚，标题完整、焦点框不会被切。 */
+.cast-works{display:block;overflow:visible;padding-bottom:1rem}
+.cast-works .cast-status{font-size:1.5rem;color:rgba(255,255,255,.55);padding:1rem}
+/* 作品卡均铺整行、左右贴齐。
+   之前 inline-block + 固定 13rem 宽，5 张只占 650px、右边空 78px（用户说「贴着左边，
+   右边还有一截」）。改成 5 列 grid：列宽 1fr 自动平分作品区(约 792px)，卡片铺满整行、
+   间距均匀，右边不再留白。老内核只认 grid-column-gap（不用 flex gap），项目里
+   .season-grid/.producer-grid 已用同款 grid，兼容性有先例。 */
+.cast-works.has-works{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-column-gap:1.6rem;grid-row-gap:1.6rem}
+.cast-work{display:block;width:100%;margin:0;border:0;background:none;color:#E7E9EB;padding:0;text-align:left;cursor:pointer;border-radius:.4rem}
+/* aspect-ratio 是 Chrome 88+ 才有的，老内核不认 -> 图片高度塌成 0 -> 作品卡又变看不见。
+   卡片定宽 13rem，按 3:4 给固定高 17.3rem，老内核稳撑。 */
+.cast-work img{display:block;width:100%;height:17.3rem;object-fit:cover;border-radius:.4rem;background:#232528}
+.cast-work .name{display:block;width:100%;font-size:1.4rem;line-height:1.4;margin-top:.6rem;color:#E7E9EB;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 参演作品标题跑马灯：复用首页卡片同款机制（聚焦后由 tv.js 的 startMarquee 套 .mq-track 三段并 rAF 滚动） */
+.cast-work .name .mq-track{display:inline-block;white-space:nowrap;will-change:transform}
+.cast-work .name .mq-track > span{display:inline-block;vertical-align:baseline;white-space:nowrap}
+.cast-work .name .mq-blank{height:1px;font-size:0;line-height:0;overflow:hidden}
+.cast-work .name.is-scrolling{text-overflow:clip}
+/* 焦点框：整张卡（封面+剧名）一个完整圆角矩形框，四边都在。
+   outline 是直角的、不跟随圆角，用户要圆角矩形，所以改双层 box-shadow：
+   内圈 halo + 外圈 focus，都会跟随 .cast-work 的 border-radius。
+   之前用 outline 就是为了躲 overflow 裁切，现在 .cast-works 已不裁，box-shadow 四边完整。 */
+.cast-work.is-focused{position:relative;z-index:2;box-shadow:0 0 0 .35rem rgba(8,10,13,.92),0 0 0 .7rem #FFFFFF}
+.cast-work:disabled{opacity:.45}
+/* 参演作品合集：同系列合成一张卡，右上角标共 N 季 */
+.cast-work.cast-series{position:relative}
+.cs-badge{position:absolute;top:.8rem;right:.8rem;padding:.2rem .7rem;border-radius:.6rem;background:rgba(0,0,0,.62);color:#fff;font-size:1.2rem;line-height:1.4;white-space:nowrap;z-index:1}
+/* 展开合集：返回条占满一行，下面各季自己排 5 列（老内核用 grid-column-gap，不用 flex gap） */
+.cast-series-head{grid-column:1 / -1;display:flex;align-items:center;font-size:1.8rem;color:rgba(255,255,255,.7);margin-bottom:.4rem}
+.cast-series-back{border:0;background:rgba(128,128,128,.22);color:#E7E9EB;border-radius:.8rem;padding:.6rem 1.6rem;font-size:1.6rem;cursor:pointer;margin-right:1.6rem}
+.cast-series-seasons{grid-column:1 / -1;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-column-gap:1.6rem;grid-row-gap:1.6rem}
+
 
 /* ===================================================================
    老内核兜底：grid 从 Chromium 57 才有，这里全部换成 flex。
@@ -1221,6 +1302,8 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .account-actions{display:flex;flex-wrap:wrap;margin-left:-1.4rem}
 .account-actions > *{width:calc(50% - 1.4rem);margin-left:1.4rem;margin-bottom:1.4rem}
 .account-actions #account-logout,.account-actions .btn.ghost{width:calc(100% - 1.4rem)}
+/* 私密模式二级页三项并列一行（tv.css 里 repeat(3,1fr)，且已没有返回按钮） */
+.privacy-box .account-actions > *{width:calc(33.333% - 1.4rem)}
 .otp-keys{display:flex;flex-wrap:wrap;margin-left:-1.2rem}
 .otp-keys > *{width:calc(33.333% - 1.2rem);margin-left:1.2rem;margin-bottom:1.2rem}
 .theme-grid{display:flex;flex-wrap:wrap;margin-left:-1.4rem}
@@ -1229,15 +1312,82 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 .season-grid > *{width:calc(25% - 1.2rem);margin-left:1.2rem;margin-bottom:1.2rem}
 .season-grid.ep-card-grid > *{width:calc(20% - 1.2rem)}
 .producer-grid > *{width:calc(16.666% - 1.2rem)}
+/* 演员作品 / 合集各季：5 列、间距 1.6rem。这里不用上面那套负 margin 技巧：
+   展开合集时 .cast-series-seasons 本身是 .cast-works 的子项，负 margin 嵌套
+   会把左右缘错开一截。改成卡宽扣掉均摊的间距（4 条缝 / 5 张 = 1.28rem），
+   每行第 5 张不留右边距，左右缘跟 grid 版严丝合缝。 */
+.cast-works.has-works{display:flex;flex-wrap:wrap}
+.cast-works.has-works > *{width:calc(20% - 1.28rem);margin:0 1.6rem 1.6rem 0}
+.cast-works.has-works > *:nth-child(5n){margin-right:0}
+/* 展开合集：返回条与各季容器各占整行（grid 版靠 grid-column:1/-1） */
+.cast-works.has-works > .cast-series-head{width:100%;margin:0 0 2rem}
+.cast-works.has-works > .cast-series-seasons{width:100%;margin:0}
+.cast-series-seasons{display:flex;flex-wrap:wrap}
+.cast-series-seasons > *{width:calc(20% - 1.28rem);margin:0 1.6rem 1.6rem 0}
+.cast-series-seasons > *:nth-child(5n){margin-right:0}
+/* #0008 这种四位十六进制 alpha 是 Chromium 62 才认的，老内核整条 box-shadow
+   作废 —— 面板没投影还能忍，.is-focused 的焦点环跟着一起丢就没法用了。换 rgba。 */
+.cast-panel{box-shadow:0 2rem 5rem rgba(0,0,0,.53)}
+.cast-panel.is-focused{box-shadow:0 2rem 5rem rgba(0,0,0,.53),0 0 0 .4rem #FFFFFF}
 .diag-row{display:flex;flex-wrap:wrap;align-items:baseline}
 .diag-row > *{margin-right:1.2rem}
 /* 九宫格 T9 搜索页：grid 在老内核塌成一列，改 flex 三列 */
 .t9-top{display:flex}
 .t9-grid{display:flex;flex-wrap:wrap;height:auto}
-.t9-grid > .t9-key{width:30.33%;height:10.6rem;margin:0 1.5% 1rem 0}
+/* 键宽按 grid 版算：3 列、列距 .9rem，均摊每键扣 .6rem，右边距 .9rem、
+   每行第 3 键不留，整行正好铺满（旧兜底 30.33%+1.5% 右边空出一截） */
+.t9-grid > .t9-key{width:calc(33.333% - .6rem);height:10.6rem;margin:0 .9rem 1rem 0}
 .t9-grid > .t9-key:nth-child(3n){margin-right:0}
 .t9-kp-wrap,.t9-qr-wrap{min-height:0}
 .t9-cand-list{height:auto}
 .t9-cand{min-height:5.6rem;flex:none}
+
+/* ===================================================================
+   flex gap 兜底：flex 的 gap 是 Chromium 84 才有的，本文件服务的
+   Chromium < 57 上整段失效，间距全丢。下面逐个容器用 margin 补回
+   tv.css 里写的 gap 值（只补这一份生成文件，不动 tv.css 源头，
+   新 TV 的排版一像素不变）。
+   不用 @supports not (gap:1px) 包裹：@supports 本身要 Chromium 49，
+   37~48 那批最老的电视会把整段规则丢掉，等于没兜底。而叠加问题
+   在当前选样式逻辑下不存在 —— tv.html 只在 var/grid 不过关
+   （即 < 57）时才加载本文件，那批内核必然没有 flex gap；
+   tvlegacy 包装到新电视上加载的是 tv.css，不会走到这里。
+   ⚠ 若将来把选样式的阈值放宽到 < 84，这段 margin 要重新评估。
+   =================================================================== */
+/* 登录门海报墙：6 列，格宽已扣 1rem，右边距补回、每行末格不留 */
+.login-bg .hg-wall > i{margin:0 1rem 1rem 0}
+.login-bg .hg-wall > i:nth-child(6n){margin-right:0}
+.login-stage > *:not(:last-child){margin-right:5.6rem}
+.login-brand-title > *:not(:last-child){margin-right:1.8rem}
+/* 特性行可换行：子项自带下边距当行距，容器 margin-bottom 由 2rem
+   改成 -.8rem 抵掉最后一行的下边距，单行时总高与 gap 版一致 */
+.login-feats{margin-bottom:-.8rem}
+.login-feats > *{margin:0 2.8rem 2.8rem 0}
+/* 图标 + 文字：文字是匿名 flex 子项，>* 选不到，只能给 svg 加右边距 */
+.login-feat svg{margin-right:.9rem}
+.login-scan > *:not(:last-child){margin-right:3rem}
+/* 纵向容器一律给「非末项」加下边距，子项自带的 margin-top
+   （如 .lc-primary 的 .4rem）原样保留，总间距与 gap 版一致 */
+.lc-pane > *:not(:last-child){margin-bottom:1.4rem}
+.source-list > *:not(:last-child){margin-bottom:1.6rem}
+.source-item > *:not(:last-child){margin-bottom:.8rem}
+/* .btn 自带 margin-right:1.4rem，gap 版两键间距是 1.4+1.2=2.6rem；
+   这里给后一键加 margin-left 补 gap 那份，改 margin-right 会把自带值覆盖掉 */
+.reserve-actions > * + *{margin-left:1.2rem}
+.t9-top > *:not(:last-child){margin-right:2.4rem}
+.t9-cand-list > *:not(:last-child){margin-bottom:.8rem}
+.t9-cand > *:not(:last-child){margin-right:1rem}
+.t9-results-head > *:not(:last-child){margin-right:1.4rem}
+.cast-panel-head > *:not(:last-child){margin-right:2rem}
+
+/* ===================================================================
+   老 GPU 性能：全屏 filter / mask 是逐帧合成，老电视上就是掉帧源。
+   =================================================================== */
+/* 详情页海报底图不再 blur/saturate：海报变清晰，左边与底部仍有 .veil
+   遮罩压着，标题可读性不受影响。!important 是必须的 —— tv.js 的
+   applyHero 会给 #tv-bg-img 写内联 filter，普通声明压不过内联样式。 */
+#tv-bg #tv-bg-img{-webkit-filter:none !important;filter:none !important}
+/* #stage 的渐隐 mask 关掉：海报滚到顶栏下不再淡出，改靠下面顶栏实底遮住 */
+#stage{-webkit-mask-image:none;mask-image:none}
 /* 没有 mask 就没有渐隐：顶栏改成实底，别让海报从标题下面透出来（默认黑主题） */
 #topbar{background:#17181A}
