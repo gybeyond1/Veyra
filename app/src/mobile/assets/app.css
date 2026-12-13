@@ -1305,7 +1305,10 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
    ===================================================================== */
 .detail-v2{position:relative;isolation:isolate;overflow:hidden}
 /* 全屏模糊背景：封面本身，伪元素不用它——单独一层 img 走 hydrateImages 的封面加载链 */
-.detail-v2 .detail-blur-bg{position:absolute;inset:-80px;z-index:-2;pointer-events:none;background:#171210}
+/* 背景固定视口高度：原 absolute inset:-80px 跟着详情页总高度走，简介/选集异步加载后
+   页面变高，object-fit:cover 重新取景（整个人身→只剩头部），表现为背景变一下。
+   fixed 后取景只由视口决定，进详情那一刻什么样就一直什么样。 */
+.detail-v2 .detail-blur-bg{position:fixed;inset:-80px;z-index:-2;pointer-events:none;background:#171210}
 .detail-v2 .detail-blur-bg img{
   width:100%;height:100%;object-fit:cover;object-position:center 30%;
   filter:blur(16px) saturate(1.4) brightness(1.05);transform:scale(1.14)
