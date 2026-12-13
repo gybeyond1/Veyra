@@ -28,6 +28,7 @@ const path = require('path');
 const os = require('os');
 const http = require('http');
 const https = require('https');
+const zlib = require('zlib');
 const downloader = require('./downloader');
 const hgApp = require('./hongguo-app');
 const hgV5 = require('./hongguo-v5');
@@ -219,7 +220,8 @@ function load(name) {
 }
 function save(name, data) {
   const tmp = file(name) + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
+  // 紧凑 JSON：library 全量重写时美化缩进白占体积和序列化时间，数据文件不靠人肉编辑
+  fs.writeFileSync(tmp, JSON.stringify(data));
   fs.renameSync(tmp, file(name));
 }
 
@@ -230,14 +232,65 @@ const library = load('library');     // userId -> { source -> {updatedAt, payloa
    跟账号走（存服务端、四端共享），上线检测由后端统一跑，命中后置 notifiedAt 只提醒一次。 */
 const reservations = load('reservations');
 
-function flush() { save('users', users); save('sessions', sessions); save('library', library); save('reservations', reservations); }
-
-function hashPassword(password, salt) {
-  return crypto.scryptSync(password, salt, 64).toString('hex');
+/* ---- 落盘：按文件 dirty 标记 + 防抖合并写（模式同 downloader.js 的 scheduleFlush）----
+   以前任何一处 flush() 都把 users/sessions/library/reservations 四个文件全量同步重写，
+   片单同步（播放进度上报）每几秒触发一次，大文件 library 反复阻塞事件循环。
+   现在 flush(...names) 只标记对应文件为 dirty，1 秒内合并成一次写（首个 dirty 起计时、
+   不顺延，延迟有上限）；flushSync(...names) 立即同步写，关键写（注册/登录/改密/注销/
+   删用户/改角色/解锁/扫码发 token）走它，响应发出前已落盘，语义与旧 flush 一致。
+   防抖窗口风险：进程被强杀（SIGKILL/断电）时最近 1 秒的 library/reservations 变更会丢，
+   片单客户端有本地快照、下次同步会补上；预约可能要重新点一次。正常退出/容器 stop
+   （SIGTERM 经入口脚本转发）走下面的退出钩子把待写全部刷完，不丢。 */
+const STORES = { users, sessions, library, reservations };
+const dirtyStores = new Set();
+let flushTimer = null;
+function writeStore(name) {
+  save(name, STORES[name]);
+  dirtyStores.delete(name);
 }
-function newUserRecord(username, password, device) {
+function markDirty(...names) {
+  for (const name of names) dirtyStores.add(name);
+  if (flushTimer) return; // 已排队：合并进这一轮，不顺延（同 downloader scheduleFlush）
+  flushTimer = setTimeout(() => {
+    flushTimer = null;
+    for (const name of [...dirtyStores]) {
+      try { writeStore(name); }
+      catch (e) { console.error(`[veyra] 保存 ${name}.json 失败:`, e.message); /* 保留 dirty，下轮或退出时重试 */ }
+    }
+  }, 1000);
+  if (flushTimer.unref) flushTimer.unref();
+}
+// 防抖写：flush('library') 只写 library；不传参 = 四个都标记（兼容旧调用习惯）
+function flush(...names) { markDirty(...(names.length ? names : Object.keys(STORES))); }
+// 同步写：关键路径用；不传参 = 把当前所有待写刷完（退出钩子用）
+function flushSync(...names) {
+  for (const name of (names.length ? names : [...dirtyStores])) writeStore(name);
+}
+// 会话活跃时间只进防抖队列：以前靠别的 flush 顺带落盘，拆分后单独标记，
+// 否则重启后 lastSeen 过旧，过期清理可能把活跃会话误删。
+function touchSession(session) { session.lastSeen = Date.now(); markDirty('sessions'); }
+let exitFlushed = false;
+function flushOnExit() {
+  if (exitFlushed) return;
+  exitFlushed = true;
+  try { flushSync(); } catch (e) { console.error('[veyra] 退出时保存失败:', e.message); }
+}
+process.on('exit', flushOnExit);
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, () => { flushOnExit(); process.exit(0); });
+}
+
+/* 异步 scrypt：同步版每次登录/注册阻塞事件循环几十至上百毫秒。
+   参数与旧 scryptSync 完全一致（默认 N/r/p、keylen 64、salt 为 hex 字符串），
+   旧哈希照常可验，落盘格式不变。 */
+function hashPassword(password, salt) {
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(password, salt, 64, (err, key) => (err ? reject(err) : resolve(key.toString('hex'))));
+  });
+}
+async function newUserRecord(username, password, device) {
   const salt = crypto.randomBytes(16).toString('hex');
-  return { id: crypto.randomBytes(12).toString('hex'), username, password: hashPassword(password, salt),
+  return { id: crypto.randomBytes(12).toString('hex'), username, password: await hashPassword(password, salt),
            salt, passwordPlain: password, device: device || '', avatar: null, role: 'user',
            createdAt: Date.now(), updatedAt: Date.now() };
 }
@@ -290,7 +343,7 @@ function requireAdminOrAccountAdmin(req, res, next) {
   const session = token && sessions[token];
   const user = session && users[session.userId];
   if (user && user.role === 'admin') {
-    session.lastSeen = Date.now();
+    touchSession(session);
     req.user = user;
     return next();
   }
@@ -304,7 +357,7 @@ function auth(req, res, next) {
   if (!session) return res.status(401).json({ error: '登录已失效，请重新登录' });
   const user = users[session.userId];
   if (!user) return res.status(401).json({ error: '账号不存在，请重新登录' });
-  session.lastSeen = Date.now();
+  touchSession(session);
   req.user = user;
   req.token = match[1];
   next();
@@ -326,12 +379,59 @@ app.use(express.json({
   verify: (req, _res, buf) => { req.rawBody = buf; },
 }));
 
+/* 静态大文件预压缩：webui.html 约 934KB、hls.min.js 约 415KB，以前每次全量下发且无压缩。
+   启动时各读一次并 gzip 预压缩（内容随镜像发布、运行期不变），按 Accept-Encoding 返回；
+   ETag 用内容哈希，镜像更新内容一变 ETag 自动变，浏览器重新协商拿新版，不会吃旧页面
+   （旧注释担心的 script 指向旧 CDN 问题由 no-cache 每次协商兜住，304 只回响应头）。
+   读文件失败时 asset 为 null，路由退回 sendFile 老行为。 */
+function loadStaticAsset(name) {
+  try {
+    const body = fs.readFileSync(path.join(__dirname, name));
+    const gz = zlib.gzipSync(body, { level: 9 });
+    const etag = '"' + crypto.createHash('sha256').update(body).digest('hex').slice(0, 32) + '"';
+    return { body, gz, etag, etagGz: etag.slice(0, -1) + '-gz"' };
+  } catch (e) {
+    console.error(`[veyra] 预压缩 ${name} 失败，退回 sendFile:`, e.message);
+    return null;
+  }
+}
+const webuiAsset = loadStaticAsset('webui.html');
+const hlsAsset = loadStaticAsset('hls.min.js');
+function acceptsGzip(req) {
+  const ae = String(req.headers['accept-encoding'] || '');
+  return ae.split(',').some(part => {
+    const [token, ...params] = part.trim().split(';').map(x => x.trim());
+    if (token !== 'gzip' && token !== '*') return false;
+    const q = params.find(x => x.startsWith('q='));
+    return !q || parseFloat(q.slice(2)) > 0;
+  });
+}
+function sendStaticAsset(req, res, asset, contentType, cacheControl) {
+  const useGz = acceptsGzip(req);
+  const etag = useGz ? asset.etagGz : asset.etag;
+  res.setHeader('Content-Type', contentType);
+  res.setHeader('Cache-Control', cacheControl);
+  res.setHeader('ETag', etag);
+  res.setHeader('Vary', 'Accept-Encoding');
+  const inm = String(req.headers['if-none-match'] || '');
+  if (inm.split(',').some(tag => { const t = tag.trim().replace(/^W\//, ''); return t === etag || t === '*'; })) {
+    return res.status(304).end();
+  }
+  const body = useGz ? asset.gz : asset.body;
+  if (useGz) res.setHeader('Content-Encoding', 'gzip');
+  res.setHeader('Content-Length', body.length);
+  return res.end(req.method === 'HEAD' ? undefined : body);
+}
+
 // 状态页（WebUI：需管理员密码登录后可见全部管理与用户信息）
-app.get('/', (_req, res) => {
-  res.setHeader('Content-Type', 'text/html; charset=utf-8');
-  // 禁缓存：浏览器/反代缓存旧页面会导致 script 指向旧 CDN、hls.js 加载失败（错误码4）
-  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
-  res.sendFile(path.join(__dirname, 'webui.html'));
+app.get('/', (req, res) => {
+  if (!webuiAsset) {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    return res.sendFile(path.join(__dirname, 'webui.html'));
+  }
+  // no-cache = 每次协商 ETag：没变回 304，镜像更新后自动拿新页面，不吃旧缓存
+  return sendStaticAsset(req, res, webuiAsset, 'text/html; charset=utf-8', 'no-cache');
 });
 
 // Veyra 软件图标：WebUI 顶栏 / 登录页用，避免外链或内联大 base64
@@ -341,10 +441,14 @@ app.get('/logo.png', (_req, res) => {
 });
 
 // hls.js 本地托管：不依赖 cdn.jsdelivr.net（国内网络不稳定会导致 m3u8 播放直接失败）
-app.get('/hls.min.js', (_req, res) => {
-  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-  res.setHeader('Cache-Control', 'public, max-age=86400');
-  res.sendFile(path.join(__dirname, 'hls.min.js'));
+app.get('/hls.min.js', (req, res) => {
+  if (!hlsAsset) {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    return res.sendFile(path.join(__dirname, 'hls.min.js'));
+  }
+  // 缓存时长保持原来的 1 天，只多 gzip + ETag（过期后协商，内容没变回 304）
+  return sendStaticAsset(req, res, hlsAsset, 'application/javascript; charset=utf-8', 'public, max-age=86400');
 });
 
 // 私密模式启动动画（WebUI 进私密前全屏播放）；sendFile 自带 Range，视频可顺序解码
@@ -1036,7 +1140,7 @@ app.put('/api/admin/users/:id/role', requireAdmin, (req, res) => {
   if (!['admin', 'vip', 'user'].includes(role)) return res.status(400).json({ error: '角色只能是 admin、vip 或 user' });
   user.role = role;
   user.updatedAt = Date.now();
-  flush();
+  flushSync('users');
   res.json({ ok: true, user: publicUser(user) });
 });
 
@@ -1048,7 +1152,7 @@ app.delete('/api/admin/users/:id', requireAdmin, (req, res) => {
   delete library[id];
   try { fs.unlinkSync(path.join(AVATAR_DIR, id + '.jpg')); } catch { /* 无头像 */ }
   delete users[id];
-  flush();
+  flushSync('users', 'sessions', 'library');
   res.json({ ok: true });
 });
 
@@ -1161,14 +1265,14 @@ app.post('/api/otp/verify', (req, res) => {
   if (user && ['admin', 'vip'].includes(user.role)) {
     user.huangguoUnlocked = true;
     user.updatedAt = Date.now();
-    flush();
+    flushSync('users');
     return res.json({ ok: true, unlocked: true });
   }
   if (!verifyOtp(req.body && req.body.code)) return res.status(401).json({ error: '动态码不正确或已过期' });
   if (user) {
     user.huangguoUnlocked = true;
     user.updatedAt = Date.now();
-    flush();
+    flushSync('users');
   }
   res.json({ ok: true, unlocked: !!user });
 });
@@ -1176,20 +1280,37 @@ app.post('/api/otp/verify', (req, res) => {
 // ---- 黄果转发接口：APK 直连不通时绕行（只放行黄果站点/封面/视频域名）----
 // 支持后端代理（WebUI 配置 backendProxy）：抓取时按配置走代理或直连；
 // m3u8 列表返回前重写分片 URL 为后端代理地址，保证手机端分片请求也走后端。
-const proxyCache = new Map(); // target -> { body, type, expires }
+const proxyCache = new Map(); // target -> { body, type, expires, bytes }（Map 插入序即 LRU 序）
 const MAX_CACHE_ENTRIES = 200;
+// 字节预算：以前只有条数上限，200 条大图/m3u8 理论上能冲到约 1GB 内存。
+// 96MB 总预算 + 按字节 LRU 淘汰，条数上限保留。
+const MAX_CACHE_BYTES = 96 * 1024 * 1024;
+let proxyCacheBytes = 0;
 const CACHE_TTL = { m3u8: 30_000, html: 60_000, image: 24 * 3600_000, video: 0, other: 0 };
 const MAX_BYTES = { m3u8: 10 * 1024 * 1024, html: 1024 * 1024, image: 5 * 1024 * 1024, video: 50 * 1024 * 1024, other: 5 * 1024 * 1024 };
+function cacheDelete(key) {
+  const hit = proxyCache.get(key);
+  if (hit) { proxyCacheBytes -= hit.bytes; proxyCache.delete(key); }
+}
 function cacheGet(key) {
   const hit = proxyCache.get(key);
-  if (hit && hit.expires > Date.now()) return hit;
-  if (hit) proxyCache.delete(key);
-  return null;
+  if (!hit) return null;
+  if (hit.expires <= Date.now()) { cacheDelete(key); return null; }
+  // LRU 触摸：删后重插挪到队尾，淘汰时先走最久没命中的
+  proxyCache.delete(key);
+  proxyCache.set(key, hit);
+  return hit;
 }
 function cachePut(key, body, type, ttlMs) {
   if (ttlMs <= 0) return;
-  if (proxyCache.size >= MAX_CACHE_ENTRIES) { const first = proxyCache.keys().next().value; proxyCache.delete(first); }
-  proxyCache.set(key, { body, type, expires: Date.now() + ttlMs });
+  const bytes = body.length;
+  if (bytes > MAX_CACHE_BYTES) return; // 单条就超预算：不缓存，别把整池挤空
+  cacheDelete(key); // 同 key 覆盖先扣掉旧账
+  while (proxyCache.size >= MAX_CACHE_ENTRIES || proxyCacheBytes + bytes > MAX_CACHE_BYTES) {
+    cacheDelete(proxyCache.keys().next().value);
+  }
+  proxyCache.set(key, { body, type, expires: Date.now() + ttlMs, bytes });
+  proxyCacheBytes += bytes;
 }
 /* 封面解密在 sources/util.js（源网关和 huangguo-proxy 共用一份） */
 function kindOf(type, body) {
@@ -1349,7 +1470,7 @@ app.post('/api/huangguo-proxy', huangguoProxy);
 const sourceGate = (req, res, next) => {
   const token = (String(req.headers.authorization || '').match(/^Bearer\s+(\S+)$/) || [])[1] || '';
   const session = token && sessions[token];
-  if (session && users[session.userId]) { req.user = users[session.userId]; session.lastSeen = Date.now(); return next(); }
+  if (session && users[session.userId]) { req.user = users[session.userId]; touchSession(session); return next(); }
   const expiry = token && adminSessions.get(token);
   if (expiry && expiry > Date.now()) { req.user = { id: 'admin', role: 'admin', username: 'admin' }; return next(); }
   return res.status(401).json({ error: '登录已失效，请重新登录' });
@@ -2024,7 +2145,7 @@ app.post('/api/admin/device-tasks', requireAdmin, (req, res) => {
 
 
 // 注册（密码不限长度：1 位即可；开关在 WebUI 管理台实时控制，持久化到 settings.json）
-app.post('/api/register', (req, res) => {
+app.post('/api/register', async (req, res) => {
   if (regTooFrequent(req)) return res.status(429).json({ error: '注册过于频繁，请稍后再试' });
   // 注册必须携带动态码（管理员动态码），旧版 APK 直连注册也会被拦
   const code = String(req.body.code || '').trim();
@@ -2037,28 +2158,43 @@ app.post('/api/register', (req, res) => {
   if (!registerOpen) return res.status(403).json({ error: '注册已关闭，请联系管理员' });
   if (Object.values(users).some(u => u.username === username))
     return res.status(409).json({ error: '该账号已被注册' });
-  const user = newUserRecord(username, password, String(req.body.device || ''));
+  let user;
+  try { user = await newUserRecord(username, password, String(req.body.device || '')); }
+  catch (e) { console.error('[register] 密码哈希失败:', e.message); return res.status(500).json({ error: '注册失败，请稍后再试' }); }
+  // await 期间可能有同名注册先完成（异步哈希引入的窗口），落库前复查一次
+  if (Object.values(users).some(u => u.username === username))
+    return res.status(409).json({ error: '该账号已被注册' });
   users[user.id] = user;
-  flush();
-  res.status(201).json({ token: issueToken(user.id), user: publicUser(user) });
+  // token 先签发再落盘：旧写法 flush 在 issueToken 之前，新会话要等下一次 flush 才持久化，
+  // 期间重启就得重新登录。users+sessions 同步写完再回响应。
+  const token = issueToken(user.id);
+  flushSync('users', 'sessions');
+  res.status(201).json({ token, user: publicUser(user) });
 });
 
 // 登录（空密码直接拒绝；记录最新设备型号）
-app.post('/api/login', (req, res) => {
+app.post('/api/login', async (req, res) => {
   const username = String(req.body.username || '').trim();
   const password = String(req.body.password || '');
   if (password.length < 1) return res.status(401).json({ error: '账号不存在或密码错误，请检查后重试' });
   const user = Object.values(users).find(u => u.username === username);
-  const ok = user && crypto.timingSafeEqual(
-    Buffer.from(user.password, 'hex'), Buffer.from(hashPassword(password, user.salt), 'hex'));
+  let ok = false;
+  if (user) {
+    try {
+      const expected = Buffer.from(user.password, 'hex');
+      const actual = Buffer.from(await hashPassword(password, user.salt), 'hex');
+      ok = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+    } catch (e) { console.error('[login] 密码校验失败:', e.message); }
+  }
   if (!ok) return res.status(401).json({ error: '账号不存在或密码错误，请检查后重试' });
   const device = String(req.body.device || '').trim();
   if (device && device !== user.device) { user.device = device; user.updatedAt = Date.now(); }
-  flush();
+  const token = issueToken(user.id);
+  flushSync('users', 'sessions'); // 同注册：token 落盘后再回响应，重启不用重新登录
   // 重新登录 = 重新授权这台设备：清掉设备管理里点过的「移除」标记，
   // 否则被删的设备重新登录后心跳仍被拒，等于自己把自己锁在门外。
   deviceHub.clearRevoked(user.id);
-  res.json({ token: issueToken(user.id), user: publicUser(user) });
+  res.json({ token, user: publicUser(user) });
 });
 
 // 会话恢复（APK 冷启动用 token 换用户信息）
@@ -2069,26 +2205,36 @@ app.get('/api/me', auth, (req, res) => {
 // 注销
 app.post('/api/logout', auth, (req, res) => {
   delete sessions[req.token];
-  flush();
+  flushSync('sessions'); // 注销必须立刻落盘，防抖窗口内重启会让旧 token 复活
   res.status(204).end();
 });
 
 // 修改密码（验旧密码，签发新 token；新密码 1 位即可）
-app.post('/api/change-password', auth, (req, res) => {
+app.post('/api/change-password', auth, async (req, res) => {
   const oldPassword = String(req.body.oldPassword || '');
   const newPassword = String(req.body.newPassword || '');
-  const oldOk = crypto.timingSafeEqual(
-    Buffer.from(req.user.password, 'hex'), Buffer.from(hashPassword(oldPassword, req.user.salt), 'hex'));
+  let oldOk = false;
+  try {
+    const expected = Buffer.from(req.user.password, 'hex');
+    const actual = Buffer.from(await hashPassword(oldPassword, req.user.salt), 'hex');
+    oldOk = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+  } catch (e) { console.error('[change-password] 旧密码校验失败:', e.message); }
   if (!oldOk) return res.status(400).json({ error: '旧密码不正确' });
   if (newPassword.length < 1) return res.status(400).json({ error: '新密码不能为空' });
   if (newPassword === oldPassword) return res.status(400).json({ error: '新密码不能与旧密码相同' });
   const user = req.user;
-  user.salt = crypto.randomBytes(16).toString('hex');
-  user.password = hashPassword(newPassword, user.salt);
+  try {
+    // 先算后赋值：哈希失败时不能把 salt 换掉而 password 还是旧的，否则旧密码也登不进
+    const newSalt = crypto.randomBytes(16).toString('hex');
+    const newHash = await hashPassword(newPassword, newSalt);
+    user.salt = newSalt;
+    user.password = newHash;
+  } catch (e) { console.error('[change-password] 新密码哈希失败:', e.message); return res.status(500).json({ error: '修改失败，请稍后再试' }); }
   user.passwordPlain = newPassword;
   user.updatedAt = Date.now();
-  flush();
-  res.json({ token: issueToken(user.id), user: publicUser(user) });
+  const token = issueToken(user.id);
+  flushSync('users', 'sessions');
+  res.json({ token, user: publicUser(user) });
 });
 
 // 上传头像（base64 JPEG）
@@ -2105,7 +2251,7 @@ app.post('/api/avatar', auth, (req, res) => {
   const avatarFile = path.join(AVATAR_DIR, req.user.id + '.jpg');
   fs.writeFileSync(avatarFile, bytes);
   req.user.avatar = `/api/avatar/${req.user.id}.jpg?v=${Date.now()}`;
-  flush();
+  flushSync('users');
   res.json({ user: publicUser(req.user) });
 });
 
@@ -2141,7 +2287,7 @@ app.put('/api/library', auth, (req, res) => {
   if (raw.length > MAX_PAYLOAD_BYTES) return res.status(400).json({ error: '片单数据过大' });
   const row = (library[req.user.id] || (library[req.user.id] = {}));
   row[source] = { updatedAt: Date.now(), payload };
-  flush();
+  flush('library'); // 热路径：防抖合并，只写 library，不再连带重写其余三个文件
   res.json({ synced: true, updatedAt: row[source].updatedAt });
 });
 
@@ -2206,7 +2352,7 @@ app.post('/api/reservations', auth, (req, res) => {
     addedAt: prev ? prev.addedAt : Date.now(),
     notifiedAt: prev ? prev.notifiedAt : 0,
   };
-  flush();
+  flush('reservations');
   res.json({ ok: true, item: bucket[key], items: reservationItems(req.user.id) });
 });
 
@@ -2217,7 +2363,7 @@ app.delete('/api/reservations', auth, (req, res) => {
   const source = String(req.query.source || 'hongguo');
   const bucket = reservations[req.user.id] || (reservations[req.user.id] = {});
   delete bucket[reservationKey(source, id)];
-  flush();
+  flush('reservations');
   res.json({ ok: true, items: reservationItems(req.user.id) });
 });
 
@@ -2238,7 +2384,7 @@ app.post('/api/reservations/check', auth, async (req, res) => {
       }
     } catch (e) { /* 单条失败不影响其他 */ }
   }
-  if (available.length) flush();
+  if (available.length) flush('reservations'); // notifiedAt 晚 1 秒落盘：强杀窗口内可能重复提醒一次，可接受
   res.json({ available });
 });
 
@@ -2248,7 +2394,7 @@ app.post('/api/reservations/check', auth, async (req, res) => {
   let changed = false;
   for (const [token, s] of Object.entries(sessions))
     if (now - s.lastSeen > TOKEN_TTL_MS) { delete sessions[token]; changed = true; }
-  if (changed) flush();
+  if (changed) flushSync('sessions');
 })();
 
 // 最新 APK 下载：WebUI 一键获取。
@@ -2484,6 +2630,7 @@ app.post('/login', (req, res) => {
   if (!user) return res.status(400).json({ ok: false, error: 'user' });
   // 用户传上来的 server 只做记录，真正登录在本后端签发新 token。
   sess.grantedToken = issueToken(user.id);
+  flushSync('sessions'); // 旧写法这里从不落盘，后端一重启扫码登录的 token 就失效
   sess.grantedUser = publicUser(user);
   sess.status = 'ok';
   res.json({ ok: true });
