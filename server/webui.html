@@ -1984,8 +1984,8 @@ function groupCastWorksWeb(works){
   const groups=new Map(),entries=[];
   works.forEach((w,idx)=>{
     const base=wgBase(w.title);
-    if(!base||base.length<4){entries.push({kind:'single',w,idx});return}
-    const key=base.slice(0,4); // 开头4字相同即同系列，合为一个合集（不要求整串相同）
+    if(!base||base.length<3){entries.push({kind:'single',w,idx});return}
+    const key=base.slice(0,3); // 开头3字相同即同系列，合为一个合集（短剧名如逆苍生也能归族）
     if(!groups.has(key))groups.set(key,{base,items:[],order:idx});
     groups.get(key).items.push({w,season:wgSeason(w)||0,idx});
   });

@@ -3775,10 +3775,10 @@ function groupCastWorksTv(works) {
   for (var i = 0; i < works.length; i++) {
     var w = works[i];
     var base = relatedBase(w.title);
-    if (!base || base.length < 4) { entries.push({ kind: 'single', w: w, idx: i }); continue; }
-    /* 归族键取剧名主体前 4 字：开头 4 字相同即同系列，合为一个合集；
-       不要求剥季号后整串完全相同（垫底漫画家两部也能归到一起）。 */
-    var key = base.slice(0, 4);
+    if (!base || base.length < 3) { entries.push({ kind: 'single', w: w, idx: i }); continue; }
+    /* 归族键取剧名主体前 3 字：开头 3 字相同即同系列，合为一个合集；
+       放宽到 3 字后「逆苍生」/「逆苍生第二季」这种短剧名也能归到一起。 */
+    var key = base.slice(0, 3);
     if (!groups[key]) { groups[key] = { base: base, items: [], order: i }; keys.push(key); }
     groups[key].items.push({ w: w, season: relatedSeason(w) || 0, idx: i });
   }

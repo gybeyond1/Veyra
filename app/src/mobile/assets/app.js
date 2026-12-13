@@ -3662,11 +3662,10 @@ function groupCastWorks(works) {
   const entries = [];
   works.forEach((w, idx) => {
     const base = relatedBase(w.title);
-    if (!base || base.length < 4) { entries.push({ kind: 'single', w, idx }); return; }
-    /* 归族键取剧名主体前 4 字：开头 4 字相同即视为同系列，合为一个合集。
-       不再要求剥季号后整串完全相同——「垫底漫画家：靠考古一战成名第二季」与
-       「垫底漫画家：为考古做贡献」这样主体后半不同的，也能归到一起。 */
-    const key = base.slice(0, 4);
+    if (!base || base.length < 3) { entries.push({ kind: 'single', w, idx }); return; }
+    /* 归族键取剧名主体前 3 字：开头 3 字相同即视为同系列，合为一个合集。
+       放宽到 3 字后，「逆苍生」/「逆苍生第二季」这种短剧名也能归到一起。 */
+    const key = base.slice(0, 3);
     if (!groups.has(key)) groups.set(key, { base, items: [], order: idx });
     groups.get(key).items.push({ w, season: relatedSeason(w) || 0, idx });
   });
