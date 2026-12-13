@@ -189,7 +189,13 @@ final class CommentPanel extends LinearLayout {
         focused.setColor(0xFF262B33);
         focused.setCornerRadius(dp(tv ? 16 : 12));
         focused.setStroke(dp(tv ? 3 : 2), 0xFFFFD45B);
-        row.setOnFocusChangeListener((view, hasFocus) -> view.setBackground(hasFocus ? focused : card));
+        row.setOnFocusChangeListener((view, hasFocus) -> {
+            view.setBackground(hasFocus ? focused : card);
+            /* 电视端：焦点走到列表底部就自动续页，和电脑端「滚到距底 60px 自动拉下一页」
+               同一个体验 —— 不必再把遥控器挪到「加载更多」按钮上点一下。
+               倒数两条就预加载：用户还在往下走，下一页已经接上，看不到等待。 */
+            if (tv && hasFocus && nearBottom(view)) load();
+        });
 
         LinearLayout head = new LinearLayout(getContext());
         head.setGravity(Gravity.CENTER_VERTICAL);
@@ -233,6 +239,12 @@ final class CommentPanel extends LinearLayout {
             View current = getRootView().findFocus();
             if (current == null || current == more) row.post(row::requestFocus);
         }
+    }
+
+    /** 焦点是否落在列表倒数两条内。底部续页用：还没走到底就已经把下一页备好。 */
+    private boolean nearBottom(View view) {
+        int count = list.getChildCount();
+        return count > 0 && list.indexOfChild(view) >= count - 2;
     }
 
     private static String relative(long seconds) {
