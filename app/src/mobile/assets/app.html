@@ -11,6 +11,19 @@
   <link rel="stylesheet" href="app.css">
   <!-- 平板版式走视口断点（≥600px 四列 / ≥960px 铺满），不依赖任何设备判定。 -->
   <link rel="stylesheet" href="device-layout.css">
+  <!-- 深度平行空间（DESIGN2）：tablet.css/js 只在平板门控内加载，手机不下载不执行。
+       竖屏 ≥600 或横屏 ≥600×560 才命中；手机竖屏 412、横屏 915×412（高 <560）永不命中。
+       命中时同步写入避免首帧闪烁；未命中时挂一次性监听，折叠/分屏展开跨过门控再补加载。 -->
+  <script>
+  (function () {
+    var q = '(min-width: 600px) and (orientation: portrait), (min-width: 600px) and (min-height: 560px) and (orientation: landscape)';
+    window.__veyraTabletQuery = q;
+    if (window.matchMedia(q).matches) {
+      document.write('<link rel="stylesheet" href="tablet.css">');
+      window.__veyraTabletCss = true;
+    }
+  })();
+  </script>
   <link rel="stylesheet" href="relay-input.css">
   <!-- 老内核兼容层：WebView ≤ 87 没有 color-mix()，主题变量会整条失效
        （背景透明、登录层浮在首页上）。这段在样式表之后同步执行，
@@ -230,6 +243,28 @@
     load('dock-glass.js');
     load('dock-refract.js');
     load('seg-glass.js');
+    /* 平板层最后加载：镜像 dock/玻璃层的最终 DOM。门控外不下载 tablet.js，
+       只留一个 matchMedia 监听等展开/旋转跨过门控时补加载（css+js 各一次）。 */
+    if (window.matchMedia(window.__veyraTabletQuery).matches) {
+      load('tablet.js');
+    } else {
+      var mq = window.matchMedia(window.__veyraTabletQuery);
+      var onTablet = function (e) {
+        if (!e.matches) return;
+        if (mq.removeEventListener) mq.removeEventListener('change', onTablet);
+        if (!window.__veyraTabletCss) {
+          var link = document.createElement('link');
+          link.rel = 'stylesheet'; link.href = 'tablet.css';
+          document.head.appendChild(link);
+          window.__veyraTabletCss = true;
+        }
+        var sc = document.createElement('script');
+        sc.src = 'tablet.js';
+        document.body.appendChild(sc);
+      };
+      if (mq.addEventListener) mq.addEventListener('change', onTablet);
+      else if (mq.addListener) mq.addListener(onTablet);
+    }
   })();
   </script>
 </body>

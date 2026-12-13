@@ -353,6 +353,7 @@ function openTabletSplitPanel() {
     if (state.detailStack.length) restoreDetailFromStack();
     else returnFromDetail();
   });
+  tabletEmit('panel-open', { panel });
   return tabletSplit;
 }
 function syncTabletSplitHead() {
@@ -369,9 +370,11 @@ function syncTabletSplitHead() {
   content.querySelectorAll('[data-open-id],[data-history-id]').forEach(el => {
     if (String(el.dataset.openId || el.dataset.historyId) === id) el.classList.add('is-split-selected');
   });
+  tabletEmit('panel-head', {});
 }
 function teardownTabletSplit(animate) {
   if (!tabletSplit) return;
+  tabletEmit('panel-close', {});
   const panel = tabletSplit.panel;
   tabletSplit = null;
   document.getElementById('app').classList.remove('tablet-split');
@@ -398,6 +401,14 @@ function degradeTabletSplitToFullPage() {
 const onTabletSplitQueryChange = event => { if (!event.matches) degradeTabletSplitToFullPage(); };
 if (tabletSplitQuery.addEventListener) tabletSplitQuery.addEventListener('change', onTabletSplitQueryChange);
 else if (tabletSplitQuery.addListener) tabletSplitQuery.addListener(onTabletSplitQueryChange);
+/* ---------------- 平板层钩子（DESIGN2 §7）----------------
+ * tablet.js 只在 ≥600px 门控内加载（app.html loader），手机上
+ * window.VeyraTablet 恒为 undefined，下面所有调用都是可选链空转，
+ * 手机路径逐像素不变。app.js 的钩子全项目只在此处维护，
+ * Worker2/3 的平板增强挂 emit 事件，不要再改 app.js。 */
+function tabletEmit(name, payload) {
+  try { window.VeyraTablet?.emit?.(name, payload); } catch (ignore) { }
+}
 const coverRequests = new Map();
 let bannerChanging = false;
 let bannerTimer;
@@ -1416,6 +1427,7 @@ function renderHome() {
   slides.forEach(item => { if (item.cover) getCover(item.cover, 960).catch(() => {}); });
   scheduleBannerAuto();
   window.__bingeUpdateChrome && window.__bingeUpdateChrome();
+  tabletEmit('render', { page: 'home' });
 }
 
 function renderTags() {
@@ -1495,6 +1507,7 @@ function renderCategory(keepCompact = false, keepScroll = false) {
   hydrateImages();
   observeCategoryEnd();
   window.__bingeUpdateChrome && window.__bingeUpdateChrome();
+  tabletEmit('render', { page: 'category' });
 }
 
 function categoryFooter() {
@@ -1571,6 +1584,7 @@ function renderLibrary() {
     <div id="library-body">${libraryBodyHtml()}</div></div>`;
   hydrateImages();
   if (state.libraryTab === 'downloads' && !swipePrefetchBusy) renderLibraryDownloads();
+  tabletEmit('render', { page: 'library' });
 }
 
 /* 切子项只换下半身：tab 栏和它那枚玻璃透镜原地不动。
@@ -3192,6 +3206,7 @@ function renderSearch() {
   scheduleSeriesFill(entries);
   /* 面板开着时筛选重渲染了左列表：把选中卡片标识挂回去 */
   if (tabletSplit) syncTabletSplitHead();
+  tabletEmit('render', { page: 'search' });
 }
 
 /**
@@ -3451,6 +3466,7 @@ function renderListing() {
     <div class="listing-footer">${listingFooter()}</div></div>`;
   hydrateImages();
   observeListingEnd();
+  tabletEmit('render', { page: 'listing' });
 }
 
 /* 详情页选集：每 20 集一组，用选择器切组，下面只画当前组。
@@ -3468,21 +3484,23 @@ function detailMetaText(data, hideEmpty = false) {
 
 function detailEpisodeSection(data) {
   const episodes = asArray(data.episodes).filter(item => Number(item.number) > 0);
+  /* 平板面板里每组集数由 tablet.js 决定（60）；手机/整页恒为 DETAIL_EP_PAGE */
+  const epPage = (tabletSplit && Number(window.VeyraTablet?.epPageSize?.())) || DETAIL_EP_PAGE;
   /* 一集都没有：剧还没上线，集数本来就取不到、也加载不出来。
      这里不再显示「暂时没有可播放的剧集」那个虚线框（连同诊断行、重新获取按钮），
      让「立即预约」和「相关作品」直接相邻——未上线的剧留个空框只会显得页面坏了。 */
   if (!episodes.length) return '';
-  const groups = Math.ceil(episodes.length / DETAIL_EP_PAGE);
+  const groups = Math.ceil(episodes.length / epPage);
   const group = Math.min(Math.max(0, Number(state.epGroup) || 0), groups - 1);
   state.epGroup = group;
-  const from = group * DETAIL_EP_PAGE;
-  const to = Math.min(episodes.length, from + DETAIL_EP_PAGE);
+  const from = group * epPage;
+  const to = Math.min(episodes.length, from + epPage);
   let picker = '';
   if (groups > 1) {
     const options = [];
     for (let i = 0; i < groups; i++) {
-      const start = i * DETAIL_EP_PAGE + 1;
-      const end = Math.min(episodes.length, (i + 1) * DETAIL_EP_PAGE);
+      const start = i * epPage + 1;
+      const end = Math.min(episodes.length, (i + 1) * epPage);
       options.push(`<button type="button" role="option" aria-selected="${i === group}" data-ep-group="${i}" class="${i === group ? 'selected' : ''}">第 ${start}-${end} 集</button>`);
     }
     picker = `<div class="ep-picker"><button type="button" class="ep-picker-trigger" data-ep-picker="1" aria-haspopup="listbox" aria-expanded="${state.epPickerOpen ? 'true' : 'false'}">第 ${from + 1}-${to} 集<i class="ep-picker-caret" aria-hidden="true"></i></button>
@@ -3500,6 +3518,7 @@ function paintEpisodeSection() {
   // 未上线剧零集时内容为空：整个容器隐藏，连 2px margin 都不留，
   // 让「立即预约」和「相关作品」直接相邻。
   host.hidden = !html;
+  tabletEmit('episodes', {});
 }
 
 /* ---------------- 剧集预约（账号级，与电视/电脑/web 同一份后端数据） ----------------
@@ -3649,6 +3668,7 @@ function renderDetail() {
   paintProducerCard(data.id);
   scheduleDetailExtras(data);
   loadDetailCast(data);
+  tabletEmit('render', { page: 'detail' });
 }
 
 /*
@@ -3780,6 +3800,9 @@ function groupCastWorks(works) {
 }
 
 function showActorDetail(a, restoreSeriesIdx) {
+  /* 平板横屏：演员参演在面板/详情内展开，不弹模态窗（DESIGN2 §2.4）；
+     恢复演员卡（restoreSeriesIdx 非空）是弹窗路径的返回恢复，不拦截。 */
+  if (restoreSeriesIdx == null && window.VeyraTablet?.interceptCast?.(a)) return;
   const ov = document.getElementById('cast-overlay');
   /* 记住当前弹的是谁：从卡片里的作品跳详情 B 时压栈，返回 A 时据此恢复卡片 */
   if (ov) { ov._actor = a; ov._seriesIdx = (restoreSeriesIdx == null ? null : restoreSeriesIdx); }
@@ -4581,6 +4604,7 @@ function setRoute(route, deferDetailChrome = false) {
   // 落到根页面就补预取：否则用户点 tab 进来立刻横滑时，相邻页还没缓存、落的是骨架，
   // 提交时必然整套重渲染 → 「滑完闪一下」。放在 idle 里跑，不抢首帧。
   if (['home', 'category', 'library'].includes(route)) scheduleSwipePrefetch();
+  tabletEmit('route', { route });
 }
 
 // 合并短时间内的多次触发；只补缺失的相邻页缓存，已有的直接跳过。
@@ -4663,6 +4687,7 @@ window.hgPredictiveBackStart = fromRight => {
   /* 平行面板：预览层会搬动列表节点（pageNode 还在 #content 里），绝不能画；
      commit 直接走 hgBack 逐层关栈/关面板。 */
   if (tabletSplit) return false;
+  if (window.VeyraTablet?.predictiveBlocked?.()) return false;
   if (window.__veyraCastOpen && window.__veyraCastOpen()) return false;
   if (!downloadOverlay.hidden || (window.__veyraAppearanceOpen && window.__veyraAppearanceOpen()) || (window.__veyraAccountOpen && window.__veyraAccountOpen()) || (window.__veyraProxyOpen && window.__veyraProxyOpen()) || (window.__veyraAboutOpen && window.__veyraAboutOpen()) || (window.__veyraDiagOpen && window.__veyraDiagOpen()) || (window.__veyraRemoteOpen && window.__veyraRemoteOpen()) || (window.__veyraRemotePickOpen && window.__veyraRemotePickOpen()) || (window.__veyraSettingsOpen && window.__veyraSettingsOpen())) return false;
   /* 详情→详情互跳（演员作品/制作方/相关作品）的返回：落点是栈顶那部剧，
@@ -5481,6 +5506,8 @@ window.hgBack = () => {
   if (!authOverlay.hidden) { if (state.account.loggedIn) hideAuth(); return true; }
   if (!confirmOverlay.hidden) { closeConfirmation(false); return true; }
   if (!updateOverlay.hidden) { updateOverlay.hidden = true; updateBackEnabled(); if (updateDownloading) toast('已转入后台下载，完成后会自动弹出安装', true); return true; }
+  /* 平板内嵌层（演员展开节等）：弹窗之后、互跳栈之前消费返回（DESIGN2 §6） */
+  if (window.VeyraTablet?.handleBack?.()) return true;
   if (state.binge && state.route === 'home') { exitBingeMode(); return true; }
   if (isRootColumn()) return false;
   if (state.route === 'campaign') { restoreScreen(state.campaignReturn); return true; }
@@ -8016,3 +8043,29 @@ window.hgBingeAction = (type, id) => {
 })();
 
 
+
+/* 平板层核心 API（DESIGN2 §7.1）：tablet.js 与 Worker2/3 的增强
+   只通过这里与 app.js 交互。函数声明均已提升，放在文件末尾赋值即可。 */
+window.VeyraTabletCore = {
+  version: 2,
+  state,
+  api,
+  esc,
+  privateMode,
+  isSplitOpen: () => Boolean(tabletSplit),
+  splitPanel: () => (tabletSplit ? tabletSplit.panel : null),
+  goDetail, goSearch, goCategory, goTags,
+  openSettings: goSettings,
+  paintCoversIn,
+  searchHistory: () => getSearchHistory().slice(),
+  hotTags: () => (privateMode() ? popularTags : publicPopularTags).map(([slug, name]) => ({ slug, name })),
+  categoryInfo: () => ({
+    tab: state.tab,
+    sub: state.sub[state.tab] || 0,
+    tabs: tabNames(state.tab),
+    privateCats: asArray(state.privateCats).map(c => ({ slug: c.slug, name: c.name }))
+  }),
+  groupCastWorks,
+  setEpGroup: i => { state.epGroup = Number(i) || 0; state.epPickerOpen = false; paintEpisodeSection(); },
+  resumeEpisode: () => { const plan = resumePlan(); return plan ? plan.episode : 0; }
+};
