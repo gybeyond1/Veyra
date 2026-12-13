@@ -12,33 +12,10 @@
 # 钉住后 NAS 增量更新少拉大层；代价是上游修复要手动跟进更新 digest/补丁号。
 FROM beilunyang/openhongguo-signer:latest AS signer
 
-# Java 运行时裁剪：整目录 /opt/java/openjdk 是完整 JDK，签名服务只需要 JRE。
-# 用 jlink 生成精简运行时 /opt/jre。模块集保守宽覆盖（unidbg 模拟执行 so，
-# 依赖面不好静态断定，宁可多带）：
-#   java.se            全部 SE 模块（base/desktop/logging/management/naming/sql/xml/net.http 等）
-#   jdk.unsupported    sun.misc.Unsafe，unidbg 必需
-#   jdk.crypto.ec      EC 椭圆曲线，TLS 握手常用
-#   jdk.charsets       GBK 等扩展字符集（中文环境）
-#   jdk.localedata     zh 等 locale 数据
-#   jdk.naming.dns     JNDI 的 DNS provider
-#   jdk.management     com.sun.management 扩展 MBean
-#   jdk.security.auth  JAAS 登录模块
-#   jdk.httpserver     com.sun.net.httpserver，签名服务 HTTP 层可能用
-#   jdk.zipfs          zip/jar 文件系统 provider
-#   jdk.xml.dom        DOM 实现类
-# signer 镜像若是 JRE（无 jlink）或 jlink 失败，退回整目录拷贝，构建不会挂；
-# 若运行时签名服务因模块缺失起不来，把最终阶段的 COPY --from=signer /opt/jre
-# 改回 /opt/java/openjdk 一行即回退完整运行时。需 CI 实测签名全链路（/ready + 取流）。
-RUN if [ -x /opt/java/openjdk/bin/jlink ]; then \
-      /opt/java/openjdk/bin/jlink \
-        --add-modules java.se,jdk.unsupported,jdk.crypto.ec,jdk.charsets,jdk.localedata,jdk.naming.dns,jdk.management,jdk.security.auth,jdk.httpserver,jdk.zipfs,jdk.xml.dom \
-        --strip-debug --no-header-files --no-man-pages \
-        --output /opt/jre \
-      || { echo '[veyra] jlink 失败，退回完整 Java 运行时'; rm -rf /opt/jre; cp -a /opt/java/openjdk /opt/jre; }; \
-    else \
-      echo '[veyra] signer 镜像无 jlink，退回完整 Java 运行时'; \
-      cp -a /opt/java/openjdk /opt/jre; \
-    fi
+# Java 运行时：signer 镜像自带的是 JRE（无 jlink，2026-12-14 CI 实测），
+# 无法在该阶段做 jlink 裁剪，整目录拷入最终镜像（见下方 COPY）。
+# 后续若要裁剪，需另起与 signer 同大版本的 JDK 阶段生成 jlink 运行时，
+# 并实测签名全链路后再替换，不要直接改这里。
 
 # 源码预处理阶段：只保留目标架构的取流二进制。
 # 直接在最终镜像里 COPY 后再 rm 另一架构没用——两个二进制已经进了 COPY 层，
@@ -92,9 +69,8 @@ RUN sed -i '/^Components:/s/main$/main contrib non-free non-free-firmware/' \
 # 无核显/无该驱动环境 VAAPI 探测会失败并自动回退 libx265，不影响其它部署。
 ENV LIBVA_DRIVER_NAME=iHD
 
-# 播放签名服务：jlink 精简运行时（见 signer 阶段）+ 应用目录（含 libmetasec_ml.so）。
-# 回退：签名起不来时把下一行 /opt/jre 改回 /opt/java/openjdk 即恢复完整 JDK。
-COPY --from=signer /opt/jre /opt/java/openjdk
+# 播放签名服务：Java 运行时 + 应用目录（含 libmetasec_ml.so），整段从 signer 镜像拷入。
+COPY --from=signer /opt/java/openjdk /opt/java/openjdk
 COPY --from=signer /app /opt/signer
 ENV JAVA_HOME=/opt/java/openjdk
 ENV PATH=/opt/java/openjdk/bin:$PATH
