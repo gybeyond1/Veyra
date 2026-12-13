@@ -1308,12 +1308,15 @@ html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
 .detail-v2 .detail-blur-bg{position:absolute;inset:-80px;z-index:-2;pointer-events:none;background:#171210}
 .detail-v2 .detail-blur-bg img{
   width:100%;height:100%;object-fit:cover;object-position:center 30%;
-  filter:blur(18px) saturate(.28) sepia(.35) brightness(.95);transform:scale(1.14)
+  filter:blur(16px) saturate(1.4) brightness(1.05);transform:scale(1.14)
 }
 .detail-v2 .detail-blur-bg::after{content:"";position:absolute;inset:0;
+  /* 与转场层 .card-transition-backdrop 同一套参数（blur16/saturate1.4/brightness1.05），
+     点海报进详情时转场底与详情底同色同模糊，交接不跳变。v0.31.209 曾单改详情为
+     blur18/低饱和/sepia，与转场层脱节，表现为进详情后背景变一下，已恢复。 */
   background:linear-gradient(180deg,
-    rgba(30,22,18,.40) 0%,rgba(30,22,18,.46) 35%,
-    rgba(30,22,18,.55) 70%,rgba(30,22,18,.66) 100%)}
+    rgba(14,11,10,.34) 0%,rgba(14,11,10,.36) 22%,
+    rgba(14,11,10,.42) 55%,rgba(14,11,10,.6) 100%)}
 /* 顶部横排：封面缩略 + 信息，等高 */
 .detail-v2 .detail-art{
   position:absolute;left:18px;top:calc(var(--status-bar-height) + 16px);width:150px;height:208px;
