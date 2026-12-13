@@ -1,7 +1,6 @@
 package com.veyra.gybeyond;
 
 import android.app.Activity;
-import android.app.PictureInPictureParams;
 import android.animation.ValueAnimator;
 import android.os.Build;
 import android.content.SharedPreferences;
@@ -18,7 +17,6 @@ import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Base64;
 import android.util.Log;
-import android.util.Rational;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -2874,35 +2872,27 @@ public final class PlayerActivity extends Activity {
        TV 不进（tvMode 折叠 + supportsPictureInPicture 只写在 mobile manifest）。
        进 PiP 后 onPause 照常回调但画面可见：下面 onPause 只存进度不暂停，
        foreground 保持 true，预取与自动连播在小窗里继续——短剧一集一两分钟，
-       PiP 的价值正是切去回消息时不用断播、不用回来手动续。 */
+       PiP 的价值正是切去回消息时不用断播、不用回来手动续。
+       API 26 的 PiP 类型引用全部在 PipHelper 里，本类只留编译期折叠的调用：
+       tv/tvlegacy 里 BuildConfig.TV 恒 true，下面两个调用点被 javac 整段折掉，
+       API 22 老电视加载 PlayerActivity 不再触碰任何 API 26 类型。 */
     private boolean inPictureInPicture() {
-        return Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode();
-    }
-
-    private Rational pictureInPictureAspectRatio() {
-        if (videoWidth <= 0 || videoHeight <= 0) return new Rational(9, 16);
-        float ratio = (float) videoWidth / videoHeight;
-        /* 系统允许的比例区间约 [0.418, 2.39]，超界 enterPictureInPictureMode 直接抛异常 */
-        if (ratio > 2.38f) return new Rational(238, 100);
-        if (ratio < 0.42f) return new Rational(42, 100);
-        return new Rational(videoWidth, videoHeight);
+        return !BuildConfig.TV && PipHelper.isInPictureInPicture(this);
     }
 
     @Override protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (!tabletMode || Build.VERSION.SDK_INT < 26 || destroyed || isFinishing() || seasonEnded) return;
-        if (player == null || !player.isPlaying() || !activeFirstFrame) return;
-        closeSpeedPanel();
-        closeCastPanel();
-        closeDanmakuPanel();
-        if (commentPanel != null) closeComments();
-        closeEpisodes();
-        try {
-            enterPictureInPictureMode(new PictureInPictureParams.Builder()
-                    .setAspectRatio(pictureInPictureAspectRatio())
-                    .build());
-        } catch (RuntimeException ignored) {
-            /* 个别 ROM 禁用 PiP 时 enter 会抛/返回 false：退回普通 onPause 暂停即可 */
+        /* 整个 PiP 入口包在 !BuildConfig.TV 里：电视包 javac 折叠后
+           只剩 super 调用，PipHelper 引用不进电视包字节码 */
+        if (!BuildConfig.TV) {
+            if (!tabletMode || Build.VERSION.SDK_INT < 26 || destroyed || isFinishing() || seasonEnded) return;
+            if (player == null || !player.isPlaying() || !activeFirstFrame) return;
+            closeSpeedPanel();
+            closeCastPanel();
+            closeDanmakuPanel();
+            if (commentPanel != null) closeComments();
+            closeEpisodes();
+            PipHelper.enter(this, videoWidth, videoHeight);
         }
     }
 

@@ -53,7 +53,8 @@ android {
             dimension 'form'
             applicationIdSuffix '.tvlegacy'
             minSdk 22
-            resValue "string", "app_name", "Veyra TV 老电视版"
+            // 显示名与正式电视包一致（都是 Veyra TV），靠包名后缀 .tvlegacy 区分安装
+            resValue "string", "app_name", "Veyra TV"
             buildConfigField "boolean", "TV", "true"
             buildConfigField "boolean", "LEGACY", "true"
         }

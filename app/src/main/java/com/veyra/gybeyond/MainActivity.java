@@ -13,6 +13,7 @@ import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
 import android.net.Uri;
+import android.net.http.SslError;
 import android.provider.Settings;
 import android.util.Log;
 import android.view.Gravity;
@@ -27,6 +28,7 @@ import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
+import android.webkit.SslErrorHandler;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.webkit.JsResult;
@@ -456,10 +458,34 @@ public final class MainActivity extends Activity {
                     });
                     return;
                 }
+                /* onPageCommitVisible 是 API 23 才有的回调：Android 5.1（API 22）的
+                   老电视永远等不到它，splash 只能靠 9 秒超时撤，冷启动必看满 9 秒。
+                   onPageFinished 从 API 1 就有，老电视包在这里撤 splash；
+                   hideSplash 幂等（splash 已撤时直接返回），9 秒超时仍作兜底。
+                   LEGACY 是编译期常量，手机/新 TV 的这条分支会被 javac 折掉，行为不变。 */
+                if (BuildConfig.LEGACY) hideSplash();
                 publishWindowInsets();
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 return !HotUpdateManager.trusted(request.getUrl());
+            }
+            /* WebResourceRequest 版 shouldOverrideUrlLoading 是 API 24 才有的：
+               API 22 的老电视只会回调这个旧签名，不补的话默认实现放行一切跳转，
+               与新系统的拦截行为不一致。这里与新签名同判据。API 24+ 框架只调
+               新签名，这个方法在手机/新 TV 上不会被调用，行为不变。 */
+            @SuppressWarnings("deprecation")
+            @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return url == null || !HotUpdateManager.trusted(Uri.parse(url));
+            }
+            /* 老电视（API 22）系统 CA 库停在 2015 年前后，不信任 Let's Encrypt 等
+               新根证书：WebView 里直连 https 的海报/头像等子资源会因证书校验失败
+               变灰块。后端是 Gy 自建可控的，老电视包放行证书错误；主页面是
+               file:// 本地页、跳转又被上面两个 shouldOverrideUrlLoading 拦在
+               可信源内，放行的只是子资源加载。LEGACY 编译期折叠，手机/新 TV
+               仍走系统默认（super 即取消加载），行为不变。 */
+            @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+                if (BuildConfig.LEGACY) handler.proceed();
+                else super.onReceivedSslError(view, handler, error);
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
                 if (request.isForMainFrame() && hotSession.trial) recoverResources();
@@ -1578,7 +1604,8 @@ public final class MainActivity extends Activity {
             repository = this.repository; store = this.store; account = this.account;
         }
         switch (action) {
-            case "hot-update-status": return hotUpdates.status().put("enabled", !HotUpdateManager.INDEX.isEmpty());
+            // 电视端不下热更新包（见 HotUpdateManager.check），enabled 如实报 false；手机不变
+            case "hot-update-status": return hotUpdates.status().put("enabled", !BuildConfig.TV && !HotUpdateManager.INDEX.isEmpty());
             case "check-hot-update": return hotUpdates.check(true);
             case "apply-hot-update": runOnUiThread(this::applyPendingResources); return true;
             case "age-status": return ContentMode.PUBLIC.equals(mode.active()) || mode.adultConfirmed();

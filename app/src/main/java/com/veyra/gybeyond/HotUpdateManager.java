@@ -98,7 +98,24 @@ final class HotUpdateManager {
     synchronized Session beginSession() {
         JSONObject state = state();
         try {
-            if (state.optLong("trial") != 0) rollbackState(state, state.optLong("trial"));
+            /* 电视端 trial 直接转正：trial 的健康确认（hot-ready）只有手机
+               app.html 会发，电视页面从不发，旧逻辑下电视端已下载的包激活
+               一轮、下次冷启动就被回滚并 blocked，site 规则只生效一次。
+               电视端不使用热更新 UI（check() 已跳过下载），load() 又已校验
+               site/theme，能加载即视为健康，转正保留 site 规则持续生效；
+               加载失败仍按原逻辑回滚。手机 BuildConfig.TV=false，
+               下面两处电视分支被 javac 折掉，trial/回滚行为不变。 */
+            if (state.optLong("trial") != 0) {
+                if (BuildConfig.TV) {
+                    try {
+                        load(state.optLong("trial"), false);
+                        state.put("active", state.optLong("trial")).put("trial", 0);
+                        save(state);
+                    } catch (Exception invalid) {
+                        rollbackState(state, state.optLong("trial"));
+                    }
+                } else rollbackState(state, state.optLong("trial"));
+            }
             long pending = state.optLong("pending"), active = state.optLong("active");
             if (pending > active && pending != state.optLong("blocked")) {
                 try { load(pending, true); }
@@ -110,7 +127,13 @@ final class HotUpdateManager {
                 save(state);
                 active = pending;
             }
-            return load(active, state.optLong("trial") == active && active != 0);
+            Session session = load(active, state.optLong("trial") == active && active != 0);
+            if (BuildConfig.TV && session.trial) {
+                markHealthy(session);
+                session = new Session(session.revision, session.version, session.directory,
+                        session.site, session.theme, false);
+            }
+            return session;
         } catch (Exception error) {
             try {
                 long failed = Math.max(state.optLong("active"), state.optLong("pending"));
@@ -151,6 +174,16 @@ final class HotUpdateManager {
     boolean hasPending() { synchronized (this) { return state().optLong("pending") > 0; } }
 
     JSONObject check(boolean force) throws Exception {
+        /* 电视端（tv/tvlegacy）不下热更新包：电视页面是 APK 内置的
+           file:///android_asset/tv.html，根本不走热更新 UI 通道（见
+           MainActivity.uiUrl），下下来的 ui/ 一次都不会被用上，纯浪费
+           带宽与存储，老电视上尤其明显。site.json 与 UI 打在同一个 zip 里，
+           结构上分不开：跳过下载意味着电视端不再收到新的 site 规则，
+           但已经下载生效的 site 仍由 beginSession/currentSite 正常加载
+           （生效路径保留）。将来若要给电视端更新 site 规则，需要服务端
+           拆一个 site-only 小包。BuildConfig.TV 是编译期常量，手机包
+           这条分支被 javac 折掉，行为不变。 */
+        if (BuildConfig.TV) return status().put("enabled", false).put("checking", false);
         if (INDEX.isEmpty()) return status().put("enabled", false);
         if (!checking.compareAndSet(false, true)) return status();
         try {
