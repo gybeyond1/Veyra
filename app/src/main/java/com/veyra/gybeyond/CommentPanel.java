@@ -88,6 +88,15 @@ final class CommentPanel extends LinearLayout {
         scroll.setVerticalScrollBarEnabled(false);
         scroll.setClipToPadding(false);
         scroll.addView(list, new LayoutParams(-1, -2));
+        if (!tv) {
+            /* 手机端：滑到底自动续页，和电视端焦点到底、电脑端距底 60px 一个意思 ——
+               不再放一颗要用户专门去点的「加载更多」。距底 80dp 就预加载，还没停到底下一页已接上。 */
+            scroll.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
+                if (busy || finished) return;
+                View content = v.getChildAt(0);
+                if (content != null && scrollY + v.getHeight() >= content.getMeasuredHeight() - dp(80)) load();
+            });
+        }
         addView(scroll, new LayoutParams(-1, 0, 1f));
 
         more = new TextView(context);
@@ -118,7 +127,7 @@ final class CommentPanel extends LinearLayout {
         load();
     }
 
-    /** 打开面板时把遥控器焦点放到第一条评论上；一条都没有就落到「加载更多/重试」。 */
+    /** 打开面板时把遥控器焦点放到第一条评论上；一条都没有（加载失败）就落到「重试」。 */
     void focusDefault() {
         if (firstRow != null && firstRow.isAttachedToWindow()) { firstRow.requestFocus(); return; }
         if (more != null && more.getVisibility() == VISIBLE) more.requestFocus();
@@ -132,7 +141,9 @@ final class CommentPanel extends LinearLayout {
     private void load() {
         if (busy || finished || episodeId == null || episodeId.isEmpty()) return;
         busy = true;
-        more.setText("正在读取…");
+        /* 续页全靠滚动/焦点到底自动触发，按钮不再当「加载更多」用，加载中别再露出「正在读取…」。
+           失败时才会把它翻出来当「重试」入口。 */
+        more.setVisibility(GONE);
         more.setEnabled(false);
         final String requestCursor = cursor;
         worker.execute(() -> {
@@ -167,9 +178,9 @@ final class CommentPanel extends LinearLayout {
                 long total = data.optLong("total", 0);
                 status.setText(loaded == 0 ? "这一集还没有评论"
                         : (total > 0 ? "共 " + total + " 条 · 已显示 " + loaded + " 条" : "已显示 " + loaded + " 条"));
-                more.setText(finished ? "已经到底了" : "加载更多");
-                more.setVisibility(finished && loaded > 0 ? GONE : VISIBLE);
-                if (finished && loaded == 0) more.setVisibility(GONE);
+                /* 按钮常隐藏：有下一页靠滚动/焦点到底自动续，到底了也不用「已经到底了」提示。
+                   只有上面的失败分支会把 more 翻出来当「重试」。 */
+                more.setVisibility(GONE);
             });
         });
     }

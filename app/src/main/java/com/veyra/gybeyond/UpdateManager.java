@@ -82,8 +82,15 @@ final class UpdateManager {
         return TV_MARK.matcher(assetName).find();
     }
 
-    /** 附件名是否属于本渠道：带 tv 记号的只给电视，不带的只给手机，legacy 的只给老电视包。 */
+    /** 附件名是否属于本渠道：带 tv 记号的只给电视，不带的只给手机，legacy 的只给老电视包。
+        挑包（pickAsset）和校验（candidateFrom）必须共用这一套规则，否则会挑中一个包、
+        又在校验时把它否掉：Legacy 设备就曾因此先挑到普通 TV 包、再报「发布信息格式有误」。 */
     private boolean matchesChannel(String assetName) {
+        return channelMatches(assetName, tvBuild);
+    }
+
+    /** 渠道判定的唯一实现。BuildConfig.LEGACY 是编译期常量，static 上下文可直接读。 */
+    private static boolean channelMatches(String assetName, boolean tvBuild) {
         boolean legacy = LEGACY_MARK.matcher(assetName).find();
         if (BuildConfig.LEGACY) return legacy;
         // Veyra-TV-Legacy-*.apk 也含 tv 记号，必须先排掉，否则正式电视包会把它当成自己的
@@ -427,7 +434,9 @@ final class UpdateManager {
             if (asset == null) continue;
             String name = asset.optString("name", "");
             if (!name.toLowerCase(Locale.ROOT).endsWith(".apk")) continue;
-            if (isTvAsset(name) != tvBuild) continue;
+            // 和 matchesChannel / candidateFrom 用同一套渠道规则（legacy 单独成军），
+            // 免得 Legacy 设备挑到普通 TV 包后在校验阶段被否、报「发布信息格式有误」。
+            if (!channelMatches(name, tvBuild)) continue;
             return asset;
         }
         return null;
