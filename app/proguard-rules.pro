@@ -39,6 +39,9 @@
 -keep class jcifs.** { *; }
 -keep class org.apache.commons.net.** { *; }
 -dontwarn jcifs.**
+# jcifs 传递依赖 slf4j-api，无绑定实现（StaticLoggerBinder 缺失是预期，日志走 NOP）
+-dontwarn org.slf4j.**
+-keep class org.slf4j.** { *; }
 -dontwarn org.apache.commons.net.**
 
 # ---- jsoup：解析器内部有实体表资源与反射式节点处理，整包 keep ----
