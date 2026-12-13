@@ -7,20 +7,13 @@
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <application>
-        <!-- 平板画中画：只在手机包声明，电视包的 PlayerActivity 不带 PiP 属性；
-             与 main 的同名 activity 条目合并（此处只补 main 没有的两个属性，无冲突）。
-             进入口在代码里再认 tabletMode，手机声明了也不会进 PiP。 -->
-        <activity
-            android:name=".PlayerActivity"
-            android:supportsPictureInPicture="true"
-            android:resizeableActivity="true" />
         <!-- 同样不锁方向：平板上扫码框跟着屏幕走，不再是一条竖窗口 -->
         <!-- 刷剧：全屏竖滑连播。只在手机包里编译（BingeActivity/BingeEngine/BingeGlass
              都在 src/mobile/java），电视端没有这个入口。 -->
         <activity
             android:name=".BingeActivity"
             android:exported="false"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
             android:theme="@style/BingeTheme" />
         <activity
             android:name=".QrScanActivity"

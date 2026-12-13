@@ -1,7 +1,6 @@
 package com.veyra.gybeyond;
 
 import android.app.Activity;
-import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -58,9 +57,6 @@ public final class LocalPlayerActivity extends Activity {
     private FrameLayout incoming;
     private TextView incomingLabel;
     private FrameLayout topBar;
-    private LinearLayout bottomZone;
-    /* 平板判定与 PlayerActivity 一致：!TV && smallestScreenWidthDp>=600，onCreate 定一次 */
-    private boolean tabletMode;
     private View bottomBar, progressLine;
     private TextView titleView;
     private ImageButton playPauseBtn, prevBtn, nextBtn;
@@ -94,7 +90,6 @@ public final class LocalPlayerActivity extends Activity {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        tabletMode = !BuildConfig.TV && DeviceProfile.isTablet(this);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         hideSystemBars();
 
@@ -142,7 +137,7 @@ public final class LocalPlayerActivity extends Activity {
         incoming.setVisibility(View.GONE);
         incomingLabel = new TextView(this);
         incomingLabel.setTextColor(Color.WHITE);
-        incomingLabel.setTextSize(tabletMode ? 17f : 15f);
+        incomingLabel.setTextSize(15f);
         incomingLabel.setGravity(Gravity.CENTER);
         incoming.addView(incomingLabel, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
@@ -214,24 +209,20 @@ public final class LocalPlayerActivity extends Activity {
         GradientDrawable bg = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{0xAA000000, 0x00000000});
         topBar.setBackground(bg);
-        topBar.setPadding(dp(tabletMode ? 14 : 10), dp(tabletMode ? 18 : 14),
-                dp(tabletMode ? 22 : 16), dp(tabletMode ? 30 : 26));
+        topBar.setPadding(dp(10), dp(14), dp(16), dp(26));
         topBar.setClickable(true);
 
         ImageButton back = new ImageButton(this);
         back.setImageResource(R.drawable.player_back);
         back.setBackground(null);
-        int backPadding = tabletMode ? 12 : 8;
-        back.setPadding(dp(backPadding), dp(backPadding), dp(backPadding), dp(backPadding));
+        back.setPadding(dp(8), dp(8), dp(8), dp(8));
         back.setOnClickListener(v -> finish());
-        int backSize = tabletMode ? 52 : 42;
-        topBar.addView(back, new FrameLayout.LayoutParams(dp(backSize), dp(backSize),
-                Gravity.START | Gravity.CENTER_VERTICAL));
+        topBar.addView(back, new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.START | Gravity.CENTER_VERTICAL));
 
-        titleView = label("", tabletMode ? 18f : 15f, Color.WHITE);
+        titleView = label("", 15f, Color.WHITE);
         titleView.setSingleLine(true);
         titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        titleView.setPadding(dp(tabletMode ? 70 : 56), dp(tabletMode ? 14 : 12), dp(8), 0);
+        titleView.setPadding(dp(56), dp(12), dp(8), 0);
         topBar.addView(titleView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
 
@@ -252,8 +243,7 @@ public final class LocalPlayerActivity extends Activity {
         ((SeekBar) progressLine).setProgressTintList(android.content.res.ColorStateList.valueOf(0xFFE8C268));
         ((SeekBar) progressLine).setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0x66FFFFFF));
         ((SeekBar) progressLine).setPadding(0, 0, 0, 0);
-        zone.addView(progressLine, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, dp(tabletMode ? 16 : 10)));
+        zone.addView(progressLine, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(10)));
 
         // 圆角控制栏
         LinearLayout bar = new LinearLayout(this);
@@ -261,8 +251,8 @@ public final class LocalPlayerActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setBackground(background(0xE622201E, 14));
-        int h = dp(tabletMode ? 18 : 14);
-        bar.setPadding(h, dp(tabletMode ? 10 : 6), h, dp(tabletMode ? 10 : 6));
+        int h = dp(14);
+        bar.setPadding(h, dp(6), h, dp(6));
         bar.setClickable(true);
 
         playPauseBtn = icon(R.drawable.player_pause, v -> {
@@ -278,11 +268,11 @@ public final class LocalPlayerActivity extends Activity {
         nextBtn = icon(R.drawable.player_next, v -> advance(1));
         bar.addView(nextBtn, barLp());
 
-        timeView = label("00:00 / 00:00", tabletMode ? 14f : 12f, 0xFFC9C4B8);
+        timeView = label("00:00 / 00:00", 12f, 0xFFC9C4B8);
         timeView.setPadding(dp(8), 0, dp(4), 0);
         bar.addView(timeView, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
 
-        speedBtn = label("1×", tabletMode ? 15f : 13f, Color.WHITE);
+        speedBtn = label("1×", 13f, Color.WHITE);
         speedBtn.setGravity(Gravity.CENTER);
         speedBtn.setOnClickListener(v -> {
             int next = 0;
@@ -293,29 +283,23 @@ public final class LocalPlayerActivity extends Activity {
         });
         bar.addView(speedBtn, barLp());
 
-        episodesBtn = label("选集", tabletMode ? 15f : 13f, Color.WHITE);
+        episodesBtn = label("选集", 13f, Color.WHITE);
         episodesBtn.setGravity(Gravity.CENTER);
         episodesBtn.setSingleLine(true);
         episodesBtn.setPadding(dp(4), 0, dp(4), 0);
         episodesBtn.setOnClickListener(v -> toggleEpisodes());
         // 比图标按钮宽一点：38dp 放两个 13sp 汉字会折行成竖排「选 / 集」
-        bar.addView(episodesBtn, new LinearLayout.LayoutParams(
-                dp(tabletMode ? 60 : 48), dp(tabletMode ? 48 : 38)));
+        bar.addView(episodesBtn, new LinearLayout.LayoutParams(dp(48), dp(38)));
         // 没有可播分集（合并产物且分集已清理）时不占位
         episodesBtn.setVisibility(playableEpisodeCount() > 0 ? View.VISIBLE : View.GONE);
 
         zone.addView(bar, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT));
-        int m = dp(tabletMode ? 16 : 10);
-        zone.setPadding(m, 0, m, dp(tabletMode ? 24 : 18));
-        bottomZone = zone;
-        /* 平板横屏底栏不通栏：与 PlayerActivity 同一上限 920dp 居中，
-           旋转时 onConfigurationChanged 按新窗口宽重算。手机仍 MATCH_PARENT。 */
-        int zoneWidth = tabletMode
-                ? Math.min(dp(920), getResources().getDisplayMetrics().widthPixels)
-                : FrameLayout.LayoutParams.MATCH_PARENT;
-        root.addView(zone, new FrameLayout.LayoutParams(zoneWidth,
-                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL));
+        int m = dp(10);
+        zone.setPadding(m, 0, m, dp(18));
+
+        root.addView(zone, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
 
         seekBar = (SeekBar) progressLine;
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
@@ -332,15 +316,13 @@ public final class LocalPlayerActivity extends Activity {
         ImageButton b = new ImageButton(this);
         b.setImageResource(res);
         b.setBackground(null);
-        int iconPadding = tabletMode ? 10 : 6;
-        b.setPadding(dp(iconPadding), dp(iconPadding), dp(iconPadding), dp(iconPadding));
+        b.setPadding(dp(6), dp(6), dp(6), dp(6));
         b.setOnClickListener(l);
         return b;
     }
 
     private LinearLayout.LayoutParams barLp() {
-        int size = tabletMode ? 48 : 38;
-        return new LinearLayout.LayoutParams(dp(size), dp(size));
+        return new LinearLayout.LayoutParams(dp(38), dp(38));
     }
 
     private String speedLabel(float s) {
@@ -362,27 +344,25 @@ public final class LocalPlayerActivity extends Activity {
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setPadding(dp(tabletMode ? 18 : 14), dp(tabletMode ? 16 : 12),
-                dp(tabletMode ? 18 : 14), dp(tabletMode ? 16 : 12));
+        panel.setPadding(dp(14), dp(12), dp(14), dp(12));
         panel.setBackground(background(0xF0242320, 12));
         panel.setElevation(dp(14));
         panel.setClickable(true);
 
-        TextView heading = label("选集", tabletMode ? 18f : 16f, Color.WHITE);
+        TextView heading = label("选集", 16f, Color.WHITE);
         heading.setTypeface(null, android.graphics.Typeface.BOLD);
-        panel.addView(heading, new LinearLayout.LayoutParams(-1, dp(tabletMode ? 36 : 30)));
+        panel.addView(heading, new LinearLayout.LayoutParams(-1, dp(30)));
 
         ScrollView scroll = new ScrollView(this);
         android.widget.GridLayout grid = new android.widget.GridLayout(this);
         grid.setColumnCount(5);
         for (int k = 0; k < usable.size(); k++) {
             final int n = usable.get(k);
-            TextView btn = label(String.valueOf(episodeNo(n)), tabletMode ? 15f : 13f,
-                    n == index ? Color.BLACK : Color.WHITE);
+            TextView btn = label(String.valueOf(episodeNo(n)), 13f, n == index ? Color.BLACK : Color.WHITE);
             btn.setGravity(Gravity.CENTER);
             btn.setBackground(background(n == index ? 0xFFE8C268 : 0xFF373D40, 9));
             android.widget.GridLayout.LayoutParams p = new android.widget.GridLayout.LayoutParams();
-            p.width = dp(tabletMode ? 62 : 46); p.height = dp(tabletMode ? 48 : 40);
+            p.width = dp(46); p.height = dp(40);
             p.setMargins(dp(3), dp(3), dp(3), dp(3));
             grid.addView(btn, p);
             btn.setOnClickListener(v -> {
@@ -399,7 +379,7 @@ public final class LocalPlayerActivity extends Activity {
             });
         }
         scroll.addView(grid);
-        panel.addView(scroll, new LinearLayout.LayoutParams(-1, dp(tabletMode ? 300 : 236)));
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, dp(236)));
         /* 打开面板就滚到当前这一集：一季几十集时，用户滑到第 80 集再打开还得从头翻。 */
         final android.widget.GridLayout gridRef = grid;
         final int scrollPos = Math.max(0, usable.indexOf(index));
@@ -411,10 +391,9 @@ public final class LocalPlayerActivity extends Activity {
         episodeScrim = new View(this);
         episodeScrim.setOnClickListener(v -> closeEpisodes());
         root.addView(episodeScrim, new FrameLayout.LayoutParams(-1, -1));
-        panelParams = new FrameLayout.LayoutParams(dp(tabletMode ? 380 : 268), -2,
-                Gravity.BOTTOM | Gravity.END);
-        panelParams.bottomMargin = dp(tabletMode ? 96 : 78);
-        panelParams.rightMargin = dp(tabletMode ? 16 : 10);
+        panelParams = new FrameLayout.LayoutParams(dp(268), -2, Gravity.BOTTOM | Gravity.END);
+        panelParams.bottomMargin = dp(78);
+        panelParams.rightMargin = dp(10);
         root.addView(panel, panelParams);
         episodePanel = panel;
     }
@@ -729,18 +708,6 @@ public final class LocalPlayerActivity extends Activity {
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) { return handleGesture(event) || super.onTouchEvent(event); }
-
-    @Override public void onConfigurationChanged(Configuration configuration) {
-        super.onConfigurationChanged(configuration);
-        if (!tabletMode) return;
-        hideSystemBars();
-        if (bottomZone != null) {
-            FrameLayout.LayoutParams params =
-                    (FrameLayout.LayoutParams) bottomZone.getLayoutParams();
-            params.width = Math.min(dp(920), getResources().getDisplayMetrics().widthPixels);
-            bottomZone.setLayoutParams(params);
-        }
-    }
 
     @Override protected void onResume() {
         super.onResume();
