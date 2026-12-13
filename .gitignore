@@ -36,3 +36,11 @@ desktop/resources/mpv/*.dll
 # 本地 agent 规则（记忆写死，不进版本库）
 CLAUDE.md
 AGENTS.md
+
+# 签名与密钥文件（真实签名走 GitHub Secrets / 本地保管，不进版本库）
+*.keystore
+*.jks
+*.pem
+*.p12
+.env
+.env.*
