@@ -12,6 +12,8 @@ android {
         targetSdk 36
         versionCode 704
         versionName "0.31.220"
+        // 界面文案全是中文硬编码/默认资源，第三方库的几十种语言包纯占体积，只留中文。
+        resConfigs "zh"
         testInstrumentationRunner 'com.veyra.gybeyond.PlaybackTestRunner'
     }
 
@@ -120,7 +122,11 @@ android {
     buildTypes {
         release {
             signingConfig signingConfigs.release
-            minifyEnabled false
+            // R8 混淆 + 资源收缩：keep 规则见 proguard-rules.pro（桥/JNI/反射/第三方库）。
+            // 改完必须三 flavor 真机回归：登录、播放、投屏、下载合并、扫码、SMB/FTP。
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 
@@ -162,14 +168,12 @@ def compileHongguo = tasks.register('compileHongguoCore', Exec) {
 dependencies {
     hongguoCompile('com.squareup.okhttp3:okhttp:4.10.0') { transitive = false }
     hongguoCompile('com.squareup.okio:okio-jvm:3.0.0') { transitive = false }
-    hongguoCompile('org.bouncycastle:bcprov-jdk18on:1.80.2') { transitive = false }
     hongguoCompile('org.jsoup:jsoup:1.23.2') { transitive = false }
     hongguoCompile('org.jetbrains.kotlin:kotlin-stdlib:2.2.10') { transitive = false }
     implementation files(hongguoJar).builtBy(compileHongguo)
     // v0.18.32 起黄果 ts→mp4 走 Java Cipher 解密 + MediaExtractor/MediaMuxer（mergeTsToMp4），
     // JavaCPP ffmpeg 三个 jar 已移除（APK 瘦身）
     implementation 'com.squareup.okhttp3:okhttp:4.10.0'
-    implementation 'org.bouncycastle:bcprov-jdk18on:1.80.2'
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.2.10'
     androidTestImplementation 'androidx.test:runner:1.7.0'
     androidTestImplementation 'junit:junit:4.13.2'
@@ -205,9 +209,11 @@ dependencies {
     // 「下载/传输到远程服务器」：SMB 走 jcifs-ng（SMB1~SMB3 自动协商 + NTLMv2，匿名共享也认），
     // FTP/FTPS 走 commons-net。WebDAV 用已有的 OkHttp，不再引依赖。
     // 只保留真正要用的传递依赖：jcifs-ng 的 servlet-api / annotation-api 是服务端才用的。
-    implementation('eu.agno3.jcifs:jcifs-ng:2.1.10') {
+    // 只进 mobile：电视端不做 SMB/FTP 上传（src/tv/java 里是同名空壳，收到这类远程
+    // 配置会明确报错、本地文件保留），两个库就不必进 tv/tvlegacy 包。WebDAV 仍三端可用。
+    mobileImplementation('eu.agno3.jcifs:jcifs-ng:2.1.10') {
         exclude group: 'javax.servlet', module: 'javax.servlet-api'
         exclude group: 'javax.annotation', module: 'javax.annotation-api'
     }
-    implementation 'commons-net:commons-net:3.10.0'
+    mobileImplementation 'commons-net:commons-net:3.10.0'
 }

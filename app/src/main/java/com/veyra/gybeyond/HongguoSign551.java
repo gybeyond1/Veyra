@@ -1,7 +1,5 @@
 package com.veyra.gybeyond;
 
-import org.bouncycastle.crypto.digests.SM3Digest;
-
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -70,11 +68,8 @@ final class HongguoSign551 {
     }
 
     static byte[] sm3(byte[] data) {
-        SM3Digest digest = new SM3Digest();
-        digest.update(data, 0, data.length);
-        byte[] out = new byte[32];
-        digest.doFinal(out, 0);
-        return out;
+        // 与 HongguoV5 共用同一份自研 SM3（同包、包级可见），不再为这一处摘要拖整个 BouncyCastle。
+        return HongguoV5.sm3(data);
     }
 
     /** PKCS#7 补齐：固定块长，即使已经对齐也补满一整块（客户端就是这么做的）。 */

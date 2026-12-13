@@ -1,5 +1,7 @@
 package com.veyra.gybeyond;
 
+// 本文件只在 mobile 源集编译（commons-net 也只进 mobile 包）；电视端是 src/tv/java 里的同名空壳。
+
 import org.apache.commons.net.ftp.FTP;
 import org.apache.commons.net.ftp.FTPClient;
 import org.apache.commons.net.ftp.FTPReply;

@@ -7,7 +7,6 @@ import java.security.MessageDigest
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import org.bouncycastle.crypto.digests.SM3Digest
 
 internal fun Byte.u() = toInt() and 255
 internal fun hex(value: String): ByteArray {
@@ -66,7 +65,61 @@ internal fun ByteArray.i32(at: Int, little: Boolean = false) = ByteBuffer.wrap(t
 internal fun ByteArray.u32(at: Int) = i32(at).toLong() and 0xffffffffL
 internal fun ByteArray.i64(at: Int, little: Boolean = false) = ByteBuffer.wrap(this, at, 8).order(if (little) ByteOrder.LITTLE_ENDIAN else ByteOrder.BIG_ENDIAN).long
 internal fun digest(algorithm: String, value: ByteArray): ByteArray = MessageDigest.getInstance(algorithm).digest(value)
-internal fun sm3(value: ByteArray): ByteArray = SM3Digest().let { d -> d.update(value, 0, value.size); ByteArray(32).also { d.doFinal(it, 0) } }
+/* 自研 SM3（与 app 侧 HongguoV5.sm3 同一份算法逐行对应）：红果核心 jar 在 app 的
+   Java 源码之前单独编译，够不到 HongguoV5；以前为这一处摘要拖整个 BouncyCastle
+   进每个 APK。一次性输入、32 字节输出，与原 SM3Digest 的 update+doFinal 等价。 */
+private val SM3_IV = intArrayOf(
+    0x7380166f, 0x4914b2b9, 0x172442d7, 0xda8a0600.toInt(),
+    0xa96f30bc.toInt(), 0x163138aa, 0xe38dee4d.toInt(), 0xb0fb0e4e.toInt()
+)
+private fun sm3P0(x: Int) = x xor rol(x, 9) xor rol(x, 17)
+private fun sm3P1(x: Int) = x xor rol(x, 15) xor rol(x, 23)
+internal fun sm3(value: ByteArray): ByteArray {
+    val total = ((value.size + 9 + 63) / 64) * 64
+    val message = ByteArray(total)
+    value.copyInto(message)
+    message[value.size] = 0x80.toByte()
+    val bits = value.size.toLong() * 8
+    for (i in 0 until 8) message[total - 1 - i] = (bits ushr (8 * i)).toByte()
+    val v = SM3_IV.copyOf()
+    val w = IntArray(68)
+    val w1 = IntArray(64)
+    var off = 0
+    while (off < total) {
+        for (i in 0 until 16) {
+            w[i] = ((message[off + i * 4].u()) shl 24) or ((message[off + i * 4 + 1].u()) shl 16) or
+                ((message[off + i * 4 + 2].u()) shl 8) or message[off + i * 4 + 3].u()
+        }
+        for (i in 16 until 68) {
+            w[i] = sm3P1(w[i - 16] xor w[i - 9] xor rol(w[i - 3], 15)) xor rol(w[i - 13], 7) xor w[i - 6]
+        }
+        for (i in 0 until 64) w1[i] = w[i] xor w[i + 4]
+        var a = v[0]; var b = v[1]; var c = v[2]; var d = v[3]
+        var e = v[4]; var f = v[5]; var g = v[6]; var h = v[7]
+        for (j in 0 until 64) {
+            val t = if (j < 16) 0x79cc4519 else 0x7a879d8a
+            val ss1 = rol(rol(a, 12) + e + rol(t, j), 7)
+            val ss2 = ss1 xor rol(a, 12)
+            val ff = if (j < 16) a xor b xor c else (a and b) or (a and c) or (b and c)
+            val gg = if (j < 16) e xor f xor g else (e and f) or (e.inv() and g)
+            val tt1 = ff + d + ss2 + w1[j]
+            val tt2 = gg + h + ss1 + w[j]
+            d = c; c = rol(b, 9); b = a; a = tt1
+            h = g; g = rol(f, 19); f = e; e = sm3P0(tt2)
+        }
+        v[0] = v[0] xor a; v[1] = v[1] xor b; v[2] = v[2] xor c; v[3] = v[3] xor d
+        v[4] = v[4] xor e; v[5] = v[5] xor f; v[6] = v[6] xor g; v[7] = v[7] xor h
+        off += 64
+    }
+    val out = ByteArray(32)
+    for (i in 0 until 8) {
+        out[i * 4] = (v[i] ushr 24).toByte()
+        out[i * 4 + 1] = (v[i] ushr 16).toByte()
+        out[i * 4 + 2] = (v[i] ushr 8).toByte()
+        out[i * 4 + 3] = v[i].toByte()
+    }
+    return out
+}
 internal fun aes(mode: String, key: ByteArray, iv: ByteArray, data: ByteArray): ByteArray = Cipher.getInstance("AES/$mode/NoPadding").run {
     init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv)); doFinal(data)
 }

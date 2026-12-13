@@ -144,6 +144,10 @@ public final class MainActivity extends Activity {
     private final Handler deviceHandler = new Handler(Looper.getMainLooper());
     private boolean deviceLoopRunning;
     private volatile boolean deviceRegistered;
+    /** 连续没领到指令的轮数（电视轮询退避用）；领到指令/回前台/按键时清零。 */
+    private volatile int deviceIdlePolls;
+    /** 上一轮 poll 还没回来时不叠发：慢网络下 5 秒一轮会堆出并发领取。 */
+    private volatile boolean devicePollInFlight;
     /** 远程服务器配置是否已从账号里恢复过（每次登录/冷启动各一次） */
     private volatile boolean remotesRestored;
     // 大屏适配：phone/tablet/tv 由 DeviceProfile 判定，页面据此加载对应布局与遥控焦点。
@@ -673,6 +677,8 @@ public final class MainActivity extends Activity {
     private void startDeviceLoop() {
         if (deviceLoopRunning || account == null || !account.isLoggedIn()) return;
         deviceLoopRunning = true;
+        // 回到前台立刻恢复 5 秒节奏：投屏多半发生在刚打开电视/切回应用时。
+        deviceIdlePolls = 0;
         deviceHandler.post(deviceTick);
     }
 
@@ -686,15 +692,23 @@ public final class MainActivity extends Activity {
             if (!deviceLoopRunning) return;
             pollDeviceCommands();
             // 投屏要求「按下去几秒内电视就有反应」，40 秒一轮回显然不行；
-            // 电视常年插电、只在前台轮询，5 秒一次可以接受。手机维持 40 秒（只领下载指令）。
-            if (deviceLoopRunning) deviceHandler.postDelayed(this, DeviceProfile.isTvRole(MainActivity.this) ? 5_000 : 40_000);
+            // 但常年 5 秒一次纯属空转：连续无指令逐步退避 5→10→15 秒封顶，
+            // 领到指令/回前台/按遥控器立刻回 5 秒。最坏投屏延迟约 15 秒，
+            // 换来空闲请求量降到三分之一。手机维持 40 秒（只领下载指令）。
+            long delay = 40_000;
+            if (DeviceProfile.isTvRole(MainActivity.this)) {
+                int idle = deviceIdlePolls;
+                delay = idle >= 6 ? 15_000 : idle >= 3 ? 10_000 : 5_000;
+            }
+            if (deviceLoopRunning) deviceHandler.postDelayed(this, delay);
         }
     };
 
     private void pollDeviceCommands() {
-        if (account == null || !account.isLoggedIn()) return;
+        if (account == null || !account.isLoggedIn() || devicePollInFlight) return;
         if (deviceLink == null) deviceLink = new DeviceLink(this, account);
         final DeviceLink link = deviceLink;
+        devicePollInFlight = true;
         backendRequests.execute(() -> {
             try {
                 if (!deviceRegistered) {
@@ -702,6 +716,12 @@ public final class MainActivity extends Activity {
                     deviceRegistered = true;
                 }
                 JSONArray commands = link.poll();
+                // 有指令说明有人在投屏/推送，下一轮立刻回 5 秒；没有就累积退避。
+                if (commands.length() > 0) deviceIdlePolls = 0;
+                else if (deviceIdlePolls < 12) deviceIdlePolls++;
+                // 指令已领到手就放行下一轮：下面处理下载推送可能要几秒，
+                // 不能挡住随后到的投屏指令。防重入只管 register+poll 这一段。
+                devicePollInFlight = false;
                 for (int i = 0; i < commands.length(); i++) {
                     JSONObject command = commands.optJSONObject(i);
                     if (command == null) continue;
@@ -724,9 +744,12 @@ public final class MainActivity extends Activity {
                     }
                 }
             } catch (Exception error) {
-                // 设备未注册（后端数据被清）时下轮重新上报
+                // 设备未注册（后端数据被清）时下轮重新上报；出错不退避，尽快恢复
                 deviceRegistered = false;
+                deviceIdlePolls = 0;
                 Log.d(TAG, "设备心跳稍后重试", error);
+            } finally {
+                devicePollInFlight = false;
             }
         });
     }
@@ -1285,6 +1308,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        // 有人在按遥控器 = 电视正被使用，轮询退避清零（下一轮起回 5 秒）。
+        if (event.getAction() == KeyEvent.ACTION_DOWN) deviceIdlePolls = 0;
         /* 返回类按键必须在 tvCapture 之前处理：页面里输入框一聚焦就会
            setTvCapture(false) 暂停按键接管，ESC 于是漏到系统手里，表现就是直接退桌面。 */
         if (liteBuild() && webView != null) {
