@@ -93,7 +93,8 @@ final class CommentPanel extends LinearLayout {
                不再放一颗要用户专门去点的「加载更多」。距底 80dp 就预加载，还没停到底下一页已接上。 */
             scroll.setOnScrollChangeListener((v, scrollX, scrollY, oldScrollX, oldScrollY) -> {
                 if (busy || finished) return;
-                View content = v.getChildAt(0);
+                /* 回调里的 v 静态类型是 View，没有 getChildAt；用外层 ScrollView 引用取内容视图。 */
+                View content = scroll.getChildAt(0);
                 if (content != null && scrollY + v.getHeight() >= content.getMeasuredHeight() - dp(80)) load();
             });
         }
