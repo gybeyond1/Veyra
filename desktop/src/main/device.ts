@@ -20,6 +20,13 @@ let registerTimer: NodeJS.Timeout | null = null;
 let pollTimer: NodeJS.Timeout | null = null;
 let running = false;
 let lastSignature = '';
+/** 指令轮询防重入：后端慢时 3 秒一轮会叠出好几个并发 poll，投屏指令还可能重复派发 */
+let pollInFlight = false;
+/** 注册串行化 + 节流状态：心跳/登录/下载进度三路都可能触发 register，不许并发 POST */
+let registerInFlight = false;
+let registerQueued = false;
+let lastRegisterAt = 0;
+let throttledTimer: NodeJS.Timeout | null = null;
 
 function idFile(): string {
   return path.join(userDataDir, 'device.json');
@@ -58,7 +65,7 @@ function taskSummary() {
     }));
 }
 
-async function register(): Promise<void> {
+async function registerOnce(): Promise<void> {
   const current = session();
   if (!current) return;
   const media = mediaInfo();
@@ -74,16 +81,36 @@ async function register(): Promise<void> {
     appVersion: __APP_VERSION__,
     lan: media.lan ? { url: media.lan, token: media.token } : null,
   };
-  if (signature !== lastSignature) {
-    body.tasks = tasks;
-    lastSignature = signature;
-  }
+  if (signature !== lastSignature) body.tasks = tasks;
+  lastRegisterAt = Date.now();
   await requestJson(current.server, '/api/devices/register', {
     method: 'POST',
     token: current.token,
     body,
     timeoutMs: 12000,
   });
+  // 成功了才记签名：失败时下一次心跳/节流补发还要把任务带上，不能误以为已上报
+  lastSignature = signature;
+}
+
+/** 注册入口统一串行化：在飞时再来只排一轮补发（取最新状态），不叠并发 POST。 */
+async function register(): Promise<void> {
+  if (registerInFlight) {
+    registerQueued = true;
+    return;
+  }
+  registerInFlight = true;
+  try {
+    do {
+      registerQueued = false;
+      await registerOnce();
+    } while (registerQueued);
+    // 这一轮已把最新状态发出去（心跳也算），排着的节流补发就没必要了
+    if (throttledTimer) clearTimeout(throttledTimer);
+    throttledTimer = null;
+  } finally {
+    registerInFlight = false;
+  }
 }
 
 async function poll(): Promise<void> {
@@ -117,7 +144,14 @@ export function start(): void {
     register().catch((error) => console.warn('[device] 注册失败', (error as Error).message));
   };
   const loopPoll = () => {
-    poll().catch((error) => console.warn('[device] 轮询失败', (error as Error).message));
+    // 上一轮还没回来就跳过这一轮：保持 3 秒节奏（投屏响应），但不叠并发
+    if (pollInFlight) return;
+    pollInFlight = true;
+    poll()
+      .catch((error) => console.warn('[device] 轮询失败', (error as Error).message))
+      .finally(() => {
+        pollInFlight = false;
+      });
   };
   loopRegister();
   loopPoll();
@@ -129,12 +163,34 @@ export function stop(): void {
   running = false;
   if (registerTimer) clearInterval(registerTimer);
   if (pollTimer) clearInterval(pollTimer);
+  if (throttledTimer) clearTimeout(throttledTimer);
   registerTimer = null;
   pollTimer = null;
+  throttledTimer = null;
 }
 
-/** 登录/退出后立刻重注册，不用等下一次心跳。 */
+/** 登录/任务状态变化后立刻重注册，不用等下一次心跳。 */
 export function refresh(): void {
+  if (throttledTimer) clearTimeout(throttledTimer);
+  throttledTimer = null;
   lastSignature = '';
   register().catch(() => undefined);
+}
+
+/**
+ * 下载进度这类高频变化走这里：10 秒内最多发一次完整注册。
+ * 窗口内被节流的变化不丢——排一个尾随补发，到点用最新状态发一轮。
+ * （以前进度轮询 1.2 秒一变就 refresh，心跳实际变成了 1.2 秒一次。）
+ */
+export function refreshThrottled(): void {
+  const wait = 10000 - (Date.now() - lastRegisterAt);
+  if (wait <= 0) {
+    refresh();
+    return;
+  }
+  if (throttledTimer) return;
+  throttledTimer = setTimeout(() => {
+    throttledTimer = null;
+    refresh();
+  }, wait);
 }

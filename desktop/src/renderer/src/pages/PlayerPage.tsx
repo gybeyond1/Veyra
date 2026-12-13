@@ -482,26 +482,41 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     video.addEventListener('loadeddata', checkPicture);
     video.addEventListener('error', onPictureError);
 
-    const save = () => {
+    // library.record 是整包 pull→改→push（后端还要全量重写 JSON），不能跟着 5 秒定时器走：
+    // 本地 localStorage 仍 5 秒即时记（断电/强杀不丢进度），上报节流到 20 秒，
+    // 暂停/播完切集/退出播放页时强制 flush。位置没变（如暂停后又卸载）不重复上报。
+    let lastRecordAt = 0;
+    let lastRecordPos = -1;
+    const save = (force = false) => {
       if (video.currentTime > 5) localStorage.setItem(`pos:${source}:${id}:${episode}`, String(video.currentTime));
       // 对齐手机端：红果在线内容边播边写观看历史（pull→改→push，未登录/关后端时静默失败）
-      if (canSocial && Number.isFinite(video.duration) && video.duration > 0 && video.currentTime > 2) {
-        void call('library.record', {
-          id, episode,
-          position: Math.floor(video.currentTime * 1000),
-          duration: Math.floor(video.duration * 1000),
-          title, cover: cover || '',
-          episodeCount: (list.length ? list : episodes || []).length,
-          completed: video.currentTime >= video.duration - 1,
-        }).catch(() => undefined);
-      }
+      if (!canSocial || !Number.isFinite(video.duration) || video.duration <= 0 || video.currentTime <= 2) return;
+      const posSec = Math.floor(video.currentTime);
+      if (posSec === lastRecordPos) return;
+      const now = Date.now();
+      if (!force && now - lastRecordAt < 20000) return;
+      lastRecordAt = now;
+      lastRecordPos = posSec;
+      void call('library.record', {
+        id, episode,
+        position: Math.floor(video.currentTime * 1000),
+        duration: Math.floor(video.duration * 1000),
+        title, cover: cover || '',
+        episodeCount: (list.length ? list : episodes || []).length,
+        completed: video.currentTime >= video.duration - 1,
+      }).catch(() => {
+        // 上报失败不算已记：下个周期或暂停/退出 flush 时在同一位置也能重试
+        lastRecordPos = -1;
+      });
     };
-    const timer = window.setInterval(save, 5000);
+    const timer = window.setInterval(() => save(), 5000);
+    const onPauseSave = () => save(true);
+    video.addEventListener('pause', onPauseSave);
     let advanced = false;
     const goNext = () => {
       if (advanced) return;
       advanced = true;
-      save();
+      save(true);
       const numbers = list.length ? list : episodes || [];
       const idx = numbers.indexOf(episode);
       // 优先按集数顺序取下一集；没有列表时用集号+1 兜底，保证「播完跳下一集」一定生效
@@ -518,6 +533,9 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
 
     return () => {
       alive = false;
+      // 切集/退出播放页/换源前把进度 flush 上去，别等下个 20 秒周期（位置没变时 save 内部去重）
+      save(true);
+      video.removeEventListener('pause', onPauseSave);
       window.clearInterval(timer);
       window.clearTimeout(preCacheNext);
       video.removeEventListener('ended', goNext);

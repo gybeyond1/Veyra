@@ -7,13 +7,16 @@ const root = path.resolve(import.meta.dirname, '..');
 const require = createRequire(import.meta.url);
 const pkg = require(path.join(root, 'package.json'));
 
+// 本脚本只被 build / dist:* 调用，产物一律按生产构建：压缩且不带 sourcemap。
+// 以前看 NODE_ENV，但 CI 和本地 build 都没人设它，导致发出去的主进程一直没压缩。
+// 开发 watch 走 scripts/dev.mjs 里独立的 esbuild 配置，不受这里影响。
 const common = {
   bundle: true,
   platform: 'node',
   target: 'node20',
   format: 'cjs',
-  sourcemap: process.env.NODE_ENV !== 'production',
-  minify: process.env.NODE_ENV === 'production',
+  sourcemap: false,
+  minify: true,
   external: ['electron'],
   logLevel: 'info',
   define: { __APP_VERSION__: JSON.stringify(pkg.version) },

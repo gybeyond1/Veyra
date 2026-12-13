@@ -6,17 +6,37 @@ directories:
   output: release
   buildResources: resources
 
+# Chromium 自带几十种语言包，界面只有中文，留中英两种即可（省几 MB）
+electronLanguages:
+  - zh-CN
+  - en-US
+
 files:
   - dist/**/*
   - package.json
   - '!**/*.map'
+  # 运行时不需要 node_modules：主进程/preload 已 esbuild 打成单文件（仅 external electron），
+  # 渲染层 hls.js 已被 Vite 打进 dist，cheerio 全仓无引用。两个包名义上还在 dependencies 里
+  # （移 devDependencies 必须同步 package-lock，否则 CI 的 npm ci 直接失败），
+  # 这里整棵排除打包即可；cheerio 的传递依赖（undici/parse5 等）也一并挡掉。
+  # 将来若新增真正运行时 require 的生产依赖，必须先删掉这一行。
+  - '!node_modules/**/*'
 
-# 解析/下载/合并直接复用仓库 server/ 里的实现，随包放进 resources/server
+# 解析/下载/合并直接复用仓库 server/ 里的实现，随包放进 resources/server。
+# 只带桌面实际 require 的闭包（server-modules.ts 入口 4 个 + 它们互相 require 的 4 个）；
+# 新增复用文件时记得同步这里，否则打包版运行时才报找不到模块。
 extraResources:
   - from: ../server
     to: server
     filter:
-      - '*.js'
+      - 'hongguo-app.js'
+      - 'hongguo-content.js'
+      - 'hongguo-local.js'
+      - 'downloader.js'
+      - 'cast.js'
+      - 'hongguo-sign.js'
+      - 'hongguo-v5.js'
+      - 'proxy-fetch.js'
   # 托盘图标：Windows 托盘要真实的 ico 文件（asar 里的取不到）
   - from: resources/icon.ico
     to: icon.ico

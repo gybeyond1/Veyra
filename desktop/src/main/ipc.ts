@@ -35,6 +35,10 @@ import { deviceName, ffmpegAvailable, isDev, lanAddress, serverDir, userDataDir 
 let mainWindow: BrowserWindow | null = null;
 let progressTimer: NodeJS.Timeout | null = null;
 let lastProgressSignature = '';
+/** 上一轮各任务状态：区分「状态变化（完成/失败/新增/删除，立即上报）」与「纯进度变化（节流上报）」 */
+let lastTaskStatuses: Map<string, string> | null = null;
+/** 进度轮询代际：stop/重启后旧 tick 的 finally 不许再把定时器排回来 */
+let progressLoopGen = 0;
 /** 片单写操作串行链：pull→改→push 必须排队，否则并发会互相覆盖历史/收藏 */
 let libraryWriteChain: Promise<void> = Promise.resolve();
 
@@ -597,37 +601,58 @@ function autoMergeReady(tasks: DownloadTask[]): void {
   }
 }
 
-/** 下载进度：下载器没有事件回调，1.2 秒轮询一次，只有变化才推给界面。 */
+/**
+ * 下载进度：下载器没有事件回调，只能轮询，只有变化才推给界面。
+ * 有活跃任务时 1.2 秒一轮（进度条要顺），空闲降到 5 秒（新任务最多晚 5 秒被发现，
+ * 创建任务的 IPC 本身会把结果回给界面，不影响操作反馈）。
+ * 设备上报分两档：任务状态变化（新增/完成/失败/删除等）立即发，纯百分比变化走 10 秒节流。
+ */
 export function startProgressLoop(): void {
-  if (progressTimer) clearInterval(progressTimer);
-  progressTimer = setInterval(() => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    let tasks: DownloadTask[] = [];
+  if (progressTimer) clearTimeout(progressTimer);
+  const gen = ++progressLoopGen;
+  const tick = () => {
+    let delay = 5000;
     try {
-      tasks = downloads.list();
-    } catch {
-      return;
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      let tasks: DownloadTask[] = [];
+      try {
+        tasks = downloads.list();
+      } catch {
+        return;
+      }
+      autoMergeReady(tasks);
+      const active = tasks.filter((task) => task.status === 'downloading' || task.status === 'merging' || task.status === 'queued');
+      if (active.length) delay = 1200;
+      const signature = JSON.stringify(
+        tasks.map((task) => [task.id, task.status, task.percent, task.doneCount, task.failedEpisodes.length]),
+      );
+      const percent = active.length ? Math.max(...active.map((task) => task.percent || 0)) : -1;
+      try {
+        mainWindow.setProgressBar(percent >= 0 ? Math.min(1, percent / 100) : -1);
+      } catch {
+        /* 某些桌面环境不支持任务栏进度 */
+      }
+      if (signature === lastProgressSignature) return;
+      lastProgressSignature = signature;
+      emit('downloads', tasks);
+      // 状态变化立即上报，手机上能尽快看到完成/失败；纯进度走节流，别把心跳打成 1.2 秒一次
+      const statuses = new Map<string, string>(tasks.map((task): [string, string] => [task.id, task.status]));
+      const stateChanged =
+        lastTaskStatuses !== null &&
+        (statuses.size !== lastTaskStatuses.size ||
+          [...statuses].some(([taskId, status]) => lastTaskStatuses?.get(taskId) !== status));
+      lastTaskStatuses = statuses;
+      if (stateChanged) device.refresh();
+      else device.refreshThrottled();
+    } finally {
+      if (gen === progressLoopGen) progressTimer = setTimeout(tick, delay);
     }
-    autoMergeReady(tasks);
-    const active = tasks.filter((task) => task.status === 'downloading' || task.status === 'merging' || task.status === 'queued');
-    const signature = JSON.stringify(
-      tasks.map((task) => [task.id, task.status, task.percent, task.doneCount, task.failedEpisodes.length]),
-    );
-    const percent = active.length ? Math.max(...active.map((task) => task.percent || 0)) : -1;
-    try {
-      mainWindow.setProgressBar(percent >= 0 ? Math.min(1, percent / 100) : -1);
-    } catch {
-      /* 某些桌面环境不支持任务栏进度 */
-    }
-    if (signature === lastProgressSignature) return;
-    lastProgressSignature = signature;
-    emit('downloads', tasks);
-    // 任务状态变了就顺手刷新设备上报，手机上能尽快看到电脑的下载进度
-    device.refresh();
-  }, 1200);
+  };
+  progressTimer = setTimeout(tick, 1200);
 }
 
 export function stopProgressLoop(): void {
-  if (progressTimer) clearInterval(progressTimer);
+  progressLoopGen++;
+  if (progressTimer) clearTimeout(progressTimer);
   progressTimer = null;
 }

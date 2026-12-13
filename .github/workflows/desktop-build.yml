@@ -72,6 +72,28 @@ jobs:
           # NSIS / winCodeSign 也从 GitHub 拉，同样会 504；镜像里有同名资产
           ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
 
+      # 体积清单：mpv 文件白名单、精简 ffmpeg 都要先有实测清单再动手（本地拿不到 Windows 包内文件）。
+      # 下一轮优化照这份日志决定删哪些 DLL / 换哪个 ffmpeg，不要凭猜测删。
+      - name: 体积清单（mpv / win-unpacked / exe）
+        if: always()
+        shell: pwsh
+        run: |
+          foreach ($dir in @('desktop/resources/mpv', 'desktop/release/win-unpacked')) {
+            if (Test-Path $dir) {
+              Write-Host "== $dir（按大小降序，前 60）=="
+              Get-ChildItem $dir -Recurse -File |
+                Sort-Object Length -Descending |
+                Select-Object -First 60 @{n='MiB';e={[math]::Round($_.Length/1MB,2)}}, FullName |
+                Format-Table -AutoSize | Out-String -Width 300 | Write-Host
+              $total = (Get-ChildItem $dir -Recurse -File | Measure-Object Length -Sum).Sum
+              Write-Host ("{0} 合计 {1} MiB" -f $dir, [math]::Round($total/1MB,2))
+            } else {
+              Write-Host "== $dir 不存在（打包可能未完成）=="
+            }
+          }
+          Get-ChildItem desktop/release/*.exe -ErrorAction SilentlyContinue |
+            ForEach-Object { Write-Host ("exe {0} {1} MiB" -f $_.Name, [math]::Round($_.Length/1MB,2)) }
+
       - uses: actions/upload-artifact@v4
         with:
           name: veyra-desktop-windows
