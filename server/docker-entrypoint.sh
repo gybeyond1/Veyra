@@ -35,6 +35,9 @@ echo "[start] 后端开始监听（PORT=${PORT:-8080}）"
 mark backend up
 node index.js &
 NODE_PID=$!
+# 容器 stop 的 SIGTERM 只发给 PID 1（本脚本）：转发给 node，让它把防抖待写
+# （片单/预约/会话活跃时间）落盘再退，否则 node 随后被 SIGKILL、最近 1 秒变更丢失。
+trap 'kill -TERM "$NODE_PID" 2>/dev/null; wait "$NODE_PID" 2>/dev/null; exit 0' TERM INT
 
 # 3) 确定签名服务地址：外部优先，连不上退回内置（免得一个写错的地址把播放全打死）
 LOCAL_SIGNER="http://127.0.0.1:${SIGNER_PORT}"
@@ -49,7 +52,8 @@ fi
 export HG_SIGNER="${HG_SIGNER:-$LOCAL_SIGNER}"
 
 # 4) 取流服务：按容器架构选二进制。
-#    镜像里 amd64 / arm64 各带一份，用 uname 判断。
+#    镜像里只带目标架构一份（Dockerfile 的 app-src 阶段按 TARGETARCH 筛选，
+#    TARGETARCH 为空构建直接报错），文件名不变，这里仍用 uname 判断选哪份。
 #    issue #13：之前靠构建期的 ARG TARGETARCH 建软链，缓存复用或本地构建没注入时
 #    默认落回 amd64，arm64 镜像里就指向 x86 二进制，启动报 Exec format error。
 case "$(uname -m)" in

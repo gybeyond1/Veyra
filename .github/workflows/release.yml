@@ -136,19 +136,26 @@ jobs:
             --cache-to "type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/veyra-backend:cache,mode=max" \
             ./server
 
-          # 两次 pull 会覆盖同一个本地 tag，所以必须 pull→save 紧挨着写，不能重排。
-          # gzip 用 -6：镜像里大部分是已压缩的 layer，-9 压不出体积还多花几分钟。
+          # 离线包导出必须分架构 tag + save --platform 双保险：
+          # containerd 镜像存储下，两次 pull 同一个 tag 会把 amd64+arm64 两套 manifest
+          # 都装进同一个 index，docker save "$IMG" 导出全部——arm64 包曾因此从约 310MiB
+          # 涨到 643.7MiB（双架构全带）。现在 pull 后立刻 retag 成架构专属本地 tag，
+          # save 时再用 --platform 限定只导出该架构（Docker 26+ 支持，runner 自带版本满足），
+          # 资产命名不变。gzip 用 -6：镜像里大部分是已压缩的 layer，-9 压不出体积还多花几分钟。
+          REPO="${{ secrets.DOCKERHUB_USERNAME }}/veyra-backend"
           docker pull --platform linux/amd64 "$IMG"
-          docker image inspect --format 'amd64 离线包: {{.Os}}/{{.Architecture}}' "$IMG"
+          docker tag "$IMG" "$REPO:offline-amd64"
+          docker image inspect --format 'amd64 离线包: {{.Os}}/{{.Architecture}}' "$REPO:offline-amd64"
           # 镜像自检：0.28.9 的 Dockerfile 逐个文件 COPY，新增 server/sources/ 时漏了一行，
           # 线上容器直接 MODULE_NOT_FOUND。这里在发版前把常驻模块 require 一遍，
           # 少文件当场红，而不是等用户 docker compose up 才发现。
-          docker run --rm --entrypoint node "$IMG" -e "require('./sources'); require('./device-hub'); require('./app-updater'); console.log('镜像自检通过：模块齐全')"
-          docker save "$IMG" | gzip -6 > "veyra-backend-${VER}-amd64.tar.gz"
+          docker run --rm --entrypoint node "$REPO:offline-amd64" -e "require('./sources'); require('./device-hub'); require('./app-updater'); console.log('镜像自检通过：模块齐全')"
+          docker save --platform linux/amd64 "$REPO:offline-amd64" | gzip -6 > "veyra-backend-${VER}-amd64.tar.gz"
 
           docker pull --platform linux/arm64 "$IMG"
-          docker image inspect --format 'arm64 离线包: {{.Os}}/{{.Architecture}}' "$IMG"
-          docker save "$IMG" | gzip -6 > "veyra-backend-${VER}-arm64.tar.gz"
+          docker tag "$IMG" "$REPO:offline-arm64"
+          docker image inspect --format 'arm64 离线包: {{.Os}}/{{.Architecture}}' "$REPO:offline-arm64"
+          docker save --platform linux/arm64 "$REPO:offline-arm64" | gzip -6 > "veyra-backend-${VER}-arm64.tar.gz"
 
           echo "AMD64_TGZ=veyra-backend-${VER}-amd64.tar.gz" >> $GITHUB_ENV
           echo "ARM64_TGZ=veyra-backend-${VER}-arm64.tar.gz" >> $GITHUB_ENV

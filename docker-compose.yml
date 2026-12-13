@@ -17,6 +17,12 @@ services:
       - ADMIN_PASSWORD=change-me   # WebUI 管理台密码（务必改为强密码；勿把真实密码提交进仓库）
       # 留空 = 用镜像内置的签名服务；只有自己另跑签名容器时才填。
       # - HG_SIGNER=http://hongguo-signer:19830
+    # 日志轮转：后端日志量不小（代理请求逐条打），不限制会把 NAS 系统盘慢慢涨满。
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     volumes:
       - ./data:/data            # 用户/任务/头像等数据
       - /volume1/gy/veyra:/video  # NAS 下载合并产物（固定 /video 挂载）
