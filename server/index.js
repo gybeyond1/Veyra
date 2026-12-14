@@ -28,6 +28,7 @@ const path = require('path');
 const os = require('os');
 const http = require('http');
 const https = require('https');
+const { parseJsonPreservingIds } = require('./hongguo-content');
 const zlib = require('zlib');
 const downloader = require('./downloader');
 const hgApp = require('./hongguo-app');
@@ -501,7 +502,7 @@ function extractRouterData(html) {
     if (quoted) { if (escaped) escaped = false; else if (ch === '\\') escaped = true; else if (ch === '"') quoted = false; continue; }
     if (ch === '"') quoted = true;
     else if (ch === '{' || ch === '[') depth++;
-    else if (ch === '}' || ch === ']') { depth--; if (depth === 0) return JSON.parse(html.substring(first, i + 1)); }
+    else if (ch === '}' || ch === ']') { depth--; if (depth === 0) return parseJsonPreservingIds(html.substring(first, i + 1)); }
   }
   throw new Error('页面数据不完整');
 }
@@ -553,7 +554,7 @@ const suggestCache = new Map(); // q -> { at, items }
 const SUGGEST_TTL_MS = 60 * 1000;
 function parseSuggest(body) {
   let json;
-  try { json = JSON.parse(body); } catch (e) { return []; }
+  try { json = parseJsonPreservingIds(body); } catch (e) { return []; }
   const rows = json.suggest_list || json.suggestionList || json.searchList || [];
   const out = [];
   const seen = new Set();
@@ -726,69 +727,107 @@ app.get('/api/web/hongguo/tags', async (_req, res) => {
 // 红果封面代理：桌面端红果公开封面也走这台后端取字节（带 Referer + 缓存），
 // 绕开「本地 v5 返回的封面 URL 非空但加载不出来」的坏链。封面是公开图，无需签名。
 // 和 /api/sources/:site/cover 一样返回原始图片字节，前端 <img> 直接指过来即可。
+/* 红果封面/头像代理：抓取前归一化带签名 HEIC（novel-sign/reading-sign 的 /novel-pic/
+   HEIC 换无签名 JPEG 模板，消掉 ffmpeg 依赖与签名域名抖动；出品方 tos-cn-i- JPEG
+   头像换域名会 403，不要动），失败回退原 URL；内存缓存+在途去重+并发闸，
+   避免融合页几十张图同时抢连接。HEIC 转码失败回 502 no-store，不把坏图缓存一天。 */
+const coverCache = new Map(); // url -> {at,type,body}
+const coverInflight = new Map();
+let coverActive = 0; const coverQueue = [];
+function normalizeCoverTarget(target) {
+  let m = target.match(/^https:\/\/(p\d+)-novel-sign\.byteimg\.com(\/novel-pic\/.*)$/);
+  if (!m) m = target.match(/^https:\/\/(p\d+)-reading-sign\.fqnovelpic\.com(\/novel-pic\/.*\.heic(?:\?.*)?)$/);
+  if (!m) return target;
+  const path = m[2].split('?')[0].replace(/~tplv-[^/]*$/, '~tplv-shrink:640:0.image');
+  return 'https://' + m[1] + '-novel.byteimg.com' + path;
+}
+function coverFetchOnce(url, headers, done) {
+  const run = () => {
+    coverActive++;
+    proxyFetch.requestThroughProxy(url, backendProxy, {
+      headers, timeout: 12000, maxBytes: 12 * 1024 * 1024, redirects: 5,
+    }, (err, result) => {
+      coverActive--;
+      const next = coverQueue.shift(); if (next) next();
+      done(err, result);
+    });
+  };
+  if (coverActive >= 6) coverQueue.push(run); else run();
+}
 app.get('/api/web/hongguo/cover', (req, res) => {
   const target = String(req.query.url || '').trim();
   let parsed;
   try { parsed = new URL(target); } catch { return res.status(400).json({ error: '无效封面地址' }); }
   if (!/^https?:$/i.test(parsed.protocol)) return res.status(400).json({ error: '封面地址协议不支持' });
+  const send = (type, body) => {
+    res.writeHead(200, { 'Content-Type': type, 'Content-Length': body.length,
+      'Cache-Control': 'public, max-age=86400', 'Access-Control-Allow-Origin': '*' });
+    res.end(body);
+  };
+  const hit = coverCache.get(target);
+  if (hit && Date.now() - hit.at < 86400000) return send(hit.type, hit.body);
+  if (coverInflight.has(target)) { coverInflight.get(target).push({ send, res }); return; }
+  const waiters = [{ send, res }]; coverInflight.set(target, waiters);
+  const fail = (msg) => {
+    coverInflight.delete(target);
+    waiters.forEach(w => { try {
+      w.res.writeHead(502, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      w.res.end(JSON.stringify({ error: msg }));
+    } catch (e) { } });
+  };
   const headers = {
     'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
-    'Referer': `https://hongguoduanju.com/`, 'Accept': 'image/avif,image/webp,image/*,*/*;q=0.8',
+    'Referer': 'https://hongguoduanju.com/', 'Accept': 'image/avif,image/webp,image/*,*/*;q=0.8',
   };
-  proxyFetch.requestThroughProxy(target, backendProxy, {
-    headers, timeout: 12000, maxBytes: 12 * 1024 * 1024, redirects: 5,
-  }, (err, result) => {
-    if (err) return res.status(502).json({ error: String(err.message || err) });
-    if (result.status < 200 || result.status >= 300)
-      return res.status(502).json({ error: '图床返回 ' + result.status });
-    let body = result.body;
-    // HEIC（真人剧头像 / 封面，ftyp box）Chromium 解不了：本机 ffmpeg 转 JPEG 再发。
-    // 与桌面端 media.ts 的 heicToJpeg 同一套思路，全程不落临时文件。
+  const normalized = normalizeCoverTarget(target);
+  const attempt = (url, isRetry) => coverFetchOnce(url, headers, (err, result) => {
+    const bad = err || !result || result.status < 200 || result.status >= 300;
+    if (bad) {
+      if (!isRetry && normalized !== target) return attempt(target, true);
+      if (!isRetry) return attempt(url, true);
+      return fail(err ? String(err.message || err) : '图床返回 ' + (result && result.status));
+    }
+    const body = result.body;
     const isHeic = body.length > 12 && body[4] === 0x66 && body[5] === 0x74
-      && body[6] === 0x79 && body[7] === 0x70; // 'ftyp'
+      && body[6] === 0x79 && body[7] === 0x70;
+    const finish = (type, buf) => {
+      coverCache.set(target, { at: Date.now(), type, body: buf });
+      while (coverCache.size > 300) coverCache.delete(coverCache.keys().next().value);
+      coverInflight.delete(target);
+      waiters.forEach(w => { try { w.send(type, buf); } catch (e) { } });
+    };
     if (isHeic) {
       const { spawn } = require('child_process');
       const proc = spawn('ffmpeg', ['-v', 'error', '-i', 'pipe:0', '-frames:v', '1',
         '-f', 'image2pipe', '-vcodec', 'mjpeg', 'pipe:1'], { timeout: 12000 });
       const chunks = [];
-      let err = '';
       proc.stdout.on('data', c => chunks.push(c));
-      proc.stderr.on('data', c => { err += c.toString(); });
       proc.on('error', () => {});
       proc.on('close', (code) => {
         const jpeg = Buffer.concat(chunks);
-        if (code === 0 && jpeg.length > 12 && jpeg[0] === 0xff && jpeg[1] === 0xd8) {
-          res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Content-Length': jpeg.length,
-            'Cache-Control': 'public, max-age=86400', 'Access-Control-Allow-Origin': '*' });
-          return res.end(jpeg);
-        }
-        // ffmpeg 不可用/解码失败：退回原 HEIC 字节（表现同修复前）
-        res.writeHead(200, { 'Content-Type': 'image/heic', 'Content-Length': body.length,
-          'Cache-Control': 'public, max-age=86400', 'Access-Control-Allow-Origin': '*' });
-        res.end(body);
+        if (code === 0 && jpeg.length > 12 && jpeg[0] === 0xff && jpeg[1] === 0xd8)
+          return finish('image/jpeg', jpeg);
+        console.log('[cover] HEIC 转码失败:', target.slice(0, 120));
+        fail('HEIC 转码失败');
       });
       proc.stdin.on('error', () => {});
       proc.stdin.end(body);
       return;
     }
-    // 魔数校验：别把图床的 403 HTML 当图片发出去（那正是桌面端此前显示灰块的原因）
     const isImg = (body.length > 12) && (
       (body[0] === 0xff && body[1] === 0xd8) ||
       (body[0] === 0x89 && body[1] === 0x50 && body[2] === 0x4e && body[3] === 0x47) ||
       (body[0] === 0x47 && body[1] === 0x49 && body[2] === 0x46) ||
       (body[0] === 0x52 && body[1] === 0x49 && body[8] === 0x57 && body[9] === 0x45 && body[10] === 0x42 && body[11] === 0x50)
     );
-    if (!isImg) return res.status(502).json({ error: '图床返回的不是图片' });
+    if (!isImg) return fail('图床返回的不是图片');
     let type = 'image/jpeg';
     if (body[0] === 0x89) type = 'image/png';
     else if (body[0] === 0x47) type = 'image/gif';
     else if (body[0] === 0x52) type = 'image/webp';
-    res.writeHead(200, {
-      'Content-Type': type, 'Content-Length': body.length,
-      'Cache-Control': 'public, max-age=86400', 'Access-Control-Allow-Origin': '*',
-    });
-    res.end(body);
+    finish(type, body);
   });
+  attempt(normalized, false);
 });
 
 // 评论 / 弹幕签名请求：(对齐手机端 HongguoApi.readComments)
@@ -838,7 +877,7 @@ app.get('/api/web/hongguo/comments', (req, res) => {
   redbookComments(episode, series, payload, 4, 18, (err, result) => {
     if (err) return res.status(502).json({ error: String(err.message || err) });
     let root;
-    try { root = JSON.parse(result.body.toString('utf8')); }
+    try { root = parseJsonPreservingIds(result.body.toString('utf8')); }
     catch { return res.status(502).json({ error: '评论返回格式错误' }); }
     if (root.code !== 0) return res.status(502).json({ error: '评论接口返回 ' + root.code });
     const data = root.data || {};
@@ -885,7 +924,7 @@ app.get('/api/web/hongguo/danmaku', (req, res) => {
   redbookComments(episode, series, payload, 601, 1000, (err, result) => {
     if (err) return res.status(502).json({ error: String(err.message || err) });
     let root;
-    try { root = JSON.parse(result.body.toString('utf8')); }
+    try { root = parseJsonPreservingIds(result.body.toString('utf8')); }
     catch { return res.status(502).json({ error: '弹幕返回格式错误' }); }
     if (root.code !== 0) return res.status(502).json({ error: '弹幕接口返回 ' + root.code });
     const data = root.data || {};

@@ -989,6 +989,43 @@ html[data-binge-boot] #scroll{visibility:hidden}
   .admin-nav{flex-direction:row;overflow-x:auto;position:static;padding-bottom:4px}
   .admin-nav button{white-space:nowrap}
 }
+/* ===== 头像首字占位（归一化+原图代理都失败时，尺寸对齐各处 img） ===== */
+.avatar-fallback{display:inline-grid;place-items:center;border-radius:50%;flex:none;
+  background:var(--panel-2);color:var(--muted);font-weight:600}
+.cast-card .avatar-fallback{width:72px;height:72px;font-size:26px}
+.producer-chip .avatar-fallback{width:24px;height:24px;font-size:11px}
+.cast-head .avatar-fallback{width:64px;height:64px;font-size:24px}
+.comment-item .avatar-fallback{width:36px;height:36px;font-size:15px}
+/* ===== 横滑行鼠标滚动（演员横排 + 窄屏管理导航）：滚动条默认隐藏、悬停细条 ===== */
+.cast-strip{cursor:grab;user-select:none;-webkit-user-select:none}
+.cast-strip.hscroll-dragging{cursor:grabbing}
+.cast-strip img{-webkit-user-drag:none}
+.cast-strip{scrollbar-width:none}
+.cast-strip:hover{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.28) transparent}
+.cast-strip::-webkit-scrollbar{display:none;height:6px}
+.cast-strip:hover::-webkit-scrollbar{display:block}
+.cast-strip::-webkit-scrollbar-thumb{background:rgba(255,255,255,.22);border-radius:99px}
+.cast-strip::-webkit-scrollbar-track{background:transparent}
+@media (max-width:820px){
+  .admin-nav{cursor:grab;user-select:none;-webkit-user-select:none;scrollbar-width:none}
+  .admin-nav.hscroll-dragging{cursor:grabbing}
+  .admin-nav:hover{scrollbar-width:thin;scrollbar-color:rgba(255,255,255,.28) transparent}
+  .admin-nav::-webkit-scrollbar{display:none;height:6px}
+  .admin-nav:hover::-webkit-scrollbar{display:block}
+  .admin-nav::-webkit-scrollbar-thumb{background:rgba(255,255,255,.22);border-radius:99px}
+  .admin-nav::-webkit-scrollbar-track{background:transparent}
+}
+/* ===== WebUI 登录扇形恢复缩小前尺寸（只覆盖 Web，Pad 保持 pad.css 缩小版） ===== */
+.auth-posters{height:190px}
+.auth-posters .pst{width:104px;margin:0 -10px}
+@media (orientation:landscape) and (min-width:900px){
+  .auth-posters{height:clamp(210px,38vh,320px)}
+  .auth-posters .pst{width:clamp(110px,11vw,150px);margin:0 -13px}
+}
+@media (orientation:portrait){
+  .auth-posters{height:160px}
+  .auth-posters .pst{width:88px;margin:0 -9px}
+}
 
 </style>
 </head>
@@ -1162,6 +1199,7 @@ html[data-binge-boot] #scroll{visibility:hidden}
   <div id="pop-host"></div>
   <div id="toast-host" role="status" aria-live="polite"></div>
   <script src="/hls.min.js"></script>
+  <script src="/intro.js"></script>
 <script>
 /* Veyra WebUI（Pad 复刻版）
  * 看剧界面：pad.css 原样内嵌 + Pad 同构 DOM/class，数据走后端现有 HTTP 接口；
@@ -1193,8 +1231,8 @@ let libraryCache = {};
 let reservedMap = {};
 let searchState = null;
 let libTab = 'history';
-let proxyAddr = localStorage.getItem('veyraProxy') || '';
-let netMode = Number(localStorage.getItem('veyraNetMode') || 3); if (![1, 2, 3].includes(netMode)) netMode = 3;
+/* WebUI 取流固定后端转发（Gy 2026-12-15）：不给用户改的入口，忽略历史本地设置 */
+const netMode = 3;
 let navStack = [];
 
 const appEl = $('#app'), contentEl = $('#content'), scrollEl = $('#scroll');
@@ -1239,13 +1277,28 @@ function confirmBox(title, message, action) {
     ov.onclick = e => { if (e.target === ov) done(false); };
   });
 }
-function coverUrl(item) {
-  const cover = String((item && item.cover) || '').trim();
+/* 详情/演员接口的图常是带时效签名的 HEIC（reading-sign…~tplv-…heic），浏览器解不了、
+   签名过期还 403；换成站内列表的 JPEG 模板（与 Pad pad-core normalizeCoverUrl 同规则）。 */
+function normalizeCoverUrl(url) {
+  const s = String(url || '');
+  /* 演员头像是 p*-novel-sign.byteimg.com/novel-pic/…~tplv-*.heic 带签名 HEIC，
+     换无签名 JPEG 模板（实测通）；reading-sign 只处理 /novel-pic/ 的 HEIC，
+     出品方 tos-cn-i- JPEG 头像换域名会 403，不要动。 */
+  let m = s.match(/^https:\/\/(p\d+)-novel-sign\.byteimg\.com(\/novel-pic\/.*)$/);
+  if (!m) m = s.match(/^https:\/\/(p\d+)-reading-sign\.fqnovelpic\.com(\/novel-pic\/.*\.heic(?:\?.*)?)$/);
+  if (!m) return s;
+  const path = m[2].split('?')[0].replace(/~tplv-[^/]*$/, '~tplv-shrink:640:0.image');
+  return 'https://' + m[1] + '-novel.byteimg.com' + path;
+}
+function coverUrlOf(item, cover) {
   if (!cover) return '';
   if (/^data:|^blob:/.test(cover)) return cover;
   const site = (item && item._site) || (source !== 'hongguo' ? source : '');
   if (site) return '/api/sources/' + encodeURIComponent(site) + '/cover?url=' + encodeURIComponent(cover);
   return '/api/web/hongguo/cover?url=' + encodeURIComponent(cover);
+}
+function coverUrl(item) {
+  return coverUrlOf(item, normalizeCoverUrl(String((item && item.cover) || '').trim()));
 }
 function itemCard(item, opts) {
   opts = opts || {};
@@ -1253,13 +1306,120 @@ function itemCard(item, opts) {
   let badge = String(item.badge || item.episodeLabel || item.score || '');
   if (badge.length > 10) badge = String(item.score || '');
   const sub = opts.subText != null ? opts.subText : '';
+  const rawCover = String(item.cover || '').trim();
   const cover = coverUrl(item);
+  /* 归一化改写过 URL 时留原 URL 代理作 onerror 候选；失败先换候选/去 lazy 重试一次，
+     再失败才撤图露出首字占位，不留空框。opts.eager：独立滚动容器（如融合页下方）
+     里的 lazy 图可能永不触发，相关作品墙一律 eager。 */
+  const retryCover = cover && normalizeCoverUrl(rawCover) !== rawCover ? coverUrlOf(item, rawCover) : '';
   return '<button class="film-card" type="button" data-open-id="' + esc(item.id) + '" aria-label="查看' + title + '">'
     + '<span class="poster loading"><span class="poster-letter">' + title.slice(0, 1) + '</span>'
-    + (cover ? '<img src="' + esc(cover) + '" alt="" loading="lazy" onload="this.parentNode.classList.remove(\'loading\');this.parentNode.classList.add(\'has-image\')" onerror="this.remove();this.parentNode.classList.remove(\'loading\')">' : '')
+    + (cover ? '<img src="' + esc(cover) + '" alt="" loading="' + (opts.eager ? 'eager' : 'lazy') + '"'
+      + (retryCover ? ' data-retry="' + esc(retryCover) + '"' : '')
+      + ' onload="this.parentNode.classList.remove(\'loading\');this.parentNode.classList.add(\'has-image\')"'
+      + ' onerror="if(this.dataset.retry){var r=this.dataset.retry;delete this.dataset.retry;this.loading=\'eager\';this.src=r}'
+      + 'else if(!this.dataset.retried){this.dataset.retried=\'1\';this.loading=\'eager\';var s=this.src;this.removeAttribute(\'src\');this.src=s}'
+      + 'else{this.remove();this.parentNode.classList.remove(\'loading\')}">' : '')
     + (badge ? '<span class="poster-badge">' + esc(badge) + '</span>' : '')
     + '</span><span class="film-title">' + title + '</span>'
     + (sub ? '<span class="film-info">' + esc(sub) + '</span>' : '') + '</button>';
+}
+/* 头像统一入口（详情演员/出品方、融合页演员、演员浮层、评论）：先 HEIC 归一化再走代理，
+   onerror 回退重试一次原 URL 代理，再失败换姓名首字占位，不留空白圆。 */
+function castAvatar(url) { return url ? '/api/web/hongguo/cover?url=' + encodeURIComponent(normalizeCoverUrl(url)) : ''; }
+function avatarImgHtml(url, name, extraAttrs) {
+  const letter = esc(String(name || '影').trim().slice(0, 1) || '影');
+  if (!url) return '<span class="avatar-fallback" aria-hidden="true">' + letter + '</span>';
+  const retry = normalizeCoverUrl(url) !== String(url)
+    ? '/api/web/hongguo/cover?url=' + encodeURIComponent(url) : '';
+  return '<img src="' + esc(castAvatar(url)) + '" alt="" ' + (extraAttrs || '')
+    + ' data-avatar-letter="' + letter + '"'
+    + (retry ? ' data-avatar-retry="' + esc(retry) + '"' : '') + '>';
+}
+function bindAvatars(root) {
+  $$('img[data-avatar-letter]', root).forEach(img => {
+    img.onerror = () => {
+      const retry = img.dataset.avatarRetry;
+      if (retry) { delete img.dataset.avatarRetry; img.src = retry; return; }
+      const span = document.createElement('span');
+      span.className = 'avatar-fallback';
+      span.setAttribute('aria-hidden', 'true');
+      span.textContent = img.dataset.avatarLetter || '影';
+      img.replaceWith(span);
+    };
+  });
+}
+/* 横滑行鼠标支持：滚轮纵向转横向（到头不拦截、放行页面滚动）+ 按住拖拽（拖后抑制误点击）。
+   触摸走原生滚动，不接管。 */
+function bindHScroll(el) {
+  if (!el || el.dataset.hscroll) return;
+  el.dataset.hscroll = '1';
+  el.addEventListener('wheel', e => {
+    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    const max = el.scrollWidth - el.clientWidth;
+    if (max <= 0) return;
+    const next = Math.min(max, Math.max(0, el.scrollLeft + e.deltaY));
+    if (next === el.scrollLeft) return;
+    e.preventDefault();
+    el.scrollLeft = next;
+  }, { passive: false });
+  el.addEventListener('dragstart', e => e.preventDefault());
+  let down = false, dragging = false, startX = 0, startLeft = 0, suppressClick = false;
+  el.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    down = true; dragging = false; startX = e.clientX; startLeft = el.scrollLeft;
+  });
+  el.addEventListener('pointermove', e => {
+    if (!down) return;
+    const dx = e.clientX - startX;
+    if (!dragging && Math.abs(dx) > 6) {
+      dragging = true;
+      el.classList.add('hscroll-dragging');
+      try { el.setPointerCapture(e.pointerId); } catch (err) { }
+    }
+    if (dragging) el.scrollLeft = startLeft - dx;
+  });
+  const endDrag = () => {
+    if (dragging) {
+      suppressClick = true;
+      setTimeout(() => { suppressClick = false; }, 0);
+    }
+    down = false; dragging = false;
+    el.classList.remove('hscroll-dragging');
+  };
+  el.addEventListener('pointerup', endDrag);
+  el.addEventListener('pointercancel', endDrag);
+  el.addEventListener('click', e => {
+    if (!suppressClick) return;
+    suppressClick = false;
+    e.preventDefault(); e.stopPropagation();
+  }, true);
+}
+/* 分集分组（详情 40/组、融合页 24/组，Pad 现行口径）：共用渲染，返回分组下拉 + 本组网格。 */
+function groupOfEp(eps, pageSize, epNumber) {
+  const idx = eps.findIndex(e => e.number === epNumber);
+  return idx < 0 ? 0 : Math.floor(idx / pageSize);
+}
+function episodeSectionHtml(eps, opts) {
+  const pageSize = opts.pageSize;
+  const groups = Math.max(1, Math.ceil(eps.length / pageSize));
+  const group = Math.min(Math.max(0, opts.group || 0), groups - 1);
+  let picker = '';
+  if (groups > 1) {
+    let options = '';
+    for (let i = 0; i < groups; i++) {
+      const start = eps[i * pageSize].number;
+      const end = eps[Math.min(eps.length, (i + 1) * pageSize) - 1].number;
+      options += '<option value="' + i + '"' + (i === group ? ' selected' : '') + '>第 ' + start + '–' + end + ' 集</option>';
+    }
+    picker = '<label class="ep-group-select"><span>分组</span><select data-ep-group aria-label="选集分组">' + options + '</select></label>';
+  }
+  const grid = '<div class="episode-grid">' + eps.slice(group * pageSize, (group + 1) * pageSize).map(ep => {
+    const cls = ep.number === opts.current ? ' class="is-current"'
+      : (opts.watchedThrough && ep.number <= opts.watchedThrough) ? ' class="is-watched"' : '';
+    return '<button type="button" data-ep="' + ep.number + '"' + cls + ' aria-label="播放第 ' + ep.number + ' 集">' + ep.number + '</button>';
+  }).join('') + '</div>';
+  return { picker, grid, group };
 }
 function skeletonWall() {
   let cells = '';
@@ -1689,18 +1849,31 @@ $('#source-capsule').onclick = e => {
     if (!privateSites.length) loadPrivateSites().then(() => { if (!pop.hidden) { pop.innerHTML = sourcePopHtml(); bindSourcePop(); } });
   }
 };
+let sourceSwitching = false;
 async function pickSource(next) {
+  if (sourceSwitching) return;
   closePops();
   if (next === source) return;
-  if (next !== 'hongguo' && !privateUnlocked) {
-    const ok = await askUnlock();
-    if (!ok) return;
+  /* 私密过渡语义对齐手机/Pad：公开→私密（解锁成功后）播 intro 全屏过渡；
+     私密源之间互切不重播（Pad switchPrivateSite 不播），切回公开不播。 */
+  const fromPublic = source === 'hongguo';
+  sourceSwitching = true;
+  try {
+    if (next !== 'hongguo' && !privateUnlocked) {
+      const ok = await askUnlock();
+      if (!ok) return;
+    }
+    source = next;
+    localStorage.setItem('veyraSource', source);
+    updateSourceCapsule();
+    navStack = [];
+    if (fromPublic && next !== 'hongguo' && window.veyraIntro && window.veyraIntro.play) {
+      try { await window.veyraIntro.play({ src: '/intro.mp4' }); } catch (e) { }
+    }
+    showHome();
+  } finally {
+    sourceSwitching = false;
   }
-  source = next;
-  localStorage.setItem('veyraSource', source);
-  updateSourceCapsule();
-  navStack = [];
-  showHome();
 }
 function askUnlock() {
   return new Promise(resolve => {
@@ -1980,11 +2153,17 @@ async function toggleReservation(item) {
 async function openDetail(item, push) {
   stopPlayer();
   setRoute('detail', push); if (push) pushHistory();
-  detail = { item, eps: [], vids: [], album: false, unavailable: false, loading: true, cast: [], bookmarked: isBookmarked(item.id), error: '' };
+  detail = { item, eps: [], vids: [], album: false, unavailable: false, loading: true, cast: [], bookmarked: isBookmarked(item.id), error: '', epGroup: null, epGroupTouched: false, related: null, relatedPromise: null };
   renderDetail();
   scrollEl.scrollTop = 0;
   const d = detail;
-  refreshLibrary().then(() => { if (detail === d) { d.bookmarked = isBookmarked(item.id); renderDetailActions(); } });
+  refreshLibrary().then(() => {
+    if (detail !== d) return;
+    d.bookmarked = isBookmarked(item.id);
+    renderDetailActions();
+    /* 续播进度晚到时，若用户还没手动切过分组，把选集组别定位到续播集所在组 */
+    if (!d.epGroupTouched && route === 'detail') { d.epGroup = null; renderDetailEpisodes(); }
+  });
   if (source === 'hongguo') loadCast(item.id, d);
   try {
     if (source === 'hongguo') {
@@ -2014,7 +2193,15 @@ async function openDetail(item, push) {
   } catch (e) {
     if (detail === d) d.error = e.message;
   }
-  if (detail === d) { d.loading = false; renderDetail(); }
+  if (detail === d) {
+    d.loading = false; renderDetail();
+    /* 相关作品与融合页共用一份加载（detail 上缓存），回来只填相关区，不动滚动位置 */
+    loadRelated(d).then(() => {
+      if (detail !== d) return;
+      if (route === 'detail') renderDetailRelated();
+      else if (route === 'player') renderFusionRelated();
+    });
+  }
 }
 function detailMeta(item) {
   const parts = [];
@@ -2062,14 +2249,12 @@ function renderDetail() {
     + '<button class="detail-action-btn" type="button" id="detail-cast-btn" title="投到电视">投屏</button>'
     + '</div></div></div>'
     + (source === 'hongguo' ? '<section class="detail-section" id="detail-cast" hidden><h2>演员</h2><div class="cast-strip"></div></section>' : '')
-    + '<section class="detail-section" id="detail-episodes"><div class="sec-head"><h2>选集</h2><span class="sec-count">'
-    + (detail.loading ? '正在获取选集…' : detail.eps.length ? '共 ' + detail.eps.length + ' 集' : '') + '</span></div>'
-    + (detail.loading ? '<div class="search-feedback centered"><span class="spinner"></span><span>正在获取选集…</span></div>'
-      : detail.error ? errorState(detail.error, 'data-retry-detail="1"')
-      : detail.unavailable ? '<p class="muted-note">暂时没有可播放的剧集，可以先预约，上线后自动提醒你。</p>'
-      : '<div class="episode-grid">' + detail.eps.map(ep => '<button type="button" data-ep="' + ep.number + '">' + ep.number + '</button>').join('') + '</div>')
-    + '</section></div></div>';
+    + '<section class="detail-section" id="detail-episodes"></section>'
+    + '<section class="detail-section" id="detail-related" hidden></section>'
+    + '</div></div>';
   renderCastInto();
+  renderDetailEpisodes();
+  renderDetailRelated();
   $('#detail-play-btn').onclick = () => {
     if (detail.unavailable) { toggleReservation(detail.item).then(() => renderDetailActions()).catch(e => toast(e.message, true)); return; }
     if (!detail.eps.length) { toast('选集未就绪', true); return; }
@@ -2083,7 +2268,6 @@ function renderDetail() {
     catch (e) { toast('收藏失败：' + e.message, true); }
   };
   $('#detail-cast-btn').onclick = () => openCastSheet(detail.item);
-  $$('[data-ep]', contentEl).forEach(b => b.onclick = () => openPlayer(Number(b.dataset.ep), 0));
   $$('[data-tag-query]', contentEl).forEach(b => b.onclick = () => { $('#search-input').value = b.dataset.tagQuery; doSearch(b.dataset.tagQuery); });
   const toggle = $('[data-desc-toggle]', contentEl);
   if (toggle) toggle.onclick = () => {
@@ -2091,8 +2275,68 @@ function renderDetail() {
     const clamped = el.classList.toggle('clamped');
     toggle.textContent = clamped ? '展开简介' : '收起简介';
   };
-  const retry = $('[data-retry-detail]', contentEl);
+}
+/* 详情选集区独立渲染：40 集/组，默认定位续播集所在组；切组只重渲染本区 */
+function renderDetailEpisodes() {
+  const sec = $('#detail-episodes', contentEl);
+  if (!sec || !detail || route !== 'detail') return;
+  const p = progressOf(detail.item.id);
+  const resumeEp = p && !p.completed && p.episode > 1 ? p.episode : 1;
+  if (detail.epGroup == null && detail.eps.length) detail.epGroup = groupOfEp(detail.eps, 40, resumeEp);
+  const watchedThrough = p ? (p.completed ? (p.episode || 0) : Math.max(0, (p.episode || 0) - 1)) : 0;
+  const ep = detail.eps.length
+    ? episodeSectionHtml(detail.eps, { pageSize: 40, group: detail.epGroup || 0, current: resumeEp, watchedThrough })
+    : null;
+  if (ep) detail.epGroup = ep.group;
+  sec.innerHTML = '<div class="sec-head"><h2>选集</h2>' + (ep ? ep.picker : '') + '<span class="sec-count">'
+    + (detail.loading ? '正在获取选集…' : detail.eps.length ? '共 ' + detail.eps.length + ' 集' : '') + '</span></div>'
+    + (detail.loading ? '<div class="search-feedback centered"><span class="spinner"></span><span>正在获取选集…</span></div>'
+      : detail.error ? errorState(detail.error, 'data-retry-detail="1"')
+      : detail.unavailable ? '<p class="muted-note">暂时没有可播放的剧集，可以先预约，上线后自动提醒你。</p>'
+      : ep.grid);
+  $$('[data-ep]', sec).forEach(b => b.onclick = () => openPlayer(Number(b.dataset.ep), 0));
+  const sel = $('[data-ep-group]', sec);
+  if (sel) sel.onchange = () => { detail.epGroup = Number(sel.value); detail.epGroupTouched = true; renderDetailEpisodes(); };
+  const retry = $('[data-retry-detail]', sec);
   if (retry) retry.onclick = () => openDetail(detail.item, false);
+}
+/* 相关作品：详情页与融合页共用一份数据链，缓存挂在 detail 对象上。
+   红果走 /api/web/hongguo/search（剧名去季号），私密源走 /api/sources/<源>/search；
+   排除自身、去重、单条平铺排序（同系列相邻、季号递增）。 */
+function loadRelated(d) {
+  if (!d) return Promise.resolve([]);
+  if (d.related) return Promise.resolve(d.related);
+  if (d.relatedPromise) return d.relatedPromise;
+  const src = source;
+  const query = String(d.item.title || '').replace(/第\s*[\d一二两三四五六七八九十百]+\s*[季部]/g, '').trim();
+  if (!query || seriesBase(d.item.title).length < 2) { d.related = []; return Promise.resolve(d.related); }
+  d.relatedPromise = (async () => {
+    try {
+      let items;
+      if (src === 'hongguo') {
+        const data = await api('/api/web/hongguo/search?q=' + encodeURIComponent(query), { token: '' });
+        items = asArray(data.items);
+      } else {
+        const data = await api('/api/sources/' + encodeURIComponent(src) + '/search?q=' + encodeURIComponent(query) + '&page=1');
+        items = asArray(data.items).map(it => Object.assign({}, it, { _site: src }));
+      }
+      const seen = new Set([String(d.item.id)]);
+      items = items.filter(it => { const k = String(it.id); if (seen.has(k)) return false; seen.add(k); return true; });
+      d.related = sortSearchItems(items).slice(0, 14);
+    } catch (e) { d.related = []; }
+    return d.related;
+  })();
+  return d.relatedPromise;
+}
+function renderDetailRelated() {
+  const sec = $('#detail-related', contentEl);
+  if (!sec || !detail || route !== 'detail') return;
+  const related = detail.related || [];
+  if (!related.length) { sec.hidden = true; sec.innerHTML = ''; return; }
+  sec.hidden = false;
+  sec.innerHTML = '<h2>相关作品</h2><div class="related-wall">'
+    + related.map(it => itemCard(it, { eager: true })).join('') + '</div>';
+  bindCards(sec, related);
 }
 async function loadCast(id, d) {
   if (!/^\d+$/.test(String(id || ''))) return;
@@ -2104,15 +2348,28 @@ async function loadCast(id, d) {
     if (route === 'player') renderFusionSide();
   } catch (e) { }
 }
-function castAvatar(url) { return url ? '/api/web/hongguo/cover?url=' + encodeURIComponent(url) : ''; }
+function castStripHtml(actors) {
+  return actors.map((a, i) =>
+    '<button class="cast-card" type="button" data-cast-i="' + i + '">'
+    + avatarImgHtml(a.avatar, a.name)
+    + '<span class="dc-name">' + esc(a.name || '') + '</span>'
+    + '<span class="dc-role">' + esc(a.duty || (a.role ? '饰 ' + a.role : '')) + '</span></button>').join('');
+}
+function bindCastStrip(strip, actors) {
+  if (!strip) return;
+  bindAvatars(strip);
+  bindHScroll(strip);
+  $$('[data-cast-i]', strip).forEach(b => b.onclick = () => openActor(actors[Number(b.dataset.castI)]));
+}
 function renderCastInto() {
   if (!detail || route !== 'detail') return;
   const producer = detail.cast.find(a => a.duty === '出品方');
   const slot = $('[data-producer-slot]', contentEl);
   if (slot && producer) {
     slot.innerHTML = '<button class="producer-chip" type="button">'
-      + (producer.avatar ? '<img src="' + esc(castAvatar(producer.avatar)) + '" alt="" onerror="this.remove()">' : '')
+      + avatarImgHtml(producer.avatar, producer.name)
       + '<span>出品方 · ' + esc(producer.name) + ' ›</span></button>';
+    bindAvatars(slot);
     slot.querySelector('.producer-chip').onclick = () => openActor(producer);
   }
   const sec = $('#detail-cast', contentEl);
@@ -2120,12 +2377,9 @@ function renderCastInto() {
   const actors = detail.cast.filter(a => a.duty !== '出品方');
   if (!actors.length) { sec.hidden = true; return; }
   sec.hidden = false;
-  $('.cast-strip', sec).innerHTML = actors.map((a, i) =>
-    '<button class="cast-card" type="button" data-cast-i="' + i + '">'
-    + (a.avatar ? '<img src="' + esc(castAvatar(a.avatar)) + '" alt="" loading="lazy" onerror="this.style.visibility=\'hidden\'">' : '<img alt="">')
-    + '<span class="dc-name">' + esc(a.name || '') + '</span>'
-    + '<span class="dc-role">' + esc(a.duty || (a.role ? '饰 ' + a.role : '')) + '</span></button>').join('');
-  $$('[data-cast-i]', sec).forEach(b => b.onclick = () => openActor(actors[Number(b.dataset.castI)]));
+  const strip = $('.cast-strip', sec);
+  strip.innerHTML = castStripHtml(actors);
+  bindCastStrip(strip, actors);
 }
 async function openActor(actor) {
   const ov = $('#cast-overlay');
@@ -2134,8 +2388,28 @@ async function openActor(actor) {
   $('#cast-detail-duty').textContent = actor.duty || (actor.role ? '饰 ' + actor.role : '');
   $('#cast-detail-intro').textContent = actor.intro || '暂无简介';
   const av = $('#cast-detail-avatar');
-  av.style.visibility = ''; av.onerror = () => { av.style.visibility = 'hidden'; };
-  av.src = castAvatar(actor.avatar || '');
+  const oldFallback = $('.cast-head .avatar-fallback');
+  if (oldFallback) oldFallback.remove();
+  av.hidden = false;
+  const showFallback = () => {
+    av.hidden = true;
+    const span = document.createElement('span');
+    span.className = 'avatar-fallback';
+    span.setAttribute('aria-hidden', 'true');
+    span.textContent = String(actor.name || '影').trim().slice(0, 1) || '影';
+    av.parentNode.insertBefore(span, av);
+  };
+  if (!actor.avatar) { av.removeAttribute('src'); showFallback(); }
+  else {
+    const retry = normalizeCoverUrl(actor.avatar) !== String(actor.avatar)
+      ? '/api/web/hongguo/cover?url=' + encodeURIComponent(actor.avatar) : '';
+    let retried = false;
+    av.onerror = () => {
+      if (retry && !retried) { retried = true; av.src = retry; return; }
+      showFallback();
+    };
+    av.src = castAvatar(actor.avatar);
+  }
   $('#cast-works-title').textContent = actor.duty === '出品方' ? '出品作品' : '参演作品';
   const worksEl = $('#cast-detail-works');
   worksEl.innerHTML = '<div class="cast-loading">加载中…</div>';
@@ -2220,7 +2494,7 @@ async function episodeStreamUrl(epNumber) {
     if (detail.album) q.push('album=1');
     return { url: '/api/web/hongguo/stream?' + q.join('&'), vid: ep.vid || '' };
   }
-  const netQ = '&net=' + netMode + (netMode === 2 && proxyAddr ? '&proxy=' + encodeURIComponent(proxyAddr) : '');
+  const netQ = '&net=3'; /* 固定后端转发 */
   const d = await api('/api/sources/' + encodeURIComponent(source) + '/episode?id=' + encodeURIComponent(item.id) + '&episode=' + epNumber + netQ);
   if (!d.source) throw new Error('后端没有返回播放地址');
   if (d.notice) toast(d.notice);
@@ -2231,7 +2505,10 @@ async function playFusionEpisode(epNumber, resumeSec) {
   if (!video || !detail) return;
   playerState.episode = epNumber;
   playerState.commentsCursor = '';
-  renderFusionSide(); renderFusionBelow();
+  /* 播放集落到当前组外（自动下一集跨组等）时组别跟随；手动浏览分组不被相关墙刷新打断 */
+  const epIdx = detail.eps.findIndex(e => e.number === epNumber);
+  if (epIdx >= 0 && Math.floor(epIdx / 24) !== playerState.epGroup) playerState.epGroup = Math.floor(epIdx / 24);
+  renderFusionSide(); renderFusionEpisodes();
   toast('正在取流 第 ' + epNumber + ' 集…');
   try {
     const got = await episodeStreamUrl(epNumber);
@@ -2266,7 +2543,7 @@ async function fallbackBackend(epNumber, resumeSec) {
 function openPlayer(epNumber, resumeSec) {
   if (!detail) return;
   setRoute('player', route !== 'player'); pushHistory();
-  playerState = { episode: epNumber, hls: null, dmOn: localStorage.getItem('veyraDanmaku') === '1', dmItems: [], dmTimer: 0, commentsCursor: '', related: [] };
+  playerState = { episode: epNumber, hls: null, dmOn: localStorage.getItem('veyraDanmaku') === '1', dmItems: [], dmTimer: 0, commentsCursor: '', epGroup: groupOfEp(detail.eps, 24, epNumber) };
   const item = detail.item;
   const cover = coverUrl(item);
   contentEl.innerHTML = '<div class="fusion">'
@@ -2282,7 +2559,9 @@ function openPlayer(epNumber, resumeSec) {
     + '<main class="fusion-side" id="fusion-side"></main>'
     + '<section class="fusion-below" id="fusion-below"></section>'
     + '</div></div>';
-  renderFusionSide(); renderFusionBelow(); loadRelated();
+  renderFusionSide(); renderFusionBelow();
+  const d = detail;
+  loadRelated(d).then(() => { if (detail === d && route === 'player') renderFusionRelated(); });
   const video = $('#fusion-video');
   let lastSave = 0;
   video.addEventListener('timeupdate', () => {
@@ -2308,7 +2587,6 @@ function renderFusionSide() {
   const item = detail.item;
   const cover = coverUrl(item);
   const producer = detail.cast.find(a => a.duty === '出品方');
-  const tags = asArray(item.tags).slice(0, 6);
   side.innerHTML = '<div class="card">'
     + '<div class="detail-topbar"><span class="now-chip">正在播放 第 ' + playerState.episode + ' 集</span>'
     + (detail.eps.length ? '<span class="sec-count">共 ' + detail.eps.length + ' 集</span>' : '') + '</div>'
@@ -2317,7 +2595,6 @@ function renderFusionSide() {
     + '<div class="detail-info"><h1 class="detail-title">' + esc(item.title || '影片') + '</h1>'
     + '<p class="detail-meta">' + esc(detailMeta(item)) + '</p>'
     + (producer ? '<button type="button" class="studio-chip" id="fusion-producer">出品方 · ' + esc(producer.name) + ' ›</button>' : '')
-    + (tags.length ? '<div class="detail-tags">' + tags.map(t => '<span class="detail-tag">' + esc(t) + '</span>').join('') + '</div>' : '')
     + '</div></div>'
     + (item.description ? '<p class="detail-desc" style="margin-top:14px">　　' + esc(item.description) + '</p>' : '')
     + '<div class="detail-actions">'
@@ -2353,36 +2630,38 @@ function renderFusionSide() {
   const strip = $('#fusion-cast-strip', side);
   if (strip) {
     const actors = detail.cast.filter(a => a.duty !== '出品方');
-    strip.innerHTML = actors.map((a, i) =>
-      '<button class="cast-card" type="button" data-cast-i="' + i + '">'
-      + (a.avatar ? '<img src="' + esc(castAvatar(a.avatar)) + '" alt="" loading="lazy" onerror="this.style.visibility=\'hidden\'">' : '<img alt="">')
-      + '<span class="dc-name">' + esc(a.name || '') + '</span><span class="dc-role">' + esc(a.duty || (a.role ? '饰 ' + a.role : '')) + '</span></button>').join('');
-    $$('[data-cast-i]', strip).forEach(b => b.onclick = () => openActor(actors[Number(b.dataset.castI)]));
+    strip.innerHTML = castStripHtml(actors);
+    bindCastStrip(strip, actors);
   }
 }
 function renderFusionBelow() {
   const below = $('#fusion-below');
   if (!below || !detail || !playerState) return;
-  const related = playerState.related || [];
-  below.innerHTML = '<div class="card"><div class="sec-head"><h2>选集</h2><span class="sec-count">共 ' + detail.eps.length + ' 集</span></div>'
-    + '<div class="episode-grid">' + detail.eps.map(ep =>
-      '<button type="button" data-ep="' + ep.number + '" class="' + (ep.number === playerState.episode ? 'is-current' : '') + '">' + ep.number + '</button>').join('') + '</div>'
-    + (related.length ? '<h2 class="related-title">相关作品</h2><div class="wall" style="grid-template-columns:repeat(auto-fill,minmax(128px,1fr))">'
-      + related.map(it => itemCard(it)).join('') + '</div>' : '')
-    + '</div>';
-  $$('[data-ep]', below).forEach(b => b.onclick = () => playFusionEpisode(Number(b.dataset.ep), 0));
-  bindCards(below, related);
+  below.innerHTML = '<div class="card"><div id="fusion-episodes"></div><div id="fusion-related"></div></div>';
+  renderFusionEpisodes();
+  renderFusionRelated();
 }
-async function loadRelated() {
-  if (!detail || source !== 'hongguo') return;
-  const base = seriesBase(detail.item.title);
-  if (!base || base.length < 2) return;
-  try {
-    const d = await api('/api/web/hongguo/search?q=' + encodeURIComponent(detail.item.title.replace(/第\s*[\d一二两三四五六七八九十百]+\s*[季部]/g, '').trim()), { token: '' });
-    if (!playerState) return;
-    playerState.related = sortSearchItems(asArray(d.items).filter(it => String(it.id) !== String(detail.item.id))).slice(0, 14);
-    renderFusionBelow();
-  } catch (e) { }
+/* 融合页选集区独立渲染：24 集/组，默认定位当前播放集所在组；切组只重渲染本区 */
+function renderFusionEpisodes() {
+  const host = $('#fusion-episodes');
+  if (!host || !detail || !playerState) return;
+  const ep = episodeSectionHtml(detail.eps, { pageSize: 24, group: playerState.epGroup || 0, current: playerState.episode });
+  playerState.epGroup = ep.group;
+  host.innerHTML = '<div class="sec-head"><h2>选集</h2>' + ep.picker
+    + '<span class="sec-count">共 ' + detail.eps.length + ' 集</span></div>' + ep.grid;
+  $$('[data-ep]', host).forEach(b => b.onclick = () => playFusionEpisode(Number(b.dataset.ep), 0));
+  const sel = $('[data-ep-group]', host);
+  if (sel) sel.onchange = () => { playerState.epGroup = Number(sel.value); renderFusionEpisodes(); };
+}
+function renderFusionRelated() {
+  const host = $('#fusion-related');
+  if (!host || !detail || !playerState) return;
+  const related = detail.related || [];
+  if (!related.length) { host.innerHTML = ''; return; }
+  /* eager：fusion-below 是独立滚动容器，lazy 封面可能永不触发（只出第一张） */
+  host.innerHTML = '<h2 class="related-title">相关作品</h2><div class="related-wall">'
+    + related.map(it => itemCard(it, { eager: true })).join('') + '</div>';
+  bindCards(host, related);
 }
 /* 评论（红果分集评论，只读） */
 async function loadComments(more) {
@@ -2398,12 +2677,13 @@ async function loadComments(more) {
     const items = asArray(d.items);
     const html = items.map(c =>
       '<div class="comment-item">'
-      + (c.avatar ? '<img src="' + esc(castAvatar(c.avatar)) + '" alt="" loading="lazy" onerror="this.style.visibility=\'hidden\'">' : '<img alt="">')
+      + avatarImgHtml(c.avatar, c.author || '观众', 'loading="lazy"')
       + '<div class="c-main"><div class="c-name">' + esc(c.author || '观众') + '</div>'
       + '<div class="c-text">' + esc(c.content) + '</div>'
       + (c.likes ? '<div class="c-like">♥ ' + c.likes + '</div>' : '') + '</div></div>').join('');
     if (more) list.insertAdjacentHTML('beforeend', html);
     else list.innerHTML = html || '<p class="muted-note">这一集还没有评论。</p>';
+    bindAvatars(list);
     playerState.commentsCursor = d.nextCursor || '';
     moreBtn.hidden = !d.hasMore;
   } catch (e) {
@@ -2755,7 +3035,7 @@ async function openDownloadSheet(item, eps) {
 }
 $('#download-close').onclick = () => { $('#download-overlay').hidden = true; };
 $('#download-overlay').addEventListener('click', e => { if (e.target === e.currentTarget) e.currentTarget.hidden = true; });
-/* ---------- 设置（账号 / 设备 / 内容与网络只留代理 / 远程 / 外观无预览 / 关于） ---------- */
+/* ---------- 设置（账号 / 设备 / 远程 / 关于；无外观/内容与网络/检查更新，取流固定后端转发） ---------- */
 $('#account-avatar').onclick = openSettings;
 function settingsSection(id, title, sub, body) {
   return '<section class="settings-group" id="set-' + id + '"><h3>' + esc(title) + '</h3>'
@@ -2783,35 +3063,18 @@ function openSettings() {
     + '<div class="settings-inline" id="set-password-slot" hidden></div>'
     + '<button type="button" class="settings-entry" id="set-sync-btn"><span class="settings-entry-main"><strong>立即同步</strong><small>历史、收藏与片单</small></span><span class="settings-chevron">›</span></button>'
     + '</div><div class="pop-buttons"><button type="button" class="btn-danger" id="set-logout">退出登录</button></div>';
-  const contentBody = '<label class="field-label" for="proxy-value">代理地址（留空不用代理）</label>'
-    + '<input id="proxy-value" class="field-input" type="text" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false" value="' + esc(proxyAddr) + '">'
-    + '<div class="proxy-mode-row" role="radiogroup" aria-label="取流模式">'
-    + [[3, '后端转发'], [2, '仅代理'], [1, '仅直连']].map(([v, label]) =>
-      '<button type="button" class="filter-chip' + (netMode === v ? ' active' : '') + '" data-net-mode="' + v + '">' + label + '</button>').join('')
-    + '</div><p class="pop-note">私密源取流模式：后端转发最稳；仅代理走上面填的代理（后端代取）；仅直连由浏览器直连源站，被拦会自动切后端转发。切源在首页顶栏。</p>'
-    + '<div class="pop-buttons"><button type="button" class="btn-primary" id="proxy-save">保存</button></div>';
-  const prefs = appearancePrefs();
-  const appearanceBody = '<p class="pop-note">恒深色桌面色板，无浅色模式；下面只调真实生效的玻璃模糊与动效。</p>'
-    + '<div class="settings-row"><div><strong>界面动效</strong><small>关掉减少动画</small></div>'
-    + '<button type="button" class="switch" id="appearance-motion" role="switch" aria-checked="' + (prefs.motion !== 'off') + '"><i></i></button></div>'
-    + '<div class="settings-slider"><div class="settings-slider-head"><strong>玻璃模糊</strong><span id="appearance-blur-value">' + Math.round(prefs.blur) + 'px</span></div>'
-    + '<input type="range" min="0" max="24" step="1" value="' + Math.round(prefs.blur) + '" id="appearance-blur"></div>'
-    + '<div class="pop-buttons"><button type="button" class="btn-secondary" id="appearance-reset">恢复默认</button></div>';
   const aboutBody = '<div class="settings-list">'
     + '<div class="settings-entry static"><span class="settings-entry-main"><strong>版本</strong><small id="about-version">读取中…</small></span></div>'
-    + '<button type="button" class="settings-entry" id="about-update"><span class="settings-entry-main"><strong>检查更新</strong><small>后端更新包缓存</small></span><span class="settings-chevron">›</span></button>'
     + '<button type="button" class="settings-entry" id="about-download"><span class="settings-entry-main"><strong>下载客户端</strong><small>手机 / 电脑 / 电视</small></span><span class="settings-chevron">›</span></button>'
     + '<a class="settings-entry" href="https://github.com/gybeyond1/Veyra" target="_blank" rel="noopener" style="text-decoration:none"><span class="settings-entry-main"><strong>项目地址</strong><small>github.com/gybeyond1/Veyra</small></span><span class="settings-chevron">›</span></a>'
     + '</div><p class="pop-note">Veyra 以 GPL-3.0 发布。WebUI 与手机 / 平板 / 电视 / 桌面共用后端与账号，片单、历史、下载任务云端同步。</p>';
   const scrim = openPop('settings',
-    '<div class="pop-head"><div><h2>设置</h2><p>账号、设备、网络与外观</p></div>'
+    '<div class="pop-head"><div><h2>设置</h2><p>账号、设备与远程存储</p></div>'
     + '<button type="button" class="pop-close" data-pop-close="1" aria-label="关闭">✕</button></div>'
     + settingsSection('account', '账号管理', '切源在首页顶栏源标签，不用进设置', accountBody)
     + settingsSection('devices', '设备管理', '同账号设备：改名或移除', '<div id="settings-devices"><p class="pop-note">加载中…</p></div>')
-    + settingsSection('content', '内容与网络', '只填代理地址；切源在首页顶栏', contentBody)
     + settingsSection('remotes', '远程存储', 'WebDAV / SMB / FTP，下载目标可选', '<div id="settings-remotes"><p class="pop-note">加载中…</p></div>')
-    + settingsSection('appearance', '外观', '玻璃与动效（恒深色）', appearanceBody)
-    + settingsSection('about', '关于 Veyra', '版本、更新与客户端', aboutBody), true);
+    + settingsSection('about', '关于 Veyra', '版本与客户端', aboutBody), true);
   scrim.querySelector('.pop-panel').classList.add('pop-settings-long');
   bindSettings(scrim);
   loadSettingsDevices(scrim);
@@ -2872,42 +3135,6 @@ function bindSettings(scrim) {
       img.src = URL.createObjectURL(file);
     };
     input.click();
-  };
-  $$('[data-net-mode]', scrim).forEach(b => b.onclick = () => {
-    netMode = Number(b.dataset.netMode);
-    localStorage.setItem('veyraNetMode', String(netMode));
-    $$('[data-net-mode]', scrim).forEach(x => x.classList.toggle('active', x === b));
-  });
-  $('#proxy-save', scrim).onclick = () => {
-    proxyAddr = $('#proxy-value', scrim).value.trim();
-    if (proxyAddr && !/^(http|https|socks5):\/\//.test(proxyAddr)) { toast('代理仅支持 http:// 或 socks5://', true); return; }
-    localStorage.setItem('veyraProxy', proxyAddr);
-    toast('代理已保存');
-  };
-  const saveAppearance = patch => {
-    const next = Object.assign(appearancePrefs(), patch);
-    localStorage.setItem('veyraAppearance', JSON.stringify(next));
-    applyAppearance();
-  };
-  $('#appearance-motion', scrim).onclick = e => {
-    const on = e.currentTarget.getAttribute('aria-checked') !== 'true';
-    e.currentTarget.setAttribute('aria-checked', String(on));
-    saveAppearance({ motion: on ? 'on' : 'off' });
-  };
-  $('#appearance-blur', scrim).oninput = e => {
-    $('#appearance-blur-value', scrim).textContent = e.target.value + 'px';
-    saveAppearance({ blur: Number(e.target.value) });
-  };
-  $('#appearance-reset', scrim).onclick = () => {
-    localStorage.removeItem('veyraAppearance');
-    applyAppearance();
-    openSettings();
-  };
-  $('#about-update', scrim).onclick = async () => {
-    try {
-      await api('/api/update/check?channel=all', { method: 'POST', token: '' });
-      toast('已触发检查更新，稍后看版本信息');
-    } catch (e) { toast(e.message, true); }
   };
   $('#about-download', scrim).onclick = openClientDownload;
 }
@@ -3036,6 +3263,7 @@ function renderAdmin(user) {
     + '<div class="admin-shell"><nav class="admin-nav" aria-label="管理导航">'
     + sections.map(([k, label]) => '<button type="button" data-admin-section="' + k + '" class="' + (adminSection === k ? 'active' : '') + '">' + label + '</button>').join('')
     + '</nav><main class="admin-main" id="admin-main"></main></div>';
+  bindHScroll($('.admin-nav', host));
   $$('[data-admin-section]', host).forEach(b => b.onclick = () => { adminSection = b.dataset.adminSection; renderAdmin(); });
   $('#admin-logout', host).onclick = logoutAdmin;
   $('#admin-refresh', host).onclick = () => renderAdmin();
