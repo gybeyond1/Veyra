@@ -68,9 +68,11 @@ jobs:
           echo "${{ secrets.VEYRA_KEYSTORE_B64 }}" | base64 -d > "$RUNNER_TEMP/veyra-release.keystore"
           test -s "$RUNNER_TEMP/veyra-release.keystore" || { echo "keystore 解出为空文件" >&2; exit 1; }
           ./gradlew :app:assembleRelease --no-daemon
-          # 两个 flavor：mobile（手机/平板）、tv（电视轻量）。产物名带 flavor，路径也跟着变。
+          # assembleRelease 一次构建全部 flavor；这里取 mobile/tv/pad 三个产物
+          # （tvlegacy 不进测试包，与改前一致）。产物名带 flavor，路径也跟着变。
           cp "$(find app/build/outputs/apk -name 'app-mobile-release.apk' | head -1)" "Veyra-v${VERSION_NAME}-fix.apk"
           cp "$(find app/build/outputs/apk -name 'app-tv-release.apk' | head -1)" "Veyra-TV-v${VERSION_NAME}-fix.apk"
+          cp "$(find app/build/outputs/apk -name 'app-pad-release.apk' | head -1)" "Veyra-Pad-v${VERSION_NAME}-fix.apk"
           echo "APK=mobile" >> $GITHUB_ENV
 
       - name: Build debug APK
@@ -79,6 +81,7 @@ jobs:
           ./gradlew :app:assembleDebug --no-daemon
           cp "$(find app/build/outputs/apk -name 'app-mobile-debug.apk' | head -1)" "Veyra-v${VERSION_NAME}-debug.apk"
           cp "$(find app/build/outputs/apk -name 'app-tv-debug.apk' | head -1)" "Veyra-TV-v${VERSION_NAME}-debug.apk"
+          cp "$(find app/build/outputs/apk -name 'app-pad-debug.apk' | head -1)" "Veyra-Pad-v${VERSION_NAME}-debug.apk"
           echo "APK=mobile" >> $GITHUB_ENV
 
       - name: Show apk info

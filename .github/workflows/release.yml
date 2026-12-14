@@ -107,20 +107,27 @@ jobs:
             if [ -n "$VER" ]; then TAG="v$VER"; else TAG="v$(date +%Y%m%d-%H%M)"; fi
           fi
           echo "TAG=$TAG" >> $GITHUB_ENV
-          # APK 改名：Veyra-<版本>.apk 给手机/平板，Veyra-TV-<版本>.apk 给电视（轻量构建）。
+          # APK 改名：Veyra-<版本>.apk 给手机，Veyra-Pad-<版本>.apk 给 Pad，
+          # Veyra-TV-<版本>.apk 给电视（轻量构建），Veyra-TV-Legacy-<版本>.apk 给老电视。
+          # Pad 资产名里的 Pad 是独立记号，UpdateManager 的 PAD_MARK 靠它双向隔离：
+          # Pad 只认它、手机/电视一律排除它。排序上 '0' < 'P' < 'T'，手机包仍排第一，
+          # 老客户端取第一个 .apk 的行为不受影响。
           # 名字里的版本号不带 v：GitHub 的 assets 是**按名字排序**返回的，
           # 老版本 App 直接取「第一个 .apk」——Veyra-v0.24.2.apk 排在 Veyra-TV-v0.24.2.apk 后面，
           # 于是手机端把电视包下走，装出个 TV App、版本号还不涨，下次启动继续提示更新。
           # 去掉 v 之后 '0.24.3' < 'tv-0.24.3'，手机包稳定排第一，老客户端也能自己修好。
           # 有 flavor 之后产物会多一层 flavor 目录（outputs/apk/<flavor>/release/），用 find 兜住两种结构
           PHONE_APK="Veyra-${TAG#v}.apk"
+          PAD_APK="Veyra-Pad-${TAG#v}.apk"
           TV_APK="Veyra-TV-${TAG#v}.apk"
           # 老电视包（Android 5.1 / minSdk 22）：单独一个渠道，别和正式电视包混。
           LEGACY_APK="Veyra-TV-Legacy-${TAG#v}.apk"
           cp "$(find app/build/outputs/apk -name 'app-mobile-release.apk' | head -1)" "$PHONE_APK"
+          cp "$(find app/build/outputs/apk -name 'app-pad-release.apk' | head -1)" "$PAD_APK"
           cp "$(find app/build/outputs/apk -name 'app-tv-release.apk' | head -1)" "$TV_APK"
           cp "$(find app/build/outputs/apk -name 'app-tvlegacy-release.apk' | head -1)" "$LEGACY_APK"
           echo "PHONE_APK=$PHONE_APK" >> $GITHUB_ENV
+          echo "PAD_APK=$PAD_APK" >> $GITHUB_ENV
           echo "TV_APK=$TV_APK" >> $GITHUB_ENV
           echo "LEGACY_APK=$LEGACY_APK" >> $GITHUB_ENV
           # 后端镜像：构建 → 推 Hub（amd64 + arm64 合成一个 manifest list）→ 再拉回本地导出两个离线包。
@@ -159,8 +166,8 @@ jobs:
 
           echo "AMD64_TGZ=veyra-backend-${VER}-amd64.tar.gz" >> $GITHUB_ENV
           echo "ARM64_TGZ=veyra-backend-${VER}-arm64.tar.gz" >> $GITHUB_ENV
-          ls -la "$PHONE_APK" "$TV_APK" "$LEGACY_APK" "veyra-backend-${VER}-amd64.tar.gz" "veyra-backend-${VER}-arm64.tar.gz"
-          sha256sum "$PHONE_APK" "$TV_APK" "$LEGACY_APK"
+          ls -la "$PHONE_APK" "$PAD_APK" "$TV_APK" "$LEGACY_APK" "veyra-backend-${VER}-amd64.tar.gz" "veyra-backend-${VER}-arm64.tar.gz"
+          sha256sum "$PHONE_APK" "$PAD_APK" "$TV_APK" "$LEGACY_APK"
 
       - name: Create Release
         env:
@@ -190,6 +197,7 @@ jobs:
             gh release edit "$TAG" --draft=true
             gh release upload "$TAG" \
               "$PHONE_APK" \
+              "$PAD_APK" \
               "$TV_APK" \
               "$LEGACY_APK" \
               "$AMD64_TGZ" \
@@ -199,6 +207,7 @@ jobs:
           elif [ -n "$NOTES" ]; then
             gh release create "$TAG" \
               "$PHONE_APK" \
+              "$PAD_APK" \
               "$TV_APK" \
               "$LEGACY_APK" \
               "$AMD64_TGZ" \
@@ -209,6 +218,7 @@ jobs:
           else
             gh release create "$TAG" \
               "$PHONE_APK" \
+              "$PAD_APK" \
               "$TV_APK" \
               "$LEGACY_APK" \
               "$AMD64_TGZ" \

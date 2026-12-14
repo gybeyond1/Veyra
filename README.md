@@ -1,6 +1,6 @@
 # Veyra
 
-自建短剧播放系统：**Android 手机/平板 + Android TV + 老 TV + Windows 桌面端 + Node.js 后端 + WebUI**。
+自建短剧播放系统：**Android 手机 + Android Pad（平板）+ Android TV + 老 TV + Windows 桌面端 + Node.js 后端 + WebUI**。
 
 不是套壳聚合——片源接入、播放解密、下载合并、账号权限、多端界面、设备互通、热更新，都在这一个仓库里。后端部署在自己的 NAS / 服务器上，账号、片单、下载任务和产物都归自己管。
 
@@ -27,6 +27,14 @@
 | 扫码与投屏 | 扫码给电视/桌面授权登录、扫码往电视输入框灌字；手机找片投屏到电视或电脑 |
 | 主题 | 浅色 / 深色两套，跟随系统切换 |
 | 更新 | 前端资源热更新（ECDSA 签名校验 + 原子切换 + 试运行回滚），改界面不用重装 APK；整包更新优先从自建后端拿包 |
+
+### Pad 端（`pad` flavor，包名 `com.veyra.gybeyond.pad`，显示名 Veyra Pad）
+
+平板独立包、独立界面（`app/src/pad/assets/`），不是把手机页面拉宽：顶部报头导航 + 海报墙选剧，详情整屏舞台接管，横竖屏自适应。功能与手机端全量一致（浏览 / 播放 / 刷剧 / 下载合并 / 私密五源 / 扫码 / 投屏 / 远程传输），原生层复用手机源集与全部共享代码，只换 assets。
+
+- 可以和手机包装在同一台平板上互不覆盖；账号需在 Pad 上重新登录（可扫码），片单/收藏/进度/远程配置经云同步恢复，外观与搜索历史等本地数据两包不共享
+- **首版无前端热更新**：现有热更新包是手机界面，Pad 参与会整套被盖掉，故 Pad 靠整包更新（渠道 `pad`，资产 `Veyra-Pad-<版本>.apk`），源站规则用内置版本
+- 当前为本地构建测试阶段，真机确认后再随正式版 Release 出包
 
 ### 电视端（`tv` flavor，包名 `com.veyra.gybeyond.tv`）
 
@@ -79,10 +87,11 @@ TV 端是**独立的一套前端**（`app/src/tv/assets/tv.html` / `tv.js` / `tv
 ## 结构
 
 ```
-app/                         Android 客户端（单模块 :app，三个 flavor）
+app/                         Android 客户端（单模块 :app，四个 flavor）
   src/main/java/             播放 / 下载 / 合并 / 账号 / 设备联动 / 热更
-  src/main/cpp/              自研合并引擎 JNI（仅 mobile）
+  src/main/cpp/              自研合并引擎 JNI（mobile / pad）
   src/mobile/assets/         手机前端 app.*
+  src/pad/assets/            Pad 前端 app.*（Java/jniLibs 复用 mobile 源集）
   src/tv/assets/             电视前端 tv.*
   src/tvlegacy/assets/       老电视覆盖文件（polyfill / 降级 CSS）
 server/                      后端 API + 下载器 + 私密源网关 + 管理台 WebUI
@@ -129,7 +138,8 @@ curl http://<NAS-IP>:8888/api/health     # {"status":"ok"}
 Android（需要 JDK 17、Android SDK 37、NDK；红果 Kotlin 核心由 Gradle 任务现场编译，需要本机 Kotlin 编译器）：
 
 ```bash
-./gradlew assembleMobileRelease     # 手机/平板包
+./gradlew assembleMobileRelease     # 手机包
+./gradlew assemblePadRelease        # Pad 包（本地测试）
 ./gradlew assembleTvRelease         # 电视包
 ./gradlew assembleTvlegacyRelease   # 老电视包
 ```
@@ -143,7 +153,7 @@ npm run dev          # 开发运行
 npm run dist:win     # 打 Windows x64 安装包
 ```
 
-后端本地运行见 [server/README.md](server/README.md)。正式发版走 GitHub Actions：打 `vX.Y.Z` tag 后，Release 同时产出三个 APK、Windows 安装包、后端双架构镜像与离线包。
+后端本地运行见 [server/README.md](server/README.md)。正式发版走 GitHub Actions：打 `vX.Y.Z` tag 后，Release 同时产出四个 APK（手机 / Pad / 电视 / 老电视）、Windows 安装包、后端双架构镜像与离线包。
 
 ## 说明
 
