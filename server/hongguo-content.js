@@ -8,6 +8,41 @@ const suggestCache = new Map();
 const SUGGEST_TTL_MS = 60 * 1000;
 const SUGGEST_MAX = 200;
 
+
+/* 上游 id 是 19 位数字，超过 JS 安全整数（2^53≈9.007e15）：JSON.parse 会先丢精度，
+   之后再 String() 也救不回来，相关作品/详情就会打开错剧。解析上游 JSON 前，
+   把字符串外的 ≥16 位整数 token 加引号转字符串，id 全链路以字符串传输。
+   时间戳 13 位、集数/计数等小整数不受影响。 */
+function parseJsonPreservingIds(text) {
+  const src = String(text == null ? '' : text);
+  let out = '', quoted = false, escaped = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (quoted) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') quoted = false;
+      continue;
+    }
+    if (ch === '"') { quoted = true; out += ch; continue; }
+    if (ch >= '0' && ch <= '9') {
+      let j = i;
+      while (j < src.length && src[j] >= '0' && src[j] <= '9') j++;
+      const digits = src.slice(i, j);
+      const prev = out.replace(/\s+$/, '').slice(-1);
+      const next = src[j] || '';
+      const isIntegerToken = digits.length >= 16 && next !== '.' && next !== 'e' && next !== 'E'
+        && (prev === ':' || prev === '[' || prev === ',' || prev === '{' || prev === '');
+      out += isIntegerToken ? '"' + digits + '"' : digits;
+      i = j - 1;
+      continue;
+    }
+    out += ch;
+  }
+  return JSON.parse(out);
+}
+
 function extractRouterData(html) {
   const marker = html.indexOf('_ROUTER_DATA');
   if (marker < 0) throw new Error('页面没有内容数据');
@@ -26,7 +61,7 @@ function extractRouterData(html) {
     else if (ch === '{' || ch === '[') depth++;
     else if (ch === '}' || ch === ']') {
       depth--;
-      if (depth === 0) return JSON.parse(html.substring(first, i + 1));
+      if (depth === 0) return parseJsonPreservingIds(html.substring(first, i + 1));
     }
   }
   throw new Error('页面数据不完整');
@@ -172,7 +207,7 @@ function attr(tag, name) {
   const match = tag.match(new RegExp('\\s' + name + '="([^"]*)"', 'i')) || tag.match(new RegExp("\\s" + name + "='([^']*)'", 'i'));
   return match ? decodeAttribute(match[1]) : '';
 }
-function decodeJson(value) { return typeof value === 'string' ? JSON.parse(value) : value; }
+function decodeJson(value) { return typeof value === 'string' ? parseJsonPreservingIds(value) : value; }
 
 /** 把榜单接口的 payload 变成分类页结构；两处入口（新 content / 旧 script）共用。 */
 function comicRankPayload(payload, page) {
@@ -214,7 +249,7 @@ function parseComicRank(html, normalized) {
     const name = attr(tag, 'data-fn-name');
     if (name !== 'r' && name !== 'mergeLoaderData') continue;
     let args;
-    try { args = JSON.parse(attr(tag, 'data-fn-args')); } catch { continue; }
+    try { args = parseJsonPreservingIds(attr(tag, 'data-fn-args')); } catch { continue; }
     if (!Array.isArray(args) || args[0] !== 'rank_hot-comic-drama/page') continue;
     let raw;
     if (name === 'r' && args[1] === 'content') raw = args[2];
@@ -407,7 +442,7 @@ function createHongguoContent(fetchText) {
     };
     const parseRows = (body, fallbackTitle) => {
       let json;
-      try { json = JSON.parse(body); } catch { return []; }
+      try { json = parseJsonPreservingIds(body); } catch { return []; }
       if (json && json.isSuccess === false) return [];
       const rows = json.searchList || json.suggest_list || json.suggestionList || [];
       /* word_type 标了 album 的也要：那是 UGC 合集（个人创作者上传的多集视频），
@@ -467,7 +502,7 @@ function createHongguoContent(fetchText) {
     let items = [];
     if (body) {
       let json;
-      try { json = JSON.parse(body); } catch { json = null; }
+      try { json = parseJsonPreservingIds(body); } catch { json = null; }
       const rows = (json && (json.suggest_list || json.suggestionList || json.searchList)) || [];
       const seen = new Set();
       for (const row of rows) {
@@ -570,4 +605,4 @@ function createHongguoContent(fetchText) {
   return { category, home, tags, search, searchSuggest };
 }
 
-module.exports = { SITE, extractRouterData, parseSeriesCard, parseCategory, parseComicRank, parseTags, normalizeQuery, categoryUrl, seasonBase, createHongguoContent };
+module.exports = { SITE, parseJsonPreservingIds, extractRouterData, parseSeriesCard, parseCategory, parseComicRank, parseTags, normalizeQuery, categoryUrl, seasonBase, createHongguoContent };

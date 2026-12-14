@@ -6,6 +6,7 @@
  * 不依赖 hongguo-fetch（127.0.0.1:18098）或任何后端服务。
  */
 const https = require('https');
+const { parseJsonPreservingIds } = require('./hongguo-content');
 const zlib = require('zlib');
 const V5 = require('./hongguo-v5');
 
@@ -122,7 +123,7 @@ function firstUrl(row) {
 function parsePlay(text, vid) {
   if (!text || !text.trim()) return null;
   let json;
-  try { json = JSON.parse(text); } catch (e) { return null; }
+  try { json = parseJsonPreservingIds(text); } catch (e) { return null; }
   if (Number(json.code ?? json.Code ?? 0) !== 0) return null;
   const data = json.data;
   if (!data) return null;
@@ -136,8 +137,8 @@ function parsePlay(text, vid) {
   if (!entry) return null;
   let model = entry.video_model;
   if (typeof model === 'string') {
-    try { model = JSON.parse(model); } catch (e) {
-      try { model = JSON.parse(Buffer.from(model, 'base64').toString('utf8')); } catch (e2) { return null; }
+    try { model = parseJsonPreservingIds(model); } catch (e) {
+      try { model = parseJsonPreservingIds(Buffer.from(model, 'base64').toString('utf8')); } catch (e2) { return null; }
     }
   }
   if (!model || typeof model !== 'object') return null;
@@ -354,7 +355,7 @@ async function episodeVids(seriesId, opts = {}) {
 function parseDetail(text, seriesId) {
   if (!text || !text.trim()) return null;
   let json;
-  try { json = JSON.parse(text); } catch (e) { return null; }
+  try { json = parseJsonPreservingIds(text); } catch (e) { return null; }
   const data = json.data;
   if (!data) return null;
   const video = data.video_data;
@@ -408,7 +409,7 @@ async function commentRequest(episodeId, payload, source, channel, timeoutMs = 2
   };
   const text = await post(signed.url, headers, body, timeoutMs);
   if (!text) return null;
-  try { return JSON.parse(text); } catch (e) { return null; }
+  try { return parseJsonPreservingIds(text); } catch (e) { return null; }
 }
 
 /** 分集评论：只读 20 条/页。返回 {items, nextCursor, hasMore, total}。 */
@@ -514,7 +515,7 @@ async function related(seriesId) {
       const headers = { ...signed.headers, 'User-Agent': V5.APP_UA, 'Accept': 'application/json' };
       const text = await getText(signed.url, headers);
       if (!text) continue;
-      const root = JSON.parse(text);
+      const root = parseJsonPreservingIds(text);
       if (Number(root.code ?? -1) !== 0) continue;
       const cells = Array.isArray(root.data) ? root.data : [];
       const seen = new Set();

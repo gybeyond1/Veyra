@@ -10,6 +10,7 @@
 const { spawn } = require('child_process');
 const path = require('path');
 const https = require('https');
+const { parseJsonPreservingIds } = require('./hongguo-content');
 const hgSign = require('./hongguo-sign');
 
 const BASE = 'https://api5-normal-sinfonlineb.fqnovel.com';
@@ -94,7 +95,7 @@ function registerDevice() {
       res.on('end', () => {
         try {
           const text = Buffer.concat(chunks).toString('utf8');
-          const json = JSON.parse(text);
+          const json = parseJsonPreservingIds(text);
           const did = String(json.device_id_str || json.device_id || '');
           const iid = String(json.install_id_str || json.install_id || '');
           if (did && iid && did !== '0' && iid !== '0' && /^[0-9]{1,32}$/.test(did) && /^[0-9]{1,32}$/.test(iid)) {
@@ -196,7 +197,7 @@ async function signedPost(path, bodyObj) {
       if (attempts < 3) { await sleep(1800); continue; }
       throw lastErr;
     }
-    try { return JSON.parse(text.text); }
+    try { return parseJsonPreservingIds(text.text); }
     catch { throw new Error('响应解析失败: ' + text.text.slice(0, 200)); }
   }
   throw lastErr || new Error('请求失败');
@@ -310,9 +311,9 @@ async function videoModel(vid) {
   if (typeof vmStr === 'object') vm = vmStr;
   else if (typeof vmStr === 'string') {
     const t = String(vmStr).trim();
-    try { vm = JSON.parse(t); }
+    try { vm = parseJsonPreservingIds(t); }
     catch {
-      try { vm = JSON.parse(Buffer.from(t, 'base64').toString('utf8')); }
+      try { vm = parseJsonPreservingIds(Buffer.from(t, 'base64').toString('utf8')); }
       catch { throw new Error('video_model 解析失败'); }
     }
   } else vm = {};
@@ -470,7 +471,7 @@ async function searchSeries(title, expectEpisodes) {
     else if (ch === '}') { depth--; if (depth === 0) { jsonEnd = i + 1; break; } }
   }
   if (jsonEnd < 0) throw new Error('搜索页数据不完整');
-  const data = JSON.parse(body.slice(jsonStart, jsonEnd));
+  const data = parseJsonPreservingIds(body.slice(jsonStart, jsonEnd));
   const ld = data.loaderData || {};
   const norm = s => String(s || '').replace(/\s+/g, '').toLowerCase();
   const titleNorm = norm(title);
@@ -502,13 +503,13 @@ async function fetchWebUrl(id, episode) {
       if (status !== 200) continue;
       const m = body.match(/<script[^>]*id="videoInitialData"[^>]*>([\s\S]*?)<\/script>/);
       if (!m) continue;
-      const data = JSON.parse(m[1]);
+      const data = parseJsonPreservingIds(m[1]);
       let src = data.videoSrc;
       // 2026-11 改版：详情页不再塞播放地址，改由 /api/videos/:id/play 单独下发
       if (!(typeof src === 'string' && /^https?:\/\//.test(src))) {
         const api = await httpGet(`${origin}/api/videos/${id}/play?ep=${episode}`, { Referer: `${origin}/video/${id}/` });
         if (api.status === 200) {
-          try { src = JSON.parse(api.body).data.video_url || ''; } catch { src = ''; }
+          try { src = parseJsonPreservingIds(api.body).data.video_url || ''; } catch { src = ''; }
         }
       }
       if (typeof src === 'string' && /^https?:\/\//.test(src)) return { url: src, referer: origin };
@@ -537,7 +538,7 @@ function fetchJson(pathname, timeoutMs) {
       res.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8');
         try {
-          resolve(JSON.parse(text));
+          resolve(parseJsonPreservingIds(text));
         } catch (error) {
           reject(new Error(`取流服务响应异常: ${text.slice(0, 120)}`));
         }

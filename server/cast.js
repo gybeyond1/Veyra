@@ -15,6 +15,7 @@
  * 直连 https，带 gzip 解压；失败返回空数组，调用方静默降级，不影响详情/播放。
  */
 const https = require('https');
+const { parseJsonPreservingIds } = require('./hongguo-content');
 const zlib = require('zlib');
 const V5 = require('./hongguo-v5');
 
@@ -66,7 +67,7 @@ async function apiGet(path, extra) {
       const s = V5.sign(host + path, vals(extra), null, Date.now());
       const text = await requestText(s.url, { ...s.headers, ...HEADERS_BASE });
       if (!text || text[0] !== '{') continue;
-      const j = JSON.parse(text);
+      const j = parseJsonPreservingIds(text);
       if (Number(j.code ?? -1) === 0) return j;
     } catch (e) { /* 换域名 */ }
   }
@@ -83,7 +84,7 @@ async function videoDetail(seriesId) {
         ...s.headers, ...HEADERS_BASE, 'Content-Type': 'application/json',
       }, 'POST', bodyText);
       if (!text || text[0] !== '{') continue;
-      const j = JSON.parse(text);
+      const j = parseJsonPreservingIds(text);
       if (Number(j.code ?? -1) === 0) return j;
     } catch (e) { /* 换域名 */ }
   }
