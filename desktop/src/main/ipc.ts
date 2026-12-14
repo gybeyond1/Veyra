@@ -93,18 +93,24 @@ function requireOnline(): { server: string; token: string } {
  * 图片也加载不出来（新收藏的没封面）。这里把代理地址解回原始 http(s) URL。
  */
 function originalCoverForSync(cover: unknown): string {
-  const value = String(cover || '');
+  let value = String(cover || '');
   if (!value) return '';
   try {
     if (/\/cover\//i.test(value)) {
       const u = new URL(value, 'http://127.0.0.1');
       const inner = u.searchParams.get('url') || '';
-      if (/^https?:\/\//i.test(inner)) return inner;
+      if (/^https?:\/\//i.test(inner)) value = inner;
     }
   } catch { /* 解析失败按下面兜底 */ }
   // 其它形态的本机地址一律不落库，避免同步出去变成手机端的坏地址
   if (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(value)) return '';
-  return /^https?:\/\//i.test(value) ? value : '';
+  if (!/^https?:\/\//i.test(value)) return '';
+  /* 写入即存可靠封面：详情 cover 常是带时效签名的 HEIC，归一化成 byteimg JPEG
+     模板再落库/同步（与 Pad/手机修法一致），各端渲染都不会是坏图。 */
+  const m = value.match(/^https:\/\/(p\d+)-reading-sign\.fqnovelpic\.com(\/.*)$/);
+  if (!m) return value;
+  const path = m[2].split('?')[0].replace(/~tplv-[^/]*$/, '~tplv-shrink:640:0.image');
+  return 'https://' + m[1] + '-novel.byteimg.com' + path;
 }
 
 /**
@@ -309,11 +315,8 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
     catalog.comments(payload.series, payload.episode, payload.cursor || ''),
   'catalog.danmaku': (payload: { series: string; episode: string; start: number; duration: number }) =>
     catalog.danmaku(payload.series, payload.episode, Number(payload.start) || 0, Number(payload.duration) || 0),
-  // 制作方 / 相关作品：本地签名直连，不依赖后端
-  'catalog.producer': (payload: { id: string }) => catalog.producer(payload.id),
+  // 相关作品：本地签名直连，不依赖后端（出品方走 catalog.cast）
   'catalog.related': (payload: { id: string }) => catalog.related(payload.id),
-  'catalog.producerWorks': (payload: { name: string; mediaId: string; page?: number }) =>
-    catalog.producerWorks(payload.name, payload.mediaId || '', Number(payload.page) || 1),
   // 演员表 / 参演作品：本地签名直连，失败由前端降级为空
   'catalog.cast': (payload: { id: string }) => catalog.cast(payload.id),
   'catalog.castWorks': (payload: { uid: string; encId: string }) =>

@@ -107,7 +107,7 @@ export default function LibraryPage({ source, onOpen, onBack, tasks, remote, onR
 
       <div className="seg">
         <button type="button" className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}>
-          最近在看 ({stats.history})
+          观看历史 ({stats.history})
         </button>
         <button type="button" className={tab === 'bookmarks' ? 'active' : ''} onClick={() => setTab('bookmarks')}>
           收藏 ({stats.bookmarks})

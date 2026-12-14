@@ -50,6 +50,8 @@ export interface SeriesCard {
   cover: string;
   description?: string;
   badge?: string;
+  /** 待上线（预约/番外）：带标展示，点开详情走预约 */
+  upcoming?: boolean;
   episodeCount?: number;
   tags?: string[];
   score?: string;
@@ -93,16 +95,6 @@ export interface RelatedItem {
   author?: string;
   mediaId?: string;
 }
-/** 制作方资料 */
-export interface ProducerInfo {
-  name: string;
-  mediaId: string;
-}
-export interface ProducerWorks {
-  items: RelatedItem[];
-  hasMore: boolean;
-}
-
 /** 剧集演员：漫剧按 主演/配角/出品方 分组，真人剧用 role 标扮演角色 */
 export interface CastActor {
   name: string;
@@ -341,10 +333,8 @@ export interface Api {
     nextMS: number;
     durationMS: number;
   }>;
-  /** 制作方 / 相关作品：本地签名直连，对齐手机端 */
-  'catalog.producer': (payload: { id: string }) => Promise<ProducerInfo | null>;
+  /** 相关作品：本地签名直连，对齐手机端（出品方走 catalog.cast 的 duty==='出品方'） */
   'catalog.related': (payload: { id: string }) => Promise<RelatedItem[]>;
-  'catalog.producerWorks': (payload: { name: string; mediaId: string; page?: number }) => Promise<ProducerWorks>;
   /** 演员表 / 参演作品：本地签名直连，对齐手机端 */
   'catalog.cast': (payload: { id: string }) => Promise<CastInfo>;
   'catalog.castWorks': (payload: { uid: string; encId: string }) => Promise<CastWork[]>;

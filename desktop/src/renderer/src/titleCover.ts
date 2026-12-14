@@ -11,6 +11,19 @@
  */
 
 const KEY = 'veyra.titleCovers.v1';
+
+/**
+ * HEIC 签名封面归一化（与 Pad/手机 normalizeCoverUrl 同规则）：详情/收藏里存的
+ * reading-sign…~tplv-noop.heic 带时效签名、Chromium 解不了，换成站内列表的
+ * byteimg JPEG 模板。存量坏 URL 靠渲染时归一化自愈。
+ */
+export function normalizeCoverUrl(url: string): string {
+  const text = String(url || '');
+  const m = text.match(/^https:\/\/(p\d+)-reading-sign\.fqnovelpic\.com(\/.*)$/);
+  if (!m) return text;
+  const path = m[2].split('?')[0].replace(/~tplv-[^/]*$/, '~tplv-shrink:640:0.image');
+  return 'https://' + m[1] + '-novel.byteimg.com' + path;
+}
 const MAX = 500;
 
 type MapT = Record<string, string>;
@@ -64,14 +77,15 @@ function toOriginal(cover: string): string {
 
 /** 记住一张好封面（列表卡片进来时调用）。已记下的好值不覆盖；失效的本机地址会被纠正。 */
 export function rememberCover(title: string, cover: string, id?: string): void {
-  const original = toOriginal(cover);
+  const original = normalizeCoverUrl(toOriginal(cover));
   if (!original) return;
   const map = load();
   const key = keyOf(title, id);
   if (!key) return;
   const existing = map[key];
-  // 旧值是本机代理地址（重启失效）或空 → 用新的原始地址纠正
-  if (existing && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(existing)) return;
+  // 旧值是本机代理地址（重启失效）或 HEIC 签名图 → 用新的可靠地址纠正
+  if (existing && !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(existing)
+    && !(existing.indexOf('.heic') >= 0 && original.indexOf('.heic') < 0)) return;
   map[key] = original;
   if (Object.keys(map).length > MAX) delete map[Object.keys(map)[0]];
   persist();
@@ -81,9 +95,9 @@ export function rememberCover(title: string, cover: string, id?: string): void {
 export function rememberedCover(title: string, id?: string): string {
   const map = load();
   const hit = map[keyOf(title, id)] || (id ? map[`id:${id}`] : '') || '';
-  // 兜底：绝不让失效的本机代理地址流出去
+  // 兜底：绝不让失效的本机代理地址流出去；HEIC 签名图归一化成 JPEG 模板
   if (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(hit)) return '';
-  return hit;
+  return normalizeCoverUrl(hit);
 }
 
 /**
@@ -94,6 +108,6 @@ export function pickCover(cover: string, title: string, id?: string): string {
   // catalog 给的封面（红果已走本机代理转 JPEG）优先 —— 它是当前这次解析的最新地址。
   // 记忆里的原始 URL 只在传入为空时兜底；注意原始 URL 是 HEIC，浏览器直接显示不出来，
   // 所以兜底值仍应优先用传入的代理地址，别让记忆把能显示的地址顶掉。
-  const given = String(cover || '');
+  const given = normalizeCoverUrl(String(cover || ''));
   return given || rememberedCover(title, id) || '';
 }

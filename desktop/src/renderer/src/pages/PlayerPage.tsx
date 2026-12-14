@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { call, errorText } from '../api';
 import { pickCover } from '../titleCover';
-import type { CommentItem, DanmakuItem, SeriesDetail, RelatedItem, ProducerInfo, DownloadTarget, DownloadDispatchResult } from '@shared/types';
+import type { CommentItem, DanmakuItem, SeriesDetail, RelatedItem, CastInfo, CastActor, CastWork, DownloadTarget, DownloadDispatchResult } from '@shared/types';
 import { planLanes, visibleScroll, repeatTexts, pinColor, FLY_SEC, REPEAT_MIN, PIN_HOLD_SEC, type VisibleItem } from '../danmakuEngine';
 import { convertEmoji } from '../emojiText';
 import Cover from '../components/Cover';
@@ -45,49 +45,47 @@ function MarqueeTitle({ text }: { text: string }) {
   );
 }
 
-/** 制作方作品弹窗：与详情页完全一致的卡片（分页加载、跑马灯标题、点作品进详情） */
-function ProducerWorksModal({ producer, onClose, onOpen }: {
-  producer: ProducerInfo;
+/** 出品方作品弹窗：cast 里 duty==='出品方' 的那条，作品走 castWorks（旧 producer 接口已废弃） */
+function StudioWorksModal({ studio, onClose, onOpen }: {
+  studio: CastActor;
   onClose: () => void;
   onOpen: (id: string, fb: { title: string; cover: string; description?: string }) => void;
 }) {
-  const [items, setItems] = useState<RelatedItem[]>([]);
+  const [items, setItems] = useState<CastWork[]>([]);
   const [loading, setLoading] = useState(true);
-  const [page, setPage] = useState(1);
   useEffect(() => {
     let alive = true;
     setLoading(true);
-    call<{ items: RelatedItem[] }>('catalog.producerWorks', { name: producer.name, mediaId: producer.mediaId, page })
-      .then((res) => { if (alive && Array.isArray(res?.items)) setItems((cur) => (page === 1 ? res.items : [...cur, ...res.items])); })
+    call<CastWork[]>('catalog.castWorks', { uid: studio.uid, encId: studio.encId })
+      .then((res) => { if (alive && Array.isArray(res)) setItems(res); })
       .catch(() => undefined)
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
-  }, [producer.name, producer.mediaId, page]);
+  }, [studio.uid, studio.encId]);
   return (
     <div className="pw-mask" onClick={onClose}>
       <div className="pw-panel" onClick={(e) => e.stopPropagation()}>
         <div className="pw-head">
-          <h3>{producer.name} 的作品</h3>
+          <h3>{studio.name} 的作品</h3>
           <button type="button" className="ghost" onClick={onClose}>关闭</button>
         </div>
         <div className="pw-grid">
-          {items.map((item) => (
+          {items.map((item, i) => (
             <button
-              key={item.id}
+              key={item.seriesId || i}
               type="button"
               className="related-card"
-              onClick={() => onOpen(item.id, { title: item.title, cover: item.cover, description: item.author ? `制作方：${item.author}` : '' })}
+              disabled={!/^\d+$/.test(item.seriesId)}
+              onClick={() => onOpen(item.seriesId, { title: item.title, cover: item.cover, description: item.copyright ? `出品方：${item.copyright}` : '' })}
             >
               <Cover src={item.cover} alt={item.title} />
               <MarqueeTitle text={item.title} />
-              {item.episodeLabel && <span className="related-sub">{item.episodeLabel}</span>}
+              {(item.copyright || item.subTitle) && <span className="related-sub">{item.copyright || item.subTitle}</span>}
             </button>
           ))}
-          {!loading && items.length === 0 && <p className="comments-tip">暂时没有找到这位制作方的其他作品</p>}
+          {!loading && items.length === 0 && <p className="comments-tip">暂时没有找到这家出品方的其他作品</p>}
         </div>
-        <button type="button" className="ghost pw-more" disabled={loading} onClick={() => setPage((p) => p + 1)}>
-          {loading ? '加载中…' : '加载更多'}
-        </button>
+        {loading && <p className="comments-tip">加载中…</p>}
       </div>
     </div>
   );
@@ -183,8 +181,8 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   /* ---- 融合页右侧详情栏：复用详情页的数据，本地/投屏时优雅降级（只显示带入的标题封面） ---- */
   const [seriesDetail, setSeriesDetail] = useState<SeriesDetail | null>(null);
   const [related, setRelated] = useState<RelatedItem[]>([]);
-  const [producer, setProducer] = useState<ProducerInfo | null>(null);
-  const [producerOpen, setProducerOpen] = useState(false);
+  const [studio, setStudio] = useState<CastActor | null>(null);
+  const [studioOpen, setStudioOpen] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
   /** 视频真实宽高比：加载元数据后据此让播放器窗口自适应（横屏宽框/竖屏竖框），默认 16:9 */
@@ -292,15 +290,18 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, source, localTaskId, episode]);
 
-  // 相关作品 + 制作方：主详情就绪后异步填，失败就隐藏，不阻塞播放
+  // 相关作品 + 出品方（cast duty==='出品方'）：主详情就绪后异步填，失败就隐藏，不阻塞播放
   useEffect(() => {
     if (!canSocial) return;
     let alive = true;
     call<RelatedItem[]>('catalog.related', { id })
       .then((items) => { if (alive && Array.isArray(items)) setRelated(items); })
       .catch(() => undefined);
-    call<ProducerInfo | null>('catalog.producer', { id })
-      .then((p) => { if (alive && p?.name) setProducer(p); })
+    call<CastInfo>('catalog.cast', { id })
+      .then((r) => {
+        const hit = r && Array.isArray(r.actors) ? r.actors.find((a) => a.duty === '出品方' && a.name) : null;
+        if (alive && hit) setStudio(hit);
+      })
       .catch(() => undefined);
     return () => { alive = false; };
   }, [canSocial, id]);
@@ -1275,9 +1276,9 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
             <div className="watch-side-meta">
               <h1>{detailTitle}</h1>
               <p className="watch-sub">{detailSub}</p>
-              {producer && (
-                <button type="button" className="detail-producer-chip watch-producer" title={`制作方：${producer.name}`} onClick={() => setProducerOpen(true)}>
-                  制作方 · {producer.name} ›
+              {studio && (
+                <button type="button" className="detail-producer-chip watch-producer" title={`出品方：${studio.name}`} onClick={() => setStudioOpen(true)}>
+                  出品方 · {studio.name} ›
                 </button>
               )}
               {seriesDetail?.tags && seriesDetail.tags.length > 0 && (
@@ -1417,13 +1418,13 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
         </>
       )}
 
-      {/* 制作方作品弹窗：与详情页那颗完全一致的卡片 */}
-      {producerOpen && producer && (
-        <ProducerWorksModal
-          producer={producer}
-          onClose={() => setProducerOpen(false)}
+      {/* 出品方作品弹窗 */}
+      {studioOpen && studio && (
+        <StudioWorksModal
+          studio={studio}
+          onClose={() => setStudioOpen(false)}
           onOpen={(rid, fb) => {
-            setProducerOpen(false);
+            setStudioOpen(false);
             onOpenRelated?.(rid, fb);
           }}
         />

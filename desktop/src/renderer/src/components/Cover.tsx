@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { normalizeCoverUrl } from '../titleCover';
 
 interface Props {
   src: string;
@@ -7,7 +8,8 @@ interface Props {
 }
 
 /** 封面图：加载失败时给一块渐变占位，不显示浏览器的破图标。 */
-export default function Cover({ src, alt, className = '' }: Props) {
+export default function Cover({ src: rawSrc, alt, className = '' }: Props) {
+  const src = normalizeCoverUrl(rawSrc);
   const [failed, setFailed] = useState(false);
   if (!src || failed) {
     return (
