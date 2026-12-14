@@ -182,8 +182,16 @@ final class HotUpdateManager {
            但已经下载生效的 site 仍由 beginSession/currentSite 正常加载
            （生效路径保留）。将来若要给电视端更新 site 规则，需要服务端
            拆一个 site-only 小包。BuildConfig.TV 是编译期常量，手机包
-           这条分支被 javac 折掉，行为不变。 */
-        if (BuildConfig.TV) return status().put("enabled", false).put("checking", false);
+           这条分支被 javac 折掉，行为不变。
+
+           Pad 首版同样关热更新（渠道隔离）：现有热包 ui/ 是整套手机界面，
+           Pad 一旦参与这个通道，第一次热更新就会把 Pad 界面整套换成手机版，
+           而且 hot-ready 健康确认照常通过、不会回滚。Pad 先靠整包更新，
+           site 规则用内置 site-default.json（与电视端现状同理，规则变更需发
+           整包）；将来要热更 Pad，需独立热通道或热包内分 ui-pad/ 目录，
+           不能与手机共用这一条。BuildConfig.PAD 是编译期常量，mobile/tv/
+           tvlegacy 包 PAD=false，这条分支被 javac 折掉，行为逐字不变。 */
+        if (BuildConfig.TV || BuildConfig.PAD) return status().put("enabled", false).put("checking", false);
         if (INDEX.isEmpty()) return status().put("enabled", false);
         if (!checking.compareAndSet(false, true)) return status();
         try {

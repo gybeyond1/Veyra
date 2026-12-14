@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pad 专属：与 src/mobile/AndroidManifest.xml 同内容复制一份。
+     flavor manifest 按源集名匹配，不能直接复用 mobile 那份文件。
+     Pad 需要的与手机完全一致：CAMERA 权限（扫码登录其他设备）、
+     BingeActivity（刷剧）、QrScanActivity（扫码）声明；
+     两者都在 src/mobile/java 里，Pad 源集全量复用该目录（见 app/build.gradle）。
+     微调只有注释：不写 screenOrientation，横竖都铺满（锁方向会在大屏上被
+     Android 12L 降级成兼容窗口）；camera feature 保持 required=false，
+     没摄像头的平板也能装（扫码入口点了会走无相机兜底，与手机一致）。
+     main Manifest 的 Main/Player/LocalPlayer 与 FileProvider authorities
+     （${applicationId}.updates）自动适配 .pad 包名，不用在这里重复声明。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
+    <application>
+        <!-- 同样不锁方向：Pad 横屏刷剧是主形态，竖屏也不强扭（见 BingeActivity 的 PAD 门控） -->
+        <activity
+            android:name=".BingeActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:theme="@style/BingeTheme" />
+        <!-- 融合页（档 C）：分屏拖动/折叠屏展开会改 smallestScreenSize/screenLayout，
+             main 里 PlayerActivity 只声明 orientation|screenSize|uiMode，不补齐就会
+             重建 Activity、播放从进度点重起。Pad 覆盖 configChanges 后自己重排舞台
+             （onConfigurationChanged → applyFusionLayout），播放不中断。
+             只覆盖这一个属性，其余声明仍合并 main 的。 -->
+        <!-- supportsPictureInPicture 只在 Pad 声明：手机/TV 包 PlayerActivity
+             仍是 main 那份声明，不进 PiP。configChanges 已含 PiP 进出会变的
+             screenSize/smallestScreenSize/screenLayout/orientation，不重建。 -->
+        <activity
+            android:name=".PlayerActivity"
+            tools:replace="android:configChanges"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboardHidden|uiMode"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true" />
+        <activity
+            android:name=".QrScanActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+    </application>
+</manifest>

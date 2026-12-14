@@ -17,7 +17,9 @@ android {
         testInstrumentationRunner 'com.veyra.gybeyond.PlaybackTestRunner'
     }
 
-    // 两个形状：mobile（手机 + 平板）与 tv（电视大屏）。
+    // 四个形状：mobile（手机）、pad（平板独立包）、tv（电视大屏）、tvlegacy（老电视）。
+    // pad 与 mobile 同为触控形态（TV=false），只靠 PAD 常量区分渠道隔离（热更新/整包更新），
+    // 界面走 src/pad/assets 的独立一套，Java/jniLibs 全量复用 mobile 源集（见 sourceSets）。
     //
     // 形态是**构建期常量**（BuildConfig.TV），不是运行时探测：
     // 以前靠 Leanback 特性、uiMode、触摸屏、视口宽度一层层猜，海信/创维/ TCL 那批机器
@@ -31,6 +33,20 @@ android {
             resValue "string", "app_name", "Veyra"
             buildConfigField "boolean", "TV", "false"
             buildConfigField "boolean", "LEGACY", "false"
+            buildConfigField "boolean", "PAD", "false"
+        }
+        // Pad 独立包：单独包名（.pad），能和手机包装在同一台平板上互不覆盖、数据互不共享。
+        // TV/LEGACY 均为 false —— 触控、私密免码、投屏只发不收等行为全部按手机走；
+        // PAD=true 只用于两处渠道隔离：热更新首版关闭（热包 ui/ 是手机界面，会整套盖掉
+        // Pad 界面，见 HotUpdateManager.check）、整包更新走 pad 渠道（见 UpdateManager）。
+        // 版本号与其它 flavor 共用 defaultConfig，不单独改。
+        pad {
+            dimension 'form'
+            applicationIdSuffix '.pad'
+            resValue "string", "app_name", "Veyra Pad"
+            buildConfigField "boolean", "TV", "false"
+            buildConfigField "boolean", "LEGACY", "false"
+            buildConfigField "boolean", "PAD", "true"
         }
         tv {
             dimension 'form'
@@ -40,6 +56,7 @@ android {
             resValue "string", "app_name", "Veyra TV"
             buildConfigField "boolean", "TV", "true"
             buildConfigField "boolean", "LEGACY", "false"
+            buildConfigField "boolean", "PAD", "false"
         }
         // 老电视包（Android 5.1 / API 22），单独一个 flavor，正式 tv 包完全不动。
         //
@@ -57,6 +74,7 @@ android {
             resValue "string", "app_name", "Veyra TV"
             buildConfigField "boolean", "TV", "true"
             buildConfigField "boolean", "LEGACY", "true"
+            buildConfigField "boolean", "PAD", "false"
         }
     }
 
@@ -84,6 +102,16 @@ android {
     // 所以把 .so 收进 mobile 专属源集：电视包变成纯 Java 包，任何 ABI 都装得上。
     sourceSets {
         mobile { jniLibs.srcDirs = ['src/mobile/jniLibs'] }
+        // Pad：Java 全量复用 mobile 源集（Binge/QrScan/SMB/FTP 真实现 + Tv* 空壳，
+        // main 代码引用了这些类，缺任何一个都编译不过），jniLibs 同样复用
+        // （下载合并的 libffconcat.so 必须带）；只有 assets 是 Pad 自己的一套
+        // （入口仍叫 app.html，MainActivity 非 TV 分支照常加载）。res 不设，
+        // 用 main 的（veyra_lite=false、图标同手机）；manifest 用 src/pad/ 下那份。
+        pad {
+            java.srcDirs = ['src/mobile/java']
+            jniLibs.srcDirs = ['src/mobile/jniLibs']
+            assets.srcDirs = ['src/pad/assets']
+        }
         tv { jniLibs.srcDirs = [] }
         // 老电视包共用 tv 的全部页面与脚本，只在同名文件上覆盖：
         // tv.html（解析期选样式表）、tv-polyfill.js（补 closest）、tv-legacy.css。
@@ -124,7 +152,7 @@ android {
         release {
             signingConfig signingConfigs.release
             // R8 混淆 + 资源收缩：keep 规则见 proguard-rules.pro（桥/JNI/反射/第三方库）。
-            // 改完必须三 flavor 真机回归：登录、播放、投屏、下载合并、扫码、SMB/FTP。
+            // 改完必须四 flavor 真机回归：登录、播放、投屏、下载合并、扫码、SMB/FTP。
             minifyEnabled true
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
@@ -186,6 +214,7 @@ dependencies {
     // webkit 只用到 WebViewAssetLoader（1.0 就有）。1.17 要求 minSdk 24，老电视包停 1.7。
     tvImplementation 'androidx.webkit:webkit:1.17.1'
     mobileImplementation 'androidx.webkit:webkit:1.17.1'
+    padImplementation 'androidx.webkit:webkit:1.17.1'
     tvlegacyImplementation 'androidx.webkit:webkit:1.7.0'
     tvImplementation 'androidx.media3:media3-exoplayer:1.11.1'
     tvImplementation 'androidx.media3:media3-exoplayer-hls:1.11.1'
@@ -193,12 +222,16 @@ dependencies {
     mobileImplementation 'androidx.media3:media3-exoplayer:1.11.1'
     mobileImplementation 'androidx.media3:media3-exoplayer-hls:1.11.1'
     mobileImplementation 'androidx.media3:media3-ui:1.11.1'
+    padImplementation 'androidx.media3:media3-exoplayer:1.11.1'
+    padImplementation 'androidx.media3:media3-exoplayer-hls:1.11.1'
+    padImplementation 'androidx.media3:media3-ui:1.11.1'
     tvlegacyImplementation 'androidx.media3:media3-exoplayer:1.4.1'
     tvlegacyImplementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
     tvlegacyImplementation 'androidx.media3:media3-ui:1.4.1'
     // 扫码登录电视：只用 zxing 的纯 Java 解码核心（约 600KB），不拖 appcompat。
-    // 电视包没有相机，这些依赖只进手机/平板。
+    // 电视包没有相机，这些依赖只进手机/Pad。
     mobileImplementation 'com.google.zxing:core:3.5.3'
+    padImplementation 'com.google.zxing:core:3.5.3'
     // 预览用 CameraX：PreviewView 统一处理传感器朝向 + 屏幕方向 + 镜像 + 等比裁剪，
     // 这些是 CameraX 在大量机型上校准过的。自己用 Camera2 + TextureView 推矩阵，
     // 试了两版画面还是歪的 —— 这活儿不该手工做。
@@ -206,15 +239,24 @@ dependencies {
     mobileImplementation "androidx.camera:camera-camera2:1.4.1"
     mobileImplementation "androidx.camera:camera-lifecycle:1.4.1"
     mobileImplementation "androidx.camera:camera-view:1.4.1"
+    padImplementation "androidx.camera:camera-core:1.4.1"
+    padImplementation "androidx.camera:camera-camera2:1.4.1"
+    padImplementation "androidx.camera:camera-lifecycle:1.4.1"
+    padImplementation "androidx.camera:camera-view:1.4.1"
     coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs_nio:2.0.1'
     // 「下载/传输到远程服务器」：SMB 走 jcifs-ng（SMB1~SMB3 自动协商 + NTLMv2，匿名共享也认），
     // FTP/FTPS 走 commons-net。WebDAV 用已有的 OkHttp，不再引依赖。
     // 只保留真正要用的传递依赖：jcifs-ng 的 servlet-api / annotation-api 是服务端才用的。
-    // 只进 mobile：电视端不做 SMB/FTP 上传（src/tv/java 里是同名空壳，收到这类远程
-    // 配置会明确报错、本地文件保留），两个库就不必进 tv/tvlegacy 包。WebDAV 仍三端可用。
+    // 只进 mobile/pad：电视端不做 SMB/FTP 上传（src/tv/java 里是同名空壳，收到这类远程
+    // 配置会明确报错、本地文件保留），两个库就不必进 tv/tvlegacy 包。WebDAV 仍各端可用。
     mobileImplementation('eu.agno3.jcifs:jcifs-ng:2.1.10') {
         exclude group: 'javax.servlet', module: 'javax.servlet-api'
         exclude group: 'javax.annotation', module: 'javax.annotation-api'
     }
+    padImplementation('eu.agno3.jcifs:jcifs-ng:2.1.10') {
+        exclude group: 'javax.servlet', module: 'javax.servlet-api'
+        exclude group: 'javax.annotation', module: 'javax.annotation-api'
+    }
     mobileImplementation 'commons-net:commons-net:3.10.0'
+    padImplementation 'commons-net:commons-net:3.10.0'
 }

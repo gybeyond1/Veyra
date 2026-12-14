@@ -118,6 +118,14 @@ public class QrScanActivity extends Activity implements LifecycleOwner {
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE);
+        /* Pad：targetSdk 36 下系统不再调用 onBackPressed，没注册回调时侧滑
+           直接 finish，跳过搜索/确认浮层的逐层返回。注册回调转回同一逻辑。
+           手机包 PAD=false 分支折掉，行为不变。 */
+        if (BuildConfig.PAD && Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,
+                    this::onBackPressed);
+        }
 
         sessionJson = getIntent() == null ? "" : getIntent().getStringExtra("session");
         if (sessionJson == null) sessionJson = "";

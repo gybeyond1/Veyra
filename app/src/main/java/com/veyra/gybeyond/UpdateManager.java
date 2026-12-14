@@ -23,8 +23,9 @@ import java.util.regex.Pattern;
  * 更新检测：直连 GitHub Releases API（gybeyond1/Veyra），读 latest release 的
  * tag_name / body / assets[]，按渠道挑本设备能装的那个 APK。
  *
- * 渠道隔离：同一个 release 里既有 Veyra-x.y.z.apk（手机/平板）也有 Veyra-TV-x.y.z.apk（电视），
- * 两个包名不同、可以装在同一台设备上。以前这里取「assets 里第一个 .apk」，
+ * 渠道隔离：同一个 release 里有 Veyra-x.y.z.apk（手机）、Veyra-Pad-x.y.z.apk（Pad）、
+ * Veyra-TV-x.y.z.apk（电视）与 Veyra-TV-Legacy-x.y.z.apk（老电视），
+ * 包名各不相同、可以装在同一台设备上。以前这里取「assets 里第一个 .apk」，
  * 而 release 附件是按名字排序返回的，Veyra-TV-… 排在 Veyra-… 前面 ——
  * 结果手机端下下来的是电视包，本机版本号一直不涨，于是每次启动都提示更新，
  * 还凭空多出一个电视 App。现在三处一起卡：按包名判渠道挑附件、缓存记住渠道、
@@ -38,13 +39,16 @@ final class UpdateManager {
     private static final Pattern TV_MARK = Pattern.compile("(?i)(^|[-_.])tv([-_.]|$)");
     /** 老电视包（Android 5.1）的附件名：Veyra-TV-Legacy-0.31.55.apk。 */
     private static final Pattern LEGACY_MARK = Pattern.compile("(?i)tv[-_.]?legacy");
+    /** Pad 包的附件名里单独出现的 pad 记号：Veyra-Pad-0.31.228.apk / veyra.pad.apk 都算。
+        与 tv 记号同理必须是独立记号，避免剧名式子串误判。 */
+    private static final Pattern PAD_MARK = Pattern.compile("(?i)(^|[-_.])pad([-_.]|$)");
     private static final long AUTO_INTERVAL_MS = 12 * 60 * 60 * 1000L;
 
     interface Progress { void onPercent(int percent); }
 
     private final Context context;
     private final SharedPreferences preferences;
-    /** 电视轻量包为 true，手机/平板包为 false；共用这份代码，只在这里分道。 */
+    /** 电视轻量包为 true，手机/Pad 包为 false（Pad 靠 BuildConfig.PAD 分道）；共用这份代码。 */
     private final boolean tvBuild;
     private Candidate candidate;
     private boolean downloading;
@@ -74,6 +78,11 @@ final class UpdateManager {
         // 老电视包是独立渠道：它的安装包和正式电视包不是同一个（minSdk 22），
         // 混在一个渠道里会把装不上的包推给对方。
         if (BuildConfig.LEGACY) return "tvlegacy";
+        // Pad 是独立渠道：包名带 .pad，不分道就会落进 mobile 收到手机包，
+        // 下载完 verifyPackage 因包名不一致丢弃、每次检查反复提示。
+        // 后端 app-updater 若还没支持 channel=pad，tryServer 拿不到可用清单，
+        // 会安静回退 GitHub 兜底按 pad 记号挑包，不影响旧渠道。
+        if (BuildConfig.PAD) return "pad";
         return tvBuild ? "tv" : "mobile";
     }
 
@@ -82,16 +91,29 @@ final class UpdateManager {
         return TV_MARK.matcher(assetName).find();
     }
 
-    /** 附件名是否属于本渠道：带 tv 记号的只给电视，不带的只给手机，legacy 的只给老电视包。
+    /** 附件名是不是 Pad 包：名字里单独出现 pad 记号才算。 */
+    static boolean isPadAsset(String assetName) {
+        return PAD_MARK.matcher(assetName).find();
+    }
+
+    /** 附件名是否属于本渠道：带 tv 记号的只给电视，不带的只给手机，legacy 的只给老电视包，
+        带 pad 记号的只给 Pad（双向排除：Pad 只认 pad 记号，mobile/tv/tvlegacy 一律排除
+        pad 记号——Veyra-Pad-*.apk 本身不带 tv 记号，不排除就会被手机当 mobile 资产挑走）。
         挑包（pickAsset）和校验（candidateFrom）必须共用这一套规则，否则会挑中一个包、
         又在校验时把它否掉：Legacy 设备就曾因此先挑到普通 TV 包、再报「发布信息格式有误」。 */
     private boolean matchesChannel(String assetName) {
         return channelMatches(assetName, tvBuild);
     }
 
-    /** 渠道判定的唯一实现。BuildConfig.LEGACY 是编译期常量，static 上下文可直接读。 */
+    /** 渠道判定的唯一实现。BuildConfig.LEGACY/PAD 是编译期常量，static 上下文可直接读。
+        旧渠道（PAD=false）对不带 pad 记号的附件判定与改前逐字一致；带 pad 记号的
+        附件只多一条排除，这正是防手机误挑 Pad 包所需的新行为。 */
     private static boolean channelMatches(String assetName, boolean tvBuild) {
         boolean legacy = LEGACY_MARK.matcher(assetName).find();
+        // Pad 双向隔离先行：带 pad 记号的只给 Pad，且不能同时带 tv/legacy 记号
+        // （Veyra-TV-Pad-*.apk 这类怪名谁都不给）；不带 pad 记号的 Pad 一律不认。
+        if (isPadAsset(assetName)) return BuildConfig.PAD && !legacy && !isTvAsset(assetName);
+        if (BuildConfig.PAD) return false;
         if (BuildConfig.LEGACY) return legacy;
         // Veyra-TV-Legacy-*.apk 也含 tv 记号，必须先排掉，否则正式电视包会把它当成自己的
         if (legacy) return false;
@@ -305,7 +327,7 @@ final class UpdateManager {
         }
     }
 
-    /** 装之前先看包里的 packageName：手机不装电视包，电视不装手机包。 */
+    /** 装之前先看包里的 packageName：手机/Pad/电视/老电视互不装对方的包。 */
     private void verifyPackage(File apk) {
         String expected = context.getPackageName();
         PackageInfo info = context.getPackageManager().getPackageArchiveInfo(apk.getAbsolutePath(), 0);
@@ -315,7 +337,11 @@ final class UpdateManager {
         }
         if (!expected.equals(info.packageName)) {
             apk.delete();
-            throw new IllegalStateException(tvBuild ? "下载到的是手机版安装包，已丢弃" : "下载到的是电视版安装包，已丢弃");
+            // 文案按实际下到的包名说，免得 Pad 包被说成电视版、手机包被说成电视版
+            String got = info.packageName.endsWith(".pad") ? "Pad 版"
+                    : info.packageName.endsWith(".tv") || info.packageName.endsWith(".tvlegacy") ? "电视版"
+                    : "手机版";
+            throw new IllegalStateException("下载到的是" + got + "安装包，已丢弃");
         }
     }
 
@@ -423,7 +449,7 @@ final class UpdateManager {
     }
 
     /**
-     * 附件挑拣的唯一实现：只认 .apk，且名字的 tv 记号要和渠道一致。
+     * 附件挑拣的唯一实现：只认 .apk，且名字的 tv/pad/legacy 记号要和渠道一致。
      * release 的 assets 是按名字排序返回的（Veyra-TV-… 排在 Veyra-… 前面），
      * 所以绝不能「取第一个」；这里逐个比对，谁也不许串台。
      */

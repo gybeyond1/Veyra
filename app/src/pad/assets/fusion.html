@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="color-scheme" content="dark">
+  <title>Veyra Pad 播放</title>
+  <!-- Pad 播放融合页（档 C）：本页全屏垫在原生播放舞台之下。
+       左上 #hole 是透明占位，原生 PlayerActivity 把视频舞台精确压在它上面
+       （几何经 window.fusionGeometry 同步，见 FUSION.md）；右栏详情卡 +
+       下方选集/相关作品由本页画。恒深色对齐桌面端（#0e1116 底、青操作、
+       金当前/收藏），与 pad.css 互不依赖，A/B 换皮线改 pad.css 不影响本页。
+       前端零 fetch：封面/相关/出品方/下载全经 FusionHost 桥由原生代办。 -->
+  <link rel="stylesheet" href="fusion.css">
+</head>
+<body data-mode="side">
+  <div id="backdrop" aria-hidden="true"></div>
+  <div id="layout">
+    <div id="hole" aria-hidden="true"></div>
+    <main id="side" aria-label="剧集详情"></main>
+    <section id="below" aria-label="选集与相关作品"></section>
+  </div>
+  <div id="fusion-toast" role="status" aria-live="polite" hidden></div>
+  <script src="fusion.js"></script>
+</body>
+</html>

@@ -1,10 +1,14 @@
 package com.veyra.gybeyond;
 
 import android.app.Activity;
+import android.app.PictureInPictureParams;
 import android.animation.ValueAnimator;
+import android.util.Rational;
 import android.os.Build;
 import android.content.SharedPreferences;
 import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Rect;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -39,6 +43,10 @@ import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
@@ -161,6 +169,14 @@ public final class PlayerActivity extends Activity {
     private ImageButton fullscreenButton;
     private ImageButton bookmarkButton;
     private ImageButton castButton;
+    /* Pad 控件重做（bug7）：下一集按钮要能按 PAD 门控隐藏（改上下滑切集），
+       画中画按钮只在 Pad 创建；上下滑切集的集数提示牌也只在 Pad 用。 */
+    private ImageButton nextButton;
+    private ImageButton pipButton;
+    private TextView padEpisodeHint;
+    private boolean pipActive;
+    /* Pad 融合页出品方作品抽屉（原生，挂 fusionOuter 右侧，同评论抽屉几何） */
+    private FrameLayout studioHost;
     /* ---- 弹幕 / 分集评论 ---- */
     private ImageButton danmakuButton;
     private ImageButton commentButton;
@@ -315,6 +331,26 @@ public final class PlayerActivity extends Activity {
     private int sourceAutoRetry;
     private boolean fullscreenMode;
     private boolean videoLandscape;
+    /* ---- Pad 融合页（档 C）：左原生舞台 + 全屏 WebView 垫底画右栏/下方选集。
+       padMode 是编译期常量：mobile/tv/tvlegacy 里下面所有融合分支被 javac 折掉，
+       播放器行为逐字不变；只有 Pad 包会建 WebView、缩舞台。见 FUSION.md。 ---- */
+    private static final boolean padMode = BuildConfig.PAD;
+    private FrameLayout fusionOuter;
+    private WebView fusionWeb;
+    private boolean fusionReady;
+    private boolean fusionFallback;
+    private boolean fusionDownloadSelecting;
+    private boolean fusionOpeningRelated;
+    private JSONObject fusionDetail;
+    private float fusionAspect = 9f / 16f;
+    private int fusionTopInset;
+    private int fusionBottomInset;
+    private int fusionLeftInset;
+    private int fusionRightInset;
+    private String fusionGeometrySent = "";
+    private View gestureView;
+    /* 融合页的封面/相关/下载走独立池：绝不能排在播放取流的 worker 前面拖慢切集 */
+    private final ExecutorService fusionWorker = Executors.newFixedThreadPool(2);
     private int navigationInsetBottom;
     private OnBackInvokedCallback backCallback;
 
@@ -402,6 +438,8 @@ public final class PlayerActivity extends Activity {
             restartPending = payload.optBoolean("restart", false);
             startPosition = Math.max(0, payload.optLong("position", 0));
             startPositionPending = startPosition > 0;
+            fusionDetail = payload.optJSONObject("detail");
+            if (padMode) fusionAspect = guessFusionAspect();
         } catch (Exception error) { finish(); return; }
 
         buildUi();
@@ -434,6 +472,7 @@ public final class PlayerActivity extends Activity {
             title.setText(currentItem.optString("title") + " · 第 " + currentEpisode + " 集");
             episodeText.setText(isAiQueue() ? "AI 作品" : "第 " + currentEpisode + " 集");
             updateBookmarkButton();
+            if (padMode) onFusionSelectionChanged(currentId);
             lastMedia = kept.media;
             resetDanmaku();
             engineListener = buildEngineListener(player);
@@ -595,6 +634,19 @@ public final class PlayerActivity extends Activity {
         if (size.width > 0 && size.height > 0) {
             videoLandscape = (double) size.width * size.pixelWidthHeightRatio >= size.height;
             if (fullscreenMode) applyFullscreenOrientation();
+            if (padMode) {
+                float aspect = (float) (size.width * size.pixelWidthHeightRatio / size.height);
+                if (aspect > 0.2f && aspect < 5f
+                        && Math.abs(aspect - fusionAspect) / fusionAspect > 0.02f) {
+                    fusionAspect = aspect;
+                    applyFusionLayout();
+                    /* PiP 里切到不同比例的集：小窗宽高比跟着换 */
+                    if (pipActive && Build.VERSION.SDK_INT >= 26) {
+                        try { setPictureInPictureParams(padPipParams()); }
+                        catch (Exception ignored) { }
+                    }
+                }
+            }
         }
     }
 
@@ -641,6 +693,12 @@ public final class PlayerActivity extends Activity {
         updateSystemBars();
         applyFullscreenOrientation();
         root.requestApplyInsets();
+        if (padMode) {
+            /* 融合 ⇄ 全屏：舞台撑满/缩回 + 控件排布/标题随之切换，播放不中断 */
+            applyFusionLayout();
+            updateControlLayout();
+            updateTitleVisibility();
+        }
         revealControls();
     }
 
@@ -697,7 +755,31 @@ public final class PlayerActivity extends Activity {
     private void buildUi() {
         root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
-        setContentView(root);
+        if (padMode) {
+            /* 融合页：WebView 全屏垫底（右栏详情 + 下方选集/相关，fusion.html），
+               原有 root 整体降格为「左视频舞台」——控件/手势/弹幕/选集面板全在
+               root 里，缩 root 一处就全对齐，不用逐个控件改坐标。全屏时 root
+               撑满、WebView 藏起，退回原全屏播放器。 */
+            fusionOuter = new FrameLayout(this);
+            fusionOuter.setBackgroundColor(0xFF0E1116);
+            fusionWeb = buildFusionWebView();
+            fusionOuter.addView(fusionWeb, new FrameLayout.LayoutParams(-1, -1));
+            GradientDrawable stageBg = background(Color.BLACK, 14);
+            root.setBackground(stageBg);
+            root.setClipToOutline(true);
+            root.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                @Override public void getOutline(View view, android.graphics.Outline outline) {
+                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(14));
+                }
+            });
+            fusionOuter.addView(root, new FrameLayout.LayoutParams(-1, -1));
+            fusionOuter.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
+                if (r - l != orr - ol || b - t != ob - ot) applyFusionLayout();
+            });
+            setContentView(fusionOuter);
+        } else {
+            setContentView(root);
+        }
         mediaLayer = new FrameLayout(this);
         activeView = (PlayerView) getLayoutInflater().inflate(R.layout.episode_player, mediaLayer, false);
         standbyView = (PlayerView) getLayoutInflater().inflate(R.layout.episode_player, mediaLayer, false);
@@ -726,6 +808,7 @@ public final class PlayerActivity extends Activity {
         loadDanmakuSettings();
 
         View gesture = new View(this);
+        gestureView = gesture;
         root.addView(gesture, new FrameLayout.LayoutParams(-1, -1));
         gesture.setOnTouchListener((target, event) -> handleGesture(event));
 
@@ -782,6 +865,20 @@ public final class PlayerActivity extends Activity {
         message.setPadding(dp(16), dp(10), dp(16), dp(10));
         message.setVisibility(View.GONE);
         root.addView(message, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        if (padMode) {
+            /* Pad 上下滑切集提示：拖动中实时告诉用户松手会去哪一集、
+               还差多少过阈值（防误触靠阈值，防误判靠这块牌）。 */
+            padEpisodeHint = label("", 14, Color.WHITE);
+            padEpisodeHint.setGravity(Gravity.CENTER);
+            padEpisodeHint.setTypeface(null, Typeface.BOLD);
+            padEpisodeHint.setBackground(background(0xCC16191B, 10));
+            padEpisodeHint.setPadding(dp(16), dp(9), dp(16), dp(9));
+            padEpisodeHint.setVisibility(View.GONE);
+            FrameLayout.LayoutParams hintParams = new FrameLayout.LayoutParams(-2, -2,
+                    Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            hintParams.topMargin = dp(84);
+            root.addView(padEpisodeHint, hintParams);
+        }
 
         controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
@@ -818,12 +915,12 @@ public final class PlayerActivity extends Activity {
         playButton.setBackgroundColor(Color.TRANSPARENT);
         playButton.setOnClickListener(v -> { if (player != null) player.setPlayWhenReady(!player.getPlayWhenReady()); revealControls(); });
         buttons.addView(playButton, flexLp());
-        ImageButton next = icon(R.drawable.player_next, "下一集");
-        next.setBackgroundColor(Color.TRANSPARENT);
-        next.setOnClickListener(v -> { Selection item = adjacent(1); if (item != null) animateSwitch(item, 1); else toast("已经是最后一集"); });
+        nextButton = icon(R.drawable.player_next, "下一集");
+        nextButton.setBackgroundColor(Color.TRANSPARENT);
+        nextButton.setOnClickListener(v -> { Selection item = adjacent(1); if (item != null) animateSwitch(item, 1); else toast("已经是最后一集"); });
         LinearLayout.LayoutParams nextParams = flexLp();
         nextParams.leftMargin = dp(1);
-        buttons.addView(next, nextParams);
+        buttons.addView(nextButton, nextParams);
         LinearLayout.LayoutParams timeParams = new LinearLayout.LayoutParams(dp(54), dp(38));
         timeParams.leftMargin = dp(2);
         timeText.setTextSize(10);
@@ -911,6 +1008,15 @@ public final class PlayerActivity extends Activity {
         castButton.setBackgroundColor(Color.TRANSPARENT);
         castButton.setOnClickListener(v -> { showCastDevices(); revealControls(); });
         buttons.addView(castButton, flexLp());
+        if (padMode) {
+            /* Pad 画中画：半屏/全屏都保留（Gy 指定的三颗之一）。
+               manifest 的 supportsPictureInPicture 只在 pad 源集声明，
+               手机/TV 包不进 PiP、按钮也不创建。 */
+            pipButton = icon(R.drawable.player_pip, "画中画");
+            pipButton.setBackgroundColor(Color.TRANSPARENT);
+            pipButton.setOnClickListener(v -> enterPadPip());
+            buttons.addView(pipButton, flexLp());
+        }
         fullscreenButton = icon(R.drawable.player_fullscreen, "全屏");
         fullscreenButton.setBackgroundColor(Color.TRANSPARENT);
         fullscreenButton.setOnClickListener(v -> setFullscreenMode(!fullscreenMode));
@@ -921,7 +1027,24 @@ public final class PlayerActivity extends Activity {
             View child = buttons.getChildAt(i);
             if (child instanceof ImageButton) child.setPadding(dp(2), dp(2), dp(2), dp(2));
         }
-        controls.addView(buttons, new LinearLayout.LayoutParams(-1, dp(52)));
+        if (padMode) {
+            /* Pad 只剩 3~6 颗：弹性均分会把按钮摊满整个舞台宽、间距大得离谱。
+               改固定 52dp 槽位 + 整条居中收成一颗胶囊，半屏窄舞台也放得下。 */
+            buttons.setGravity(Gravity.CENTER);
+            buttons.setPadding(dp(10), 0, dp(10), 0);
+            for (int i = 0; i < buttons.getChildCount(); i++) {
+                View child = buttons.getChildAt(i);
+                LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) child.getLayoutParams();
+                params.width = dp(52);
+                params.weight = 0;
+                params.leftMargin = 0;
+                child.setLayoutParams(params);
+                if (child instanceof ImageButton) child.setPadding(dp(11), dp(11), dp(11), dp(11));
+            }
+            controls.addView(buttons, new LinearLayout.LayoutParams(-2, dp(56)));
+        } else {
+            controls.addView(buttons, new LinearLayout.LayoutParams(-1, dp(52)));
+        }
         root.addView(controls, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         // 电视端整条控件栏都不要：遥控器上左右是拖进度、确定是暂停，没有用鼠标去点按钮的场景
         if (tvMode) controls.setVisibility(View.GONE);
@@ -944,6 +1067,18 @@ public final class PlayerActivity extends Activity {
             int bottomInset = Build.VERSION.SDK_INT >= 30
                     ? insets.getInsets(WindowInsets.Type.navigationBars()).bottom : insets.getSystemWindowInsetBottom();
             navigationInsetBottom = bottomInset;
+            if (padMode) {
+                fusionTopInset = topInset;
+                fusionBottomInset = bottomInset;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+                    fusionLeftInset = bars.left;
+                    fusionRightInset = bars.right;
+                }
+                /* 融合态舞台不在屏幕底边：控件/迷你进度不该再让导航栏的位 */
+                if (!fullscreenMode && !fusionFallback) bottomInset = 0;
+                fusionOuter.post(this::applyFusionLayout);
+            }
             FrameLayout.LayoutParams titleLayout = (FrameLayout.LayoutParams) top.getLayoutParams();
             int titleMargin = Math.max(dp(24), topInset + dp(8));
             if (isLandscapeFullscreen()) titleMargin = Math.round(titleMargin * 0.50f);
@@ -1073,6 +1208,7 @@ public final class PlayerActivity extends Activity {
         danmakuView.setDanmakuEnabled(danmakuOn);
         updateDanmakuButton();
         if (tvBar != null) paintTvBar();
+        if (padMode) pushFusionPlayback();
     }
 
     private void updateDanmakuButton() {
@@ -1362,10 +1498,13 @@ public final class PlayerActivity extends Activity {
         commentHost.setElevation(dp(40));
         View scrim = new View(this);
         /* 电视上的评论是右侧一条，不要把整幅画面压暗：只留一层很轻的暗底 */
-        scrim.setBackgroundColor(tvMode ? 0x33000000 : 0x66000000);
+        scrim.setBackgroundColor(tvMode || padMode ? 0x40000000 : 0x66000000);
         scrim.setOnClickListener(v -> { closeComments(); if (tvMode) showTvBar(); });
         commentHost.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
-        root.addView(commentHost, new FrameLayout.LayoutParams(-1, -1));
+        /* Pad 融合页评论是右侧抽屉（桌面 420px）：挂 outer 才能压住右栏，
+           挂舞台里就只能盖视频。全屏时 outer 里 stage 在下、抽屉在上，同样成立。 */
+        if (padMode && fusionOuter != null) fusionOuter.addView(commentHost, new FrameLayout.LayoutParams(-1, -1));
+        else root.addView(commentHost, new FrameLayout.LayoutParams(-1, -1));
     }
 
     private void toggleComments() {
@@ -1381,6 +1520,18 @@ public final class PlayerActivity extends Activity {
         handler.removeCallbacks(hideControls);
         CommentPanel panel = new CommentPanel(this, repository, currentId, episodeId, currentEpisode, tvMode);
         int screen = getResources().getDisplayMetrics().widthPixels;
+        if (padMode && fusionOuter != null && fusionOuter.getWidth() > 0) screen = fusionOuter.getWidth();
+        if (padMode) {
+            int width = Math.min(dp(420), Math.round(screen * 0.45f));
+            FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(width, -1, Gravity.RIGHT);
+            commentHost.addView(panel, params);
+            commentHost.setVisibility(View.VISIBLE);
+            commentHost.setClickable(true);
+            commentPanel = panel;
+            panel.setTranslationX(width);
+            panel.animate().translationX(0).setDuration(200).start();
+            return;
+        }
         if (tvMode) {
             /* 电视上评论收到右侧：竖着的长条，只占画面右边一条，中间继续看剧。
                原来是居中 960dp 的大板，把画面挡掉一大半。 */
@@ -1474,21 +1625,32 @@ public final class PlayerActivity extends Activity {
     private void updateSeekPreview(SeekBar bar, int progress) {
         if (player == null || player.getDuration() <= 0) return;
         previewTarget = player.getDuration() * progress / 1000;
-        previewTime.setText(clock(previewTarget));
+        /* Pad 没有进度条和时间文字，气泡就是唯一的进度提示：目标 / 总长一起给 */
+        previewTime.setText(padMode
+                ? clock(previewTarget) + " / " + clock(player.getDuration())
+                : clock(previewTarget));
         int landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE ? 1 : 0;
         int width = dp(landscape == 1 ? 160 : 136);
         int height = dp(landscape == 1 ? 112 : 105);
-        int[] barLocation = new int[2];
-        int[] rootLocation = new int[2];
-        bar.getLocationOnScreen(barLocation);
-        root.getLocationOnScreen(rootLocation);
-        int usable = Math.max(1, bar.getWidth() - bar.getPaddingLeft() - bar.getPaddingRight());
-        int thumbX = barLocation[0] - rootLocation[0] + bar.getPaddingLeft() + usable * progress / 1000;
         FrameLayout.LayoutParams params = (FrameLayout.LayoutParams) previewBubble.getLayoutParams();
         params.width = width;
         params.height = height;
-        params.leftMargin = Math.max(dp(8), Math.min(root.getWidth() - width - dp(8), thumbX - width / 2));
-        params.topMargin = Math.max(dp(72), barLocation[1] - rootLocation[1] - height - dp(12));
+        if (padMode) {
+            /* Pad 进度条已去掉，气泡不能再锚 SeekBar（GONE 的条坐标是 0）。
+               按目标进度在舞台宽度上的比例横向跟随，纵向固定在控件胶囊上方。 */
+            int thumbX = root.getWidth() * progress / 1000;
+            params.leftMargin = Math.max(dp(8), Math.min(root.getWidth() - width - dp(8), thumbX - width / 2));
+            params.topMargin = Math.max(dp(72), root.getHeight() - height - dp(104));
+        } else {
+            int[] barLocation = new int[2];
+            int[] rootLocation = new int[2];
+            bar.getLocationOnScreen(barLocation);
+            root.getLocationOnScreen(rootLocation);
+            int usable = Math.max(1, bar.getWidth() - bar.getPaddingLeft() - bar.getPaddingRight());
+            int thumbX = barLocation[0] - rootLocation[0] + bar.getPaddingLeft() + usable * progress / 1000;
+            params.leftMargin = Math.max(dp(8), Math.min(root.getWidth() - width - dp(8), thumbX - width / 2));
+            params.topMargin = Math.max(dp(72), barLocation[1] - rootLocation[1] - height - dp(12));
+        }
         previewBubble.setLayoutParams(params);
         previewBubble.setVisibility(View.VISIBLE);
         if (currentSource == null || previewSeekScheduled) return;
@@ -1769,6 +1931,8 @@ public final class PlayerActivity extends Activity {
             sequelOverlay.addView(scroll,new LinearLayout.LayoutParams(-1,Math.min(dp(300),Math.max(dp(96),root.getHeight()-dp(280)))));
         }
         int availableWidth=(int)(getResources().getDisplayMetrics().widthPixels/getResources().getDisplayMetrics().density);
+        if (padMode && !fullscreenMode && root.getWidth() > 0)
+            availableWidth = (int) (root.getWidth() / getResources().getDisplayMetrics().density);
         FrameLayout.LayoutParams params=new FrameLayout.LayoutParams(dp(Math.min(400,availableWidth-32)),-2,Gravity.CENTER);
         root.addView(sequelOverlay,params);
     }
@@ -1836,6 +2000,7 @@ public final class PlayerActivity extends Activity {
         updateBookmarkButton();
         title.setText(currentItem.optString("title") + " · 第 " + episode + " 集");
         episodeText.setText(isAiQueue() ? "AI 作品" : "第 " + episode + " 集");
+        if (padMode) onFusionSelectionChanged(id);
         resetDanmaku();
         sourceRetryCount = 0;
         if (reuse) {
@@ -2237,6 +2402,18 @@ public final class PlayerActivity extends Activity {
                 dragY = Math.max(-root.getHeight(), Math.min(root.getHeight(), event.getY() - touchStartY));
                 int direction = dragY < 0 ? 1 : -1;
                 Selection candidate = adjacent(direction);
+                if (padMode && padEpisodeHint != null) {
+                    /* Pad 切集提示：过阈值前说「继续滑动」，过阈值说「松手切到」，
+                       到头了直接说已经是第一/最后一集——阈值防误触，提示防误判。 */
+                    boolean armed = Math.abs(dragY) > Math.max(dp(76), root.getHeight() * 0.12f);
+                    String hint;
+                    if (candidate == null) hint = direction > 0 ? "已经是最后一集" : "已经是第一集";
+                    else if (isAiQueue()) hint = (armed ? "松手切到" : "继续滑动切到")
+                            + (direction > 0 ? "下一部作品" : "上一部作品");
+                    else hint = (armed ? "松手切到第 " : "继续滑动切到第 ") + candidate.episode + " 集";
+                    padEpisodeHint.setText(hint);
+                    padEpisodeHint.setVisibility(View.VISIBLE);
+                }
                 mediaLayer.setTranslationY(dragY);
                 if (candidate != null) {
                     if (incoming.getVisibility() != View.VISIBLE || incomingDirection != direction)
@@ -2248,6 +2425,7 @@ public final class PlayerActivity extends Activity {
             case MotionEvent.ACTION_CANCEL:
                 if (!dragging) return true;
                 dragging = false;
+                if (padEpisodeHint != null) padEpisodeHint.setVisibility(View.GONE);
                 handler.removeCallbacks(longPress);
                 boolean cancelled = event.getActionMasked() == MotionEvent.ACTION_CANCEL;
                 if (gestureMode == GESTURE_HOLD) {
@@ -2379,6 +2557,34 @@ public final class PlayerActivity extends Activity {
 
     /** 竖屏、横屏都只有一排控件，这里只切横屏专属的进度/音量，不再搬动按钮。 */
     private void updateControlLayout() {
+        if (padMode) {
+            /* Pad 控件重做（Gy 定版）：
+               半屏（融合舞台）只留 播放/暂停、投屏、画中画；
+               全屏再加 选集、评论、弹幕。
+               进度条（通栏+横屏两条）全去掉——进度靠左右滑手势 + 预览气泡；
+               上一集/下一集按钮去掉——靠上下滑切集；音量按钮+滑杆去掉——
+               用系统音量键（Pad 本来就没有音量手势）；倍速钮去掉——长按 2×
+               与锁定仍在；收藏钮去掉——融合右栏有收藏；时间文字去掉——
+               seek 气泡显示目标/总长。
+               全屏钮是结构开关不在 Gy 清单里，但没有它进不了全屏、也退不回来，
+               半屏/全屏都保留在最右端。
+               fusionFallback（WebView 挂掉退回纯播放器）按全屏同等对待：
+               没有右栏了，选集/评论/弹幕必须在舞台上能找到。 */
+            boolean expanded = fullscreenMode || fusionFallback;
+            if (seekBar != null) ((View) seekBar.getParent()).setVisibility(View.GONE);
+            if (landscapeSeek != null) landscapeSeek.setVisibility(View.GONE);
+            if (volumeButton != null) volumeButton.setVisibility(View.GONE);
+            if (volumeSeek != null) volumeSeek.setVisibility(View.GONE);
+            if (nextButton != null) nextButton.setVisibility(View.GONE);
+            if (speedTrigger != null) speedTrigger.setVisibility(View.GONE);
+            if (bookmarkButton != null) bookmarkButton.setVisibility(View.GONE);
+            if (timeText != null) timeText.setVisibility(View.GONE);
+            if (episodeTrigger != null) episodeTrigger.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            if (danmakuButton != null) danmakuButton.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            if (commentButton != null) commentButton.setVisibility(expanded ? View.VISIBLE : View.GONE);
+            updateTitleVisibility();
+            return;
+        }
         boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         if (landscapeSeek != null) landscapeSeek.setVisibility(landscape ? View.VISIBLE : View.GONE);
         if (volumeButton != null) volumeButton.setVisibility(landscape ? View.VISIBLE : View.GONE);
@@ -2399,6 +2605,7 @@ public final class PlayerActivity extends Activity {
         bookmarkButton.setColorFilter(saved ? YELLOW : Color.WHITE);
         bookmarkButton.setSelected(saved);
         bookmarkButton.setContentDescription(saved ? "取消收藏" : "收藏作品");
+        if (padMode) pushFusionPlayback();
     }
 
     private void updateTitleVisibility() {
@@ -2406,6 +2613,11 @@ public final class PlayerActivity extends Activity {
         if (tvMode) {
             // 电视端标题只在按下确定键后短暂出现，平时不占画面
             titleBar.setVisibility(tvInfoShown ? View.VISIBLE : View.INVISIBLE);
+            return;
+        }
+        /* Pad 融合态标题在右栏卡片里，舞台上再压一条只会重复；全屏恢复 */
+        if (padMode && !fullscreenMode && !fusionFallback) {
+            titleBar.setVisibility(View.INVISIBLE);
             return;
         }
         /* 竖屏也一样：标题跟着控件走，控件收起时画面要干净 */
@@ -2420,6 +2632,7 @@ public final class PlayerActivity extends Activity {
         updateControlLayout();
         root.requestApplyInsets();
         updateSystemBars();
+        if (padMode && fusionOuter != null) fusionOuter.post(this::applyFusionLayout);
         if (seasonEnded) showSequelEnd(false);
     }
 
@@ -2657,6 +2870,17 @@ public final class PlayerActivity extends Activity {
     private void showControlsTransition() {
         controlsShown = true;
         updateTitleVisibility();
+        if (padMode) {
+            /* Pad 没有进度条，迷你黄条无处可变：控件直接淡入，画面不留常驻进度条 */
+            ++controlTransitionToken;
+            controls.animate().cancel();
+            miniProgress.animate().cancel();
+            miniProgress.setVisibility(View.GONE);
+            controls.setVisibility(View.VISIBLE);
+            controls.setAlpha(0);
+            controls.animate().alpha(1).setDuration(180).start();
+            return;
+        }
         int token = ++controlTransitionToken;
         controls.animate().cancel();
         miniProgress.animate().cancel();
@@ -2695,6 +2919,23 @@ public final class PlayerActivity extends Activity {
         if (!controlsShown) return;
         controlsShown = false;
         updateTitleVisibility();
+        if (padMode) {
+            ++controlTransitionToken;
+            handler.removeCallbacks(hideControls);
+            handler.removeCallbacks(hideCenterToggle);
+            centerToggle.setVisibility(View.GONE);
+            controls.animate().cancel();
+            miniProgress.animate().cancel();
+            miniProgress.setVisibility(View.GONE);
+            controls.animate().alpha(0).setDuration(180)
+                    .withEndAction(() -> {
+                        if (!controlsShown) {
+                            controls.setVisibility(View.INVISIBLE);
+                            controls.setAlpha(1);
+                        }
+                    }).start();
+            return;
+        }
         int token = ++controlTransitionToken;
         handler.removeCallbacks(hideControls);
         handler.removeCallbacks(hideCenterToggle);
@@ -2801,7 +3042,14 @@ public final class PlayerActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        foreground = false;
+        /* Pad 画中画：进 PiP 也会走 onPause，但小窗里要继续播——
+           只存进度，不暂停播放器/弹幕/融合页。pipActive 在点按钮时已置位，
+           isInPictureInPictureMode 兜系统侧触发的情形。 */
+        boolean inPip = padMode && (pipActive
+                || (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode()));
+        foreground = inPip;
+        if (padMode && fusionWeb != null && !inPip) fusionWeb.onPause();
+        if (padEpisodeHint != null) padEpisodeHint.setVisibility(View.GONE);
         cancelPrefetch();
         switching = false;
         mediaLayer.animate().cancel();
@@ -2818,22 +3066,105 @@ public final class PlayerActivity extends Activity {
         closeCastPanel();
         closeDanmakuPanel();
         stopSeekPreview();
-        if (danmakuView != null) danmakuView.setAnimating(false);
-        if (player != null) { saveProgress(false); player.pause(); }
+        if (danmakuView != null && !inPip) danmakuView.setAnimating(false);
+        if (player != null) { saveProgress(false); if (!inPip) player.pause(); }
         super.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
         foreground = true;
+        if (padMode && fusionWeb != null) fusionWeb.onResume();
         updateSystemBars();
         if (danmakuView != null && player != null) danmakuView.setAnimating(player.isPlaying());
         maybePrepareNext();
     }
 
+    /* ================= Pad 画中画 =================
+       只在 Pad 包启用：manifest supportsPictureInPicture 只写在 pad 源集，
+       按钮只在 padMode 创建，下面所有分支手机/TV 都折掉。
+       进 PiP 时舞台撑满小窗、融合 WebView 藏起（applyFusionLayout 按
+       pipActive 走全屏同款几何）；点小窗回前台后按原融合/全屏状态复原。
+       不做 onUserLeaveHint 自动进 PiP：Gy 只要求按钮触发，按 Home 就该回桌面。 */
+    private void enterPadPip() {
+        if (!padMode || pipActive) return;
+        if (Build.VERSION.SDK_INT < 26
+                || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+            toast("这台设备不支持画中画");
+            return;
+        }
+        /* 先关浮层再进 PiP：小窗里留着选集/投屏面板只会挡画面 */
+        if (commentPanel != null) closeComments();
+        if (danmakuPanel != null) closeDanmakuPanel();
+        closeCastPanel();
+        closeSpeedPanel();
+        if (episodesOpen) closeEpisodes();
+        if (padEpisodeHint != null) padEpisodeHint.setVisibility(View.GONE);
+        pipActive = true;
+        try {
+            enterPictureInPictureMode(padPipParams());
+        } catch (Exception error) {
+            pipActive = false;
+            Log.w("HuangGuoPlayback", "enter PiP failed", error);
+            toast("画中画打开失败");
+        }
+    }
+
+    private PictureInPictureParams padPipParams() {
+        /* PiP 宽高比系统限制约 1:2.39 ~ 2.39:1，竖屏短剧 9:16 在限内；
+           极端比例钳到边界，画面 FIT 居中不裁切。 */
+        float aspect = Math.max(0.42f, Math.min(2.38f, fusionAspect));
+        PictureInPictureParams.Builder builder = new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(Math.round(aspect * 100), 100));
+        Rect rect = new Rect();
+        if (root != null && root.getGlobalVisibleRect(rect) && !rect.isEmpty())
+            builder.setSourceRectHint(rect);
+        if (Build.VERSION.SDK_INT >= 31) builder.setSeamlessResizeEnabled(true);
+        return builder.build();
+    }
+
+    @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration configuration) {
+        super.onPictureInPictureModeChanged(inPip, configuration);
+        if (!padMode) return;
+        pipActive = inPip;
+        if (inPip) {
+            /* 小窗只留画面：控件/标题/中心钮全收，舞台撑满（applyFusionLayout） */
+            handler.removeCallbacks(hideControls);
+            controlsShown = false;
+            if (controls != null) controls.setVisibility(View.INVISIBLE);
+            if (titleBar != null) titleBar.setVisibility(View.INVISIBLE);
+            if (centerToggle != null) centerToggle.setVisibility(View.GONE);
+            if (padEpisodeHint != null) padEpisodeHint.setVisibility(View.GONE);
+            if (miniProgress != null) miniProgress.setVisibility(View.GONE);
+        }
+        if (fusionOuter != null) fusionOuter.post(this::applyFusionLayout);
+        if (!inPip) {
+            /* 回前台：融合几何/控件排布按进 PiP 前的半屏或全屏状态复原，播放不断 */
+            updateControlLayout();
+            revealControls();
+        }
+    }
+
     private void handlePlayerBack() {
+        if (padMode && studioHost != null) { closeStudioWorks(); return; }
         if (commentPanel != null) { closeComments(); return; }
+        if (padMode && fusionDownloadSelecting && !fullscreenMode) {
+            fusionDownloadSelecting = false;
+            evalFusion("window.fusionExitDownload && window.fusionExitDownload()");
+            return;
+        }
         if (danmakuPanel != null) { closeDanmakuPanel(); return; }
+        if (padMode) {
+            /* Pad 返回链严格逐级：浮层（评论/下载选集/弹幕/投屏/倍速/选集）
+               先关浮层 → 全屏先退回融合半屏 → 半屏才退出回详情。
+               手机端全屏时一记返回同时关面板+退全屏，Pad 不沿用。 */
+            if (castPanel != null) { closeCastPanel(); return; }
+            if (speedPanel != null) { closeSpeedPanel(); return; }
+            if (episodesOpen) { closeEpisodes(); return; }
+            if (fullscreenMode) { setFullscreenMode(false); return; }
+            finish();
+            return;
+        }
         if (tvMode) {
             /* 面板 / 控件条先收，再退播放器 */
             if (tvEpPanel != null) { closeTvEpisodes(); showTvBar(); return; }
@@ -3501,6 +3832,14 @@ public final class PlayerActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true;
+        if (padMode && fusionWeb != null) {
+            fusionWeb.stopLoading();
+            fusionWeb.removeJavascriptInterface("FusionHost");
+            if (fusionOuter != null) fusionOuter.removeView(fusionWeb);
+            fusionWeb.destroy();
+            fusionWeb = null;
+        }
+        fusionWorker.shutdownNow();
         if (sequelTask != null) sequelTask.cancel(true);
         ++loadToken;
         cancelPrefetch();
@@ -3538,5 +3877,582 @@ public final class PlayerActivity extends Activity {
             if (player != null) player.release();
         }
         super.onDestroy();
+    }
+
+    /* ================= Pad 融合页（档 C，仅 BuildConfig.PAD） =================
+     * 形态对齐桌面 06-player：左视频舞台 + 右等高详情卡 + 下方选集面板（24 集/组）
+     * + 相关作品；竖屏剧舞台占满左栏高度、选集收进右栏滚动（桌面同理）；
+     * 竖屏窗口/窄分屏上下堆叠。评论仍是原生右侧抽屉（420dp），弹幕仍飘在舞台上。
+     * 右栏/选集/相关由 fusion.html 画（Pad assets 新增文件），与原生只经
+     * FusionHost 桥通信：点集走原 switchTo（standby 预取/续播/进度上报全复用），
+     * 下载直调 DownloadManager / NAS 转发链，不新增 MainActivity action。 */
+
+    private float guessFusionAspect() {
+        /* 首帧前先按内容猜舞台比例，视频尺寸一到 updateVideoGeometry 会纠正：
+           漫剧多为横屏，其余短剧默认竖屏 9:16。 */
+        String hint = String.valueOf(fusionDetail) + currentItem;
+        return hint.contains("漫剧") ? 16f / 9f : 9f / 16f;
+    }
+
+    private WebView buildFusionWebView() {
+        WebView web = new WebView(this);
+        web.setBackgroundColor(0xFF0E1116);
+        web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setDomStorageEnabled(true);
+        web.getSettings().setAllowFileAccess(true);
+        web.getSettings().setAllowFileAccessFromFileURLs(false);
+        web.getSettings().setAllowUniversalAccessFromFileURLs(false);
+        web.getSettings().setMediaPlaybackRequiresUserGesture(true);
+        web.getSettings().setTextZoom(100);
+        web.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        web.setLongClickable(false);
+        web.setHapticFeedbackEnabled(false);
+        web.addJavascriptInterface(new FusionBridge(), "FusionHost");
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                String url = request.getUrl() == null ? "" : request.getUrl().toString();
+                return !url.startsWith("file:///android_asset/");
+            }
+            @Override public boolean onRenderProcessGone(WebView view,
+                    android.webkit.RenderProcessGoneDetail detail) {
+                /* 右栏渲染进程没了也不能拖垮播放：舞台撑满退回纯播放器 */
+                Log.w("HuangGuo", "fusion webview render gone, fallback to plain player");
+                fusionFallback = true;
+                fusionReady = false;
+                applyFusionLayout();
+                updateControlLayout();
+                updateTitleVisibility();
+                return true;
+            }
+        });
+        web.loadUrl("file:///android_asset/fusion.html");
+        handler.postDelayed(() -> {
+            if (!fusionReady && !fusionFallback && !destroyed) {
+                Log.w("HuangGuo", "fusion page not ready in 5s, fallback to plain player");
+                fusionFallback = true;
+                applyFusionLayout();
+                updateControlLayout();
+                updateTitleVisibility();
+            }
+        }, 5000);
+        return web;
+    }
+
+    /** 按窗口尺寸 + 视频比例算舞台矩形，并把同一组几何发给 fusion.html 对齐占位。 */
+    private void applyFusionLayout() {
+        if (!padMode || fusionOuter == null || root == null || fusionWeb == null) return;
+        int outerW = fusionOuter.getWidth();
+        int outerH = fusionOuter.getHeight();
+        if (outerW <= 0 || outerH <= 0) {
+            fusionOuter.post(this::applyFusionLayout);
+            return;
+        }
+        float density = getResources().getDisplayMetrics().density;
+        float winW = outerW / density;
+        float winH = outerH / density;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) root.getLayoutParams();
+        if (fullscreenMode || fusionFallback || pipActive) {
+            lp.width = -1;
+            lp.height = -1;
+            lp.leftMargin = 0;
+            lp.topMargin = 0;
+            root.setLayoutParams(lp);
+            root.setClipToOutline(false);
+            fusionWeb.setVisibility(View.GONE);
+            fusionOuter.setBackgroundColor(Color.BLACK);
+            return;
+        }
+        fusionWeb.setVisibility(View.VISIBLE);
+        fusionOuter.setBackgroundColor(0xFF0E1116);
+        root.setClipToOutline(true);
+        float basePad = winW >= winH ? 16f : 12f;
+        float padLeft = Math.max(basePad, fusionLeftInset / density + 8f);
+        float padRight = Math.max(basePad, fusionRightInset / density + 8f);
+        float padTop = Math.max(basePad, fusionTopInset / density + 8f);
+        float padBottom = Math.max(basePad, fusionBottomInset / density + 8f);
+        float availW = Math.max(200f, winW - padLeft - padRight);
+        float availH = Math.max(200f, winH - padTop - padBottom);
+        float gap = 14f;
+        float aspect = Math.max(0.3f, Math.min(3f, fusionAspect));
+        String mode;
+        float stageW;
+        float stageH;
+        float stageX = padLeft;
+        if (winW < winH || availW < 560f) {
+            mode = "stack";
+        } else if (aspect >= 1.05f) {
+            mode = "below";
+        } else {
+            mode = "side";
+            if (availW - availH * aspect - gap < 330f) mode = "stack";
+        }
+        if ("below".equals(mode)) {
+            /* 横屏剧（桌面截图形态）：左视频 + 右等高详情卡，下方通栏选集 */
+            stageW = Math.min(availW * 0.54f, 680f);
+            stageH = stageW / aspect;
+            float maxH = availH * 0.62f;
+            if (stageH > maxH) { stageH = maxH; stageW = stageH * aspect; }
+        } else if ("side".equals(mode)) {
+            /* 竖屏剧：舞台占满左栏高度，右栏详情+选集+相关整列滚动 */
+            stageH = availH;
+            stageW = stageH * aspect;
+        } else {
+            /* 竖屏窗口 / 窄分屏：视频在上居中，详情选集在下滚动 */
+            stageW = Math.min(availW, 600f);
+            stageH = stageW / aspect;
+            float maxH = availH * 0.54f;
+            if (stageH > maxH) { stageH = maxH; stageW = stageH * aspect; }
+            stageX = padLeft + (availW - stageW) / 2f;
+        }
+        lp.width = dp(stageW);
+        lp.height = dp(stageH);
+        lp.leftMargin = dp(stageX);
+        lp.topMargin = dp(padTop);
+        root.setLayoutParams(lp);
+        if (fusionReady) {
+            try {
+                JSONObject geometry = new JSONObject()
+                        .put("mode", mode)
+                        .put("stageW", lp.width / density)
+                        .put("stageH", lp.height / density)
+                        /* padLeft 发页面边距不是舞台 X：stack 模式舞台居中靠 CSS
+                           justify-self:center 对齐，右栏仍应满宽 */
+                        .put("padLeft", padLeft)
+                        .put("padTop", lp.topMargin / density)
+                        .put("padRight", padRight)
+                        .put("padBottom", padBottom)
+                        .put("gap", gap);
+                String script = "window.fusionGeometry && window.fusionGeometry(" + geometry + ")";
+                if (!script.equals(fusionGeometrySent)) {
+                    fusionGeometrySent = script;
+                    evalFusion(script);
+                }
+            } catch (Exception ignored) { }
+        }
+    }
+
+    private void evalFusion(String script) {
+        if (!padMode || fusionWeb == null || destroyed) return;
+        runOnUiThread(() -> {
+            if (!destroyed && fusionWeb != null) fusionWeb.evaluateJavascript(script, null);
+        });
+    }
+
+    private JSONObject fusionStateJson() {
+        JSONObject state = new JSONObject();
+        try {
+            state.put("item", currentItem == null ? new JSONObject() : currentItem);
+            state.put("detail", fusionDetail == null
+                    ? (currentItem == null ? new JSONObject() : currentItem) : fusionDetail);
+            state.put("episodes", episodes == null ? new JSONArray() : episodes);
+            state.put("episode", currentEpisode);
+            state.put("bookmarked", currentId != null && store.hasBookmark(currentId));
+            state.put("danmakuOn", danmakuOn);
+            state.put("privateMode", ContentMode.PRIVATE.equals(ContentMode.get(this).active()));
+            state.put("aiQueue", isAiQueue());
+            state.put("source", ContentMode.get(this).active());
+            state.put("downloadForward", ContentMode.PRIVATE.equals(ContentMode.get(this).active())
+                    && ProxySettings.mode(this) == ProxySettings.MODE_BACKEND);
+        } catch (Exception ignored) { }
+        return state;
+    }
+
+    private void pushFusionState() {
+        if (!fusionReady) return;
+        evalFusion("window.fusionState && window.fusionState(" + fusionStateJson() + ")");
+    }
+
+    private void pushFusionPlayback() {
+        if (!padMode || !fusionReady) return;
+        try {
+            JSONObject playback = new JSONObject()
+                    .put("episode", currentEpisode)
+                    .put("bookmarked", currentId != null && store.hasBookmark(currentId))
+                    .put("danmakuOn", danmakuOn)
+                    .put("aiQueue", isAiQueue());
+            evalFusion("window.fusionPlayback && window.fusionPlayback(" + playback + ")");
+        } catch (Exception ignored) { }
+    }
+
+    /** 切集/连播/续作/AI 换作品后同步右栏；详情对不上当前剧时后台补拉。 */
+    private void onFusionSelectionChanged(String id) {
+        pushFusionPlayback();
+        if (id == null || id.isEmpty()) return;
+        if (fusionDetail == null || !id.equals(fusionDetail.optString("id"))) fetchFusionDetail(id);
+    }
+
+    private void fetchFusionDetail(String id) {
+        fusionWorker.execute(() -> {
+            try {
+                JSONObject detail = repository.detail(id);
+                detail.put("source", ContentMode.get(this).active());
+                runOnUiThread(() -> {
+                    if (destroyed || !id.equals(currentId)) return;
+                    fusionDetail = detail;
+                    JSONArray list = detail.optJSONArray("episodes");
+                    if ((episodes == null || episodes.length() == 0) && list != null) episodes = list;
+                    pushFusionState();
+                    fetchFusionExtras();
+                });
+            } catch (Exception error) {
+                Log.w("HuangGuo", "fusion detail failed: " + error.getMessage());
+            }
+        });
+    }
+
+    private void fetchFusionExtras() {
+        if (!fusionReady || currentId == null) return;
+        if (ContentMode.PRIVATE.equals(ContentMode.get(this).active())) return;
+        final String id = currentId;
+        final String title = currentItem == null ? "" : currentItem.optString("title");
+        fusionWorker.execute(() -> {
+            JSONObject extras = new JSONObject();
+            try {
+                extras.put("id", id);
+                try { extras.put("related", repository.related(id, title).optJSONArray("items")); }
+                catch (Exception ignored) { extras.put("related", new JSONArray()); }
+                /* 出品方走 cast 里 duty=出品方（与手机/详情页现行实现一致），
+                   旧 producer 接口已废弃不再调用。下发 studio{name,uid,encId,
+                   avatar,intro}，融合页胶囊据 uid/encId 决定可不可点。 */
+                try {
+                    JSONArray actors = repository.cast(id).optJSONArray("actors");
+                    JSONObject studio = null;
+                    if (actors != null) {
+                        for (int i = 0; i < actors.length(); i++) {
+                            JSONObject actor = actors.optJSONObject(i);
+                            if (actor != null && "出品方".equals(actor.optString("duty"))) {
+                                studio = actor;
+                                break;
+                            }
+                        }
+                    }
+                    extras.put("studio", studio == null ? JSONObject.NULL : studio);
+                } catch (Exception ignored) { extras.put("studio", JSONObject.NULL); }
+            } catch (Exception ignored) { }
+            runOnUiThread(() -> {
+                if (!destroyed && id.equals(currentId))
+                    evalFusion("window.fusionExtras && window.fusionExtras(" + extras + ")");
+            });
+        });
+    }
+
+    /* ---- Pad 出品方作品抽屉：融合页胶囊可点后走这里（cast-works），
+       形态对齐评论抽屉（右侧 420dp），点作品复用相关作品的换剧链。 ---- */
+    private void closeStudioWorks() {
+        if (studioHost == null) return;
+        if (fusionOuter != null) fusionOuter.removeView(studioHost);
+        studioHost = null;
+    }
+
+    private void showStudioWorks(JSONObject studio) {
+        if (!padMode || fusionOuter == null || studio == null) return;
+        closeStudioWorks();
+        String name = studio.optString("name");
+        String uid = studio.optString("uid");
+        String encId = studio.optString("encId");
+        studioHost = new FrameLayout(this);
+        studioHost.setElevation(dp(40));
+        View scrim = new View(this);
+        scrim.setBackgroundColor(0x40000000);
+        scrim.setOnClickListener(v -> closeStudioWorks());
+        studioHost.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(0xFF161A21);
+        panel.setPadding(dp(18), dp(16), dp(18), dp(16));
+        panel.setClickable(true);
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        TextView heading = label(name.isEmpty() ? "出品方" : name, 17, Color.WHITE);
+        heading.setTypeface(null, Typeface.BOLD);
+        heading.setSingleLine(true);
+        heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        header.addView(heading, new LinearLayout.LayoutParams(0, dp(36), 1));
+        TextView close = label("✕", 16, 0xFFC9C4B8);
+        close.setGravity(Gravity.CENTER);
+        close.setOnClickListener(v -> closeStudioWorks());
+        header.addView(close, new LinearLayout.LayoutParams(dp(40), dp(36)));
+        panel.addView(header);
+        TextView sub = label("出品作品", 12, 0xFF9AA3AD);
+        panel.addView(sub, new LinearLayout.LayoutParams(-1, dp(24)));
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        TextView status = label("正在加载…", 13, 0xFF9AA3AD);
+        status.setGravity(Gravity.CENTER);
+        list.addView(status, new LinearLayout.LayoutParams(-1, dp(64)));
+        scroll.addView(list);
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        int panelWidth = Math.min(dp(420), (int) (fusionOuter.getWidth() * 0.92f));
+        FrameLayout.LayoutParams panelParams = new FrameLayout.LayoutParams(
+                Math.max(dp(300), panelWidth), -1, Gravity.RIGHT);
+        studioHost.addView(panel, panelParams);
+        fusionOuter.addView(studioHost, new FrameLayout.LayoutParams(-1, -1));
+        fusionWorker.execute(() -> {
+            JSONArray works;
+            try { works = repository.castWorks(uid, encId).optJSONArray("works"); }
+            catch (Exception error) { works = null; }
+            final JSONArray result = works;
+            runOnUiThread(() -> {
+                if (destroyed || studioHost == null) return;
+                list.removeAllViews();
+                if (result == null || result.length() == 0) {
+                    TextView empty = label("暂无出品作品", 13, 0xFF9AA3AD);
+                    empty.setGravity(Gravity.CENTER);
+                    list.addView(empty, new LinearLayout.LayoutParams(-1, dp(64)));
+                    return;
+                }
+                for (int i = 0; i < result.length(); i++) {
+                    JSONObject work = result.optJSONObject(i);
+                    if (work == null || work.optString("seriesId").isEmpty()) continue;
+                    LinearLayout row = new LinearLayout(this);
+                    row.setGravity(Gravity.CENTER_VERTICAL);
+                    row.setPadding(0, dp(7), 0, dp(7));
+                    ImageView cover = new ImageView(this);
+                    cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    cover.setBackgroundColor(0xFF242A33);
+                    row.addView(cover, new LinearLayout.LayoutParams(dp(54), dp(72)));
+                    loadPoster(work, cover);
+                    LinearLayout texts = new LinearLayout(this);
+                    texts.setOrientation(LinearLayout.VERTICAL);
+                    TextView workTitle = label(work.optString("title"), 14, Color.WHITE);
+                    workTitle.setMaxLines(2);
+                    workTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    texts.addView(workTitle);
+                    String workSub = work.optString("subTitle");
+                    if (!workSub.isEmpty()) {
+                        TextView workSubView = label(workSub, 11, 0xFF9AA3AD);
+                        workSubView.setSingleLine(true);
+                        workSubView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                        texts.addView(workSubView);
+                    }
+                    LinearLayout.LayoutParams textsParams = new LinearLayout.LayoutParams(0, -2, 1);
+                    textsParams.leftMargin = dp(12);
+                    row.addView(texts, textsParams);
+                    row.setOnClickListener(v -> {
+                        closeStudioWorks();
+                        try {
+                            openFusionWork(new JSONObject()
+                                    .put("id", work.optString("seriesId"))
+                                    .put("title", work.optString("title"))
+                                    .put("cover", work.optString("cover")));
+                        } catch (Exception ignored) { }
+                    });
+                    list.addView(row, new LinearLayout.LayoutParams(-1, -2));
+                }
+            });
+        });
+    }
+
+    /** 相关作品/出品方作品共用：拉详情 → 换 episodes/queue → 按历史进度续播。 */
+    private void openFusionWork(final JSONObject picked) {
+        final String id = picked.optString("id");
+        if (id.isEmpty() || fusionOpeningRelated) return;
+        fusionOpeningRelated = true;
+        fusionWorker.execute(() -> {
+            try {
+                JSONObject detail = repository.detail(id);
+                JSONArray list = detail.optJSONArray("episodes");
+                if (list == null || list.length() == 0)
+                    throw new IllegalStateException("这部剧还没有分集");
+                detail.put("source", ContentMode.get(PlayerActivity.this).active());
+                runOnUiThread(() -> {
+                    fusionOpeningRelated = false;
+                    if (destroyed || isFinishing()) return;
+                    if (commentPanel != null) closeComments();
+                    JSONObject item = detail;
+                    if (item.optString("cover").isEmpty()) {
+                        try { item.put("cover", picked.optString("cover")); } catch (Exception ignored) { }
+                    }
+                    if (item.optString("title").isEmpty()) {
+                        try { item.put("title", picked.optString("title")); } catch (Exception ignored) { }
+                    }
+                    fusionDetail = detail;
+                    episodes = list;
+                    queue = new JSONArray().put(item);
+                    group = "";
+                    switchTo(new Selection(item, 0, sequelEpisode(item, list)));
+                    pushFusionState();
+                    fetchFusionExtras();
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    fusionOpeningRelated = false;
+                    toast("打开失败：" + error.getMessage());
+                });
+            }
+        });
+    }
+
+    /** fusion.html 的桥。只在 Pad 包被挂上；方法名经 proguard keepclassmembers 保住。 */
+    public final class FusionBridge {
+        @JavascriptInterface public String initialState() {
+            return fusionStateJson().toString();
+        }
+
+        @JavascriptInterface public void ready() {
+            runOnUiThread(() -> {
+                fusionReady = true;
+                fusionGeometrySent = "";
+                applyFusionLayout();
+                pushFusionState();
+                fetchFusionExtras();
+            });
+        }
+
+        @JavascriptInterface public void playEpisode(int number) {
+            runOnUiThread(() -> {
+                if (destroyed || currentItem == null || !hasEpisode(number)) return;
+                if (number == currentEpisode) { toast("正在播放第 " + number + " 集"); return; }
+                if (commentPanel != null) closeComments();
+                /* 与原生选集同一条路：saveProgress + standby 预取提升 + 续播位置全复用 */
+                switchTo(new Selection(currentItem, queueIndex, number));
+            });
+        }
+
+        @JavascriptInterface public void toggleBookmark() {
+            runOnUiThread(() -> {
+                if (currentItem == null) return;
+                try {
+                    boolean saved = store.toggleBookmark(currentItem);
+                    updateBookmarkButton();
+                    toast(saved ? "已加入收藏" : "已取消收藏");
+                    AccountService cloud = new AccountService(getApplicationContext(), store);
+                    if (cloud.isLoggedIn()) fusionWorker.execute(() -> {
+                        try { cloud.sync(); }
+                        catch (Exception error) { Log.w("HongGuo", "收藏稍后同步", error); }
+                    });
+                } catch (Exception error) { toast("收藏未保存，请重试"); }
+            });
+        }
+
+        @JavascriptInterface public void openComments() {
+            runOnUiThread(() -> toggleComments());
+        }
+
+        @JavascriptInterface public void toggleDanmaku() {
+            runOnUiThread(() -> {
+                danmakuOn = !danmakuOn;
+                saveDanmakuSettings();
+                applyDanmakuSettings();
+                if (danmakuOn) maybeFetchDanmaku(player == null ? 0 : player.getCurrentPosition());
+                pushFusionPlayback();
+                toast(danmakuOn ? "弹幕已开" : "弹幕已关");
+            });
+        }
+
+        @JavascriptInterface public void setDownloadSelecting(boolean selecting) {
+            fusionDownloadSelecting = selecting;
+        }
+
+        @JavascriptInterface public void back() {
+            runOnUiThread(() -> handlePlayerBack());
+        }
+
+        @JavascriptInterface public void requestCover(String url, int width) {
+            if (url == null || url.isEmpty()) return;
+            fusionWorker.execute(() -> {
+                String data = "";
+                try {
+                    data = CoverShrink.fit(repository.coverData(url), width > 0 ? width : 300);
+                } catch (Exception ignored) { }
+                evalFusion("window.fusionCover && window.fusionCover("
+                        + JSONObject.quote(url) + "," + JSONObject.quote(data) + ")");
+            });
+        }
+
+        @JavascriptInterface public void openStudioWorks(String studioJson) {
+            final JSONObject studio;
+            try { studio = new JSONObject(studioJson == null ? "{}" : studioJson); }
+            catch (Exception error) { return; }
+            runOnUiThread(() -> showStudioWorks(studio));
+        }
+
+        @JavascriptInterface public void openRelated(String itemJson) {
+            final JSONObject picked;
+            try { picked = new JSONObject(itemJson == null ? "{}" : itemJson); }
+            catch (Exception error) { return; }
+            openFusionWork(picked);
+        }
+        @JavascriptInterface public void download(String numbersJson) {
+            final JSONArray numbers;
+            try { numbers = new JSONArray(numbersJson == null ? "[]" : numbersJson); }
+            catch (Exception error) { return; }
+            if (numbers.length() == 0) return;
+            final JSONObject item = currentItem;
+            final JSONObject detail = fusionDetail;
+            final JSONArray episodeList = episodes;
+            fusionWorker.execute(() -> {
+                try {
+                    String source = ContentMode.get(PlayerActivity.this).active();
+                    String title = item == null ? "" : item.optString("title");
+                    String cover = item == null ? "" : item.optString("cover");
+                    String id = item == null ? "" : item.optString("id");
+                    String message;
+                    if (ContentMode.PRIVATE.equals(source)
+                            && ProxySettings.mode(PlayerActivity.this) == ProxySettings.MODE_BACKEND) {
+                        /* 私密 + 后端转发：与详情页同一条 NAS 转发链（NAS 下+转码，
+                           本机逐集拉回由主页 forwardTicker 驱动，返回后继续拉）。 */
+                        AccountService account = new AccountService(getApplicationContext(), store);
+                        if (!account.isLoggedIn()) throw new IllegalStateException("转发模式需要登录账号");
+                        String seriesId = detail == null ? id
+                                : detail.optString("seriesId", detail.optString("id", id));
+                        JSONObject body = new JSONObject()
+                                .put("source", "huangguo").put("title", title)
+                                .put("seriesId", seriesId).put("episodes", numbers)
+                                .put("cover", cover);
+                        JSONObject created = account.postJson("api/download/tasks", body);
+                        String nasTaskId = created.optJSONObject("task") == null
+                                ? created.optString("id")
+                                : created.optJSONObject("task").optString("id");
+                        if (nasTaskId.isEmpty())
+                            throw new IllegalStateException("NAS 未返回任务 id，请确认后端已更新");
+                        DownloadManager.get(PlayerActivity.this)
+                                .forwardPrepare(title, numbers, nasTaskId);
+                        message = "已提交下载 " + numbers.length() + " 集，NAS 转码后自动拉取到本机";
+                    } else {
+                        JSONArray resolved = new JSONArray();
+                        for (int i = 0; i < numbers.length(); i++) {
+                            int number = numbers.optInt(i, 0);
+                            if (number < 1) continue;
+                            String url = "";
+                            String key = "";
+                            if (!ContentMode.PRIVATE.equals(source) && episodeList != null) {
+                                for (int j = 0; j < episodeList.length(); j++) {
+                                    JSONObject meta = episodeList.optJSONObject(j);
+                                    if (meta != null && meta.optInt("number") == number
+                                            && !meta.optString("url").isEmpty()) {
+                                        url = meta.optString("url");
+                                        break;
+                                    }
+                                }
+                            }
+                            if (url.isEmpty()) {
+                                JSONObject data = repository.episode(id, number);
+                                url = data == null ? "" : data.optString("source");
+                                key = data == null ? "" : data.optString("key");
+                            }
+                            if (!url.startsWith("http://") && !url.startsWith("https://"))
+                                throw new IllegalStateException(
+                                        "第 " + number + " 集没有拿到有效的播放地址，请稍后重试");
+                            resolved.put(new JSONObject()
+                                    .put("index", number).put("url", url).put("key", key));
+                        }
+                        if (resolved.length() == 0)
+                            throw new IllegalStateException("没有可下载的分集");
+                        DownloadManager.get(PlayerActivity.this)
+                                .start(source, title, resolved, false, cover, "");
+                        message = "已开始下载 " + resolved.length() + " 集到本机";
+                    }
+                    fusionDownloadSelecting = false;
+                    evalFusion("window.fusionDownloadResult && window.fusionDownloadResult(true,"
+                            + JSONObject.quote(message) + ")");
+                } catch (Exception error) {
+                    String why = error.getMessage() == null ? "下载失败" : error.getMessage();
+                    evalFusion("window.fusionDownloadResult && window.fusionDownloadResult(false,"
+                            + JSONObject.quote(why) + ")");
+                }
+            });
+        }
     }
 }

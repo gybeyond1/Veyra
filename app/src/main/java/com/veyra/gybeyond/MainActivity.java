@@ -71,6 +71,9 @@ public final class MainActivity extends Activity {
     /* 4 条太紧：打开详情时 detail + 收藏状态 + 观看进度 + 片单同时进来就占满了，
        任何一条慢一点，后面的全排队。6 条既能并行又不至于把手机网络挤死。 */
     private final ExecutorService requests = Executors.newFixedThreadPool(6);
+    /* Pad 搜索联想专用单线程：私密源联想是全量搜索，串行跑且不占桥 6 线程池，
+       打字再快也只排一个，正式搜索/其它请求不受联想拖累。仅 PAD 路由进来。 */
+    private final ExecutorService suggestRequests = Executors.newSingleThreadExecutor();
     /* 后台自动网络任务（账号同步、设备心跳轮询、热更新检查、远程配置恢复）专用池。
        这些请求会打用户的后端，后端合并/忙碌时每个要占住线程 8~12 秒（读超时）。
        以前它们和前端 api('home')/api('library') 共用 requests 池，后端一卡就把
@@ -381,8 +384,15 @@ public final class MainActivity extends Activity {
            targetSdk 36 下系统不再调用 onBackPressed；而 tv.js 从头到尾没调过
            setBackEnabled，回调也就一直没注册。结果 BACK 落到系统默认行为，
            直接把 Activity finish 掉——表现就是"除了播放页，哪里按返回都退桌面"。
-           页面加载前就注册上，别等 JS。 */
-        if (liteBuild()) updateBackRegistration(true);
+           页面加载前就注册上，别等 JS。
+           Pad 同理且更进一步：回调常驻注册、永不注销（见 updateBackRegistration）。
+           手机端靠前端 setBackEnabled 在根层注销回调、换系统预测返回退出动画；
+           Pad 的要求是"只有首页根层才退出"，前端注册状态一旦与路由脱节
+           （漏调 updateBackEnabled、浮层没登记），侧滑就直接掉桌面。
+           常驻注册后每次返回都问前端 hgBack，根层返回 false 才退到桌面，
+           脱节最多是多问一次，永远不会误退。代价：根层侧滑没有系统退出动画，
+           直接 moveTaskToBack（状态保留，和手机根层返回同一落点）。 */
+        if (liteBuild() || BuildConfig.PAD) updateBackRegistration(true);
         hotHandler.postDelayed(this::hideSplash, 9000);
         startTextRelay();
         UiRefreshRate.apply(this, webView);
@@ -916,6 +926,9 @@ public final class MainActivity extends Activity {
     }
 
     private void updateBackRegistration(boolean enabled) {
+        /* Pad：回调常驻，前端 setBackEnabled(false) 不注销（理由见 onCreate）。
+           前端照常调用无害；是否消费返回只看 hgBack 的返回值。 */
+        if (BuildConfig.PAD && !enabled) return;
         if (Build.VERSION.SDK_INT < 33 || enabled == backRegistered) return;
         if (enabled) {
             if (Build.VERSION.SDK_INT >= 34) {
@@ -997,9 +1010,24 @@ public final class MainActivity extends Activity {
         /* 退出确认框开着的时候，返回键应该是"取消"，不是再弹一次 */
         if (exitDialog != null && exitDialog.isShowing()) { exitDialog.dismiss(); return; }
         if (webView == null) { finish(); return; }
-        String script = predictive
-                ? "window.hgPredictiveBackCommit ? window.hgPredictiveBackCommit() : (window.hgBack ? window.hgBack() : false)"
-                : "window.hgBack ? window.hgBack() : false";
+        /* 返回契约（手机/Pad 共用）：hgBack() 与 hgPredictiveBackCommit() 必须
+           同步返回 boolean——true=已消费（关浮层/退一层），false=已在根层、
+           原生才退到桌面。Pad 前端曾写成 function(){ window.hgBack(); } 不回传
+           结果，evaluateJavascript 拿到 undefined ≠ "true"，于是每一次侧滑
+           （预测返回）都被当成根层直接退桌面，这就是 Pad「侧滑总回桌面」的主因。
+           Pad 侧再加一层 fail-safe：commit 返回 undefined 时按已消费处理，
+           宁可根层侧滑暂时退不出去，也不能在详情/浮层里误退应用；
+           前端按契约 return window.hgBack() 后根层退出自动恢复。
+           手机端不加这层：手机 commit 在根层有意返回 undefined 走退出动画。 */
+        String script;
+        if (BuildConfig.PAD && predictive) {
+            script = "(function(){var f=window.hgPredictiveBackCommit||window.hgBack;"
+                    + "if(!f)return false;var r=f();return r===undefined?true:r;})()";
+        } else if (predictive) {
+            script = "window.hgPredictiveBackCommit ? window.hgPredictiveBackCommit() : (window.hgBack ? window.hgBack() : false)";
+        } else {
+            script = "window.hgBack ? window.hgBack() : false";
+        }
         webView.evaluateJavascript(script, result -> {
             if ("true".equals(result)) return;
             // 电视端返回不该直接掉到桌面：先弹确认，确认后连进程一起收掉，
@@ -1604,8 +1632,9 @@ public final class MainActivity extends Activity {
             repository = this.repository; store = this.store; account = this.account;
         }
         switch (action) {
-            // 电视端不下热更新包（见 HotUpdateManager.check），enabled 如实报 false；手机不变
-            case "hot-update-status": return hotUpdates.status().put("enabled", !BuildConfig.TV && !HotUpdateManager.INDEX.isEmpty());
+            // 电视端/Pad 首版不下热更新包（见 HotUpdateManager.check 的渠道隔离说明），
+            // enabled 如实报 false，Pad 设置页据此呈现「暂无热更新」而不是留死按钮；手机不变
+            case "hot-update-status": return hotUpdates.status().put("enabled", !BuildConfig.TV && !BuildConfig.PAD && !HotUpdateManager.INDEX.isEmpty());
             case "check-hot-update": return hotUpdates.check(true);
             case "apply-hot-update": runOnUiThread(this::applyPendingResources); return true;
             case "age-status": return ContentMode.PUBLIC.equals(mode.active()) || mode.adultConfirmed();
@@ -1950,7 +1979,10 @@ public final class MainActivity extends Activity {
             case "search": {
                 String term = args.optString("query").trim();
                 JSONObject result = repository.search(term, args.optBoolean("suggest"));
-                store.saveCache("search:" + term, result);
+                /* Pad：联想 8 条不许覆盖正式搜索缓存，否则下次同词先闪 8 条再等全量 */
+                if (!(BuildConfig.PAD && args.optBoolean("suggest"))) {
+                    store.saveCache("search:" + term, result);
+                }
                 return result;
             }
             case "detail": {
@@ -1971,6 +2003,8 @@ public final class MainActivity extends Activity {
             }
             // 详情页/播放页的四块附加内容（只读，失败由前端降级成「暂无」）
             case "related": return repository.related(args.optString("id"), args.optString("title"));
+            // producer/producer-works 已废弃：新前端（手机/TV/Pad）一律走 cast 出品方，
+            // 桥 action 仅保留给旧热更新前端兼容，勿再新增调用。
             case "producer": return repository.producer(args.optString("id"));
             case "producer-works": return repository.producerWorks(args.optString("name"),
                     args.optString("mediaId"), Math.max(1, args.optInt("page", 1)));
@@ -2401,7 +2435,10 @@ public final class MainActivity extends Activity {
         };
 
         @JavascriptInterface public void request(String requestId, String action, String argsText) {
-            ExecutorService executor = "cached".equals(action) ? localRequests
+            boolean padSuggest = BuildConfig.PAD && "search".equals(action)
+                    && argsText != null && argsText.contains("\"suggest\":true");
+            ExecutorService executor = padSuggest ? suggestRequests
+                    : "cached".equals(action) ? localRequests
                     : ("cover".equals(action) || "avatar".equals(action)) ? coverRequests : requests;
             executor.execute(() -> {
                 try {

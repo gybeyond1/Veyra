@@ -102,7 +102,11 @@ public class BingeActivity extends Activity {
         getWindow().setNavigationBarColor(Color.TRANSPARENT);
         if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
         if (Build.VERSION.SDK_INT >= 30) getWindow().setDecorFitsSystemWindows(false);
-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        // Pad 不锁竖屏：横屏是 Pad 刷剧主形态，锁 PORTRAIT 会被 Android 12L
+        // 降级成兼容窗口（一列竖条 + 两侧黑边），与 MainActivity/BingeEngine
+        // 「方向交给系统」的结论一致。BuildConfig.PAD 是编译期常量，手机包
+        // PAD=false 恒执行下面这行，行为逐字不变。
+        if (!BuildConfig.PAD) setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
         try {
             repository = new DualContentRepository(this);
             store = new AppStore(this);
@@ -628,8 +632,11 @@ public class BingeActivity extends Activity {
             }
 
             @Override public void onVideoSizeChanged(VideoSize size) {
-                // 竖屏铺满裁切，横屏按比例完整显示
-                playerView.setResizeMode(size.width > 0 && size.width > size.height
+                // 竖屏铺满裁切，横屏按比例完整显示。
+                // Pad 例外恒 FIT：横屏窗口里竖屏视频走 ZOOM 会按宽铺满、上下
+                // 大幅裁切；FIT 居中 + 两侧暗场才是 Pad 舞台形态（与 BingeEngine
+                // 横屏保比例、PlayerActivity 恒 FIT 一致）。手机 PAD=false 不变。
+                playerView.setResizeMode(BuildConfig.PAD || (size.width > 0 && size.width > size.height)
                         ? AspectRatioFrameLayout.RESIZE_MODE_FIT
                         : AspectRatioFrameLayout.RESIZE_MODE_ZOOM);
                 // 横屏视频：海报切换为高斯模糊暗化背景，视频两侧不再露出杂乱的裁切海报

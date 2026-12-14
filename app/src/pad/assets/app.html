@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+  <meta name="color-scheme" content="dark">
+  <title>Veyra Pad</title>
+  <!-- Veyra Pad：桌面形态移植（恒深色 + 每日壁纸底 + 透明悬浮顶栏 + 无限单墙）。
+       色板与规格对齐桌面渲染层（#0e1116 / 青 #12b8a6 / 金 #d9a441），pad.css 自带 token，
+       不再依赖 sunny-theme。main/assets 的 runtime.js / hot-runtime.js / intro.js /
+       vendor/qrcode.js 由 flavor assets 合并 main 后同目录可用，Pad 热更新关闭。 -->
+  <link rel="stylesheet" href="pad.css">
+  <!-- 冷启动刷剧记忆：上次停在刷剧 → 首帧垫海报，防闪传统首页（同手机语义）。
+       veyra.binge.v2 存 {on,source,index}，剧单在 veyra.binge.pool.v2。 -->
+  <script>
+  (function () {
+    try {
+      var pref = JSON.parse(localStorage.getItem('veyra.binge.v2') || 'null');
+      if (!pref || !pref.on) return;
+      var pool = JSON.parse(localStorage.getItem('veyra.binge.pool.v2') || 'null');
+      var items = pool && pool.items;
+      if (!items || !items.length) return;
+      var i = Math.max(0, Math.min(pref.index || 0, items.length - 1));
+      var cover = items[i] && items[i].cover;
+      var root = document.documentElement;
+      root.setAttribute('data-binge-boot', '1');
+      if (cover) root.style.setProperty('--binge-boot-cover', 'url("' + String(cover).replace(/["\\]/g, '') + '")');
+      var el = document.createElement('div');
+      el.id = 'binge-boot-cover';
+      el.setAttribute('aria-hidden', 'true');
+      document.addEventListener('DOMContentLoaded', function () {
+        document.body.insertBefore(el, document.body.firstChild);
+      });
+    } catch (e) { }
+  })();
+  </script>
+</head>
+<body>
+  <div id="app" data-route="home">
+    <!-- 每日壁纸底（桌面式）：旧图垫底、新图 700ms 交叉淡入，mask 压暗。
+         只在墙路由（home/category/search/listing）透出，其余页面纯深底。 -->
+    <div id="wallpaper" aria-hidden="true">
+      <div class="wallpaper-layer wallpaper-prev"></div>
+      <div class="wallpaper-layer wallpaper-cur"></div>
+      <div class="wallpaper-mask"></div>
+    </div>
+    <!-- 桌面式透明悬浮顶栏：只属于首页（home），内容从栏下穿过；
+         其余路由（category/search/listing/tags/campaign/library/detail）一律不显示；
+         品牌 + 搜索胶囊 + 源标签 + 历史图标（我的，下载角标金色）
+         + 分类胶囊（全部/当前分类，Gy 2026-12-14 要求固定在刷剧旁常驻）
+         + 刷剧胶囊（Pad 独有保留）。分类菜单锚定顶栏右上、随按钮新位置弹出。
+         设置入口是左下角 76px 孤头像；深页收顶栏、无返回钮，靠侧滑返回。 -->
+    <header id="masthead">
+      <div class="mast-brand">
+        <img class="mast-logo" src="veyra-logo.png" alt="Veyra">
+        <span class="mast-word">Veyra</span>
+      </div>
+      <form id="search-form" role="search">
+        <svg class="search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg>
+        <input id="search-input" type="search" placeholder="搜索剧名，回车" autocomplete="off" aria-label="搜索剧名">
+        <button id="search-clear" type="button" aria-label="清除搜索" hidden>✕</button>
+        <button id="search-scan" type="button" aria-label="扫码登录其它设备" title="扫码登录">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M4 12h16"/></svg>
+        </button>
+        <button id="search-cancel" type="button" hidden>取消</button>
+      </form>
+      <button id="search-toggle" type="button" aria-label="搜索">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg>
+      </button>
+      <button id="source-capsule" type="button" aria-label="切换内容源" aria-haspopup="true" aria-expanded="false">
+        <span id="source-dot" aria-hidden="true"></span>
+        <span id="source-capsule-text">公开 · 红果</span>
+        <span class="source-arrow" aria-hidden="true">▾</span>
+      </button>
+      <button id="my-btn" type="button" aria-label="我的（历史、收藏与下载）" title="我的">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/><path d="M12 7v5l3 2"/></svg>
+        <i id="my-download-badge" hidden></i>
+      </button>
+      <div id="cat-bar" class="cat-bar" hidden>
+        <button id="cat-trigger" type="button" class="cat-trigger" data-cat-toggle="1"
+          aria-haspopup="true" aria-expanded="false" aria-label="选择分类">
+          <span id="cat-trigger-label">全部</span>
+          <span class="cat-arrow" aria-hidden="true">▾</span>
+        </button>
+        <div id="cat-menu" class="cat-menu" hidden></div>
+      </div>
+      <button id="binge-btn" type="button" aria-label="刷剧模式" hidden>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 3 4 4-4 4"/><path d="M21 7H7"/><path d="m7 21-4-4 4-4"/><path d="M3 17h14"/></svg>
+        <span>刷剧</span>
+      </button>
+    </header>
+    <div id="source-pop" hidden></div>
+    <!-- 左下角孤头像：76px + 金环（管理员）+ 底部半悬角色签，点开设置；
+         「设置」标签只在按压/聚焦时滑出，不常显（桌面 hover 等价物）。 -->
+    <button id="account-avatar" class="avatar-dock" type="button" aria-label="打开设置">
+      <span class="dock-avatar">
+        <img class="account-avatar-default" src="user.svg" alt="">
+        <img id="account-avatar-image" alt="" hidden>
+        <span id="account-role-badge" hidden></span>
+        <i id="settings-update-dot" hidden></i>
+      </span>
+      <span class="dock-label">设置</span>
+    </button>
+    <div id="search-suggest" hidden></div>
+    <main id="scroll"><div id="content"></div></main>
+
+    <!-- 刷剧舞台：原生视频层垫在透明 WebView 后，这里只画信息卡与退出/位置。 -->
+    <div id="binge" hidden>
+      <button id="binge-exit" type="button">✕ 退出刷剧</button>
+      <span id="binge-pos" hidden></span>
+      <div class="binge-card" id="binge-card">
+        <div class="binge-main">
+          <div class="binge-poster-box" id="binge-poster-box" hidden><img id="binge-poster" alt=""></div>
+          <div class="binge-copy">
+            <h2 class="binge-title" id="binge-title"></h2>
+            <p class="binge-desc" id="binge-desc"></p>
+          </div>
+        </div>
+        <div class="binge-actions">
+          <button class="binge-detail" id="binge-detail-btn" type="button">查看详情</button>
+          <button class="binge-full" id="binge-full-btn" type="button">观看全集</button>
+        </div>
+      </div>
+      <div class="binge-msg" id="binge-msg" hidden></div>
+    </div>
+
+    <div id="toast-host" role="status" aria-live="polite"></div>
+
+    <!-- 登录舞台 -->
+    <div id="auth-overlay" hidden>
+      <div class="auth-bg" aria-hidden="true"><div class="auth-bg-wall" id="auth-bg-wall"></div><div class="auth-bg-shade"></div></div>
+      <div class="auth-scroll">
+        <div class="auth-brand">
+          <div class="auth-brand-title"><img src="veyra-logo.png" alt="Veyra" class="auth-brand-logo"><h1>veyra 短剧聚合平台</h1></div>
+          <p class="auth-brand-sub">短剧与漫剧，一处聚合</p>
+          <div class="auth-posters" id="auth-posters">
+            <div class="pst p0"><img src="login-poster-0.jpg" alt=""></div>
+            <div class="pst p1"><img src="login-poster-1.jpg" alt=""></div>
+            <div class="pst p2"><img src="login-poster-2.jpg" alt=""></div>
+            <div class="pst p3"><img src="login-poster-3.jpg" alt=""></div>
+            <div class="pst p4"><img src="login-poster-4.jpg" alt=""></div>
+            <div class="pst p5"><img src="login-poster-5.jpg" alt=""></div>
+            <div class="pst p6"><img src="login-poster-6.jpg" alt=""></div>
+          </div>
+          <div class="auth-feats">
+            <span class="auth-feat">海量短剧</span>
+            <span class="auth-feat">智能聚合</span>
+            <span class="auth-feat">极速播放</span>
+          </div>
+        </div>
+        <section class="auth-panel" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+          <h2 id="auth-title">登录 Veyra</h2>
+          <p id="auth-subtitle" hidden></p>
+          <div id="auth-landing">
+            <div id="tv-login">
+              <div id="tv-login-code" class="tv-login-code" hidden></div>
+              <button id="tv-login-start" class="auth-submit" type="button">显示登录二维码</button>
+              <button id="tv-login-refresh" class="auth-mini-link" type="button" hidden>换一个二维码</button>
+              <p id="tv-login-note" class="tv-login-note" hidden></p>
+            </div>
+            <div class="auth-landing-acts">
+              <button id="act-login" class="auth-submit" type="button">登录</button>
+              <button id="act-register-top" class="auth-submit" type="button">注册</button>
+            </div>
+          </div>
+          <div id="auth-form-wrap" hidden>
+            <form id="auth-form">
+              <label for="auth-server">服务器地址</label><input id="auth-server" name="server" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="https://你的后端地址:端口">
+              <label for="auth-username">账号</label><input id="auth-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="24" required placeholder="字母、数字或下划线">
+              <label for="auth-password">密码</label><input id="auth-password" name="password" type="password" autocomplete="current-password" required placeholder="不限长度">
+              <label for="auth-code" id="auth-code-label" hidden>动态码</label><input id="auth-code" name="code" autocomplete="off" maxlength="6" placeholder="6 位动态码" hidden>
+              <p id="auth-error" class="auth-error" role="alert" hidden></p>
+              <button id="auth-submit" class="auth-submit" type="submit" aria-live="polite">登录</button>
+            </form>
+            <button id="auth-to-register" class="auth-mini-link" type="button" hidden>还没有账号？注册</button>
+          </div>
+          <p class="auth-footnote">忘记密码请联系管理员重置。</p>
+          <div class="auth-contact">遇到问题？<button type="button" class="auth-contact-link" data-open-url="https://github.com/gybeyond1/Veyra/issues">联系开发者</button></div>
+          <div class="auth-ver" id="auth-ver">veyra</div>
+        </section>
+      </div>
+    </div>
+
+    <!-- 私密动态码 -->
+    <div id="unlock-overlay" class="pop-scrim" hidden>
+      <section class="pop-panel pop-narrow" role="dialog" aria-modal="true" aria-labelledby="unlock-title">
+        <h2 id="unlock-title">验证动态码</h2>
+        <form id="unlock-form">
+          <label class="field-label" for="unlock-password">动态码</label>
+          <input id="unlock-password" class="field-input otp-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="输入 6 位动态码" required>
+          <p id="unlock-error" class="auth-error" role="alert" hidden></p>
+          <p class="pop-note">动态码每 30 秒更换，从后端状态页获取</p>
+          <button class="btn-primary btn-block" type="submit">进入</button>
+        </form>
+      </section>
+    </div>
+
+    <!-- 通用确认 -->
+    <div id="confirm-overlay" class="pop-scrim" hidden>
+      <section class="pop-panel pop-narrow" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+        <h2 id="confirm-title"></h2>
+        <p id="confirm-message" class="pop-note"></p>
+        <div class="pop-buttons"><button id="confirm-cancel" class="btn-secondary" type="button">取消</button><button id="confirm-accept" class="btn-danger" type="button">清空</button></div>
+      </section>
+    </div>
+
+    <!-- 合并选项 -->
+    <div id="merge-overlay" class="pop-scrim" hidden>
+      <section class="pop-panel pop-narrow" role="dialog" aria-modal="true" aria-labelledby="merge-title">
+        <h2 id="merge-title">合并</h2>
+        <p id="merge-message" class="pop-note"></p>
+        <label class="check-row"><input type="checkbox" id="merge-keep"><span>合并后保留分集<em>不勾选＝合并完删掉分集、只留整季成品，省空间；之后不能再追加或重新合并</em></span></label>
+        <div class="pop-buttons"><button id="merge-cancel" class="btn-secondary" type="button">取消</button><button id="merge-accept" class="btn-primary" type="button">开始合并</button></div>
+      </section>
+    </div>
+
+    <!-- 下载发起（选集 → 选目标） -->
+    <div id="download-overlay" class="pop-scrim" hidden>
+      <section class="pop-panel pop-wide" role="dialog" aria-modal="true" aria-labelledby="download-title">
+        <h2 id="download-title">下载</h2>
+        <div id="download-sheet"></div>
+      </section>
+    </div>
+
+    <!-- 演员 / 出品方作品（深色中央浮层） -->
+    <div id="cast-overlay" class="pop-scrim" hidden>
+      <section class="pop-panel pop-cast" role="dialog" aria-modal="true" aria-labelledby="cast-title">
+        <div class="cast-head"><img id="cast-detail-avatar" alt=""><div><h2 id="cast-title"></h2><span id="cast-detail-duty"></span></div><button type="button" class="pop-close cast-close" data-close-cast="1" aria-label="关闭">✕</button></div>
+        <p id="cast-detail-intro"></p>
+        <h3 class="cast-works-title">参演作品</h3>
+        <div id="cast-detail-works"></div>
+      </section>
+    </div>
+
+    <!-- 系列合集（深色中央浮层，带返回栈，JS 填充） -->
+    <div id="group-overlay" class="pop-scrim" hidden>
+      <section class="pop-panel pop-cast" role="dialog" aria-modal="true" id="group-panel"></section>
+    </div>
+
+    <!-- 版本更新 -->
+    <div id="update-overlay" class="pop-scrim" hidden>
+      <section class="pop-panel pop-narrow" role="dialog" aria-modal="true" aria-labelledby="update-title">
+        <h2 id="update-title">发现新版本</h2>
+        <p id="update-version" class="pop-note"></p>
+        <div id="update-notes" hidden></div>
+        <div id="update-progress" hidden><div class="update-progress-label"><span>正在下载安装包</span><strong id="update-percent">0%</strong></div><div class="update-track"><i id="update-fill"></i></div></div>
+        <div class="pop-buttons"><button id="update-later" class="btn-secondary" type="button">取消</button><button id="update-download" class="btn-primary" type="button">立即下载</button></div>
+      </section>
+    </div>
+  </div>
+
+  <!-- 年龄确认（整屏舞台） -->
+  <div id="age-gate" hidden>
+    <div class="age-panel" role="dialog" aria-modal="true" aria-labelledby="age-title">
+      <div class="age-symbol">18+</div>
+      <h1 id="age-title">请确认你的年龄</h1>
+      <p>本应用展示成人内容，仅供已达到所在地法定年龄的用户使用。</p>
+      <button id="age-confirm" class="btn-primary btn-block" type="button">我已年满 18 周岁</button>
+      <button id="age-exit" class="btn-secondary btn-block" type="button">返回公开内容</button>
+    </div>
+  </div>
+
+  <!-- 脚本顺序：main 公共件（runtime/hot/intro/qrcode）→ Pad 核心 → 页面 → 下载 → 设置 → 刷剧 → 主分发。
+       前端零 fetch，一切经 AndroidHost 桥（CSP connect-src 'none'）。 -->
+  <script src="runtime.js"></script>
+  <script src="intro.js"></script>
+  <script src="hot-runtime.js"></script>
+  <script src="vendor/qrcode.js"></script>
+  <script src="pad-core.js"></script>
+  <script src="pad-pages.js"></script>
+  <script src="pad-downloads.js"></script>
+  <script src="pad-settings.js"></script>
+  <script src="pad-binge.js"></script>
+  <script src="pad-main.js"></script>
+</body>
+</html>
