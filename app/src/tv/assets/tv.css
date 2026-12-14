@@ -1073,35 +1073,7 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
    让海报视觉大小跟主墙接近（主墙 8→浮层 6，4→3），见 tv.js wallColsFor。 */
 .producer-grid{grid-template-columns:repeat(var(--producer-cols,6),minmax(0,1fr))}
 
-/* 系列卡角标：封面左下角写「共 N 季」，跟榜单名次角标同位置 */
-.card .art .badge.is-season{
-  background:linear-gradient(180deg,#ffd76a,#eda21a);color:#2b1d04;
-  font-size:1.4rem;font-weight:700;
-}
-/* 季列表浮层：电视上一部剧 16 季，摆成左右滑的卡组很难点到，
-   改成一张卡点开、季号平铺，遥控器四向走 */
-.season-layer{
-  position:fixed;left:0;right:0;top:0;bottom:0;z-index:60;
-  display:flex;align-items:center;justify-content:center;background:rgba(6,7,9,.72);
-}
-.season-pop{
-  width:78rem;max-height:78vh;overflow:auto;padding:3.2rem 3.6rem;
-  border-radius:1.6rem;background:var(--panel-strong,#15171a);box-shadow:0 3rem 8rem rgba(0,0,0,.5);
-}
-.season-pop h2{font-size:2.8rem;margin:0 0 2rem;line-height:1.3}
-.season-pop h2 span{font-size:1.8rem;color:var(--muted);margin-left:1.2rem;font-weight:400}
 .season-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-column-gap:1.2rem;grid-row-gap:1.2rem}
-.season-item{
-  display:flex;flex-direction:column;align-items:flex-start;justify-content:center;
-  height:7.2rem;padding:0 1.6rem;border-radius:1rem;background:var(--chip-bg);color:var(--text);text-align:left;
-}
-.season-item strong{font-size:1.9rem;font-weight:700}
-.season-item small{font-size:1.5rem;color:var(--muted);margin-top:.4rem}
-.season-item.is-focused{
-  background:var(--accent);color:var(--accent-ink);
-  box-shadow:0 0 0 .4rem var(--halo),0 0 0 .8rem var(--focus);
-}
-.season-item.is-focused small{color:var(--accent-ink);opacity:.75}
 
 
 /* ---------------- 预约上线气泡（右上角，7 秒自动收起） ----------------
@@ -1235,7 +1207,7 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 /* 老内核禁区复刻：inset / min() / vw / vh / aspect-ratio 一律不用。
    .cast-layer 早期写 inset:0，老电视 WebView(Chrome 61) 不认 -> 没有定位锚点、
    宽高塌成 0 -> 面板根本看不见，但 DOM 和焦点还在，能盲操点进作品（用户实测现象）。
-   改回四边显式定位，跟 .season-layer / .producer-layer 一致，老内核必定撑满。
+   改回四边显式定位，跟 .producer-layer 一致，老内核必定撑满。
    面板宽度也别用 min(92vw,86rem)（min/vw 会让整条声明失效），固定 86rem 即可。 */
 .cast-layer{position:fixed;left:0;right:0;top:0;bottom:0;z-index:90;display:flex;align-items:center;justify-content:center;background:rgba(6,8,10,.82)}
 .cast-panel{width:86rem;max-width:92%;max-height:88%;overflow:auto;padding:3rem 3.4rem;border-radius:1.8rem;background:var(--dock,#181b22);color:var(--text);box-shadow:0 2rem 5rem #0008}
@@ -1259,7 +1231,7 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
    之前 inline-block + 固定 13rem 宽，5 张只占 650px、右边空 78px（用户说「贴着左边，
    右边还有一截」）。改成 5 列 grid：列宽 1fr 自动平分作品区(约 792px)，卡片铺满整行、
    间距均匀，右边不再留白。老内核只认 grid-column-gap（不用 flex gap），项目里
-   .season-grid/.producer-grid 已用同款 grid，兼容性有先例。 */
+   .producer-grid 已用同款 grid，兼容性有先例。 */
 .cast-works.has-works{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));grid-column-gap:1.6rem;grid-row-gap:1.6rem}
 .cast-work{display:block;width:100%;margin:0;border:0;background:none;color:var(--text);padding:0;text-align:left;cursor:pointer;border-radius:.4rem}
 /* aspect-ratio 是 Chrome 88+ 才有的，老内核不认 -> 图片高度塌成 0 -> 作品卡又变看不见。

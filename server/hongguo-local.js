@@ -482,46 +482,7 @@ async function danmaku(seriesId, episodeId, start, duration) {
   return { items, nextMS: end, durationMS: duration };
 }
 
-/* ---------------- 制作方 / 相关作品：对齐手机端 HongguoApi，全本地签名 ---------------- */
-const SITE = 'https://hongguoduanju.com';
-/** 官网 HTTPS GET（制作方作品走官网搜索，返回可直接显示的 JPEG 封面） */
-function siteGetText(url, timeoutMs = 9000) {
-  return new Promise((resolve) => {
-    try {
-      const req = https.get(new URL(url), {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36',
-          'Referer': SITE + '/',
-          'Accept': 'application/json, text/plain, */*',
-        },
-        timeout: timeoutMs,
-      }, res => {
-        const chunks = [];
-        res.on('data', c => chunks.push(c));
-        res.on('end', () => {
-          let buf = Buffer.concat(chunks);
-          if ((res.headers['content-encoding'] || '').includes('gzip')) {
-            try { buf = zlib.gunzipSync(buf); } catch (e) { /* 原样 */ }
-          }
-          resolve(res.statusCode >= 200 && res.statusCode < 300 ? buf.toString('utf8') : '');
-        });
-      });
-      req.on('error', () => resolve(''));
-      req.on('timeout', () => { req.destroy(); resolve(''); });
-    } catch (e) { resolve(''); }
-  });
-}
-/** 署名/标题归一化：去空白 + 小写（对齐 Java normalize） */
-function normText(t) { return String(t || '').replace(/\s+/g, '').toLowerCase(); }
-/** 封面：官网搜索给的是 byteimg JPEG，直接用；HEIC 签名图跳过（桌面端 Chromium 解不了） */
-function siteCover(video) {
-  const names = ['cover', 'series_cover', 'cover_url', 'series_cover_url', 'thumb_url', 'horizontal_cover', 'poster', 'image'];
-  for (const n of names) {
-    const raw = video && video[n];
-    if (typeof raw === 'string' && raw && !/\.heic/i.test(raw)) return raw;
-  }
-  return '';
-}
+/* ---------------- 相关作品：对齐手机端 HongguoApi，全本地签名 ---------------- */
 const EXTRA_HOSTS = [
   'https://api5-normal-sinfonlinec.fqnovel.com',
   'https://api5-normal-hl.fqnovel.com',
@@ -536,28 +497,6 @@ function extraValues(bookId, from) {
   if (bookId) v.book_id = String(bookId);
   if (from) v.from = from;
   return v;
-}
-/** 制作方：multi-detail 批量详情里取 author / media_id（与手机端同接口同签名） */
-async function producer(seriesId) {
-  const values = extraValues(seriesId, '');
-  values.book_type = '2';
-  for (const host of EXTRA_HOSTS) {
-    try {
-      const signed = V5.sign(host + '/reading/bookapi/multi-detail/v1/', values, null, Date.now());
-      const headers = { ...signed.headers, 'User-Agent': V5.APP_UA, 'Accept': 'application/json' };
-      const text = await getText(signed.url, headers);
-      if (!text) continue;
-      const root = JSON.parse(text);
-      if (Number(root.code ?? -1) !== 0) continue;
-      const rows = Array.isArray(root.data) ? root.data : [];
-      const row = rows.find(r => String(r && r.book_id) === String(seriesId)) || rows[0];
-      const name = String((row && row.author) || '').trim();
-      if (!name) continue;
-      const media = String((row && row.media_id) || '');
-      return { name, mediaId: /^[1-9][0-9]{0,29}$/.test(media) ? media : '' };
-    } catch (e) { /* 换域名 */ }
-  }
-  return null;
 }
 /** 相关作品：plan 接口的「相关作品」格（show_type 547），解析成卡片列表 */
 async function related(seriesId) {
@@ -603,113 +542,9 @@ async function related(seriesId) {
   }
   return [];
 }
-/** 制作方作品：搜索制作方名字，逐条用 multi-detail 核对 media_id 相同才算同一个制作方 */
-/**
- * 制作方作品：对齐 Java HongguoApi.producerWorks。
- * 关键修正（之前"找不到其他作品"的根因）：
- *  1) 候选走官网 /api/search/result（searchList，封面是 byteimg JPEG），不是 api5 search/tab（命中率低、HEIC）；
- *  2) 一次翻多页并行拉（窗口 3 页），命中率才够；
- *  3) 按制作方署名归一化匹配（不是匹配剧名），有 media_id 时两边都给了才要求相等；
- *  4) 封面优先用官网搜索那张 JPEG，multi-detail 的 HEIC 签名图不要。
- */
-async function producerWorks(name, mediaId, page = 1) {
-  if (!name) return { items: [], hasMore: false };
-  const WINDOW = 6; // 一「页」背后并行拉 6 个官网搜索页（实测 3 页常命不中，6 页能凑够）
-  const first = (Math.max(1, page) - 1) * WINDOW + 1;
-  const pages = await Promise.all(
-    Array.from({ length: WINDOW }, (_, i) =>
-      siteGetText(`${SITE}/api/search/result?query=${encodeURIComponent(name)}&page=${first + i}`),
-    ),
-  );
-  // 解析候选：genre 203 真人短剧 / 205 漫剧都要；按 id 去重
-  const candidates = [];
-  const seen = new Set();
-  let hasMore = false;
-  for (const text of pages) {
-    if (!text) continue;
-    let root;
-    try { root = JSON.parse(text); } catch (e) { continue; }
-    if (root.hasMore === true || (root.totalPages > 0 && first < root.totalPages)) hasMore = true;
-    const rows = Array.isArray(root.searchList) ? root.searchList : [];
-    for (const row of rows) {
-      const video = row && row.video_data;
-      if (!video) continue;
-      const genre = String(video.genre || '');
-      if (genre !== '203' && genre !== '205') continue;
-      const id = String(video.series_id || '');
-      const title = String(video.series_title || row.name || '');
-      if (!/^\d{1,30}$/.test(id) || !title || seen.has(id)) continue;
-      seen.add(id);
-      candidates.push({ id, title, cover: siteCover(video) });
-    }
-  }
-  if (!candidates.length) return { items: [], hasMore: false };
-  // 批量核对署名（multi-detail 一次最多 20 个）：分批核对全部候选，漏的再补一次。
-  // 只核对前 20 会漏掉后面页里署名命中的作品（实测命中常在第 2~6 页）。
-  const wanted = candidates.map(c => c.id);
-  let credits = {};
-  for (let i = 0; i < wanted.length; i += 20) {
-    const batch = wanted.slice(i, i + 20);
-    Object.assign(credits, await creditsFor(batch));
-  }
-  const missing = wanted.filter(id => !credits[id]);
-  if (missing.length) {
-    for (let i = 0; i < missing.length; i += 20) {
-      Object.assign(credits, await creditsFor(missing.slice(i, i + 20)));
-    }
-  }
-  const target = normText(name);
-  const seenTitle = new Set();
-  const items = [];
-  for (const c of candidates) {
-    const credit = credits[c.id];
-    if (!credit) continue;
-    const creditName = normText(credit.name);
-    if (!target || !creditName) continue;
-    // 署名必须是本人（归一化后相等或包含）；剧名里没有署名，不能按剧名匹配
-    if (creditName !== target && !creditName.includes(target) && !target.includes(creditName)) continue;
-    // 两边都有 media_id 时才要求相等，避免一方缺失误杀
-    if (mediaId && credit.mediaId && String(mediaId) !== String(credit.mediaId)) continue;
-    const key = normText(c.title);
-    if (!key || seenTitle.has(key)) continue;
-    seenTitle.add(key);
-    items.push({
-      id: c.id,
-      title: c.title,
-      cover: c.cover || credit.cover || '',
-      author: credit.name || name,
-      episodeLabel: credit.episodeLabel || '',
-    });
-  }
-  return { items, hasMore };
-}
-async function creditsFor(ids) {
-  const out = {};
-  const values = extraValues(ids.join(','), '');
-  values.book_type = '2';
-  for (const host of [EXTRA_HOSTS[0]]) {
-    try {
-      const signed = V5.sign(host + '/reading/bookapi/multi-detail/v1/', values, null, Date.now());
-      const headers = { ...signed.headers, 'User-Agent': V5.APP_UA, 'Accept': 'application/json' };
-      const text = await getText(signed.url, headers);
-      if (!text) continue;
-      const root = JSON.parse(text);
-      const rows = Array.isArray(root.data) ? root.data : [];
-      for (const r of rows) {
-        out[String(r.book_id)] = {
-          name: String(r.author || ''),
-          mediaId: String(r.media_id || ''),
-          cover: String(r.cover || r.horiz_cover || ''),
-        };
-      }
-    } catch (e) { /* 忽略 */ }
-  }
-  return out;
-}
-
 // 演员表 / 参演作品：复用 cast.js（纯 Node，V5 直连，与 Web 后端同一份实现）
 const _cast = require('./cast');
 async function cast(seriesId) { return _cast.getCast(seriesId); }
 async function castWorks(uid, encId) { return _cast.getActorWorks(uid, encId); }
 
-module.exports = { playDirect, episodeVids, setDeriveKey, comments, danmaku, producer, related, producerWorks, cast, castWorks, HOSTS };
+module.exports = { playDirect, episodeVids, setDeriveKey, comments, danmaku, related, cast, castWorks, HOSTS };

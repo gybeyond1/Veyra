@@ -851,13 +851,13 @@ function itemCard(item) {
   const id = esc(item.id);
   const title = esc(item.title || '影片');
   /* 榜单条目带的是热度（9009万热度），比「打开详情」有用；普通列表还是集数/标签 */
-  const info = esc(item.heat || item.episodeLabel || asArray(item.tags).slice(0, 2).join(' · ') || '打开详情');
+  const info = esc(item.upcoming ? '待上线' : (item.heat || item.episodeLabel || asArray(item.tags).slice(0, 2).join(' · ') || '打开详情'));
   /* 榜单里用名次（#1~#3 描金），普通列表还是评分 */
   const rank = Number(item.rank) || 0;
   const scoreText = rank ? `#${rank}` : (item.score || '');
   const scoreClass = rank ? `poster-score is-rank${rank <= 3 ? ' is-top' : ''}` : 'poster-score';
   return `<button class="film-card" type="button" data-open-id="${id}" aria-label="查看${title}">
-    <span class="poster loading"><span class="poster-letter">${title.slice(0, 1)}</span><img data-cover="${esc(item.cover || '')}" alt=""><span class="${scoreClass}" ${scoreText ? '' : 'hidden'}>${esc(scoreText)}</span></span>
+    <span class="poster loading"><span class="poster-letter">${title.slice(0, 1)}</span><img data-cover="${esc(normalizeCoverUrl(item.cover || ''))}" alt=""><span class="${scoreClass}" ${scoreText ? '' : 'hidden'}>${esc(scoreText)}</span></span>
     <span class="film-title">${title}</span><span class="film-info">${info}</span></button>`;
 }
 
@@ -1821,11 +1821,23 @@ function loadTitleCovers() {
   catch { titleCovers = new Map(); }
   return titleCovers;
 }
+/* 详情接口封面常是带时效签名的 HEIC（reading-sign…~tplv-noop.heic），WebView 解不了、
+   签名过期还 403；换成站内列表的 JPEG 模板（与原生 HongguoApi.normalizeCover 同规则）。
+   收藏/历史存量里已躺着的坏 URL 靠渲染时归一化自愈（与 Pad 同款）。 */
+function normalizeCoverUrl(url) {
+  const text = String(url || '');
+  const m = text.match(/^https:\/\/(p\d+)-reading-sign\.fqnovelpic\.com(\/.*)$/);
+  if (!m) return text;
+  const path = m[2].split('?')[0].replace(/~tplv-[^/]*$/, '~tplv-shrink:640:0.image');
+  return 'https://' + m[1] + '-novel.byteimg.com' + path;
+}
 function rememberTitleCover(title, cover) {
   if (!title || !cover) return;
+  cover = normalizeCoverUrl(cover);
   const map = loadTitleCovers();
   const key = String(title);
-  if (map.has(key)) return;
+  const old = map.get(key);
+  if (old && !(old.indexOf('.heic') >= 0 && cover.indexOf('.heic') < 0)) return;
   map.set(key, String(cover));
   if (map.size > 400) map.delete(map.keys().next().value);   // 限容量，防 localStorage 超限
   try { localStorage.setItem(TITLE_COVERS_KEY, JSON.stringify(Object.fromEntries(map))); } catch (ignore) { }
@@ -1844,7 +1856,7 @@ function reliableDetailCover(data) {
   const title = String(data.title || '');
   const card = state.sourceItem && String(state.sourceItem.id) === String(data.id) ? state.sourceItem.cover : '';
   const byTitle = title ? loadTitleCovers().get(title) : '';
-  return card || byTitle || data.cover || '';
+  return normalizeCoverUrl(card || byTitle || data.cover || '');
 }
 function coverFor(item) {
   if (!item) return '';
@@ -1856,8 +1868,8 @@ function coverFor(item) {
      「按剧名记下的好封面优先」补到列表卡片：进详情时 rememberTitleCover 存的是列表卡片
      封面（验证过能显示的那张），必须排在可能坏掉的 item.cover 前面。 */
   const remembered = title ? loadTitleCovers().get(title) : '';
-  if (remembered) return remembered;
-  if (item.cover) return item.cover;
+  if (remembered && remembered.indexOf('.heic') < 0) return normalizeCoverUrl(remembered);
+  if (item.cover && String(item.cover).indexOf('.heic') < 0) return normalizeCoverUrl(item.cover);
   /* 续播是从「继续观看」直接进播放器的，没路过详情页，映射里可能还没有。
      再从当前已加载的各列表按 id / 剧名找一次——首页、分类、搜索、片单里
      只要这部剧露过脸就有封面。找到了顺手记下，下次启动直接命中。 */
@@ -1868,9 +1880,10 @@ function coverFor(item) {
     state.listing && state.listing.items, state.library && state.library.bookmarks].flatMap(asArray);
   const match = pools.find(x => x && String(x.id) === String(item.id))
     || (title ? pools.find(x => x && String(x.title) === title) : null);
-  const found = match && match.cover ? match.cover : '';
+  const found = match && match.cover ? normalizeCoverUrl(match.cover) : '';
   if (found && title) rememberTitleCover(title, found);
-  return found;
+  /* 池子也没有时退回归一化后的原值（HEIC 换 JPEG 模板后多半能出图） */
+  return found || normalizeCoverUrl(remembered || item.cover || '');
 }
 function coverForTask(task) {
   return coverFor(task);
@@ -3094,84 +3107,15 @@ function renderSearch() {
     if (state.filter === 'ai-mogai') return /AI\s*魔改/.test(title);
     if (state.filter === 'ai-manju') return /漫剧/.test(title);
     return !/AI\s*(换脸|魔改)|漫剧/.test(title);
-  })).filter(item => !item.upcoming);
-  const entries = seriesGroups(items, state.query);
-  const cards = entries.map(entry => entry.kind === 'block' ? seriesBlock(entry) : itemCard(entry.item)).join('');
-  const seriesCount = entries.filter(entry => entry.kind === 'block').length;
-  content.innerHTML = `<div class="search-page"><h1>搜索结果</h1><p>${esc(state.query)} · ${items.length} 部作品${seriesCount ? ` · ${seriesCount} 个系列` : ''}</p>${searchFeedback()}<div class="filter-row">${filters.map(([id, label]) => `<button type="button" data-filter="${id}" class="${state.filter === id ? 'active' : ''}">${label}</button>`).join('')}</div>
+  }));
+  /* 单条平铺（Gy 2026-12-15 拍板，与 Pad 一致）：不再归并系列合集卡，
+     同系列靠排序相邻、季号递增；待上线条目保留并带标，点开详情走预约。 */
+  const cards = sortSearchItems(items).map(itemCard).join('');
+  content.innerHTML = `<div class="search-page"><h1>搜索结果</h1><p>${esc(state.query)} · ${items.length} 部作品</p>${searchFeedback()}<div class="filter-row">${filters.map(([id, label]) => `<button type="button" data-filter="${id}" class="${state.filter === id ? 'active' : ''}">${label}</button>`).join('')}</div>
     ${items.length ? `<div class="search-grid">${cards}</div>` : '<div class="empty-state">没有找到匹配的影片</div>'}</div>`;
   hydrateImages();
-  scheduleSeriesFill(entries);
 }
 
-/**
- * 系列缺季补齐：搜索结果里已经归好组的系列，如果季号中间断层（12 → 14），
- * 就拿制作方当互补把缺的那一季找回来。
- *
- * 站内搜索是标题匹配，某一季偶尔就是不回（实测「聚宝仙盆」15 部里少第 13 季，
- * 而制作方名下是有的）。这里只在「确实断层」且「组里有制作方」时才发请求，
- * 一次搜索最多补两个系列，失败就当没发生 —— 搜索结果本身照常显示。
- */
-let searchFillKey = '';
-function seriesHasGap(block) {
-  const numbers = block.seasons.map(seasonNumber).filter(n => n > 0).sort((a, b) => a - b);
-  if (numbers.length < 2) return false;
-  return numbers[numbers.length - 1] - numbers[0] + 1 > numbers.length;
-}
-
-async function scheduleSeriesFill(entries) {
-  if (privateMode() || !entries?.length) return;
-  const key = `${state.query}|${state.filter}`;
-  if (searchFillKey === key) return;
-  const targets = entries.filter(entry => entry.kind === 'block' && seriesHasGap(entry)).slice(0, 2);
-  if (!targets.length) { searchFillKey = key; return; }
-  searchFillKey = key;
-  const token = routeToken;
-  let added = 0;
-  for (const block of targets) {
-    if (token !== routeToken || state.route !== 'search') return;
-    const holder = block.seasons.find(it => it.author && it.mediaId) || block.seasons.find(it => it.author);
-    if (!holder) continue;
-    const base = relatedBase(block.title);
-    let data;
-    try { data = await api('producer-works', { name: holder.author, mediaId: holder.mediaId || '', page: 1 }); }
-    catch (error) { continue; }
-    const known = new Set(asArray(state.search?.items).map(it => String(it.id)));
-    if (!Array.isArray(state.search?.items)) continue;
-    /* 这一组已经有的季号：同一季偶尔会以另一个 id 再出现，别补成两张
-       （不同集数版本靠集数文案区分，季号重复就是重复） */
-    const hasSeason = new Set(block.seasons.map(it => seasonNumber(it)).filter(n => n > 0));
-    for (const row of asArray(data?.items)) {
-      if (!row || !row.id || known.has(String(row.id))) continue;
-      if (relatedBase(row.title) !== base) continue;
-      const season = seasonNumber(row);
-      if (season && hasSeason.has(season)) continue;
-      known.add(String(row.id));
-      if (season) hasSeason.add(season);
-      /* 补进来的条目只有剧名/封面：形态、系列键、季号都要从这一组继承，
-         否则它会掉进另一个分组，变成「单独一张卡」而不是这一族的第 13 季。 */
-      const anchor = block.seasons[0] || {};
-      state.search.items.push({ ...row, category: block.form, albumId: anchor.albumId || row.albumId || '',
-        seasonIndex: season || 0, mediaId: row.mediaId || holder.mediaId || '',
-        author: row.author || holder.author || '' });
-      added += 1;
-    }
-  }
-  if (added && token === routeToken && state.route === 'search') renderSearch();
-}
-
-/**
- * 搜索结果的系列归并。
- * 三层判据，从硬到软：
- * 1) 形态隔离：真人短剧（genre 203 → category "short"）和漫剧（205 → "comic"）是两个池子。
- *    搜「聚宝仙盆」时，前者是 119 集的真人剧、后者是「之杂灵根才是真BOSS」16 季漫剧，
- *    标题是包含关系，混在一组就会把真人剧当成漫剧系列的第 1 季 —— 封面一个是演员剧照、
- *    一个是漫画，一眼就是错的。
- * 2) 系列键：官方 albumId 优先，其次剧名本体（剥掉季号和标点后同名）。
- * 3) 合并许可：两个不同标题要并成一族，必须形态相同，且制作方（mediaId）相同。
- *    制作方是署名，同一系列必然同一个 media_id；没有 mediaId 时退回「标题前缀」，
- *    但形态必须一致。
- */
 /** 季号：官方字段优先，没有再抠标题里的「第N季」。 */
 function seasonNumber(item) {
   const direct = Number(item && item.seasonIndex) || 0;
@@ -3179,111 +3123,45 @@ function seasonNumber(item) {
   return relatedSeason(item) || 0;
 }
 
-/** 组间排序：完全命中 → 名字以搜索词开头（主剧 + 它的各季）→ 同 IP 的其他剧 → 其余相关。 */
-function titleRank(title, base) {
-  const body = relatedBase(title);
-  if (!base) return 1;
-  if (body === base) return -1;
-  if (body.startsWith(base)) return 0;
-  if (sameIpBase(base, body)) return 1;
-  return 2;
-}
-
-function formOf(item) {
-  const kind = String((item && item.category) || '');
-  if (kind) return kind;
-  return 'any';
-}
-
-function formLabel(form) {
-  if (form === 'short') return '真人短剧';
-  if (form === 'comic') return '漫剧';
-  return '';
-}
-
-/** 有制作方编号就比编号；没有（详情接口没取到）就放行，交给标题前缀判断。 */
-function sameProducer(item, members) {
-  const media = String((item && item.mediaId) || '');
-  if (!media) return true;
-  return members.some(member => String(member.mediaId || '') === media);
-}
-
-function seriesGroups(items, query) {
-  const base = relatedBase(query || '');
-  const groups = new Map();
-  const entries = [];
-  const list = items.filter(item => !item.upcoming);
-  list.forEach((item, index) => {
-    const aid = String(item.albumId || '');
-    const body = relatedBase(item.title);
-    const handle = aid && aid !== '0' ? 'a:' + aid : (body ? 't:' + body : '');
-    if (!handle) { entries.push({ kind: 'single', item, index }); return; }
-    const form = formOf(item);
-    const key = form + '|' + handle;
-    const group = groups.get(key);
-    if (group) group.members.push(item);
-    else groups.set(key, { key, handle, form, members: [item], index });
-  });
-
-  /* 标题正好等于搜索词本体、又没有季号的孤儿组：它既可能是某一族的第 1 季（标题里省了
-     「第一季」），也可能是同名的另一部剧。只有同形态 + 同制作方 + 同前缀族才并。 */
-  if (base) {
-    const families = [...groups.values()].filter(group => group.handle.indexOf('t:') === 0);
-    for (const solo of families) {
-      if (solo.members.length !== 1 || seasonNumber(solo.members[0])) continue;
-      if (solo.handle.slice(2) !== base) continue;
-      let target = null;
-      for (const other of families) {
-        if (other === solo || other.form !== solo.form) continue;
-        if (other.handle.slice(2).indexOf(base) !== 0) continue;
-        if (other.members.length < 2) continue;
-        if (!sameProducer(solo.members[0], other.members)) continue;
-        if (!target || other.members.length > target.members.length) target = other;
-      }
-      if (!target) continue;
-      target.members.unshift(solo.members[0]);
-      target.alias = solo.members[0].title;
-      groups.delete(solo.key);
-    }
+/* 搜索结果单条平铺排序（与 Pad sortSearchItems 同逻辑）：以结果原序（相关度）为锚，
+   同标题基名的条目聚到其首次出现的位置相邻排列，组内按标题季号递增
+   （无后缀视为第 1 季，番外/外传/前传/特别篇排在正季之后）。只决定排列，不合并成合集卡。 */
+function searchCnNumber(text) {
+  if (/^[0-9]+$/.test(text)) return Number(text);
+  const digits = { '零': 0, '〇': 0, '一': 1, '二': 2, '两': 2, '兩': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+  let total = 0, current = 0;
+  for (const c of text) {
+    if (digits[c] != null) { current = digits[c]; continue; }
+    if (c === '十') { total += (current || 1) * 10; current = 0; continue; }
+    if (c === '百') { total += (current || 1) * 100; current = 0; continue; }
+    return 0;
   }
-
-  for (const group of groups.values()) {
-    if (group.members.length < 2 && !seasonNumber(group.members[0])) {
-      entries.push({ kind: 'single', item: group.members[0], index: group.index });
-      continue;
-    }
-    /* 组里没标季号的那条，通常就是第 1 季（标题里省了「第一季」）；
-       不补这一步它会被当成「季号未知」排到 16 季最后面，组头也会顶着「第2季」。 */
-    const seasons = group.members.slice();
-    const ranked = new Map();
-    seasons.forEach(it => ranked.set(it, seasonNumber(it)));
-    if (![...ranked.values()].includes(1)) {
-      const first = seasons.find(it => !ranked.get(it));
-      if (first) ranked.set(first, 1);
-    }
-    /* 剩下没季号的（子系列自己那部「第 1 季」）夹在第 1 季和第 2 季之间，
-       不然它会掉到第 16 季后面去。 */
-    seasons.forEach(it => { if (!ranked.get(it)) ranked.set(it, 1.5); });
-    seasons.sort((a, b) => (ranked.get(a) || 99) - (ranked.get(b) || 99));
-    const lead = seasons.find(it => ranked.get(it) === 1) || seasons[0];
-    entries.push({ kind: 'block', key: group.key, index: group.index, form: group.form,
-      title: group.alias || lead?.title || '系列', cover: lead?.cover || '', seasons });
-  }
-  /* 同档内让系列块连着排、并且排在单卡前面：块与块之间按季数从多到少，
-     这样「之杂灵根 16 季」永远在「仙界篇 4 季」之上，不会被单卡插在中间割断。 */
-  entries.sort((a, b) => {
-    const diff = titleRank(a.title || a.item?.title, base) - titleRank(b.title || b.item?.title, base);
-    if (diff) return diff;
-    const blockA = a.kind === 'block' ? 1 : 0;
-    const blockB = b.kind === 'block' ? 1 : 0;
-    if (blockA !== blockB) return blockB - blockA;
-    if (blockA && blockB) return b.seasons.length - a.seasons.length || a.index - b.index;
-    return a.index - b.index;
+  return total + current;
+}
+function searchTitleSeason(title) {
+  const match = String(title || '').match(/第\s*([0-9]+|[零〇一二两兩三四五六七八九十百]+)\s*[季部期篇]/);
+  return match ? searchCnNumber(match[1]) : 0;
+}
+function sortSearchItems(items) {
+  const anchor = new Map();
+  const hasSeason = new Map();
+  items.forEach((item, index) => {
+    const base = relatedBase(item.title) || ('#' + index);
+    if (!anchor.has(base)) anchor.set(base, index);
+    if (searchTitleSeason(item.title)) hasSeason.set(base, true);
   });
-  return entries;
+  return items.map((item, index) => {
+    const base = relatedBase(item.title) || ('#' + index);
+    const season = searchTitleSeason(item.title);
+    const rank = season || (hasSeason.get(base)
+      ? (/番外|外传|前传|特别篇/.test(String(item.title || '')) ? 10000 : 1)
+      : 0);
+    return { item, index, anchor: anchor.get(base), rank };
+  }).sort((a, b) => a.anchor - b.anchor || a.rank - b.rank || a.index - b.index)
+    .map(entry => entry.item);
 }
 
-/** 组头只留剧名：取到的那一季标题常带「第1季」，顶在组头上会像只有一季。
+/** 标题剥季号：取到的那一季标题常带「第1季」，合集组头顶着会像只有一季。
  *  季号也可能夹在中间（「某某第二季：灵根亿点点废」），一并去掉，
  *  组头才不会写成「第二季」、组内又是第2季第3季。 */
 function stripSeasonTitle(title) {
@@ -3292,32 +3170,6 @@ function stripSeasonTitle(title) {
     .replace(/\s*[：:]\s*$/, '')
     .trim();
   return text || String(title || '系列');
-}
-
-function seriesBlock(group) {
-  const rawHead = stripSeasonTitle(group.title);
-  const head = esc(rawHead);
-  /* 组内标题统一写成「第N季」：整条剧名在每一张卡上重复两行，既挤又看不出是第几季。
-     同一季有 100 集版 / 341 集版时靠下面的集数区分。 */
-  const lead = group.seasons.find(it => seasonNumber(it) === 1) || group.seasons[0];
-  const cards = group.seasons.map((item, index) => {
-    const n = seasonNumber(item) || (item === lead ? 1 : 0);
-    if (n) return itemCard({ ...item, title: `第${n}季` });
-    /* 组里有两条都没标季号（主剧 + 子系列自己的第 1 季）时，第二条不该再叫「第1季」，
-       用去掉组头之后的剩余部分当名字。 */
-    const text = String(item.title || '');
-    const rest = text.indexOf(rawHead) === 0 ? text.slice(rawHead.length).replace(/^[\s·:：,，\-—_]+/, '') : text;
-    return itemCard({ ...item, title: rest || `第${index + 1}季` });
-  }).join('');
-  /* 组头第二行带上形态和制作方：真人短剧和漫剧是两个池子，同名也不是同一部；
-     制作方是署名，同一个系列必然同一个人，写出来用户自己就能核对归类对不对。 */
-  const meta = [formLabel(group.form), `共 ${group.seasons.length} 季`];
-  const producer = (group.seasons.find(it => it.author) || {}).author;
-  if (producer) meta.push(producer);
-  return `<section class="series-block">
-    <div class="series-head"><span class="poster loading small"><img data-cover="${esc(group.cover || '')}" alt=""></span>
-    <div class="series-meta"><h3>${head}</h3><span>${esc(meta.filter(Boolean).join(' · '))}</span></div></div>
-    <div class="series-row">${cards}</div></section>`;
 }
 
 function listingFooter() {
@@ -3585,6 +3437,13 @@ function loadDetailCast(data) {
     castCache.set(String(data.id), val);
     renderDetailCast(sec, val.actors, val.contentType);
     paintProducerCard(data.id);
+    /* 相关作品若先到、出品方署名后到：补上署名重新分组（不再调旧制作方接口） */
+    const extras = detailExtrasCache.get(data.id);
+    if (extras && asArray(extras.related).length && state.detail
+      && String(state.detail.id) === String(data.id)) {
+      extras.producer = studioCreditOf(data.id);
+      renderDetailExtras(document.getElementById('detail-extras'), extras, data);
+    }
   }).catch(() => {});
 }
 function renderDetailCast(sec, actors, contentType) {
@@ -3790,17 +3649,9 @@ function scheduleDetailExtras(data) {
   const token = ++detailExtrasToken;
   const cached = detailExtrasCache.get(data.id);
   if (cached) { renderDetailExtras(document.getElementById('detail-extras'), cached, data); return; }
-  const result = { related: [], producer: null, id: data.id };
-  /* 制作方字段仍要取：相关作品分组要靠它把同制作方的剧归到一起。
-     但标题下那颗「制作方」小胶囊已废弃 —— 出品方改由 cast 数据在标题区渲染成卡片，
-     所以这里 producer 一回来只落缓存供分组用，不再往标题区画胶囊。 */
-  const paintProducer = () => {
-    if (token !== detailExtrasToken || !result.producer) return;
-    detailExtrasCache.set(data.id, result);
-  };
-  api('producer', { id: data.id }).then(res => {
-    if (res && res.name) { result.producer = res; paintProducer(); }
-  }).catch(() => { });
+  /* 相关作品分组的署名走 cast 里 duty==='出品方'（studioCreditOf），
+     旧 producer 接口已废弃不再调用；cast 后到时 loadDetailCast 会补分组。 */
+  const result = { related: [], producer: studioCreditOf(data.id), id: data.id };
   api('related', { id: data.id, title: data.title || '' }).then(res => {
     result.related = asArray(res.items);
     if (token !== detailExtrasToken) return;
@@ -3816,6 +3667,15 @@ function scheduleDetailExtras(data) {
  * cast 异步返回，命中缓存同步直出、否则等 loadDetailCast 回填；多次 renderDetail 重建 DOM 时
  * 用 id 守卫避免旧剧数据串进新页。
  */
+function studioOf(id) {
+  const cached = castCache.get(String(id));
+  const p = cached && cached.actors.find(a => a.duty === '出品方');
+  return p && p.name ? p : null;
+}
+function studioCreditOf(id) {
+  const p = studioOf(id);
+  return p ? { name: p.name, author: p.name, mediaId: '' } : null;
+}
 function paintProducerCard(id) {
   const slot = document.querySelector('[data-producer-card-slot]');
   if (!slot) return;
@@ -4066,7 +3926,6 @@ function buildRelatedGroups(items, producer) {
 }
 
 let detailRelatedGroups = [];
-let producerGroupBlocks = [];
 
 function relatedGroupCard(block, index) {
   const letter = String(block.title || '剧').slice(0, 1);
@@ -4100,160 +3959,12 @@ function openGroupList(blocks, index) {
   });
 }
 
-/*
- * 制作方作品弹窗：只认后端「署名对得上」的那批。
- *
- * 以前这里先把「同系列各季」当确定项铺上，再并搜索命中 —— 但同系列是从相关作品
- * 拿的，相关作品里本来就有「灵界篇」「凡人修仙…聚宝仙鼎」这些同 IP 不同名的剧，
- * 它们其实不归这位制作方。结果面板上写着「陈柯文化」却列了四十多部别人的剧。
- * 现在一张都不硬铺：后端逐条核对 author（必要时再核 media_id），前端只负责排版。
- */
 function closeProducerPanel() {
   const overlay = producerOverlay;
   producerOverlay = null;
   if (overlay && overlay.isConnected) overlay.remove();
   updateBackEnabled();
   return Boolean(overlay);
-}
-
-/**
- * 制作方作品里占大头的那条系列（按标题根名数出现次数）。
- * 红果的第一季通常不带「第一季」，标题就是光秃秃的剧名 —— 只有知道这组的主系列是谁，
- * 才能把那条无季号的当成第 1 季排到最前，而不是沉到列表末尾。
- */
-function producerAnchorBase(rows) {
-  const tally = new Map();
-  for (const row of rows) {
-    const base = relatedBase(row.title);
-    if (!base) continue;
-    tally.set(base, (tally.get(base) || 0) + 1);
-  }
-  let best = '', count = 0;
-  for (const [base, n] of tally) if (n > count) { best = base; count = n; }
-  return count >= 2 ? best : '';
-}
-
-/** 季号只用于排序（第 1 季打头），不代表归属：归属由后端核对。 */
-function producerRowSort(a, b, anchor) {
-  const rank = item => {
-    const season = Number(item.seasonIndex) || 0;
-    if (season) return season;
-    /* 没有季号、又是主系列的那条 = 第 1 季 */
-    return anchor && relatedBase(item.title) === anchor ? 1 : 999;
-  };
-  const ra = rank(a), rb = rank(b);
-  if (ra !== rb) return ra - rb;
-  return String(a.title || '').localeCompare(String(b.title || ''), 'zh');
-}
-
-function openProducerPanel(name, mediaId, current) {
-  const currentId = String((current && current.id) || '');
-  closeProducerPanel();
-  /* 详情卡还在开场动画里就点制作方：先把卡片落位，别让两层动画抢同一块 transform */
-  if (detailCard && detailCard.full && (detailCard.phase === 'opening' || detailCard.phase === 'settling')) {
-    detailCard.settle(detailCard.full);
-  }
-  const overlay = document.createElement('div');
-  overlay.className = 'producer-overlay';
-  /* 右上角不再留关闭键：点遮罩、按返回都能收 */
-  overlay.innerHTML = `<section class="producer-panel" role="dialog" aria-modal="true" aria-label="制作方 ${esc(name)}">
-    <header><h2>制作方 · ${esc(name)}</h2></header>
-    <p class="producer-status">正在检索作品…</p>
-    <div class="producer-list"></div>
-    <button type="button" class="producer-more" hidden>加载更多</button></section>`;
-  document.body.appendChild(overlay);
-  producerOverlay = overlay;
-  updateBackEnabled();
-  const list = overlay.querySelector('.producer-list');
-  const status = overlay.querySelector('.producer-status');
-  const more = overlay.querySelector('.producer-more');
-  let page = 1, hasMore = true, busy = false, emptyPages = 0;
-  /* 只装后端核对过的条目，按 id 去重；季号只拿来排序。
-     当前这一季要留在组里：制作方作品按搜索捞候选，常漏掉正在看的这季。 */
-  const seen = new Set();
-  const rows = [];
-  if (currentId && current && current.title) {
-    const season = seasonNumber({ title: current.title });
-    rows.push({ ...current, seasonIndex: season, isCurrent: true,
-      episodeLabel: [season ? `第${season}季` : '', current.episodeLabel || ''].filter(Boolean).join(' · ') });
-    seen.add(currentId);
-  }
-  const addRows = incoming => {
-    let added = 0;
-    for (const item of asArray(incoming)) {
-      const id = String((item && item.id) || '');
-      if (!id || seen.has(id)) continue;
-      seen.add(id);
-      const season = seasonNumber({ title: item.title });
-      const label = [season ? `第${season}季` : '', item.episodeLabel || ''].filter(Boolean).join(' · ');
-      rows.push({ ...item, seasonIndex: season, episodeLabel: label || item.episodeLabel || '' });
-      added += 1;
-    }
-    return added;
-  };
-  const paintRows = () => {
-    const anchor = producerAnchorBase(rows);
-    rows.sort((a, b) => producerRowSort(a, b, anchor));
-    /* 这一页本来就是同一位制作方，只剩标题这一把尺子：同源的合并成卡片组 */
-    for (const row of rows) { row.author = name; row.mediaId = mediaId || ''; }
-    producerGroupBlocks = buildRelatedGroups(rows, { name, mediaId });
-    list.innerHTML = producerGroupBlocks.map((block, index) => block.group ? producerGroupCard(block, index) : producerItemHtml(block.item)).join('');
-    paintCoversIn(list);
-  };
-  overlay.addEventListener('click', event => {
-    /* 点面板以外的地方（也就是那层遮罩）自己收回 */
-    if (event.target === overlay) { closeProducerPanel(); return; }
-    const groupCard = event.target.closest('[data-pg-group]');
-    if (groupCard) { openGroupList(producerGroupBlocks, Number(groupCard.dataset.pgGroup)); return; }
-    const card = event.target.closest('[data-producer-id]');
-    if (card && card.dataset.producerId) {
-      /* 点的是当前这一季：面板里留着它是为了别在组里缺席，点了就只收面板 */
-      if (card.dataset.producerId === currentId) { closeProducerPanel(); return; }
-      const nextId = card.dataset.producerId;
-      closeProducerPanel();
-      goDetail(nextId, null, { id: nextId, title: card.dataset.producerTitle || '', cover: card.dataset.producerCover || '' });
-    }
-  });
-  const load = async () => {
-    if (busy || !hasMore) return;
-    busy = true;
-    more.textContent = '正在检索…';
-    try {
-      const data = await api('producer-works', { name, mediaId, page });
-      const added = addRows(asArray(data.items));
-      if (added) paintRows();
-      /* 这一页全是已见过的条目就再给一次机会：署名搜索的命中是稀疏的，
-         某一页恰好没有新作品很正常，连着两页没有才认定到底了。 */
-      emptyPages = added ? 0 : emptyPages + 1;
-      hasMore = Boolean(data.hasMore) && emptyPages < 2;
-      page += 1;
-      if (rows.length) {
-        status.textContent = `共 ${rows.length} 部`;
-      } else {
-        status.textContent = '这家制作方暂时没有其他作品';
-      }
-      more.hidden = !hasMore || !rows.length;
-    } catch (error) {
-      status.textContent = rows.length ? `共 ${rows.length} 部 · 更多暂时读不到` : '作品暂时无法读取';
-      more.textContent = '重试';
-      more.hidden = false;
-      hasMore = false;
-    }
-    more.textContent = '加载更多';
-    busy = false;
-  };
-  more.addEventListener('click', () => { hasMore = true; load(); });
-  /* 先把当前这一季画出来：rows 一开始就塞了当前季（计数已算 1 部），
-     但 paintRows 原本只在接口捞到新作品时才调用。接口返回空时列表会一片空白、
-     状态却显示「共 1 部」。这里先画一次，接口有新增再由 load 里的 paintRows 重绘。 */
-  if (rows.length) paintRows();
-  load();
-}
-
-function producerGroupCard(block, index) {
-  return `<button class="producer-item" type="button" data-pg-group="${index}">
-    <span class="producer-poster loading"><img data-cover="${esc(block.cover || '')}" alt=""></span>
-    <span class="producer-copy"><strong>${esc(block.title || '')}</strong><em>全 ${block.count} 季 · 点开看全部</em></span></button>`;
 }
 
 function producerItemHtml(item) {
@@ -7048,7 +6759,7 @@ function showMergeInProgress(id) {
   if (event.target.closest('[data-restart]')) { openPlayer(1, true); return; }
   if (event.target.closest('[data-bookmark]')) {
     if (!state.detail) return;
-    try { state.bookmarked = await api('bookmark', state.detail); renderDetail(); toast(state.bookmarked ? '已加入我的片单' : '已取消收藏'); }
+    try { state.bookmarked = await api('bookmark', { ...state.detail, cover: reliableDetailCover(state.detail) }); renderDetail(); toast(state.bookmarked ? '已加入我的片单' : '已取消收藏'); }
     catch (error) { toast(error.message, true); }
     return;
   }

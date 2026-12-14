@@ -318,17 +318,6 @@ html[data-theme=dark] .search-suggest{background:color-mix(in srgb,var(--surface
 .search-suggest-card em{flex:none;font-size:10px;font-style:normal;color:var(--muted);margin-left:6px}
 /* 搜索结果卡片：标题放宽到 2 行完整显示（剧名带"第N季"不被截断） */
 .search-grid .film-title{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.35;word-break:break-all}
-.search-grid .series-block{grid-column:1/-1;border:1px solid var(--line);border-radius:calc(14px * var(--corner-scale,1));background:var(--panel);padding:12px 12px 14px;margin-bottom:2px}
-.series-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
-.series-head .poster{width:40px;height:56px;aspect-ratio:auto;border-radius:calc(6px * var(--corner-scale,1))}
-.series-meta{min-width:0;flex:1}
-.series-meta h3{font-size:15px;margin:0;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-/* 第二行带形态和制作方，署名可能很长，单行省略不把组头撑开 */
-.series-meta span{display:block;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.series-row{display:flex;gap:9px;overflow:auto;padding-bottom:4px;scrollbar-width:none}
-.series-row .film-card{width:100px;min-width:100px}
-.series-row .poster{height:134px;aspect-ratio:auto}
-.series-row .film-title{white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.35;word-break:break-all}
 
 
 /* ===================== 液态玻璃 Dock · 材质照 Sunny UI 2.1（v0.18.74） =====================

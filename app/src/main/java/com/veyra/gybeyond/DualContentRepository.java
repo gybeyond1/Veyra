@@ -107,6 +107,11 @@ final class DualContentRepository {
         /* 公开模式（电视默认）以前忽略 suggest 参数，联想也走完整网页搜索，按一个字母等 7~10 秒。
            现在透传到 HongguoRepository：suggest 走红果 suggestion 单接口 + 缓存。 */
         if (!privateMode()) return hongguo.search(term, suggest);
+        /* Pad 私密源联想与手机同链：suggest 被私密链吞掉、跑源站全量搜索第一页
+           （LocalSiteRepository/BackendSiteRepository 都忽略 suggest）。上一轮为治慢
+           在这里直接返回空，结果 Gy 反馈搜索建议没了——联想不能砍，慢靠前端串行+
+           加长防抖、原生 Pad 联想专用单线程隔离桥池来治（见 pad-main scheduleSuggest
+           与 MainActivity suggestRequests）。 */
         return preferLocal(() -> local.search(term, suggest), () -> remote.search(term, suggest));
     }
 

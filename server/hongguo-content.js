@@ -261,7 +261,85 @@ function suggestionQueries(base) {
   for (const n of CN_NUM) {
     if (base.length + n.length + 3 <= 12) queries.push(base + '第' + n + '季', base + '：' + n + '季');
   }
+  /* 长剧名前沿探针（5/10/15/20 季）+ 特殊篇探针探明规模，更大季号结果驱动外推，
+     与原生 HongguoSearch 同策略，不预设系列总季数。 */
+  if (base.length > 9) {
+    for (const t of probeTiers(15)) queries.push(base + '第' + chineseNumber(t) + '季');
+    for (const w of SPECIAL_PROBES) queries.push(base + w);
+  }
   return [...new Set(queries)];
+}
+
+const CN_DIGIT = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+/* 通用中文数字解析：一~九、两、十、百组合，不设季数上限。 */
+function cnNumber(raw) {
+  const s = String(raw || '');
+  if (/^\d+$/.test(s)) return Number(s);
+  let total = 0, current = 0;
+  for (const c of s) {
+    if (CN_DIGIT[c] != null) { current = CN_DIGIT[c]; continue; }
+    if (c === '十') { total += (current || 1) * 10; current = 0; continue; }
+    if (c === '百') { total += (current || 1) * 100; current = 0; continue; }
+    return 0;
+  }
+  return total + current;
+}
+function chineseNumber(n) {
+  const d = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九'];
+  if (n < 10) return d[n];
+  if (n < 100) return (n / 10 < 2 ? '' : d[Math.floor(n / 10)]) + '十' + (n % 10 ? d[n % 10] : '');
+  const rest = n % 100;
+  return d[Math.floor(n / 100)] + '百' + (rest === 0 ? '' : (rest < 10 ? '零' + d[rest] : chineseNumber(rest)));
+}
+/* 探针熔断上限（防请求失控），非业务季数上限；档位按已见最大季号自适应外推。 */
+const PROBE_SEASON_CAP = 200;
+const SPECIAL_PROBES = ['番外', '外传', '前传', '特别篇'];
+function probeTiers(maxSeason) {
+  const tiers = [];
+  for (let t = 5; t <= Math.min(maxSeason + 5, PROBE_SEASON_CAP); t += 5) tiers.push(t);
+  return tiers;
+}
+function specialRemainder(rest) {
+  if (!rest) return false;
+  if (['番外', '外传', '前传', '特别', '续集', '终章', '完结'].some(w => rest.includes(w))) return true;
+  return rest.length <= 10 && !rest.startsWith('之')
+    && !/[篇传纪录]$/.test(rest);
+}
+function seasonNumber(title) {
+  const match = SEASON_SUFFIX.exec(String(title || ''));
+  return match ? cnNumber(match[1]) : 0;
+}
+
+/* 结果驱动补探针：短词本身不触发长名探针，但结果里会出现
+ * 多个系列（主系列/各篇章子系列），各系列季数被联想 20 条窗口截断、
+ * 番外/预约也不在内。看结果识别系列基名（同基名 ≥2 条且有显式季号），
+ * 只对与查询词匹配、条数最多的前 4 个系列按其完整基名补季号+番外探针；
+ * 无系列的普通短词不发任何额外请求。探针档位按已见最大季号收（≤max+5），
+ * 已发过的查询不重复发；补完若最大季号长高，下一轮自然多一档（最多两轮）。 */
+function seriesProbeQueries(items, needle, sent) {
+  const groups = new Map();
+  items.forEach((item, index) => {
+    const base = seasonBase(item.title);
+    if (!loose(base).includes(needle)) return;
+    const season = seasonNumber(item.title);
+    const group = groups.get(base) || { base, count: 0, explicit: 0, maxSeason: 0, first: index };
+    group.count++;
+    if (season > 0) { group.explicit++; group.maxSeason = Math.max(group.maxSeason, season); }
+    groups.set(base, group);
+  });
+  const picked = [...groups.values()]
+    .filter(group => group.count >= 2 && group.explicit >= 1)
+    .sort((a, b) => b.count - a.count || a.first - b.first)
+    .slice(0, 4);
+  const queries = [];
+  for (const group of picked) {
+    for (const t of probeTiers(group.maxSeason)) queries.push(group.base + '第' + chineseNumber(t) + '季');
+    for (const w of SPECIAL_PROBES) queries.push(group.base + w);
+  }
+  return {
+    bases: picked.map(group => group.base),
+    queries: [...new Set(queries)].filter(q => !sent.has(q)),
+  };
 }
 
 function seasonVariants(base) {
@@ -288,10 +366,13 @@ function searchItemFromRow(row, fallbackTitle) {
   if (!title) return null;
   const count = Number(video.episode_cnt) || 0;
   const album = String((row && row.word_type) || '') === 'album';
+  /* 预约/番外：video_data 空、id 在 keyword 里（与原生同形态），标 upcoming 待上线。 */
+  const upcoming = !album && !text(video.series_id);
   return {
     id, title, cover: cleanUrl(video.series_cover || video.cover),
     description: text(video.series_intro), type: searchType(video.genre),
-    badge: text(video.episode_right_text) || (count > 0 ? `全 ${count} 集` : (album ? '合集' : '')),
+    badge: text(video.episode_right_text) || (count > 0 ? `全 ${count} 集` : (album ? '合集' : (upcoming ? '待上线' : ''))),
+    upcoming,
     episodeCount: count,
     tags: tagTextList(video.category_list || video.tags),
   };
@@ -328,7 +409,7 @@ function createHongguoContent(fetchText) {
       let json;
       try { json = JSON.parse(body); } catch { return []; }
       if (json && json.isSuccess === false) return [];
-      const rows = json.searchList || json.suggestionList || [];
+      const rows = json.searchList || json.suggest_list || json.suggestionList || [];
       /* word_type 标了 album 的也要：那是 UGC 合集（个人创作者上传的多集视频），
          只在联想里出现，主搜索结果里没有它。以前一律按 short_play_name 过滤，
          这类剧在 Web 上就搜不出来。 */
@@ -337,17 +418,38 @@ function createHongguoContent(fetchText) {
         .map(row => searchItemFromRow(row, fallbackTitle)).filter(Boolean);
     };
 
+    const sentSuggest = new Set();
+    const fetchSuggest = (queries) => {
+      queries.forEach(q => sentSuggest.add(q));
+      return runLimited(queries.map(q => () =>
+        fetchText(`${SITE}/incent_resource/suggestion?app_id=8662&query=${encodeURIComponent(q)}&count=50`, 8000)), 6);
+    };
     // 1) 主查询：最相关的结果排在最前
     const mainBody = await fetchText(`${SITE}/api/search/result?query=${encodeURIComponent(keyword)}&page=1&page_size=20`, 10000).catch(() => '');
     mainBody && parseRows(mainBody).forEach(add);
     // 2) 联想接口穷举（全集版常只在这里出现）
-    const suggestions = await runLimited(suggestionQueries(base).map(q => () =>
-      fetchText(`${SITE}/api/search/suggestion?query=${encodeURIComponent(q)}&count=50`, 8000)), 6);
+    const suggestions = await fetchSuggest(suggestionQueries(base));
     suggestions.forEach(body => body && parseRows(body).forEach(add));
     // 3) 按季穷举搜索（"第N季"变体才能带出 341 集版）
     const variants = await runLimited(seasonVariants(base).map(q => () =>
       fetchText(`${SITE}/api/search/result?query=${encodeURIComponent(q)}&page=1&page_size=20`, 8000)), 6);
     variants.forEach(body => body && parseRows(body).forEach(add));
+    // 4) 结果驱动补探针：结果里出现系列剧才按完整基名补季号/番外（短词搜长系列不截断）
+    for (let round = 0; round < 8; round++) {
+      const probe = seriesProbeQueries([...seen.values()], needle, sentSuggest);
+      if (!probe.queries.length) break;
+      const beforeCount = seen.size;
+      const bodies = await fetchSuggest(probe.queries);
+      bodies.forEach(body => body && parseRows(body).forEach(item => {
+        /* 只收属于被补系列的条目：同基名，或以基名开头的预约/番外（标题无季号后缀） */
+        const itemBase = seasonBase(item.title);
+        if (probe.bases.includes(itemBase)
+          || probe.bases.some(b => loose(item.title).startsWith(loose(b))
+            && (item.upcoming || !item.episodeCount
+              || specialRemainder(loose(item.title).slice(loose(b).length))))) add(item);
+      }));
+      if (seen.size === beforeCount) break;
+    }
 
     const items = [...seen.values()];
     return { items, query: keyword, base, counts: { total: items.length } };
@@ -355,18 +457,18 @@ function createHongguoContent(fetchText) {
 
   /* 输入联想：只打红果 suggestion 单接口（实测 ~0.1s），不跑上面的季集合穷举。
      字段与手机/TV 端 searchSuggest 对齐（id/title/cover/episodeLabel/description/tags），
-     让三端候选渲染逻辑一致。纯字母拼音首字母上游原生支持（jbxp -> 聚宝仙盆）。 */
+     让三端候选渲染逻辑一致。纯字母拼音首字母上游原生支持。 */
   async function searchSuggest(query) {
     const q = text(query);
     if (!q) return { items: [] };
     const hit = suggestCache.get(q);
     if (hit && Date.now() - hit.at < SUGGEST_TTL_MS) return { items: hit.items };
-    const body = await fetchText(`${SITE}/api/search/suggestion?query=${encodeURIComponent(q)}&count=8`, 6000).catch(() => '');
+    const body = await fetchText(`${SITE}/incent_resource/suggestion?app_id=8662&query=${encodeURIComponent(q)}&count=8`, 6000).catch(() => '');
     let items = [];
     if (body) {
       let json;
       try { json = JSON.parse(body); } catch { json = null; }
-      const rows = (json && (json.suggestionList || json.searchList)) || [];
+      const rows = (json && (json.suggest_list || json.suggestionList || json.searchList)) || [];
       const seen = new Set();
       for (const row of rows) {
         if (!row || row.word_type && row.word_type !== 'short_play_name' && row.word_type !== 'album') continue;

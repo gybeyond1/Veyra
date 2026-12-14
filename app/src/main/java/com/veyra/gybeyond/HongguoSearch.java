@@ -20,14 +20,23 @@ import java.util.concurrent.Future;
 final class HongguoSearch {
     private static final int SITE_MAX_PAGES = 10;
     private static final int APP_MAX_PAGES = 4;
-    private static final java.util.concurrent.ExecutorService POOL = java.util.concurrent.Executors.newFixedThreadPool(6);
+    /* 老电视探针降档（Gy 2026-12-15 取稳妥默认，搜索不卡优先；LEGACY 编译期常量，
+       手机/TV/Pad 分支被 javac 折掉、行为不变）：
+       结果驱动轮次 8→2、每轮补探系列 4→2、探针档位步长 5 季→10 季（只探 10/20/30…）、
+       特殊篇探针 4 词→2 词（番外/特别篇）、初始逐季变体去掉冒号形态（查询数约减半）、
+       并发池 6→3。代价：老电视长系列可能少补几季/番外，换搜索耗时与桥线程占用下降。 */
+    private static final int PROBE_ROUNDS = BuildConfig.LEGACY ? 2 : 8;
+    private static final int PROBE_SERIES_MAX = BuildConfig.LEGACY ? 2 : 4;
+    private static final int PROBE_TIER_STEP = BuildConfig.LEGACY ? 10 : 5;
+    private static final java.util.concurrent.ExecutorService POOL =
+            java.util.concurrent.Executors.newFixedThreadPool(BuildConfig.LEGACY ? 3 : 6);
     private final OkHttpClient http;
     private final HongguoAppApi appApi;
     HongguoSearch(OkHttpClient http) { this.http = http; this.appApi = new HongguoAppApi(http); }
     private static final java.util.regex.Pattern SEASON_SUFFIX = java.util.regex.Pattern
             .compile("第\\s*([0-9零〇一二两兩三四五六七八九十百]+)\\s*([季部])[\\p{P}\\s]*$");
 
-    /** 剥离"第N季/部"后缀得到剧名主体："持械入宋第二季"→"持械入宋"。无后缀原样返回。 */
+    /** 剥离"第N季/部"后缀得到剧名主体。无后缀原样返回。 */
     private static String seasonBase(String query) {
         java.util.regex.Matcher match = SEASON_SUFFIX.matcher(query);
         if (!match.find()) return query;
@@ -47,8 +56,8 @@ final class HongguoSearch {
 
     /* ============ 九宫格联想快路径 ============
        电视端按一个字母要等 7~10 秒的根因：suggest 请求走到这里被当成完整搜索，
-       collectSite（翻页）+ collectApp（4 页）+ attachCredits + expandByProducer 全套跑一遍。
-       联想只需要「以这几个字母开头的剧名」，红果官方 /api/search/suggestion 单请求
+       collectSite（翻页）+ collectApp（4 页）+ attachCredits + 出品方补全全套跑一遍。
+       联想只需要「以这几个字母开头的剧名」，红果官方 /incent_resource/suggestion 单请求（原 /api/search/suggestion 已返回 200 空体，2026-12-14 实测）
        实测 0.1~0.8s 就能给全，前方再叠一层 5 分钟缓存，重复前缀直接内存命中。
        失败/没命中就返回空，候选区显示「没有匹配候选」，绝不降级成完整搜索。 */
     private static final java.util.LinkedHashMap<String, SuggestEntry> suggestCache = new java.util.LinkedHashMap<>();
@@ -87,8 +96,8 @@ final class HongguoSearch {
     /**
      * 搜索主路径：站点接口翻页 + App 接口补充，合并去重。
      *
-     * 只用 App 接口（tab_type=11 短剧）搜「聚宝仙盆」只有 5 部：那一格只放短剧，
-     * 而同名的漫剧（genre 205）全在别的 tab 里，界面上一部都看不到。
+     * 只用 App 接口（tab_type=11 短剧）会漏掉漫剧：那一格只放短剧，
+     * 同名的漫剧（genre 205）全在别的 tab 里，界面上一部都看不到。
      * 站点接口一次给短剧和漫剧，还有 totalPages 可以老实翻页，所以以它为主。
      */
     JSONObject search(String keyword, boolean sequelLookup) throws Exception {
@@ -99,7 +108,7 @@ final class HongguoSearch {
         Set<String> seen = new HashSet<>();
         Exception failure = null;
         /* 站点接口按页给 10 条、有 totalPages，而且短剧（203）和漫剧（205）在同一个结果里；
-           App 接口只吃 tab_type=11 的短剧 tab，搜「聚宝仙盆」只回 5 部就是这么来的。
+           App 接口只吃 tab_type=11 的短剧 tab，漏漫剧就是这么来的。
            两个都跑，站点为主、App 补充，按 series_id 去重。 */
         try {
             collectSite(keyword, merged, seen);
@@ -113,95 +122,27 @@ final class HongguoSearch {
             if (failure == null) failure = error;
             android.util.Log.w("Veyra", "App 搜索失败：" + error);
         }
+        /* 站点搜索接口实测 444、App 接口只吃短剧 tab：长系列正式搜索只回开头几季。
+           联想接口单次上限 20 条，但按季号探针并集能拿全，所以正式搜索必须把
+           联想穷举并进来补全，suggestionItems 以前是死代码没被调用。 */
+        try {
+            collectSuggestion(keyword, merged, seen);
+        } catch (Exception error) {
+            if (failure == null) failure = error;
+            android.util.Log.w("Veyra", "联想补全失败：" + error);
+        }
         if (merged.length() == 0 && failure != null) throw failure;
+        fillCategoryFromSiblings(merged);
         attachCredits(merged);
-        expandByProducer(merged);
         return new JSONObject().put("items", merged).put("nextPage", JSONObject.NULL);
-    }
-
-    /**
-     * 用制作方把系列补全。
-     *
-     * 站内搜索只按标题匹配，「聚宝仙盆仙界篇」这种只剩第六、八、九、十季的情况很常见
-     * —— 缺的那几季标题里没写编号，或者压根没被索引，搜索就是命不中。制作方是署名，
-     * 拿到 media_id 就能把同一个人名下的作品拉回来，再挑「和已有系列同名」的补进去。
-     *
-     * 只补已有系列的缺季，不引入新族：一个制作方名下往往还有一堆无关的剧，
-     * 全塞进搜索结果就成噪音了。所以只对「已命中 ≥2 部」的系列动手，最多 3 个制作方、
-     * 每家一页，失败就算了，不影响已经取到的结果。
-     */
-    private void expandByProducer(JSONArray items) {
-        if (items.length() == 0) return;
-        Map<String, Integer> baseCount = new java.util.LinkedHashMap<>();
-        Map<String, JSONObject> repByProducer = new java.util.LinkedHashMap<>();
-        Map<String, Integer> weight = new java.util.LinkedHashMap<>();
-        Set<String> known = new HashSet<>();
-        for (int i = 0; i < items.length(); i++) {
-            JSONObject item = items.optJSONObject(i);
-            if (item == null) continue;
-            known.add(item.optString("id"));
-            String base = normalize(seasonBase(item.optString("title")));
-            if (!base.isEmpty()) baseCount.merge(base, 1, Integer::sum);
-            String media = item.optString("mediaId", "");
-            String author = item.optString("author", "");
-            if (media.isEmpty() || author.isEmpty()) continue;
-            repByProducer.putIfAbsent(media, item);
-            weight.merge(media, 1, Integer::sum);
-        }
-        Set<String> allowed = new HashSet<>();
-        for (Map.Entry<String, Integer> entry : baseCount.entrySet()) {
-            if (entry.getValue() >= 2) allowed.add(entry.getKey());
-        }
-        if (allowed.isEmpty() || repByProducer.isEmpty()) return;
-        List<String> picked = new ArrayList<>(repByProducer.keySet());
-        picked.sort((a, b) -> Integer.compare(weight.getOrDefault(b, 0), weight.getOrDefault(a, 0)));
-        if (picked.size() > 3) picked = picked.subList(0, 3);
-
-        List<Future<JSONObject>> futures = new ArrayList<>();
-        for (String media : picked) {
-            final String name = repByProducer.get(media).optString("author", "");
-            futures.add(POOL.submit(new java.util.concurrent.Callable<JSONObject>() {
-                @Override public JSONObject call() throws Exception { return HongguoApi.producerWorks(name, media, 1); }
-            }));
-        }
-        for (int i = 0; i < futures.size(); i++) {
-            JSONObject page;
-            /* 制作方那条路现在一次覆盖 3 个站点页（署名命中稀疏，1 页常常只有个位数），
-               超时跟着放宽；补不齐也没关系，已经搜到的照常返回。 */
-            try { page = futures.get(i).get(7, java.util.concurrent.TimeUnit.SECONDS); }
-            catch (Exception ignored) { continue; }
-            if (page == null) continue;
-            JSONObject sample = repByProducer.get(picked.get(i));
-            JSONArray rows = page.optJSONArray("items");
-            for (int j = 0; rows != null && j < rows.length(); j++) {
-                JSONObject row = rows.optJSONObject(j);
-                String id = row == null ? "" : row.optString("id");
-                if (id.isEmpty() || !id.matches("[0-9]{1,30}") || !known.add(id)) continue;
-                String title = row.optString("title", "");
-                if (title.isEmpty()) continue;
-                if (!allowed.contains(normalize(seasonBase(title)))) continue;
-                try {
-                    items.put(new JSONObject()
-                            .put("id", id)
-                            .put("title", title)
-                            .put("cover", row.optString("cover", ""))
-                            .put("description", "")
-                            .put("episodeLabel", row.optString("episodeLabel", ""))
-                            .put("category", sample == null ? "" : sample.optString("category", ""))
-                            .put("mediaId", picked.get(i))
-                            .put("author", sample == null ? "" : sample.optString("author", ""))
-                            .put("tags", new JSONArray()));
-                } catch (Exception ignored) { }
-            }
-        }
     }
 
     /**
      * 给结果补上制作方（author / media_id）。
      *
-     * 光靠标题没法判断两条结果是不是同一部剧：搜「聚宝仙盆」时「聚宝仙盆」是真人短剧
-     * （genre 203）、「聚宝仙盆之杂灵根才是真BOSS」是漫剧（205），名字是包含关系，
-     * 实际是两部作品 —— 按标题前缀合并就会把真人剧塞进漫剧系列里当第 1 季。
+     * 光靠标题没法判断两条结果是不是同一部剧：同名真人短剧（genre 203）与漫剧
+     * （genre 205）名字是包含关系，实际是两部作品 —— 按标题前缀合并就会把
+     * 真人剧塞进漫剧系列里当第 1 季。
      * 制作方是署名，同一系列必然同一个 media_id，拿它当「能不能合并」的许可条件才靠谱。
      *
      * 详情接口一次吃 20 个 book_id，35 条结果两批并行就够；失败只是少了这个字段，
@@ -256,7 +197,7 @@ final class HongguoSearch {
 
     /**
      * 站点搜索：先拿第 1 页读出 totalPages，再把剩下几页并行拉回来。
-     * 结果是模糊匹配（搜「聚宝仙盆」会掺进「持械入宋」这类），
+     * 结果是模糊匹配（会掺进无关推荐），
      * 所以页数上限按「够把标题匹配的都翻出来」定，不追到第 21 页。
      */
     private void collectSite(String query, JSONArray out, Set<String> seen) throws Exception {
@@ -311,8 +252,8 @@ final class HongguoSearch {
     private static final String[] CN_NUM = { "一", "二", "三", "四", "五", "六", "七", "八", "九", "十" };
 
     /** 联想接口查询集：宽词 + 主体第 + 主体季 + 各"第N季" + 冒号"：第N季"（N=1..10）。
-     *  实测单次返回不稳定、部分查询偶发 500，且"持械入宋第三季"只回 100 集版、341 集版需
-     *  "持械入宋：第三季"带冒号变体才返回——穷举组合三轮实测全量覆盖（15 部，含 341 第三季）。 */
+     *  实测单次返回不稳定、部分查询偶发 500，且个别季的长集版需带冒号变体
+     *  （"剧名：N季"）才返回——穷举组合覆盖两种命名形态。 */
     private static java.util.LinkedHashSet<String> suggestionQueries(String base) {
         java.util.LinkedHashSet<String> queries = new java.util.LinkedHashSet<>();
         queries.add(base);
@@ -323,17 +264,191 @@ final class HongguoSearch {
         for (String n : CN_NUM) {
             if (base.length() + n.length() + 3 <= 12) {
                 queries.add(base + "第" + n + "季");
-                queries.add(base + "：" + n + "季");
+                if (!BuildConfig.LEGACY) queries.add(base + "：" + n + "季");
             }
         }
+        /* 长剧名（>9 字）逐季变体查询串太长、联想窗口又只有 20 条，只靠原词必然截断
+           长系列。先发前沿探针（5/10/15/20 季）+ 特殊篇探针探明系列规模，
+           更大季号由结果驱动轮次按已见最大季号自适应外推，不预设系列总季数。
+           短剧名已有逐季变体，不重复加。 */
+        if (base.length() > 9) {
+            for (int t : probeTiers(15)) queries.add(base + "第" + chineseNumber(t) + "季");
+            for (String w : SPECIAL_PROBES) queries.add(base + w);
+        }
         return queries;
+    }
+
+    /** 联想穷举补全：只收标题含剧名主体的条目，按 id 并入正式结果。
+     *  第二阶段结果驱动补探针：短词不触发长名探针，但结果里会出现多个系列
+     *  （主系列/各篇章子系列），各系列被联想 20 条窗口截断、
+     *  番外/预约也不在内。看结果识别系列基名（同基名 ≥2 条且有显式季号），只对
+     *  与查询词匹配、条数最多的前 4 个系列按完整基名补季号+番外探针；无系列的
+     *  普通短词不发额外请求。探针档位按已见最大季号收（≤max+5），已发不重复；
+     *  补完最大季号长高时下一轮多一档（最多两轮）。与 server/hongguo-content.js 同策略。 */
+    private void collectSuggestion(String keyword, JSONArray out, Set<String> seen) throws Exception {
+        String base = seasonBase(keyword);
+        String needle = normalize(base);
+        java.util.LinkedHashSet<String> sent = suggestionQueries(base);
+        mergeSuggestion(suggestionItems(sent), needle, null, out, seen);
+        /* 结果驱动轮次：每轮按已见最大季号外推一档探针，直到探针不再带来新条目
+           或触熔断。轮数上限只是防失控，正常系列 1~3 轮收敛。 */
+        for (int round = 0; round < PROBE_ROUNDS; round++) {
+            SeriesProbes probe = seriesProbeQueries(out, needle, sent);
+            if (probe.queries.isEmpty()) break;
+            sent.addAll(probe.queries);
+            int before = out.length();
+            mergeSuggestion(suggestionItems(probe.queries), needle, probe.bases, out, seen);
+            if (out.length() == before) break;
+        }
+    }
+
+    private static void mergeSuggestion(JSONArray items, String needle,
+                                        java.util.List<String> onlyBases, JSONArray out, Set<String> seen) {
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String id = item.optString("id");
+            if (id.isEmpty() || seen.contains(id)) continue;
+            String title = normalize(item.optString("title"));
+            if (!needle.isEmpty() && !title.contains(needle)) continue;
+            if (onlyBases != null) {
+                /* 只收属于被补系列的条目：同基名，或以基名开头的预约/番外（无季号后缀） */
+                boolean belongs = false;
+                for (String b : onlyBases) {
+                    String nb = normalize(b);
+                    if (normalize(seasonBase(item.optString("title"))).equals(nb)
+                            || (title.startsWith(nb) && (item.optBoolean("upcoming")
+                                || specialRemainder(title.substring(nb.length()))))) { belongs = true; break; }
+                }
+                if (!belongs) continue;
+            }
+            seen.add(id);
+            out.put(item);
+        }
+    }
+
+    private static final class SeriesProbes {
+        final java.util.List<String> bases = new ArrayList<>();
+        final java.util.LinkedHashSet<String> queries = new java.util.LinkedHashSet<>();
+    }
+
+    private static SeriesProbes seriesProbeQueries(JSONArray items, String needle, Set<String> sent) {
+        Map<String, int[]> groups = new java.util.LinkedHashMap<>(); // base -> [count, explicit, maxSeason, first]
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String base = seasonBase(item.optString("title"));
+            if (!normalize(base).contains(needle)) continue;
+            int season = seasonNumber(item.optString("title"));
+            int[] g = groups.get(base);
+            if (g == null) { g = new int[] { 0, 0, 0, i }; groups.put(base, g); }
+            g[0]++;
+            if (season > 0) { g[1]++; g[2] = Math.max(g[2], season); }
+        }
+        java.util.List<Map.Entry<String, int[]>> picked = new ArrayList<>();
+        for (Map.Entry<String, int[]> e : groups.entrySet()) {
+            if (e.getValue()[0] >= 2 && e.getValue()[1] >= 1) picked.add(e);
+        }
+        picked.sort((a, b) -> a.getValue()[0] != b.getValue()[0]
+                ? Integer.compare(b.getValue()[0], a.getValue()[0])
+                : Integer.compare(a.getValue()[3], b.getValue()[3]));
+        if (picked.size() > PROBE_SERIES_MAX) picked = picked.subList(0, PROBE_SERIES_MAX);
+        SeriesProbes probe = new SeriesProbes();
+        for (Map.Entry<String, int[]> e : picked) {
+            probe.bases.add(e.getKey());
+            for (int t : probeTiers(e.getValue()[2])) {
+                probe.queries.add(e.getKey() + "第" + chineseNumber(t) + "季");
+            }
+            for (String w : SPECIAL_PROBES) probe.queries.add(e.getKey() + w);
+        }
+        probe.queries.removeAll(sent);
+        return probe;
+    }
+
+    /** 通用中文数字解析：一~九、两、十、百组合（如一百零一、一百一十），不设季数上限。 */
+    private static int cnNumber(String raw) {
+        if (raw == null || raw.isEmpty()) return 0;
+        if (raw.matches("[0-9]+")) return Integer.parseInt(raw);
+        String digits = "零一二三四五六七八九";
+        int total = 0, current = 0;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '两' || c == '兩') { current = 2; continue; }
+            int d = digits.indexOf(c);
+            if (d >= 0) { current = d; continue; }
+            if (c == '十') { total += (current == 0 ? 1 : current) * 10; current = 0; continue; }
+            if (c == '百') { total += (current == 0 ? 1 : current) * 100; current = 0; continue; }
+            return 0;
+        }
+        return total + current;
+    }
+
+    /** 通用中文数字生成（探针档位用），支持任意正整数。 */
+    private static String chineseNumber(int n) {
+        String[] d = { "零", "一", "二", "三", "四", "五", "六", "七", "八", "九" };
+        if (n < 10) return d[n];
+        if (n < 100) return (n / 10 == 1 ? "" : d[n / 10]) + "十" + (n % 10 == 0 ? "" : d[n % 10]);
+        int rest = n % 100;
+        return d[n / 100] + "百" + (rest == 0 ? "" : (rest < 10 ? "零" + d[rest] : chineseNumber(rest)));
+    }
+
+    /* 探针安全上限：防异常数据把请求打爆的熔断值，不是业务季数上限；
+       档位由已见最大季号自适应外推，正常系列远在熔断内。 */
+    private static final int PROBE_SEASON_CAP = 200;
+    private static final String[] SPECIAL_PROBES = BuildConfig.LEGACY
+            ? new String[] { "番外", "特别篇" } : new String[] { "番外", "外传", "前传", "特别篇" };
+
+    /** 每 5 季一档的探针季号：5,10,15,… 一直外推到 maxSeason+5（熔断 200）。 */
+    private static java.util.List<Integer> probeTiers(int maxSeason) {
+        java.util.List<Integer> tiers = new ArrayList<>();
+        for (int t = PROBE_TIER_STEP; t <= Math.min(maxSeason + PROBE_TIER_STEP, PROBE_SEASON_CAP); t += PROBE_TIER_STEP) tiers.add(t);
+        return tiers;
+    }
+
+    /** 标题余部是否像特殊篇副题（番外/外传/前传/特别/续集/终章/完结篇等通用词表，
+     *  或短副题且不以篇/传/纪/录结尾、不以之开头——后者多是子系列命名）。 */
+    private static boolean specialRemainder(String remainder) {
+        if (remainder == null || remainder.isEmpty()) return false;
+        for (String w : new String[] { "番外", "外传", "前传", "特别", "续集", "终章", "完结" }) {
+            if (remainder.contains(w)) return true;
+        }
+        return remainder.length() <= 10 && !remainder.startsWith("之")
+                && !remainder.endsWith("篇") && !remainder.endsWith("传")
+                && !remainder.endsWith("纪") && !remainder.endsWith("录");
+    }
+
+    private static int seasonNumber(String title) {
+        java.util.regex.Matcher match = SEASON_SUFFIX.matcher(title == null ? "" : title);
+        return match.find() ? cnNumber(match.group(1)) : 0;
+    }
+
+    /** 联想条目没有 genre/category，同系列已有条目是什么形态就继承什么，
+     *  否则前端归并会把同一系列拆成 short/any 两组。 */
+    private static void fillCategoryFromSiblings(JSONArray items) {
+        Map<String, String> byBase = new java.util.HashMap<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String category = item.optString("category", "");
+            if (!category.isEmpty()) {
+                byBase.putIfAbsent(normalize(seasonBase(item.optString("title"))), category);
+            }
+        }
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null || !item.optString("category", "").isEmpty()) continue;
+            String category = byBase.get(normalize(seasonBase(item.optString("title"))));
+            if (category != null) {
+                try { item.put("category", category); } catch (Exception ignored) { }
+            }
+        }
     }
 
     /** 九宫格联想专用：只打一个原始 query，不拼「第/季」变体（拼音首字母 jbxp 拼了反而查不到），
      *  单请求实测 0.1~0.8s。纯字母是拼音匹配，标题是汉字，不做 contains 过滤。 */
     private JSONArray suggestionItemsSingle(String query) throws Exception {
         Request request = new Request.Builder()
-                .url("https://hongguoduanju.com/api/search/suggestion?query="
+                .url("https://hongguoduanju.com/incent_resource/suggestion?app_id=8662&query="
                         + Signer.Companion.encode(query) + "&count=8")
                 .header("User-Agent", "Mozilla/5.0")
                 .header("Referer", "https://hongguoduanju.com/")
@@ -342,7 +457,8 @@ final class HongguoSearch {
         try (Response response = http.newCall(request).execute()) {
             if (!response.isSuccessful() || response.body() == null) return items;
             JSONObject json = new JSONObject(response.body().string());
-            JSONArray list = json.optJSONArray("suggestionList");
+            JSONArray list = json.optJSONArray("suggest_list");
+            if (list == null) list = json.optJSONArray("suggestionList");
             for (int i = 0; list != null && i < list.length(); i++) {
                 JSONObject record = list.optJSONObject(i);
                 if (record == null || !"short_play_name".equals(record.optString("word_type"))) continue;
@@ -369,18 +485,17 @@ final class HongguoSearch {
         return items;
     }
 
-    /** 红果联想接口（hongguoduanju.com/api/search/suggestion，搜索框实时联想实际接口）：
+    /** 红果联想接口（hongguoduanju.com/incent_resource/suggestion?app_id=8662，原 /api/search/suggestion 已空体下线）：
      *  按 suggestionQueries 穷举并行合并，suggestionList 过滤短剧名类型。
      *  覆盖搜索接口漏掉的全集版（341 集版第三季、100 集版第二季）。 */
-    private JSONArray suggestionItems(String base) throws Exception {
-        java.util.LinkedHashSet<String> queries = suggestionQueries(base);
+    private JSONArray suggestionItems(java.util.LinkedHashSet<String> queries) throws Exception {
         final java.util.LinkedHashMap<String, JSONObject> seen = new java.util.LinkedHashMap<>();
         java.util.List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>();
         for (final String q : queries) {
             futures.add(POOL.submit(new Runnable() {
                 @Override public void run() {
                     Request request = new Request.Builder()
-                            .url("https://hongguoduanju.com/api/search/suggestion?query="
+                            .url("https://hongguoduanju.com/incent_resource/suggestion?app_id=8662&query="
                                     + Signer.Companion.encode(q) + "&count=50")
                             .header("User-Agent", "Mozilla/5.0")
                             .header("Referer", "https://hongguoduanju.com/")
@@ -388,13 +503,18 @@ final class HongguoSearch {
                     try (Response response = http.newCall(request).execute()) {
                         if (!response.isSuccessful() || response.body() == null) return;
                         JSONObject json = new JSONObject(response.body().string());
-                        JSONArray list = json.optJSONArray("suggestionList");
+                        JSONArray list = json.optJSONArray("suggest_list");
+            if (list == null) list = json.optJSONArray("suggestionList");
                         synchronized (seen) {
                             for (int i = 0; list != null && i < list.length(); i++) {
                                 JSONObject record = list.optJSONObject(i);
                                 if (record == null || !"short_play_name".equals(record.optString("word_type"))) continue;
                                 JSONObject video = record.optJSONObject("video_data");
                                 String id = video == null ? "" : video.optString("series_id");
+                                /* 预约/番外条目 video_data 是空的，id 放在 keyword 里
+                                   （预约季/番外常见这种形态），不兜底就永远搜不到。 */
+                                boolean upcoming = id.isEmpty();
+                                if (upcoming) id = record.optString("keyword");
                                 if (id.isEmpty() || !id.matches("[0-9]{1,30}")) continue;
                                 String title = record.optString("name");
                                 if (title.isEmpty() && video != null) title = video.optString("series_title");
@@ -409,7 +529,9 @@ final class HongguoSearch {
                                 seen.putIfAbsent(id, new JSONObject().put("id", id).put("title", title)
                                         .put("cover", HongguoApi.coverOf(video))
                                         .put("description", video == null ? "" : video.optString("series_intro"))
-                                        .put("episodeLabel", video == null ? "" : video.optString("episode_right_text"))
+                                        .put("episodeLabel", upcoming ? "待上线"
+                                                : (video == null ? "" : video.optString("episode_right_text")))
+                                        .put("upcoming", upcoming)
                                         .put("category", "").put("score", "").put("tags", tags));
                             }
                         }

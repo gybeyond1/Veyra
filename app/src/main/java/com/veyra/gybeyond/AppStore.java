@@ -449,7 +449,9 @@ final class AppStore {
         JSONObject saved = new JSONObject();
         saved.put("id", id);
         saved.put("title", item.optString("title"));
-        saved.put("cover", item.optString("cover"));
+        /* 写入即存可靠封面：详情 cover 常是带时效签名的 HEIC，归一化成 byteimg JPEG
+           模板再落库，同步到其他端也不会是坏图（与 Pad 修法一致）。 */
+        saved.put("cover", HongguoApi.normalizeCover(item.optString("cover")));
         String current = site();
         if (!current.isEmpty()) saved.put("site", current);
         saved.put(LEDGER, LEDGER_V2);
@@ -511,7 +513,7 @@ final class AppStore {
         item.put("episode", episode);
         item.put("episodeCount", input.optInt("episodeCount"));
         item.put("title", input.optString("title"));
-        item.put("cover", input.optString("cover"));
+        item.put("cover", HongguoApi.normalizeCover(input.optString("cover")));
         item.put("position", Math.max(0, Math.min(position, duration)));
         item.put("duration", duration);
         item.put("completed", input.optBoolean("completed"));
