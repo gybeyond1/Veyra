@@ -313,7 +313,9 @@ function extractBearer(req) {
   return match ? match[1] : null;
 }
 function requireAdmin(req, res, next) {
-  if (!ADMIN_PASSWORD) return res.status(503).json({ error: '服务端未配置 ADMIN_PASSWORD，管理功能不可用' });
+  /* 不再以 ADMIN_PASSWORD 是否配置为闸门：管理会话只由 /api/admin/login 签发
+     （环境变量管理员密码，或 role=admin 的账号凭据），会话本身即凭证。
+     这样没配 ADMIN_PASSWORD、但有管理员账号的部署也能进纯管理页。 */
   const token = extractBearer(req);
   const expiry = token && adminSessions.get(token);
   if (!expiry || Date.now() > expiry) {
@@ -332,7 +334,6 @@ function issueAdminToken() {
 
 // NAS 下载任务鉴权双通道：WebUI 管理台 adminToken，或 APK 里 role=admin 的账号 token（两套体系都认）
 function requireAdminOrAccountAdmin(req, res, next) {
-  if (!ADMIN_PASSWORD) return res.status(503).json({ error: '服务端未配置 ADMIN_PASSWORD，管理功能不可用' });
   const token = extractBearer(req);
   const expiry = token && adminSessions.get(token);
   if (expiry && Date.now() <= expiry) {
@@ -440,6 +441,23 @@ app.get('/logo.png', (_req, res) => {
   res.sendFile(path.join(__dirname, 'logo.png'));
 });
 
+// 登录页扇形海报（与 Pad 同一套 login-poster-0..6.jpg，左栏展示用）
+app.get('/login-poster-:n.jpg', (req, res) => {
+  if (!/^[0-6]$/.test(String(req.params.n || ''))) return res.status(404).end();
+  res.setHeader('Cache-Control', 'public, max-age=604800');
+  res.sendFile(path.join(__dirname, `login-poster-${req.params.n}.jpg`));
+});
+
+// 纯管理页直达：同一份 WebUI，前端按路径落到管理登录/管理页（无看剧界面）
+app.get('/admin', (req, res) => {
+  if (!webuiAsset) {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
+    return res.sendFile(path.join(__dirname, 'webui.html'));
+  }
+  return sendStaticAsset(req, res, webuiAsset, 'text/html; charset=utf-8', 'no-cache');
+});
+
 // hls.js 本地托管：不依赖 cdn.jsdelivr.net（国内网络不稳定会导致 m3u8 播放直接失败）
 app.get('/hls.min.js', (req, res) => {
   if (!hlsAsset) {
@@ -536,7 +554,7 @@ const SUGGEST_TTL_MS = 60 * 1000;
 function parseSuggest(body) {
   let json;
   try { json = JSON.parse(body); } catch (e) { return []; }
-  const rows = json.suggestionList || json.searchList || [];
+  const rows = json.suggest_list || json.suggestionList || json.searchList || [];
   const out = [];
   const seen = new Set();
   for (const row of rows) {
@@ -562,7 +580,7 @@ app.get('/api/suggest', (req, res) => {
   if (hit && Date.now() - hit.at < SUGGEST_TTL_MS) {
     return res.json({ items: hit.items, query: q, cached: true });
   }
-  const url = 'https://hongguoduanju.com/api/search/suggestion?query='
+  const url = 'https://hongguoduanju.com/incent_resource/suggestion?app_id=8662&query='
     + encodeURIComponent(q) + '&count=8';
   curlGet(url, 6000, (err, body) => {
     if (err) return res.json({ items: [], query: q, error: 'suggest 请求失败' });
@@ -1092,10 +1110,31 @@ app.get('/api/hongguo/play-direct', async (req, res) => {
 
 // ---- WebUI 管理接口（需管理员密码登录）----
 
-// 管理员登录：签发 8 小时会话 token
-app.post('/api/admin/login', (req, res) => {
-  if (!ADMIN_PASSWORD) return res.status(503).json({ error: '服务端未配置 ADMIN_PASSWORD，管理功能不可用' });
-  const input = Buffer.from(String(req.body && req.body.password || ''));
+// 管理员登录（双登录的管理入口）：签发 8 小时管理会话 token，进纯管理页。
+// 两种凭据，复用现有账号体系、不新造后门：
+//   1) {username,password}：账号密码校验同 /api/login，且 role 必须为 admin；
+//      普通/特权账号凭据正确也明确拒绝（403），不签发任何会话。
+//   2) {password}（无 username，旧客户端/旧 WebUI 兼容）：环境变量 ADMIN_PASSWORD。
+app.post('/api/admin/login', async (req, res) => {
+  const username = String((req.body && req.body.username) || '').trim();
+  const password = String((req.body && req.body.password) || '');
+  if (username) {
+    const user = Object.values(users).find(u => u.username === username);
+    let ok = false;
+    if (user && password.length >= 1) {
+      try {
+        const expected = Buffer.from(user.password, 'hex');
+        const actual = Buffer.from(await hashPassword(password, user.salt), 'hex');
+        ok = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+      } catch (e) { console.error('[admin-login] 密码校验失败:', e.message); }
+    }
+    if (!ok) return res.status(401).json({ error: '账号不存在或密码错误，请检查后重试' });
+    if (user.role !== 'admin')
+      return res.status(403).json({ error: '该账号不是管理员，不能进入后台管理；请用普通登录看剧' });
+    return res.json({ token: issueAdminToken(), user: publicUser(user) });
+  }
+  if (!ADMIN_PASSWORD) return res.status(503).json({ error: '服务端未配置 ADMIN_PASSWORD，请用管理员账号登录后台' });
+  const input = Buffer.from(password);
   const expected = Buffer.from(ADMIN_PASSWORD);
   const ok = input.length === expected.length && crypto.timingSafeEqual(input, expected);
   if (!ok) return res.status(401).json({ error: '管理员密码错误' });
@@ -2459,11 +2498,11 @@ app.get('/api/update/apk', (req, res) => {
 
 // 登录页「下载客户端」：按通道从本域名直发，版本永远跟最新发布走。
 // 用户已经通过域名进来了，下载不能再跳 GitHub（国内又慢又常被墙）。
-// 前端只传通道（mobile/desktop/tv/tvlegacy），后端动态解析当前最新版：
+// 前端只传通道（mobile/desktop/tv/tvlegacy/pad），后端动态解析当前最新版：
 //   ① 优先发 appUpdater 后台已拉好的最新版（它自动更新清单、自动清理旧版）；
 //   ② 兜底查 GitHub releases/latest，按通道匹配资产，curl 流式下载并按版本命名缓存。
 // 关键是绝不写死版本号——软件发新版、后端清掉旧缓存后，这里自动指向新版本。
-const CLIENT_CHANNELS = ['mobile', 'desktop', 'tv', 'tvlegacy'];
+const CLIENT_CHANNELS = ['mobile', 'desktop', 'tv', 'tvlegacy', 'pad'];
 const CLIENT_CACHE_DIR = path.join(DATA_DIR, 'client-download');
 function clientMatchesChannel(channel, name) {
   const v = String(name || '');
@@ -2472,7 +2511,13 @@ function clientMatchesChannel(channel, name) {
   const legacy = /tv[-_.]?legacy/i.test(v);
   if (channel === 'tvlegacy') return legacy;
   if (legacy) return false;
-  return /(^|[-_.])tv([-_.]|$)/i.test(v) === (channel === 'tv');
+  /* Pad 双向隔离（与 app-updater/客户端 UpdateManager 同规则）：带 pad 记号的
+     只给 pad 通道，mobile/tv 一律排除——否则 Veyra-Pad-*.apk 会被误判成手机包。 */
+  const pad = /(^|[-_.])pad([-_.]|$)/i.test(v);
+  const tv = /(^|[-_.])tv([-_.]|$)/i.test(v);
+  if (channel === 'pad') return pad && !tv;
+  if (pad) return false;
+  return tv === (channel === 'tv');
 }
 // 查 GitHub 最新发布（5 分钟内存缓存，避免每次请求都打 API）。
 let _clientLatest = { at: 0, data: null };

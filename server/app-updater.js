@@ -71,7 +71,7 @@ const DEFAULT_MIRRORS = [
 ];
 
 /** 只有这两个渠道的包会被缓存和分发。 */
-const CHANNELS = ['mobile', 'tv', 'tvlegacy', 'desktop'];
+const CHANNELS = ['mobile', 'tv', 'tvlegacy', 'desktop', 'pad'];
 /** 发版必须齐的渠道：桌面端安装包可以后补，不能因此让手机/电视的更新卡住。 */
 const REQUIRED_CHANNELS = ['mobile', 'tv'];
 
@@ -102,6 +102,7 @@ function fileName(channel, version) {
   /* 老电视包（Android 5.1 / minSdk 22）单独一个渠道，名字必须排在 Veyra-TV-* 之前
      匹配不上：只靠 assets 排序取包的老客户端会把它当成电视包下走。 */
   if (channel === 'tvlegacy') return `Veyra-TV-Legacy-${version}.apk`;
+  if (channel === 'pad') return `Veyra-Pad-${version}.apk`;
   if (channel === 'tv') return `Veyra-TV-${version}.apk`;
   if (channel === 'desktop') return `Veyra-Desktop-${version}.exe`;
   return `Veyra-${version}.apk`;
@@ -116,7 +117,14 @@ function matchesChannel(channel, name) {
   if (channel === 'tvlegacy') return legacy;
   // Veyra-TV-Legacy-*.apk 也带 tv 记号，必须先排掉，否则会被当成正式电视包
   if (legacy) return false;
-  return /(^|[-_.])tv([-_.]|$)/i.test(value) === (channel === 'tv');
+  /* Pad 双向隔离（与客户端 UpdateManager 同规则）：带 pad 记号的只给 pad 渠道，
+     且不能同时带 tv 记号；mobile/tv 一律排除 pad 记号——Veyra-Pad-*.apk 不带 tv
+     记号，不排除就会被误判成 mobile 包发给手机。 */
+  const pad = /(^|[-_.])pad([-_.]|$)/i.test(value);
+  const tv = /(^|[-_.])tv([-_.]|$)/i.test(value);
+  if (channel === 'pad') return pad && !tv;
+  if (pad) return false;
+  return tv === (channel === 'tv');
 }
 
 /** 手机/电视两个包是不是都已经传上去了（桌面端缺包不算残缺）。 */
@@ -617,8 +625,8 @@ function createAppUpdater(options) {
             };
             continue;
           }
-          // 桌面端还没发安装包时直接跳过，不要让它拖慢手机/电视的更新
-          if (channel === 'desktop' && Array.isArray(info.assets) && info.assets.length && !hasAsset(info.assets, 'desktop')) continue;
+          // 桌面/Pad 还没发安装包时直接跳过，不要让它拖慢手机/电视的更新
+          if ((channel === 'desktop' || channel === 'pad') && Array.isArray(info.assets) && info.assets.length && !hasAsset(info.assets, channel)) continue;
           try {
             manifest.channels[channel] = await fetchChannel(channel, info.version, info.tag, info.assets,
               // 快车道：只探两个源，每轮换个起点，别让超时把 5 秒的节奏拖没
