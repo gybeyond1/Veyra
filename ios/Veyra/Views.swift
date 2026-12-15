@@ -255,7 +255,6 @@ struct LoginView: View {
                 }
                 .font(.system(size: 12.5, weight: .medium))
                 .foregroundColor(T.hex(0x5C6472))
-                .underline()
                 Button { showScanner = true } label: {
                     Label("扫码登录电视 / 网页版", systemImage: "qrcode.viewfinder")
                         .font(.system(size: 12.5))
@@ -356,7 +355,7 @@ struct LoginView: View {
                     if status == "ok" { return }
                     if status == "expired" { error = "二维码已过期，请刷新"; return }
                 }
-            } catch { error = error.localizedDescription; stage = .landing }
+            } catch let e { error = e.localizedDescription; stage = .landing }
         }
     }
     private static func makeQR(_ text: String) -> UIImage? {
