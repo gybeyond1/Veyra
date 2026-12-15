@@ -98,6 +98,9 @@ linux:
   maintainer: gybeyond1
 
 deb:
+  # 自定义 postinst：默认模板 + 权限防呆（构建机 umask 过严时 .desktop/图标 660
+  # 会导致应用菜单搜不到），安装时 chmod 放开并刷桌面/图标缓存
+  afterInstall: resources/deb-after-install.sh
   # electron-builder 默认依赖 + mpv（H.265 原片直放）+ curl（抓取走系统 curl）
   depends:
     - libgtk-3-0
