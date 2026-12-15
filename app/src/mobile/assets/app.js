@@ -3386,8 +3386,14 @@ function renderDetail() {
   const prevBg = content.querySelector('.detail-blur-bg img');
   const bgSrc = (prevBg && prevBg.naturalWidth > 0 && prevBg.getAttribute('src')) || state.coverSeedSrc || '';
   const bgSrcAttr = bgSrc ? ` src="${esc(bgSrc)}"` : '';
+  /* 没有封面种子时（搜索联想、继续观看、刷剧进详情等入口拿不到来源卡已解码图），
+     背景必须自己走封面加载链：带 data-cover 让 hydrateImages 取图，详情封面加载完
+     loadCoverInto 也会把同一张 src 交给背景。加载成功后下一帧 prevBg 锁定 src、
+     不再带 data-cover，取景不二次变化。以前无种子时背景是无 src 无 data-cover 的
+     空 img，永远不出图——搜索联想进详情没模糊背景就是这个。 */
+  const bgCoverAttr = !bgSrc && data.cover ? ` data-cover="${esc(data.cover)}"` : '';
   content.innerHTML = `<div class="detail-page detail-v2">
-    <div class="detail-blur-bg" aria-hidden="true"><img${bgSrcAttr} alt=""></div>
+    <div class="detail-blur-bg" aria-hidden="true"><img${bgSrcAttr}${bgCoverAttr} alt=""></div>
     <div class="detail-art"><img${seedSrc} data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><div class="detail-v2-head"><div class="detail-v2-head-inner"><h1>${esc(data.title)}</h1>
     <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span></p>
     <div class="detail-producer-card" data-producer-card-slot></div></div></div>
@@ -4883,7 +4889,7 @@ async function goDetail(id, trigger, seed) {
      里那张已解码的 img）兜底——演员作品/制作方作品都传了它，首帧同样不闪灰底。 */
   let seedCoverSrc = seed?.coverSrc || entrySource?.image || '';
   if (!seedCoverSrc && trigger) {
-    const seedImg = trigger.closest?.('.film-card,.history-card,.hero,.category-spotlight')?.querySelector?.('.hero-slide:last-child img,img[data-cover]');
+    const seedImg = trigger.closest?.('.film-card,.history-card,.hero,.category-spotlight,.search-suggest-card')?.querySelector?.('.hero-slide:last-child img,img[data-cover],.search-suggest-thumb img');
     if (seedImg?.naturalWidth) seedCoverSrc = seedImg.currentSrc || seedImg.src || '';
   }
   state.coverSeedSrc = seedCoverSrc;
