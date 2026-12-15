@@ -75,3 +75,15 @@ jobs:
             gh release create "$TAG" --title "Veyra $TAG" \
               --notes "iOS 未签名 IPA：用 AltStore/SideStore 以自己的 Apple ID 自签安装，7 天续签。" --draft
           gh release upload "$TAG" "ios/Veyra-iOS-$VER.ipa" --clobber
+
+      - name: 手动触发时上传到同版本 Release
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.version != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v${{ github.event.inputs.version }}"
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "Veyra ${{ github.event.inputs.version }}" \
+              --notes "iOS 未签名 IPA：用 AltStore/SideStore 以自己的 Apple ID 自签安装，7 天续签。" --latest=false
+          gh release upload "$TAG" "ios/Veyra-iOS-$VER.ipa" --clobber

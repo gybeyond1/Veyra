@@ -611,7 +611,8 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
     private var lastToken = ""
     private let defaultsKey = "offlineEpisodeDownloads.v1"
 
-    private static var backgroundHandlers: [String: () -> Void] = [:]
+    // nonisolated(unsafe)：只在下面两个 nonisolated 方法里、且全程持 handlerLock 访问
+    nonisolated(unsafe) private static var backgroundHandlers: [String: () -> Void] = [:]
     private static let handlerLock = NSLock()
 
     /// AppDelegate handleEventsForBackgroundURLSession 转调这里（集成说明第 6 条）
@@ -647,8 +648,13 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
     }
 
     // MARK: 目录与持久化
-    static func offlineDir() -> URL {
-        let dir = AppState.localDownloadsDir().appendingPathComponent("Offline", isDirectory: true)
+    // nonisolated：后台下载代理回调（destinationURL）要在非主线程同步落盘。
+    // AppState 是 @MainActor、其 localDownloadsDir() 同步不可跨隔离调用，
+    // 故在此按同一口径直算 Documents/Downloads/Offline，改目录时两处同步。
+    nonisolated static func offlineDir() -> URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("Downloads", isDirectory: true)
+            .appendingPathComponent("Offline", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -790,7 +796,7 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
         return created
     }
 
-    static func hongguoStreamURL(backend: String, item: Item,
+    nonisolated static func hongguoStreamURL(backend: String, item: Item,
                                  episode: Episode, album: Bool) throws -> URL {
         var query: [String] = []
         if !episode.vid.isEmpty { query.append("vid=\(episode.vid)") }
@@ -805,7 +811,7 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
         else { throw APIError(message: "播放地址无效") }
         return url
     }
-    static func isHLS(_ url: URL) -> Bool {
+    nonisolated static func isHLS(_ url: URL) -> Bool {
         let s = url.absoluteString.lowercased()
         return url.pathExtension.lowercased() == "m3u8"
             || s.contains(".m3u8") || s.contains("%2em3u8")
@@ -823,8 +829,9 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
         let task: URLSessionTask?
         switch record.kind {
         case .hls:
+            // AVFoundation 无此键的公开常量（import 已有），按其识别的字符串名传
             let options: [String: Any] = authHeader.isEmpty
-                ? [:] : [AVURLAssetHTTPHeaderFieldsKey: authHeader]
+                ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": authHeader]
             let asset = AVURLAsset(url: url, options: options)
             task = assetSession.makeAssetDownloadTask(
                 asset: asset,
@@ -908,7 +915,9 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
 
     /// 进程重启后把后台会话里还活着的任务重新挂回列表
     private func reattachLiveTasks() {
-        for session in [assetSession as URLSession, fileSession] {
+        // 显式标 [URLSession]：否则 IUO 的 fileSession 会把数组推成 [URLSession?]
+        let sessions: [URLSession] = [assetSession, fileSession]
+        for session in sessions {
             session.getAllTasks { [weak self] tasks in
                 Task { @MainActor in
                     guard let self else { return }
@@ -1004,14 +1013,8 @@ extension DownloadRemoteCenter: AVAssetDownloadDelegate, URLSessionDownloadDeleg
                                 didFinishDownloadingTo location: URL) {
         guard let id = assetDownloadTask.taskDescription else { return }
         let dest = DownloadRemoteCenter.destinationURL(id: id, kind: .hls)
-        let status = (assetDownloadTask.response as? HTTPURLResponse)?.statusCode ?? 200
-        guard (200..<300).contains(status) else {
-            Task { @MainActor in
-                DownloadRemoteCenter.shared.handleFailed(
-                    id: id, message: "下载失败 HTTP \(status)")
-            }
-            return
-        }
+        // AVAssetDownloadTask.response 系统明确 unavailable（访问即抛异常），
+        // 拿不到 HTTP 状态码；能走到 didFinish 即下载成功，失败走 didCompleteWithError。
         do {
             try? FileManager.default.removeItem(at: dest)
             try FileManager.default.moveItem(at: location, to: dest)
