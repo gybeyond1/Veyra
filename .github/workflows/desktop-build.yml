@@ -137,7 +137,18 @@ jobs:
           gh release upload "$TAG" release/*.exe --clobber
 
   linux:
-    runs-on: ubuntu-latest
+    # x64 在 ubuntu-latest，arm64 在 GitHub 的 arm runner（ubuntu-24.04-arm）原生构建：
+    # Electron/ffmpeg-static 都按 runner 架构拉二进制，arm runner 上拉到的就是 arm64 版，
+    # 不用交叉打包。产物名 x64 不带后缀（兼容已发版的更新渠道），arm64 加 -arm64 后缀。
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
 
@@ -177,12 +188,27 @@ jobs:
         working-directory: desktop
         run: npm run build
 
+      - name: 核对 ffmpeg 架构（应与 runner 一致）
+        run: file desktop/node_modules/ffmpeg-static/ffmpeg || true
+
       - name: 打包 Linux（AppImage + deb）
         working-directory: desktop
-        run: npx electron-builder --linux AppImage deb --x64 --publish never
+        run: npx electron-builder --linux AppImage deb --${{ matrix.arch }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
           ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
+
+      # electron-builder 的 artifactName 不带架构，arm64 产物改名加 -arm64 后缀，
+      # 与 x64 包在同一个 Release 里区分；后端 linux / linux-arm64 双渠道按后缀隔离。
+      - name: arm64 产物改名
+        if: matrix.arch == 'arm64'
+        working-directory: desktop/release
+        run: |
+          for f in Veyra-Linux-*.AppImage Veyra-Linux-*.deb; do
+            [ -e "$f" ] || continue
+            mv "$f" "${f%.*}-arm64.${f##*.}"
+          done
+          ls -lh
 
       - name: 体积清单
         if: always()
@@ -190,7 +216,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: veyra-desktop-linux
+          name: veyra-desktop-linux-${{ matrix.arch }}
           path: |
             desktop/release/*.AppImage
             desktop/release/*.deb

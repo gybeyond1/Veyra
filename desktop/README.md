@@ -20,7 +20,7 @@
 | 检查更新 | 设置页问后端 `/api/app/latest?platform=desktop`，优先用后端缓存的安装包，GitHub Release 兜底 |
 | 设置 | 下载目录、并发数、自动合并、合并后保留分集、出站代理、私密源与网络模式 |
 
-Windows 安装包自带 ffmpeg 与 mpv，用户机器不需要另装。Linux 包（AppImage + deb，x64）自带 ffmpeg，mpv 用系统安装的（deb 已声明 `mpv`、`curl` 依赖；AppImage 请自行 `apt install mpv curl` 或等价命令），没装 mpv 时 H.265 退回 ffmpeg 转码兜底。AppImage 下载后 `chmod +x Veyra-Linux-<version>.AppImage` 再运行。Windows 首次启动弹防火墙授权时选「允许专用网络」，否则手机/TV 直连电脑播放会被挡。
+Windows 安装包自带 ffmpeg 与 mpv，用户机器不需要另装。Linux 包（AppImage + deb，x64 与 arm64；arm64 包名为 `Veyra-Linux-<version>-arm64.AppImage` / `.deb`，树莓派、ARM 笔记本、苹果芯片虚拟机选这个）自带对应架构 ffmpeg，mpv 用系统安装的（deb 已声明 `mpv`、`curl` 依赖；AppImage 请自行 `apt install mpv curl` 或等价命令），没装 mpv 时 H.265 退回 ffmpeg 转码兜底。AppImage 下载后 `chmod +x Veyra-Linux-<version>.AppImage` 再运行。Windows 首次启动弹防火墙授权时选「允许专用网络」，否则手机/TV 直连电脑播放会被挡。
 
 ## 为什么能复用
 
@@ -55,11 +55,12 @@ npm start            # 用构建产物启动 Electron
 
 ```bash
 npm run dist:win     # 拉取 mpv + 构建 + electron-builder，产出 release/Veyra-Desktop-<version>.exe
-npm run dist:linux   # Linux 上构建，产出 release/Veyra-Linux-<version>.AppImage 与 .deb
+npm run dist:linux   # Linux x64 上构建，产出 release/Veyra-Linux-<version>.AppImage 与 .deb
+npm run dist:linux:arm64  # Linux arm64 上构建（CI 在 arm runner 原生出包并改名加 -arm64 后缀）
 ```
 
-- 正式发布 Windows x64 NSIS 安装包与 Linux x64 AppImage/deb；macOS 能本地跑，未做打包。
-- Windows 包在 Windows 上构建、Linux 包在 ubuntu 上构建，CI 走 `.github/workflows/desktop-build.yml`（打 `v*` tag 或手动触发），产物附到同名 Release；后端更新渠道 Windows 为 `desktop`、Linux 为 `linux`（AppImage）。
+- 正式发布 Windows x64 NSIS 安装包与 Linux x64/arm64 AppImage/deb；macOS 能本地跑，未做打包。
+- Windows 包在 Windows 上构建、Linux 包在 ubuntu（x64）/ ubuntu-24.04-arm（arm64）上构建，CI 走 `.github/workflows/desktop-build.yml`（打 `v*` tag 或手动触发），产物附到同名 Release；后端更新渠道 Windows 为 `desktop`、Linux x64 为 `linux`、Linux arm64 为 `linux-arm64`（AppImage），客户端按本机架构自动选包。
 - 版本号以发版 tag 为准（CI 构建时注入）；本地打包用 `package.json` 里的版本。
 - 未做代码签名，SmartScreen 可能提示「未知发布者」，选仍要运行即可。
 

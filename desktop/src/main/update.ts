@@ -44,7 +44,11 @@ async function checkGithub(): Promise<{ latest: string; exeUrl: string } | null>
     );
     const rel = JSON.parse(text) as GithubRelease;
     const latest = String(rel?.tag_name || '').replace(/^v/i, '');
-    const assetPattern = process.platform === 'linux' ? /^Veyra-Linux-.*\.AppImage$/i : /^Veyra-Desktop-.*\.exe$/i;
+    // Linux 双架构包名：x64 无后缀 Veyra-Linux-<ver>.AppImage，arm64 带 -arm64 后缀，
+    // 必须按本机架构精确选，find 到第一个就用会把 arm64 包发给 x64 机器（反之亦然）。
+    const assetPattern = process.platform === 'linux'
+      ? (process.arch === 'arm64' ? /^Veyra-Linux-.*-arm64\.AppImage$/i : /^Veyra-Linux-(?!.*-arm64).*\.AppImage$/i)
+      : /^Veyra-Desktop-.*\.exe$/i;
     const asset = (rel?.assets || []).find((item) => assetPattern.test(String(item?.name || '')));
     const exeUrl = String(asset?.browser_download_url || '');
     return latest || exeUrl ? { latest, exeUrl } : null;
@@ -67,7 +71,7 @@ export async function check(): Promise<UpdateInfo> {
   const [local, github] = await Promise.all([
     requestJson<{ version?: string; url?: string; notes?: string; size?: number }>(
       current.server,
-      `/api/app/latest?platform=${process.platform === 'linux' ? 'linux' : 'desktop'}`,
+      `/api/app/latest?platform=${process.platform === 'linux' ? (process.arch === 'arm64' ? 'linux-arm64' : 'linux') : 'desktop'}`,
       { token: current.token, timeoutMs: 15000 },
     ).catch(() => null),
     checkGithub(),
@@ -130,7 +134,7 @@ export function install(url: string, latest: string): Promise<{ file: string }> 
   fs.mkdirSync(dir, { recursive: true });
   const isLinux = process.platform === 'linux';
   const name = isLinux
-    ? `Veyra-Linux-${String(latest || '').replace(/[^0-9.]/g, '') || 'update'}.AppImage`
+    ? `Veyra-Linux-${String(latest || '').replace(/[^0-9.]/g, '') || 'update'}${process.arch === 'arm64' ? '-arm64' : ''}.AppImage`
     : `Veyra-${String(latest || '').replace(/[^0-9.]/g, '') || 'setup'}-setup.exe`;
   const file = path.join(dir, name);
   const partial = `${file}.part`;
@@ -172,7 +176,6 @@ export function install(url: string, latest: string): Promise<{ file: string }> 
         emitEvent('update', { phase: 'installing', percent: 100 });
         try {
           if (isLinux) fs.chmodSync(file, 0o755); // AppImage 要可执行位才能拉起
-          if (isLinux) fs.chmodSync(file, 0o755);
           spawn(file, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
         } catch (err) {
           reject(new Error('下载完成但打不开安装程序：' + (err as Error).message));
@@ -231,6 +234,7 @@ export function install(url: string, latest: string): Promise<{ file: string }> 
           }
           emitEvent('update', { phase: 'installing', percent: 100 });
           try {
+            if (isLinux) fs.chmodSync(file, 0o755); // AppImage 要可执行位才能拉起（本地后端路径同 GitHub 路径）
             // detached：安装程序要能在本进程退出后继续跑（安装时通常要求关掉主程序）
             spawn(file, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
           } catch (error) {
