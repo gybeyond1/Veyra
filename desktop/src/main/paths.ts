@@ -21,10 +21,39 @@ export function bundledFfmpeg(): string {
     : path.join(__dirname, '../../../desktop/resources/ffmpeg', name);
 }
 
+/** 系统 PATH 里的 ffmpeg（不含自带目录）：Linux 上优先用它。 */
+export function systemFfmpeg(): string {
+  if (process.platform === 'win32') return '';
+  const bundledDir = path.dirname(bundledFfmpeg());
+  for (const dir of (process.env.PATH || '').split(path.delimiter)) {
+    if (!dir || dir === bundledDir) continue;
+    const candidate = path.join(dir, 'ffmpeg');
+    try {
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
+    } catch {
+      /* 不存在或不可执行，继续找 */
+    }
+  }
+  return '';
+}
+
 export function ffmpegAvailable(): string {
+  // 自带的是 johnvansickle 静态构建：本地文件没问题，但它一拉网络（http/https
+  // 输入）就段错误（静态 glibc 的 DNS/NSS 兼容问题，实测 exit 139、stderr 为空，
+  // 上层只看到「ffmpeg 退出 null」）。Linux 上有系统 ffmpeg 就优先用系统的
+  // （deb 已声明 ffmpeg 依赖）；AppImage 没装系统 ffmpeg 时退回自带的，
+  // 网络输入改由 media.ts 管道喂流，不让它自己联网。
+  const system = systemFfmpeg();
+  if (system) return system;
   const bundled = bundledFfmpeg();
   if (fs.existsSync(bundled)) return bundled;
   return 'ffmpeg';
+}
+
+/** 当前 ffmpeg 是不是那个联网会段错误的自带静态版（仅 Linux）。 */
+export function ffmpegNetworkBroken(): boolean {
+  return process.platform === 'linux' && ffmpegAvailable() === bundledFfmpeg();
 }
 
 /** 自带 mpv：自带完整 ffmpeg，H.265/AV1/10bit 都能硬解，放原片不用转码。 */
@@ -68,8 +97,10 @@ export function ensureDir(dir: string): string {
 export function primeRuntimeEnv(runtime: { dataDir: string; downloadDir: string }): void {
   process.env.DATA_DIR = ensureDir(runtime.dataDir);
   process.env.DOWNLOAD_DIR = ensureDir(runtime.downloadDir);
+  // 下载器 spawn('ffmpeg') 靠 PATH：Linux 有系统 ffmpeg 时别把自带静态版
+  // 顶到前面（联网段错误，见 ffmpegAvailable）；没有系统版才补自带目录兜底。
   const bundled = bundledFfmpeg();
-  if (fs.existsSync(bundled)) {
+  if (fs.existsSync(bundled) && !systemFfmpeg()) {
     process.env.PATH = `${path.dirname(bundled)}${path.delimiter}${process.env.PATH || ''}`;
   }
 }

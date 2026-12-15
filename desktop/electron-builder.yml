@@ -102,6 +102,7 @@ deb:
   # 会导致应用菜单搜不到），安装时 chmod 放开并刷桌面/图标缓存
   afterInstall: resources/deb-after-install.sh
   # electron-builder 默认依赖 + mpv（H.265 原片直放）+ curl（抓取走系统 curl）
+  # + ffmpeg（自带静态版联网段错误，Linux 优先系统版，见 paths.ffmpegAvailable）
   depends:
     - libgtk-3-0
     - libnotify4
@@ -114,5 +115,6 @@ deb:
     - libsecret-1-0
     - mpv
     - curl
+    - ffmpeg
 
 publish: null

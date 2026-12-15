@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import type { DownloadTask } from '../shared/types';
-import { ffmpegAvailable, lanAddress, userDataDir } from './paths';
+import { ffmpegAvailable, ffmpegNetworkBroken, lanAddress, userDataDir } from './paths';
 import { fetchBinary, fetchMediaFast, requestJson } from './http';
 import { serverModules } from './server-modules';
 import * as remoteSite from './remote-site';
@@ -241,11 +241,117 @@ function enforcePlayCache(keep?: string): void {
  * 先写 .part，ffmpeg 正常退出才 rename —— 半截文件不能冒充成品，
  * 否则播放器会拿到一个坏文件、拖一下就报错。
  */
+/**
+ * 自带静态 ffmpeg 在 Linux 上一拉网络就段错误（见 paths.ffmpegAvailable）：
+ * 这种情况下输入改成 pipe:0，由本进程用 http/https 拉流喂给它。
+ * 返回 true 表示调用方应把 -i 的地址换成 pipe:0 并在 spawn 后调 feed。
+ */
+function ffmpegPipeInput(url: string): boolean {
+  return ffmpegNetworkBroken() && /^https?:\/\//i.test(url);
+}
+
+function feedFfmpegStdin(proc: ChildProcess, url: string, headers: Record<string, string> = {}): void {
+  const fail = (error: Error) => {
+    console.warn('[media] 喂流给 ffmpeg 失败：', error.message);
+    try {
+      proc.kill();
+    } catch {
+      /* 已经退出 */
+    }
+  };
+  const get = (target: string, redirects: number): void => {
+    let parsed: URL;
+    try {
+      parsed = new URL(target);
+    } catch {
+      fail(new Error(`地址不合法：${target}`));
+      return;
+    }
+    const lib = parsed.protocol === 'https:' ? https : http;
+    const req = lib.get(parsed, { headers }, (res) => {
+      const status = res.statusCode || 0;
+      if (status >= 300 && status < 400 && res.headers.location && redirects < 5) {
+        res.resume();
+        get(new URL(res.headers.location, parsed).toString(), redirects + 1);
+        return;
+      }
+      if (status !== 200) {
+        res.resume();
+        fail(new Error(`拉流 HTTP ${status}`));
+        return;
+      }
+      res.on('error', fail);
+      if (proc.stdin) {
+        proc.stdin.on('error', () => {
+          /* ffmpeg 先退了（EPIPE），exit 处理里会报真实原因 */
+          res.destroy();
+        });
+        res.pipe(proc.stdin);
+      }
+    });
+    req.on('error', fail);
+    proc.on('exit', () => req.destroy());
+  };
+  get(url, 0);
+}
+
+/** 本进程把远端文件下到本地（静态 ffmpeg 联网段错误的兜底，后台任务用）。 */
+function downloadRemoteToFile(url: string, file: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const get = (target: string, redirects: number): void => {
+      let parsed: URL;
+      try {
+        parsed = new URL(target);
+      } catch {
+        reject(new Error(`地址不合法：${target}`));
+        return;
+      }
+      const lib = parsed.protocol === 'https:' ? https : http;
+      const req = lib.get(parsed, (res) => {
+        const status = res.statusCode || 0;
+        if (status >= 300 && status < 400 && res.headers.location && redirects < 5) {
+          res.resume();
+          get(new URL(res.headers.location, parsed).toString(), redirects + 1);
+          return;
+        }
+        if (status !== 200) {
+          res.resume();
+          reject(new Error(`下载密文 HTTP ${status}`));
+          return;
+        }
+        const out = fs.createWriteStream(file);
+        res.on('error', reject);
+        out.on('error', reject);
+        out.on('finish', () => resolve());
+        res.pipe(out);
+      });
+      req.on('error', reject);
+    };
+    get(url, 0);
+  });
+}
+
+/** ffmpeg 失败原因：带信号和 stderr 尾巴，别只报「退出 null」让人猜。 */
+function ffmpegExitError(code: number | null, signal: NodeJS.Signals | null, stderr: string): Error {
+  const tail = stderr.split('\n').map((line) => line.trim()).filter(Boolean).slice(-3).join(' / ');
+  const how = signal ? `被信号 ${signal} 杀掉` : `退出 ${code}`;
+  return new Error(tail ? `ffmpeg ${how}：${tail}` : `ffmpeg ${how}（无 stderr 输出）`);
+}
+
 function decryptToFile(enc: { url: string; key: string }, needH264: boolean, file: string): Promise<string> {
   const part = `${file}.part`;
   playCacheActive.add(part);
   const run = async (): Promise<string> => {
-    const args = ['-hide_banner', '-loglevel', 'error', '-y', '-decryption_key', enc.key, '-i', enc.url];
+    // 静态 ffmpeg 联网段错误时：后台任务不赶时间，先把密文下到本地再解密
+    // （pipe:0 喂流对 moov 在文件尾的 mp4 会 partial file，本地文件没这问题）
+    let input = enc.url;
+    let cipherFile = '';
+    if (ffmpegPipeInput(enc.url)) {
+      cipherFile = `${part}.cipher`;
+      await downloadRemoteToFile(enc.url, cipherFile);
+      input = cipherFile;
+    }
+    const args = ['-hide_banner', '-loglevel', 'error', '-y', '-decryption_key', enc.key, '-i', input];
     if (needH264) {
       const encoders = await listEncoders();
       if (!encoders.length) throw new Error('这个 ffmpeg 没有 H.264 编码器');
@@ -267,12 +373,13 @@ function decryptToFile(enc: { url: string; key: string }, needH264: boolean, fil
         stderr = (stderr + chunk.toString()).slice(-2000);
       });
       proc.on('error', (error) => reject(error));
-      proc.on('exit', (code) => {
+      proc.on('exit', (code, signal) => {
         if (code === 0) resolve();
-        else reject(new Error(stderr.split('\n').map((line) => line.trim()).filter(Boolean).pop() || `ffmpeg 退出 ${code}`));
+        else reject(ffmpegExitError(code, signal, stderr));
       });
     });
 
+    if (cipherFile) fs.rmSync(cipherFile, { force: true });
     fs.renameSync(part, file);
     playCacheActive.delete(part);
     enforcePlayCache(file);
@@ -283,6 +390,7 @@ function decryptToFile(enc: { url: string; key: string }, needH264: boolean, fil
     playCacheActive.delete(part);
     try {
       fs.rmSync(part, { force: true });
+      fs.rmSync(`${part}.cipher`, { force: true });
     } catch {
       /* ignore */
     }
@@ -631,11 +739,12 @@ async function ensureRemoteHls(url: string, headers: Record<string, string>): Pr
   const encoder = encoders.includes('libx264') ? 'libx264' : encoders[0];
   if (!encoder) throw new Error('这个 ffmpeg 没有 H.264 编码器，放不了 H.265 视频');
 
+  const pipeInput = ffmpegPipeInput(url);
   const args = ['-y'];
   const headerText = Object.entries(headers).map(([name, value]) => `${name}: ${value}\r\n`).join('');
-  if (headerText) args.push('-headers', headerText);
+  if (headerText && !pipeInput) args.push('-headers', headerText);
   args.push(
-    '-i', url,
+    '-i', pipeInput ? 'pipe:0' : url,
     '-c:v', encoder,
   );
   if (encoder === 'libx264') args.push('-preset', 'veryfast', '-crf', '23');
@@ -650,7 +759,8 @@ async function ensureRemoteHls(url: string, headers: Record<string, string>): Pr
     '-hls_segment_filename', path.join(dir, 'seg%05d.ts'),
     playlist,
   );
-  const proc = spawn(ffmpegAvailable(), args, { windowsHide: true });
+  const proc = spawn(ffmpegAvailable(), args, { windowsHide: true, stdio: [pipeInput ? 'pipe' : 'ignore', 'ignore', 'pipe'] });
+  if (pipeInput) feedFfmpegStdin(proc, url, headers);
   const job: RemoteJob = { dir, playlist, proc };
   remoteJobs.set(key, job);
   let stderr = '';
@@ -661,10 +771,10 @@ async function ensureRemoteHls(url: string, headers: Record<string, string>): Pr
     console.warn('[media] 远程转码启动失败：' + error.message);
     remoteJobs.delete(key);
   });
-  proc.on('exit', (code) => {
+  proc.on('exit', (code, signal) => {
     remoteJobs.delete(key);
     if (code === 0) console.log(`[media] 远程转码完成 ${key}`);
-    else console.warn(`[media] 远程转码退出 ${code}：${stderr.split('\n').filter(Boolean).slice(-2).join(' / ')}`);
+    else console.warn(`[media] 远程转码失败：${ffmpegExitError(code, signal, stderr).message}`);
   });
 
   console.log(`[media] 开始远程转码 ${key}（${encoder}）`);
@@ -900,7 +1010,8 @@ export async function prepare(
  * 「原片直放」让 mpv 直连（带密钥、可 seek）。
  */
 async function streamDecrypt(res: http.ServerResponse, enc: { url: string; key: string }, needH264: boolean): Promise<void> {
-  const args = ['-hide_banner', '-loglevel', 'error', '-decryption_key', enc.key, '-i', enc.url];
+  const pipeInput = ffmpegPipeInput(enc.url);
+  const args = ['-hide_banner', '-loglevel', 'error', '-decryption_key', enc.key, '-i', pipeInput ? 'pipe:0' : enc.url];
   if (needH264) {
     // Chromium 没有 H.265 解码器：边转边播。编码器按可用列表挑（libx264 优先，
     // 有的机器只有 nvenc/qsv），先把首帧抢出来
@@ -915,7 +1026,8 @@ async function streamDecrypt(res: http.ServerResponse, enc: { url: string; key: 
   }
   args.push('-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1');
 
-  const proc = spawn(ffmpegAvailable(), args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  const proc = spawn(ffmpegAvailable(), args, { windowsHide: true, stdio: [pipeInput ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+  if (pipeInput) feedFfmpegStdin(proc, enc.url);
   let stderr = '';
   proc.stderr?.on('data', (chunk: Buffer) => {
     stderr = (stderr + chunk.toString()).slice(-2000);
@@ -954,10 +1066,12 @@ async function streamDecrypt(res: http.ServerResponse, enc: { url: string; key: 
     if (!sentHead && !res.headersSent) json(res, 502, { error: `ffmpeg 启动失败：${error.message}` });
     else if (!res.writableEnded) res.end();
   });
-  proc.on('exit', (code) => {
-    if (code !== 0 && code !== null) {
-      const last = stderr.split('\n').map((line) => line.trim()).filter(Boolean).pop() || '';
-      console.warn(`[media] 流式解密退出 ${code} ${last}`);
+  let exitInfo = '';
+  proc.on('exit', (code, signal) => {
+    // code=null+signal=SIGTERM 是换集/关页时我们自己 kill 的，不算失败
+    if (code !== 0 && signal !== 'SIGTERM') {
+      exitInfo = ffmpegExitError(code, signal, stderr).message;
+      console.warn(`[media] 流式解密失败：${exitInfo}`);
     }
     // 这里不能再 res.end()：exit 只代表 ffmpeg 进程退了，stdout 缓冲区里
     // 可能还有数据正要 pipe 给 res，抢先 end 会触发 ERR_STREAM_WRITE_AFTER_END。
@@ -967,7 +1081,7 @@ async function streamDecrypt(res: http.ServerResponse, enc: { url: string; key: 
   // 万一因进程被 kill 没走正常 'end'，这里兜底 end，不与 write 抢跑。
   proc.stdout?.on('close', () => {
     if (!sentHead && !res.headersSent) {
-      const last = stderr.split('\n').map((line) => line.trim()).filter(Boolean).pop() || 'ffmpeg 未输出数据';
+      const last = exitInfo || stderr.split('\n').map((line) => line.trim()).filter(Boolean).pop() || 'ffmpeg 未输出数据';
       json(res, 502, { error: `流式解密失败：${last}` });
       return;
     }

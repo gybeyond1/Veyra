@@ -5,6 +5,9 @@
 # ${executable} / ${sanitizedProductName} 由 electron-builder 打包时替换。
 
 chmod -R a+rX '/opt/${sanitizedProductName}' || true
+# resources 里的自带二进制（ffmpeg 等）执行位不能丢：a+rX 只给已有执行位的文件
+# 加 x，构建机 umask 把执行位吞掉时这里兜底补上
+chmod a+rx '/opt/${sanitizedProductName}/resources/ffmpeg/ffmpeg' 2>/dev/null || true
 chmod 644 '/usr/share/applications/${executable}.desktop' || true
 chmod 644 '/usr/share/icons/hicolor/512x512/apps/${executable}.png' || true
 
