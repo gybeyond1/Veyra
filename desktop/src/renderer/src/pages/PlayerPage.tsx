@@ -134,6 +134,10 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   const [list, setList] = useState<number[]>(episodes || []);
   /** 别的设备上的成品直接播只有声音没画面时，切到「转码版」再放一次 */
   const [remoteFallback, setRemoteFallback] = useState(false);
+  /** canPlayType 说能解 HEVC、实际一播就 code 4（Linux VAAPI 假阳性常见）：降级转 H.264 并记住这台机器 */
+  const [forceH264, setForceH264] = useState(() => {
+    try { return localStorage.getItem('veyra-hevc-broken') === '1'; } catch { return false; }
+  });
   /** 当前这一集是不是正在本机转码（只影响提示文案） */
   const [transcoding, setTranscoding] = useState(false);
   /** 滚轮切集的上一次触发时间：一次拨动会连发好几帧 wheel，必须节流 */
@@ -257,6 +261,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
    * 内核走系统解码器时才能直放；Linux 基本没有。能直放就绝不转码。
    */
   const hevcOk = useMemo(() => {
+    if (forceH264) return false;
     try {
       const probe = document.createElement('video');
       // hvc1 / hev1 是同一个编码的两种封装标记，都要问一遍
@@ -267,7 +272,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     } catch {
       return false;
     }
-  }, []);
+  }, [forceH264]);
 
   // 没从详情页带集数过来（例如手机投屏）时，自己拉一次，保证「下一集」可用；
   // 顺便把 vids 记下来给弹幕/评论用（拿不到就算了，不影响播放）
@@ -467,17 +472,32 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
         setLoading(false);
         return;
       }
-      if (!remoteUrl || remoteFallback) return;
-      setRemoteFallback(true);
-    };
-    const onPictureError = () => {
-      setLoading(false);
       if (remoteUrl) {
-        if (!remoteFallback && video.error && video.error.code === 4) setRemoteFallback(true);
+        if (!remoteFallback) setRemoteFallback(true);
         return;
       }
-      // 加密流边下边解失败（密钥过期 / ffmpeg 起不来）：把原因摆出来，别一直转圈
+      // 本机直放 HEVC 只有声音没画面：同样降级转码，别对着黑屏
+      if (hevcOk) downgradeToH264();
+    };
+    const downgradeToH264 = () => {
+      try { localStorage.setItem('veyra-hevc-broken', '1'); } catch { /* 记不住就本集降级 */ }
+      setForceH264(true);
+    };
+    const onPictureError = () => {
+      if (remoteUrl) {
+        if (!remoteFallback && video.error && video.error.code === 4) setRemoteFallback(true);
+        else setLoading(false);
+        return;
+      }
       const code = video.error?.code;
+      // code 4 且此前按 HEVC 直放：多半是 canPlayType 假阳性（Linux VAAPI 报能解、实际解不了），
+      // 先自动降级 H.264 转码重播，不要误报密钥过期让用户白重试
+      if (code === 4 && hevcOk) {
+        downgradeToH264();
+        return;
+      }
+      setLoading(false);
+      // 加密流边下边解失败（密钥过期 / ffmpeg 起不来）：把原因摆出来，别一直转圈
       setError(code === 4 ? '这一集解不出来，密钥可能已过期，点「重试」重新取一次地址' : '这一集播放失败，点「重试」再试一次');
     };
     video.addEventListener('loadeddata', checkPicture);

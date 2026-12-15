@@ -920,12 +920,20 @@ async function streamDecrypt(res: http.ServerResponse, enc: { url: string; key: 
   proc.stderr?.on('data', (chunk: Buffer) => {
     stderr = (stderr + chunk.toString()).slice(-2000);
   });
-  res.writeHead(200, {
-    'Content-Type': 'video/mp4',
-    'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
+  // 先别发 200：ffmpeg 起不来/密钥失效时若已发 200 空响应，播放器只报 code 4，
+  // 界面会误判成密钥过期。等第一块数据出来再发头；没数据就退出则回 502 带真实原因。
+  let sentHead = false;
+  proc.stdout?.on('data', (chunk: Buffer) => {
+    if (!sentHead) {
+      sentHead = true;
+      res.writeHead(200, {
+        'Content-Type': 'video/mp4',
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*',
+      });
+    }
+    if (!res.writableEnded) res.write(chunk);
   });
-  proc.stdout?.pipe(res);
   // 换集 / 关掉播放页：把 ffmpeg 一起收掉，别在后台继续拉流
   const killProc = () => {
     try {
@@ -943,7 +951,8 @@ async function streamDecrypt(res: http.ServerResponse, enc: { url: string; key: 
   });
   proc.on('error', (error) => {
     console.warn('[media] 流式解密启动失败：', error.message);
-    if (!res.writableEnded) res.end();
+    if (!sentHead && !res.headersSent) json(res, 502, { error: `ffmpeg 启动失败：${error.message}` });
+    else if (!res.writableEnded) res.end();
   });
   proc.on('exit', (code) => {
     if (code !== 0 && code !== null) {
@@ -957,6 +966,11 @@ async function streamDecrypt(res: http.ServerResponse, enc: { url: string; key: 
   // stdout 'close' 在所有 data/end 之后触发，此时 pipe 已把数据刷完，
   // 万一因进程被 kill 没走正常 'end'，这里兜底 end，不与 write 抢跑。
   proc.stdout?.on('close', () => {
+    if (!sentHead && !res.headersSent) {
+      const last = stderr.split('\n').map((line) => line.trim()).filter(Boolean).pop() || 'ffmpeg 未输出数据';
+      json(res, 502, { error: `流式解密失败：${last}` });
+      return;
+    }
     if (!res.writableEnded) res.end();
   });
 }

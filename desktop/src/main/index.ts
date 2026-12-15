@@ -62,9 +62,10 @@ function saveWindowState(win: BrowserWindow): void {
  * 两边都找不到就给一个空图，至少不要因为图标缺失让主进程起不来。
  */
 function trayIcon(): Electron.NativeImage {
-  const candidates = app.isPackaged
-    ? [path.join(process.resourcesPath, 'icon.ico'), path.join(process.resourcesPath, 'icon.png')]
-    : [path.join(__dirname, '../../resources/icon.ico'), path.join(__dirname, '../../resources/icon.png')];
+  // Linux 托盘不认 ico（nativeImage 解出来是空图），优先 png；Windows 反之
+  const names = process.platform === 'win32' ? ['icon.ico', 'icon.png'] : ['icon.png', 'icon.ico'];
+  const base = app.isPackaged ? process.resourcesPath : path.join(__dirname, '../../resources');
+  const candidates = names.map((name) => path.join(base, name));
   for (const file of candidates) {
     try {
       if (!fs.existsSync(file)) continue;
@@ -184,6 +185,11 @@ async function createWindow(): Promise<void> {
   let toldTray = false;
   win.on('close', (event) => {
     if (quitting) return;
+    // 托盘没建起来（部分 Linux 桌面无 StatusNotifier）：别把窗口藏成找不回来的孤儿，直接退出
+    if (!tray) {
+      quitting = true;
+      return;
+    }
     event.preventDefault();
     saveWindowState(win);
     win.hide();
