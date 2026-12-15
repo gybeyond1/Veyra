@@ -301,6 +301,8 @@ struct DetailView: View {
 }
 
 struct AvatarView: View {
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
     @EnvironmentObject var app: AppState
     let actor: Actor
     var size: CGFloat = 58
