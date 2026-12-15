@@ -314,9 +314,7 @@ function extractBearer(req) {
   return match ? match[1] : null;
 }
 function requireAdmin(req, res, next) {
-  /* 不再以 ADMIN_PASSWORD 是否配置为闸门：管理会话只由 /api/admin/login 签发
-     （环境变量管理员密码，或 role=admin 的账号凭据），会话本身即凭证。
-     这样没配 ADMIN_PASSWORD、但有管理员账号的部署也能进纯管理页。 */
+  /* 管理会话只由 /api/admin/login 以 ADMIN_PASSWORD 密钥签发，会话本身即凭证。 */
   const token = extractBearer(req);
   const expiry = token && adminSessions.get(token);
   if (!expiry || Date.now() > expiry) {
@@ -1149,34 +1147,15 @@ app.get('/api/hongguo/play-direct', async (req, res) => {
 
 // ---- WebUI 管理接口（需管理员密码登录）----
 
-// 管理员登录（双登录的管理入口）：签发 8 小时管理会话 token，进纯管理页。
-// 两种凭据，复用现有账号体系、不新造后门：
-//   1) {username,password}：账号密码校验同 /api/login，且 role 必须为 admin；
-//      普通/特权账号凭据正确也明确拒绝（403），不签发任何会话。
-//   2) {password}（无 username，旧客户端/旧 WebUI 兼容）：环境变量 ADMIN_PASSWORD。
-app.post('/api/admin/login', async (req, res) => {
-  const username = String((req.body && req.body.username) || '').trim();
-  const password = String((req.body && req.body.password) || '');
-  if (username) {
-    const user = Object.values(users).find(u => u.username === username);
-    let ok = false;
-    if (user && password.length >= 1) {
-      try {
-        const expected = Buffer.from(user.password, 'hex');
-        const actual = Buffer.from(await hashPassword(password, user.salt), 'hex');
-        ok = expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
-      } catch (e) { console.error('[admin-login] 密码校验失败:', e.message); }
-    }
-    if (!ok) return res.status(401).json({ error: '账号不存在或密码错误，请检查后重试' });
-    if (user.role !== 'admin')
-      return res.status(403).json({ error: '该账号不是管理员，不能进入后台管理；请用普通登录看剧' });
-    return res.json({ token: issueAdminToken(), user: publicUser(user) });
-  }
-  if (!ADMIN_PASSWORD) return res.status(503).json({ error: '服务端未配置 ADMIN_PASSWORD，请用管理员账号登录后台' });
-  const input = Buffer.from(password);
+// 管理员登录（双登录的管理入口）：只输一个密钥——docker-compose 里的
+// ADMIN_PASSWORD 环境变量，不带账号字段（与原始 WebUI 一致）。
+// 校验通过签发 8 小时管理会话 token，进纯管理页。
+app.post('/api/admin/login', (req, res) => {
+  if (!ADMIN_PASSWORD) return res.status(503).json({ error: '服务端未配置 ADMIN_PASSWORD，管理功能不可用' });
+  const input = Buffer.from(String((req.body && req.body.password) || ''));
   const expected = Buffer.from(ADMIN_PASSWORD);
   const ok = input.length === expected.length && crypto.timingSafeEqual(input, expected);
-  if (!ok) return res.status(401).json({ error: '管理员密码错误' });
+  if (!ok) return res.status(401).json({ error: '管理员密钥错误' });
   res.json({ token: issueAdminToken() });
 });
 

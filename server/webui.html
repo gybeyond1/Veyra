@@ -869,11 +869,6 @@ html[data-binge-boot] #scroll{visibility:hidden}
 #app[data-route="player"] .avatar-dock{display:none!important}
 .mast-brand{background:none}
 #search-scan{display:none}
-.auth-admin-link{display:block;margin:14px auto 0;color:var(--gold);font-size:14px;font-weight:600;padding:8px}
-.auth-dl-link{display:block;margin:6px auto 0;color:var(--muted);font-size:13px;padding:6px}
-#auth-qr-img{width:232px;height:232px;margin:14px auto;padding:12px;background:#fff;border-radius:16px;display:grid;place-items:center;color:#333;font-size:13px;text-align:center}
-#auth-qr-img img{width:100%;height:100%}
-.auth-back{display:block;margin:12px auto 0;color:var(--muted);font-size:13.5px;padding:6px}
 /* 刷剧舞台（Web 版：全屏视频 + 信息卡，滚轮/方向键/上下滑切剧） */
 #binge{position:fixed;inset:0;z-index:55;background:#000}
 #binge video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
@@ -1015,16 +1010,104 @@ html[data-binge-boot] #scroll{visibility:hidden}
   .admin-nav::-webkit-scrollbar-thumb{background:rgba(255,255,255,.22);border-radius:99px}
   .admin-nav::-webkit-scrollbar-track{background:transparent}
 }
-/* ===== WebUI 登录扇形恢复缩小前尺寸（只覆盖 Web，Pad 保持 pad.css 缩小版） ===== */
-.auth-posters{height:190px}
-.auth-posters .pst{width:104px;margin:0 -10px}
-@media (orientation:landscape) and (min-width:900px){
-  .auth-posters{height:clamp(210px,38vh,320px)}
-  .auth-posters .pst{width:clamp(110px,11vw,150px);margin:0 -13px}
+/* ===== WebUI 登录页：恢复复刻 Pad 之前的原始布局（v0.31.228 webui.html v2 登录页 CSS 原样移植，
+   仅 #login-gate→#auth-overlay、--mut→--muted；Pad 登录页在 pad.css 不受影响） ===== */
+#auth-overlay{position:fixed;inset:0;z-index:70;background:#0b0e16;display:flex;align-items:center;justify-content:center;padding:20px;overflow-y:auto;overscroll-behavior:contain}
+.login-bg{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:0}
+.login-bg .hg-wall{position:absolute;left:-30%;top:-30%;width:160%;height:160%;display:grid;grid-template-columns:repeat(6,1fr);grid-template-rows:repeat(5,1fr);gap:8px;transform:rotate(-13deg);transform-origin:center center;opacity:.9}
+.login-bg .hg-wall img{width:100%;height:100%;object-fit:cover;border-radius:9px;filter:brightness(.42) saturate(.8);box-shadow:0 6px 18px rgba(0,0,0,.45);opacity:0;transition:opacity .35s ease}
+.login-bg .hg-wall img.is-ready{opacity:1}
+.login-bg .hg-shade{position:absolute;inset:0;background:radial-gradient(120% 85% at 50% 30%,rgba(11,14,22,.42) 0%,rgba(11,14,22,.72) 55%,rgba(11,14,22,.92) 100%)}
+.login-stage{position:relative;z-index:1;display:flex;align-items:center;justify-content:center;gap:56px;width:100%;max-width:1240px;margin:0 auto}
+.login-brand{flex:1 1 520px;max-width:600px;color:#fff}
+.login-brand-logo{font-size:30px;font-weight:600;letter-spacing:0;color:var(--teal);margin-bottom:44px}
+.login-brand-title{display:flex;align-items:center;gap:14px;margin-bottom:12px}
+.login-brand-title .brand-logo-img{width:44px;height:44px;flex:none;border-radius:11px;object-fit:contain;box-shadow:0 6px 18px rgba(0,0,0,.4)}
+.login-brand-title h1{font-size:40px;line-height:1.2;margin:0;font-weight:600;letter-spacing:0}
+.login-brand-sub{font-size:16px;color:var(--muted);margin:0 0 28px}
+.login-posters{position:relative;height:230px;margin-bottom:26px;max-width:520px;margin-left:auto;margin-right:auto}
+.login-posters .pst{position:absolute;bottom:6px;width:108px;height:162px;border-radius:11px;overflow:hidden;transform-origin:bottom center;box-shadow:0 12px 30px rgba(0,0,0,.6);background:#222}
+.login-posters .pst img{width:100%;height:100%;object-fit:cover;display:block}
+.login-posters .p0{left:4px;transform:rotate(-18deg) scale(.78);opacity:.72;z-index:1}
+.login-posters .p1{left:62px;transform:rotate(-11deg) scale(.87);opacity:.84;z-index:2}
+.login-posters .p2{left:126px;transform:rotate(-4deg) scale(.94);opacity:.94;z-index:3}
+.login-posters .p3{left:196px;bottom:8px;width:114px;height:172px;transform:rotate(2deg);z-index:6;box-shadow:0 0 0 2px rgba(18,227,200,.5),0 18px 40px rgba(0,0,0,.7);border-radius:12px}
+.login-posters .p4{left:268px;transform:rotate(9deg) scale(.94);opacity:.94;z-index:5}
+.login-posters .p5{left:336px;transform:rotate(16deg) scale(.85);opacity:.84;z-index:4}
+.login-posters .p6{left:400px;transform:rotate(22deg) scale(.76);opacity:.7;z-index:3}
+.login-feats{display:flex;gap:30px;margin-bottom:30px;flex-wrap:wrap}
+.login-feat{display:flex;align-items:center;gap:8px;font-size:14px;color:#dbe2ef;font-weight:600}
+.login-feat svg{width:22px;height:22px;color:#12e3c8}
+.login-brand-desc{font-size:13px;line-height:1.9;color:#7f8aa0;max-width:440px}
+.login-card{flex:0 0 420px;width:420px;background:#f7f7f5;border-radius:14px;padding:40px 38px 28px;color:#1f1f1e;position:relative;border:1px solid rgba(255,255,255,.5);box-shadow:0 24px 64px rgba(0,0,0,.55)}
+.login-card h2{text-align:center;font-size:22px;margin:0 0 8px;color:#1f1f1e;font-weight:600}
+.login-main{display:flex;gap:20px;align-items:center;justify-content:center;min-height:240px;width:100%}
+.login-main.flex-form{flex-direction:column;justify-content:center}
+.login-main.flex-form #auth-form-wrap{align-self:stretch}
+#auth-form-wrap{width:100%}
+.login-scan{display:flex;gap:20px;align-items:center;width:100%}
+.login-qr-box{width:170px;height:170px;flex:none;background:#fff;border-radius:12px;padding:8px;box-shadow:0 6px 20px rgba(20,24,40,.1);position:relative}
+#auth-qr-img{width:100%;height:100%;display:grid;place-items:center;color:#8b93a5;font-size:13px;text-align:center}
+#auth-qr-img img{width:100%;height:100%;display:block}
+.login-qr-logo{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:34px;height:34px;border-radius:9px;background:#fff;padding:3px;box-shadow:0 2px 8px rgba(0,0,0,.12)}
+.login-qr-wrap{width:170px;flex:none;text-align:center}
+.qr-hint-v2{font-size:11px;color:#8b93a5;text-align:center;line-height:1.5;margin:10px 0 0}
+.qr-hint-v2 button{color:#00bfa8;cursor:pointer;text-decoration:underline;font-weight:600;font-size:11px}
+.login-acts{flex:1;display:flex;flex-direction:column;gap:12px}
+.login-btn{border-radius:8px;padding:12px 10px;font-size:14px;font-weight:600;cursor:pointer;text-align:center;border:1px solid transparent;width:100%;transition:background .14s var(--ease),border-color .14s var(--ease),color .14s var(--ease)}
+.login-btn-primary{background:#0f9d8f;color:#fff}
+.login-btn-primary:hover{background:#0b877b}
+.login-btn-outline{background:#fff;color:#3f3f3e;border-color:#d4d4d1}
+.login-btn-outline:hover{border-color:var(--teal);color:#0b877b}
+.login-btn-link{background:none;color:#737373;border:none;font-weight:500;padding:8px}
+.login-btn-link:hover{color:#0b877b}
+.lc-pane{display:flex;flex-direction:column;gap:12px;width:100%}
+#auth-form.lc-pane input{height:auto;width:100%;background:#fff;border:1px solid #d4d4d1;color:#1f1f1e;border-radius:8px;padding:12px 14px;font-size:14px;outline:none}
+#auth-form.lc-pane input:focus{border-color:var(--teal)}
+.lc-primary{background:#0f9d8f;color:#fff;border:none;border-radius:8px;padding:12px;font-size:15px;font-weight:600;cursor:pointer;margin-top:2px;width:100%}
+.lc-primary:hover{background:#0b877b}
+.lc-back{position:absolute;top:18px;left:18px;background:none;border:none;color:#9aa1b2;font-size:13px;cursor:pointer;padding:2px 6px;line-height:1;white-space:nowrap;z-index:3}
+.lc-back:hover{color:#00bfa8}
+.lc-err{color:#e03b3b;font-size:13px;min-height:18px;text-align:center;margin-top:6px}
+.login-dl-btn{display:flex;align-items:center;justify-content:center;gap:8px;margin:12px auto 0;background:transparent;color:#0b877b;border:1px solid rgba(15,157,143,.35);border-radius:8px;padding:8px 18px;font-size:12px;font-weight:600;cursor:pointer;transition:background .14s var(--ease)}
+.login-dl-btn svg{width:15px;height:15px;flex:none}
+.login-dl-btn:hover{background:rgba(15,157,143,.1)}
+.login-foot{text-align:center;margin-top:22px;padding-top:16px;border-top:1px solid #e7e9f1;font-size:12px;color:#9aa1b2}
+.login-foot a{color:#00bfa8;text-decoration:none}
+.login-ver{text-align:center;font-size:11px;color:#c0c6d3;margin-top:12px;letter-spacing:1px}
+@media(min-width:901px) and (max-width:1023px){
+  .login-stage{gap:28px}
+  .login-brand{flex:1 1 440px}
+  .login-posters{transform:scale(.78);transform-origin:left bottom;height:190px;margin-bottom:16px}
+  .login-card{flex:0 0 400px;width:400px;padding:32px 30px 24px}
 }
-@media (orientation:portrait){
-  .auth-posters{height:160px}
-  .auth-posters .pst{width:88px;margin:0 -9px}
+@media(max-width:900px){
+  #auth-overlay{align-items:flex-start;overflow:hidden;height:100dvh}
+  .login-stage{flex-direction:column;gap:14px;padding:16px 0 20px;max-width:440px}
+  .login-brand{flex:none;max-width:none;width:100%;text-align:center}
+  .login-brand-logo{display:none}
+  .login-brand-title{justify-content:center;margin-bottom:8px}
+  .login-brand-title h1{font-size:26px}
+  .login-brand-title .brand-logo-img{width:30px;height:30px;border-radius:8px}
+  .login-brand-sub{font-size:13px;margin-bottom:12px}
+  .login-posters{height:118px;margin-bottom:10px;max-width:320px;margin-left:auto;margin-right:auto}
+  .login-posters .pst{width:58px;height:88px;bottom:3px;border-radius:8px}
+  .login-posters .p0{left:0;transform:rotate(-18deg) scale(.78);opacity:.72;z-index:1}
+  .login-posters .p1{left:34px;transform:rotate(-11deg) scale(.87);opacity:.84;z-index:2}
+  .login-posters .p2{left:70px;transform:rotate(-4deg) scale(.94);opacity:.94;z-index:3}
+  .login-posters .p3{left:106px;bottom:5px;width:64px;height:96px;transform:rotate(2deg);z-index:6;box-shadow:0 0 0 2px rgba(18,227,200,.5),0 12px 30px rgba(0,0,0,.7);border-radius:9px}
+  .login-posters .p4{left:146px;transform:rotate(9deg) scale(.94);opacity:.94;z-index:5}
+  .login-posters .p5{left:184px;transform:rotate(16deg) scale(.85);opacity:.84;z-index:4}
+  .login-posters .p6{left:222px;transform:rotate(22deg) scale(.76);opacity:.7;z-index:3}
+  .login-feats{justify-content:center;gap:16px;margin-bottom:0}
+  .login-feat{font-size:12px}
+  .login-brand-desc{display:none}
+  .login-card{flex:none;width:100%;max-width:420px;padding:20px 22px 16px}
+  .login-card h2{font-size:23px}
+  .login-main{min-height:190px}
+  #auth-error{min-height:6px;margin-top:2px}
+  .login-foot{margin-top:12px;padding-top:12px}
+  .login-ver{margin-top:8px}
 }
 
 </style>
@@ -1100,14 +1183,19 @@ html[data-binge-boot] #scroll{visibility:hidden}
   </div>
   <!-- 纯管理页：管理员登录落点，无任何看剧入口 -->
   <div id="admin-app" hidden></div>
-  <!-- 登录舞台：左右分栏，左扇形海报 + slogan，右登录卡，整页锁死不滚动 -->
+  <!-- 登录页：恢复复刻 Pad 之前的原始 WebUI 布局（v0.31.228 server/webui.html v2 登录页：
+       压暗海报墙背景 + 左品牌区 + 右浅色登录卡，扫码/账号/管理员/注册同卡切换） -->
   <div id="auth-overlay" hidden>
-    <div class="auth-bg" aria-hidden="true"><div class="auth-bg-wall" id="auth-bg-wall"></div><div class="auth-bg-shade"></div></div>
-    <div class="auth-scroll">
-      <div class="auth-brand">
-        <div class="auth-brand-title"><img src="/logo.png" alt="Veyra" class="auth-brand-logo"><h1>veyra 短剧聚合平台</h1></div>
-        <p class="auth-brand-sub">短剧与漫剧，一处聚合</p>
-        <div class="auth-posters" id="auth-posters">
+    <div class="login-bg" aria-hidden="true"><div class="hg-wall" id="auth-bg-wall"></div><div class="hg-shade"></div></div>
+    <div class="login-stage">
+      <section class="login-brand">
+        <div class="login-brand-logo">veyra</div>
+        <div class="login-brand-title">
+          <img src="/logo.png" alt="Veyra" class="brand-logo-img">
+          <h1>veyra 短剧聚合平台</h1>
+        </div>
+        <p class="login-brand-sub">短剧与漫剧，一处聚合</p>
+        <div class="login-posters" id="auth-posters">
           <div class="pst p0"><img src="/login-poster-0.jpg" alt=""></div>
           <div class="pst p1"><img src="/login-poster-1.jpg" alt=""></div>
           <div class="pst p2"><img src="/login-poster-2.jpg" alt=""></div>
@@ -1116,45 +1204,45 @@ html[data-binge-boot] #scroll{visibility:hidden}
           <div class="pst p5"><img src="/login-poster-5.jpg" alt=""></div>
           <div class="pst p6"><img src="/login-poster-6.jpg" alt=""></div>
         </div>
-        <div class="auth-feats">
-          <span class="auth-feat">海量短剧</span>
-          <span class="auth-feat">智能聚合</span>
-          <span class="auth-feat">极速播放</span>
+        <div class="login-feats">
+          <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 9h18M8 5v14"/></svg>海量短剧</span>
+          <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M4 12h16M4 17h10"/><circle cx="18" cy="17" r="2"/></svg>智能聚合</span>
+          <span class="login-feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2L4 14h7l-1 8 9-12h-7z"/></svg>极速播放</span>
         </div>
-      </div>
-      <section class="auth-panel" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+        <p class="login-brand-desc">聚合短剧与漫剧，按题材浏览，手机、电视、电脑扫码续播。</p>
+      </section>
+      <section class="login-card" role="dialog" aria-modal="true" aria-labelledby="auth-title">
         <h2 id="auth-title">登录 Veyra</h2>
-        <p id="auth-subtitle" hidden></p>
-        <div id="auth-landing">
-          <div id="auth-qr-img">正在生成二维码…</div>
-          <p class="tv-login-note" id="auth-qr-hint">用手机 Veyra App 扫一扫，确认后自动登录</p>
-          <div class="auth-landing-acts">
-            <button id="act-login" class="auth-submit" type="button">账号登录</button>
-            <button id="act-register" class="auth-submit" type="button">注册</button>
+        <div class="login-main" id="login-main">
+          <div class="login-scan" id="auth-landing">
+            <div class="login-qr-wrap">
+              <div class="login-qr-box"><div id="auth-qr-img">正在生成二维码…</div><img class="login-qr-logo" src="/logo.png" alt=""></div>
+              <p id="auth-qr-hint" class="qr-hint-v2">用手机 Veyra App 扫一扫，确认后自动登录</p>
+            </div>
+            <div class="login-acts">
+              <button type="button" class="login-btn login-btn-primary" id="act-login">账号密码登录</button>
+              <button type="button" class="login-btn login-btn-outline" id="act-admin">管理员登录</button>
+              <button type="button" class="login-btn login-btn-link" id="act-register">注册</button>
+            </div>
           </div>
-          <button id="act-admin" class="auth-admin-link" type="button">后台管理登录</button>
-          <button id="act-download" class="auth-dl-link" type="button">下载客户端</button>
+          <div id="auth-form-wrap" hidden>
+            <form id="auth-form" class="lc-pane">
+              <div id="auth-user-row">
+                <input id="auth-username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24" placeholder="账号（3–24 位字母数字下划线）" aria-label="账号">
+              </div>
+              <input id="auth-password" type="password" autocomplete="current-password" placeholder="登录密码" aria-label="密码">
+              <div id="auth-code-row" hidden>
+                <input id="auth-code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" placeholder="管理员动态码（6 位，注册时向管理员索取）" aria-label="动态码">
+              </div>
+              <button id="auth-submit" class="lc-primary" type="submit">登录</button>
+            </form>
+          </div>
+          <button type="button" class="lc-back" id="auth-back" hidden>← 返回</button>
         </div>
-        <div id="auth-form-wrap" hidden>
-          <form id="auth-form">
-            <div id="auth-user-row">
-              <label for="auth-username">账号</label>
-              <input id="auth-username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="24" placeholder="字母、数字或下划线">
-            </div>
-            <label for="auth-password">密码</label>
-            <input id="auth-password" type="password" autocomplete="current-password" placeholder="不限长度">
-            <div id="auth-code-row" hidden>
-              <label for="auth-code">动态码</label>
-              <input id="auth-code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" placeholder="6 位动态码（向管理员索取）">
-            </div>
-            <p id="auth-error" class="auth-error" role="alert" hidden></p>
-            <button id="auth-submit" class="auth-submit" type="submit">登录</button>
-          </form>
-          <button id="auth-back" class="auth-back" type="button">← 返回扫码登录</button>
-        </div>
-        <p class="auth-footnote">忘记密码请联系管理员重置。</p>
-        <div class="auth-contact">遇到问题？<a class="auth-contact-link" href="https://github.com/gybeyond1/Veyra/issues" target="_blank" rel="noopener">联系开发者</a></div>
-        <div class="auth-ver">veyra</div>
+        <div id="auth-error" class="lc-err" role="alert" hidden></div>
+        <button type="button" class="login-dl-btn" id="act-download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3"/></svg>下载客户端</button>
+        <div class="login-foot">遇到问题？<a href="https://github.com/gybeyond1/Veyra/issues" target="_blank" rel="noopener">联系开发者</a></div>
+        <div class="login-ver">veyra</div>
       </section>
     </div>
   </div>
@@ -1205,7 +1293,7 @@ html[data-binge-boot] #scroll{visibility:hidden}
  * 看剧界面：pad.css 原样内嵌 + Pad 同构 DOM/class，数据走后端现有 HTTP 接口；
  * 管理界面：纯管理页（无看剧入口）。双登录落点：
  *   普通登录（账号/扫码/注册）→ 看剧界面（管理员账号同样如此）；
- *   后台管理登录 → 纯管理页（仅 role=admin 账号或 ADMIN_PASSWORD，普通账号 403 拒绝）。
+ *   管理员登录 → 纯管理页（只输 docker-compose 里的 ADMIN_PASSWORD 密钥，无账号字段）。
  */
 'use strict';
 const $ = (s, r) => (r || document).querySelector(s);
@@ -1510,11 +1598,16 @@ function showAuth(view) {
   paintAuthBg();
 }
 function paintAuthBg() {
+  // 原始登录页背景：6×5 海报墙斜放压暗，各自解码后渐显
   const wallEl = $('#auth-bg-wall');
   if (wallEl.childElementCount) return;
   let html = '';
-  for (let i = 0; i < 24; i++) html += '<img src="/login-poster-' + (i % 7) + '.jpg" alt="">';
+  for (let i = 0; i < 30; i++) html += '<img src="/login-poster-' + (i % 7) + '.jpg" alt="">';
   wallEl.innerHTML = html;
+  $$('img', wallEl).forEach(img => {
+    if (img.complete && img.naturalWidth) img.classList.add('is-ready');
+    else img.onload = () => img.classList.add('is-ready');
+  });
 }
 function setAuthView(view) {
   authView = view;
@@ -1522,14 +1615,17 @@ function setAuthView(view) {
   $('#auth-landing').hidden = !landing;
   $('#auth-form-wrap').hidden = landing;
   $('#auth-error').hidden = true;
-  const titles = { landing: '登录 Veyra', login: '账号登录', register: '注册账号', admin: '后台管理登录' };
-  $('#auth-title').textContent = titles[view];
-  const sub = $('#auth-subtitle');
-  if (view === 'admin') { sub.hidden = false; sub.textContent = '管理员登录后进入纯管理页（无看剧功能）。普通账号请用普通登录。'; }
-  else if (view === 'register') { sub.hidden = false; sub.textContent = '注册需要管理员动态码。'; }
-  else sub.hidden = true;
+  // 原始登录页：卡片标题恒为「登录 Veyra」，表单态左上角出返回按钮
+  $('#auth-title').textContent = '登录 Veyra';
+  $('#auth-back').hidden = landing;
+  $('#login-main').classList.toggle('flex-form', !landing);
   $('#auth-code-row').hidden = view !== 'register';
-  $('#auth-username').placeholder = view === 'admin' ? '管理员账号（留空则用管理员密码）' : '字母、数字或下划线';
+  // 管理员登录只要密钥（docker-compose 的 ADMIN_PASSWORD），不显示账号字段
+  $('#auth-user-row').hidden = view === 'admin';
+  const pwd = $('#auth-password');
+  pwd.placeholder = view === 'admin' ? '管理员密钥' : '登录密码';
+  pwd.setAttribute('aria-label', view === 'admin' ? '管理员密钥' : '密码');
+  pwd.autocomplete = view === 'admin' ? 'off' : (view === 'register' ? 'new-password' : 'current-password');
   $('#auth-submit').textContent = view === 'register' ? '注册并登录' : (view === 'admin' ? '进入管理后台' : '登录');
   clearInterval(qrTimer);
   if (landing) startQr();
@@ -1550,14 +1646,14 @@ async function startQr() {
         if (p.status === 'ok') { clearInterval(qrTimer); enterWatch(p.token, p.user); }
         else if (p.status === 'expired') {
           clearInterval(qrTimer);
-          hint.innerHTML = '二维码已过期，<button type="button" class="auth-contact-link" id="qr-retry">刷新二维码</button>重试';
+          hint.innerHTML = '二维码已过期，<button type="button" id="qr-retry">刷新二维码</button>重试';
           const b = $('#qr-retry'); if (b) b.onclick = startQr;
         }
       } catch (e) { }
     }, 1200);
   } catch (e) {
     box.textContent = '二维码生成失败';
-    hint.innerHTML = '<button type="button" class="auth-contact-link" id="qr-retry">重试</button>，或用账号登录';
+    hint.innerHTML = '<button type="button" id="qr-retry">重试</button>，或用账号登录';
     const b = $('#qr-retry'); if (b) b.onclick = startQr;
   }
 }
@@ -1575,7 +1671,7 @@ $('#auth-form').addEventListener('submit', async e => {
   const btn = $('#auth-submit'); btn.disabled = true;
   try {
     if (authView === 'admin') {
-      const d = await api('/api/admin/login', { body: { username, password }, token: '' });
+      const d = await api('/api/admin/login', { body: { password }, token: '' });
       adminToken = d.token; localStorage.setItem('veyraAdmin', adminToken);
       enterAdmin(d.user || null);
     } else if (authView === 'register') {
