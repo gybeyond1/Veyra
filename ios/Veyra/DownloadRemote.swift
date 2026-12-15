@@ -70,7 +70,7 @@ import UIKit
 enum DRUtil {
 /// 剧名/文件名清洗（与安卓 RemoteClient.sanitize 同规则）
 static func sanitize(_ raw: String, fallback: String = "download") -> String {
-var name = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+var name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
 let bad = CharacterSet(charactersIn: "\\/:*?\"<>|\r\n\t")
 name = name.components(separatedBy: bad).joined(separator: "_")
 name = name.split(separator: " ").joined(separator: " ")
@@ -80,27 +80,27 @@ if name.count > 80 { name = String(name.prefix(80))}
 return name
 }
 static func segments(_ path: String) -> [String] {
-path.split(separator: "/").map { $0.trimmingCharacters(in:.whitespaces)}
-.filter {!$0.isEmpty && $0!= "."}
+path.split(separator: "/").map { $0.trimmingCharacters(in: .whitespaces)}
+.filter {!$0.isEmpty && $0 != "."}
 }
 static func cleanPath(_ raw: String) -> String {
 let segs = segments(raw.replacingOccurrences(of: "\\", with: "/"))
-return segs.isEmpty? "": "/" + segs.joined(separator: "/")
+return segs.isEmpty ? "" : "/" + segs.joined(separator: "/")
 }
 static func byteText(_ bytes: Int64) -> String {
-ByteCountFormatter.string(fromByteCount: bytes, countStyle:.file)
+ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
 }
 static func fileSize(_ url: URL) -> Int64 {
 var isDir: ObjCBool = false
 guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else { return 0}
-if!isDir.boolValue {
+if !isDir.boolValue {
 let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
-return (attrs?[.size] as? NSNumber)?.int64Value?? 0
+return (attrs?[.size] as? NSNumber)?.int64Value ?? 0
 }
 var total: Int64 = 0
 if let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) {
 for case let file as URL in walker {
-total += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize)?? 0)
+total += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
 }
 }
 return total
@@ -108,15 +108,15 @@ return total
 /// 语义化版本比较：a > b 返回 1，相等 0，a < b 返回 -1（容忍 v 前缀）
 static func compareVersion(_ a: String, _ b: String) -> Int {
 func parts(_ s: String) -> [Int] {
-var t = s.trimmingCharacters(in:.whitespaces)
+var t = s.trimmingCharacters(in: .whitespaces)
 if t.hasPrefix("v") || t.hasPrefix("V") { t.removeFirst()}
-return t.split(separator: ".").map { Int($0.filter { $0.isNumber})?? 0}
+return t.split(separator: ".").map { Int($0.filter { $0.isNumber}) ?? 0}
 }
 let pa = parts(a), pb = parts(b)
 for i in 0..<max(pa.count, pb.count) {
-let x = i < pa.count? pa[i]: 0
-let y = i < pb.count? pb[i]: 0
-if x!= y { return x > y? 1: -1}
+let x = i < pa.count ? pa[i] : 0
+let y = i < pb.count ? pb[i] : 0
+if x != y { return x > y ? 1 : -1}
 }
 return 0
 }
@@ -133,16 +133,16 @@ enum Kind: String, Codable, CaseIterable {
 case webdav, ftp, smb
 var label: String {
 switch self {
-case.webdav: return "WebDAV"
-case.ftp: return "FTP"
-case.smb: return "SMB"
+case .webdav: return "WebDAV"
+case .ftp: return "FTP"
+case .smb: return "SMB"
 }
 }
 func defaultPort(secure: Bool) -> Int {
 switch self {
-case.smb: return 445
-case.ftp: return secure? 990: 21
-case.webdav: return secure? 443: 80
+case .smb: return 445
+case .ftp: return secure ? 990 : 21
+case .webdav: return secure ? 443 : 80
 }
 }
 }
@@ -150,7 +150,7 @@ case.webdav: return secure? 443: 80
 var id: String = UUID().uuidString.replacingOccurrences(of: "-", with: "")
 .lowercased().prefix(12).description
 var name: String = ""
-var kind: Kind =.webdav
+var kind: Kind = .webdav
 var host: String = ""
 var port: Int = 0 // 0 = 按类型默认
 var share: String = "" // SMB 共享名
@@ -161,18 +161,18 @@ var insecure: Bool = true // WebDAV 忽略证书校验（家用 NAS 自签证书
 var cleanup: Bool = true // 传完删本地（安卓默认开）
 var password: String = "" // 瞬时值，不落盘到 JSON
 
-var effectivePort: Int { port > 0? port: kind.defaultPort(secure: secure)}
+var effectivePort: Int { port > 0 ? port : kind.defaultPort(secure: secure)}
 var addressDescription: String {
 switch kind {
-case.smb:
+case .smb:
 return "smb://\(host)/\(share)\(path)"
-case.ftp:
-let scheme = secure? "ftps": "ftp"
-let suffix = effectivePort == kind.defaultPort(secure: secure)? "": ":\(effectivePort)"
+case .ftp:
+let scheme = secure ? "ftps" : "ftp"
+let suffix = effectivePort == kind.defaultPort(secure: secure) ? "" : ":\(effectivePort)"
 return "\(scheme)://\(host)\(suffix)\(path)"
-case.webdav:
-let scheme = secure? "https": "http"
-let suffix = effectivePort == kind.defaultPort(secure: secure)? "": ":\(effectivePort)"
+case .webdav:
+let scheme = secure ? "https" : "http"
+let suffix = effectivePort == kind.defaultPort(secure: secure) ? "" : ":\(effectivePort)"
 return "\(scheme)://\(host)\(suffix)\(path)"
 }
 }
@@ -183,40 +183,40 @@ case id, name, kind, host, port, share, path, user, secure, insecure, cleanup
 init() {}
 init(from decoder: Decoder) throws {
 let c = try decoder.container(keyedBy: CodingKeys.self)
-id = try c.decodeIfPresent(String.self, forKey:.id)?? id
-name = try c.decodeIfPresent(String.self, forKey:.name)?? ""
-kind = try c.decodeIfPresent(Kind.self, forKey:.kind)??.webdav
-host = try c.decodeIfPresent(String.self, forKey:.host)?? ""
-port = try c.decodeIfPresent(Int.self, forKey:.port)?? 0
-share = try c.decodeIfPresent(String.self, forKey:.share)?? ""
-path = try c.decodeIfPresent(String.self, forKey:.path)?? ""
-user = try c.decodeIfPresent(String.self, forKey:.user)?? ""
-secure = try c.decodeIfPresent(Bool.self, forKey:.secure)?? false
-insecure = try c.decodeIfPresent(Bool.self, forKey:.insecure)?? true
-cleanup = try c.decodeIfPresent(Bool.self, forKey:.cleanup)?? true
+id = try c.decodeIfPresent(String.self, forKey: .id) ?? id
+name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .webdav
+host = try c.decodeIfPresent(String.self, forKey: .host) ?? ""
+port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 0
+share = try c.decodeIfPresent(String.self, forKey: .share) ?? ""
+path = try c.decodeIfPresent(String.self, forKey: .path) ?? ""
+user = try c.decodeIfPresent(String.self, forKey: .user) ?? ""
+secure = try c.decodeIfPresent(Bool.self, forKey: .secure) ?? false
+insecure = try c.decodeIfPresent(Bool.self, forKey: .insecure) ?? true
+cleanup = try c.decodeIfPresent(Bool.self, forKey: .cleanup) ?? true
 password = ""
 }
 func encode(to encoder: Encoder) throws {
 var c = encoder.container(keyedBy: CodingKeys.self)
-try c.encode(id, forKey:.id)
-try c.encode(name, forKey:.name)
-try c.encode(kind, forKey:.kind)
-try c.encode(host, forKey:.host)
-try c.encode(port, forKey:.port)
-try c.encode(share, forKey:.share)
-try c.encode(path, forKey:.path)
-try c.encode(user, forKey:.user)
-try c.encode(secure, forKey:.secure)
-try c.encode(insecure, forKey:.insecure)
-try c.encode(cleanup, forKey:.cleanup)
+try c.encode(id, forKey: .id)
+try c.encode(name, forKey: .name)
+try c.encode(kind, forKey: .kind)
+try c.encode(host, forKey: .host)
+try c.encode(port, forKey: .port)
+try c.encode(share, forKey: .share)
+try c.encode(path, forKey: .path)
+try c.encode(user, forKey: .user)
+try c.encode(secure, forKey: .secure)
+try c.encode(insecure, forKey: .insecure)
+try c.encode(cleanup, forKey: .cleanup)
 }
 
 /// 从后端 /api/storages(/restore) 或 dispatch 指令 payload 的 remote 字段构造
 init(backend d: JSONDict) {
 let localId = d.str("localId")
-id =!localId.isEmpty? localId
-: (!d.str("id").isEmpty? d.str("id"): id)
-kind = Kind(rawValue: d.str("type").lowercased())??.webdav
+id = !localId.isEmpty ? localId
+: (!d.str("id").isEmpty ? d.str("id") : id)
+kind = Kind(rawValue: d.str("type").lowercased()) ?? .webdav
 name = d.str("name")
 host = d.str("host")
 port = d.int("port")
@@ -224,8 +224,8 @@ share = d.str("share")
 path = d.str("path")
 user = d.str("user")
 secure = d.bool("secure")
-insecure = d["insecure"] == nil? true: d.bool("insecure")
-cleanup = d["cleanup"] == nil? true: d.bool("cleanup")
+insecure = d["insecure"] == nil ? true : d.bool("insecure")
+cleanup = d["cleanup"] == nil ? true : d.bool("cleanup")
 password = d.str("pass")
 }
 
@@ -235,14 +235,14 @@ func backendPayload(password: String) -> JSONDict {
 "id": id, "type": kind.rawValue, "name": name, "host": host,
 "port": effectivePort, "secure": secure, "insecure": insecure,
 "cleanup": cleanup, "user": user, "pass": password,
-"share": kind ==.smb? share: "", "path": path,
+"share": kind == .smb ? share : "", "path": path,
 ]
 }
 
 /// 规范化 + 校验（地址里粘了 scheme/端口/路径的常见情况与安卓同处理）
 func normalized() throws -> RemoteServerConfig {
 var cfg = self
-var host = cfg.host.trimmingCharacters(in:.whitespaces)
+var host = cfg.host.trimmingCharacters(in: .whitespaces)
 if let range = host.range(of: "://") { host = String(host[range.upperBound...])}
 if let slash = host.firstIndex(of: "/") {
 // host 后面带了路径：路径并入 path（用户没单独填 path 时）
@@ -256,18 +256,18 @@ let p = Int(host[host.index(after: colon)...]), p > 0, p <= 65535 {
 if cfg.port <= 0 { cfg.port = p}
 host = String(host[..<colon])
 }
-cfg.host = host.trimmingCharacters(in:.whitespaces)
+cfg.host = host.trimmingCharacters(in: .whitespaces)
 cfg.path = DRUtil.cleanPath(cfg.path)
-cfg.share = DRUtil.segments(cfg.share.replacingOccurrences(of: "\\", with: "/")).first?? ""
-cfg.user = cfg.user.trimmingCharacters(in:.whitespaces)
-cfg.name = cfg.name.trimmingCharacters(in:.whitespaces)
+cfg.share = DRUtil.segments(cfg.share.replacingOccurrences(of: "\\", with: "/")).first ?? ""
+cfg.user = cfg.user.trimmingCharacters(in: .whitespaces)
+cfg.name = cfg.name.trimmingCharacters(in: .whitespaces)
 if cfg.host.isEmpty { throw APIError(message: "请填写服务器地址")}
-if cfg.kind ==.smb && cfg.share.isEmpty {
+if cfg.kind == .smb && cfg.share.isEmpty {
 throw APIError(message: "请填写共享文件夹名（如 video）")
 }
 if cfg.port < 0 || cfg.port > 65535 { cfg.port = 0}
 if cfg.name.isEmpty {
-cfg.name = cfg.share.isEmpty? cfg.host: "\(cfg.host)/\(cfg.share)"
+cfg.name = cfg.share.isEmpty ? cfg.host : "\(cfg.host)/\(cfg.share)"
 }
 if cfg.name.count > 40 { cfg.name = String(cfg.name.prefix(40))}
 return cfg
@@ -279,7 +279,7 @@ enum RemoteKeychain {
 private static let service = "com.veyra.gybeyond.ios.remote"
 static func save(password: String, for id: String) {
 delete(for: id)
-guard!password.isEmpty, let data = password.data(using:.utf8) else { return}
+guard !password.isEmpty, let data = password.data(using: .utf8) else { return}
 let query: [String: Any] = [
 kSecClass as String: kSecClassGenericPassword,
 kSecAttrService as String: service,
@@ -300,7 +300,7 @@ kSecMatchLimit as String: kSecMatchLimitOne,
 var item: CFTypeRef?
 guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
 let data = item as? Data else { return ""}
-return String(data: data, encoding:.utf8)?? ""
+return String(data: data, encoding: .utf8) ?? ""
 }
 static func delete(for id: String) {
 let query: [String: Any] = [
@@ -366,7 +366,7 @@ persist()
 /// 测试连接：WebDAV 建目录+HEAD，FTP 登录+NOOP，SMB 如实报错（见文件头限制）
 func testConnection(_ config: RemoteServerConfig, password: String?) async throws {
 let cfg = try config.normalized()
-let pass = password?? self.password(for: cfg.id)
+let pass = password ?? self.password(for: cfg.id)
 let client = try RemoteClientFactory.make(cfg, password: pass)
 do {
 try await client.open()
@@ -385,7 +385,7 @@ let d = try await app.request("/api/storages/restore")
 var changed = 0
 for raw in d.arr("storages") {
 let cfg = RemoteServerConfig(backend: raw)
-guard!cfg.host.isEmpty else { continue}
+guard !cfg.host.isEmpty else { continue}
 let hit = servers.first {
 $0.id == cfg.id
 || ($0.host == cfg.host && $0.kind == cfg.kind && $0.name == cfg.name)
@@ -395,7 +395,7 @@ if let hit {
 merged.id = hit.id
 merged.insecure = hit.insecure // 本地证书选项后端不存，沿用本地
 }
-if (try? save(merged, password: cfg.password))!= nil { changed += 1}
+if (try? save(merged, password: cfg.password)) != nil { changed += 1}
 }
 return changed
 }
@@ -424,10 +424,10 @@ var deviceName: String
 var direct: Bool // 后端能否直传（只有 WebDAV）
 init(_ d: JSONDict) {
 id = d.str("id"); name = d.str("name"); type = d.str("type")
-typeName = d.str("typeName").isEmpty? type.uppercased(): d.str("typeName")
+typeName = d.str("typeName").isEmpty ? type.uppercased() : d.str("typeName")
 address = d.str("address"); host = d.str("host"); port = d.int("port")
 share = d.str("share"); path = d.str("path"); user = d.str("user")
-secure = d.bool("secure"); cleanup = d["cleanup"] == nil? true: d.bool("cleanup")
+secure = d.bool("secure"); cleanup = d["cleanup"] == nil ? true : d.bool("cleanup")
 hasPass = d.bool("hasPass"); localId = d.str("localId")
 deviceId = d.str("deviceId"); deviceName = d.str("deviceName")
 direct = d.bool("direct")
@@ -435,7 +435,7 @@ direct = d.bool("direct")
 var relayNote: String {
 if direct { return "后端下载合并后直传"}
 if deviceId.isEmpty { return "需在手机/电脑上添加后才能中转"}
-return "由 \(deviceName.isEmpty? "添加它的设备": deviceName) 下载中转"
+return "由 \(deviceName.isEmpty ? "添加它的设备" : deviceName) 下载中转"
 }
 }
 
@@ -466,7 +466,7 @@ case "pad": return "Pad"
 default: return platform
 }
 }
-var canDownload: Bool { platform!= "tv"} // 后端 pickDownloadDevice 挡电视
+var canDownload: Bool { platform != "tv"} // 后端 pickDownloadDevice 挡电视
 }
 
 /// 下载目标（与安卓 app.js 目标选择 / 后端 dispatch target 形态一一对应）
@@ -478,10 +478,10 @@ case storage(id: String, name: String)
 
 var backendJSON: JSONDict? {
 switch self {
-case.local: return nil
-case.nas: return ["kind": "nas"]
-case.device(let id, _): return ["kind": "device", "deviceId": id]
-case.storage(let id, _): return ["kind": "storage", "storageId": id]
+case .local: return nil
+case .nas: return ["kind": "nas"]
+case .device(let id, _): return ["kind": "device", "deviceId": id]
+case .storage(let id, _): return ["kind": "storage", "storageId": id]
 }
 }
 }
@@ -497,7 +497,7 @@ let d = try await request("/api/download/dispatch", method: "POST", body: [
 "source": libSource, "title": item.title, "seriesId": item.id,
 "cover": item.cover, "episodes": episodes, "target": targetJSON,
 ], timeout: 45)
-return d.str("message").isEmpty? "下载任务已创建": d.str("message")
+return d.str("message").isEmpty ? "下载任务已创建" : d.str("message")
 }
 /// 账号下后端登记的远程存储（WebDAV/SMB/FTP，含其它设备添加的）
 func backendStorages() async throws -> [BackendStorage] {

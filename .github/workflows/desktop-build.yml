@@ -191,6 +191,16 @@ jobs:
       - name: 核对 ffmpeg 架构（应与 runner 一致）
         run: file desktop/node_modules/ffmpeg-static/ffmpeg || true
 
+      # electron-builder 自带 fpm 是 x86 二进制，arm runner 上 Exec format error；
+      # arm64 改用系统 ruby+fpm（USE_SYSTEM_FPM）。
+      - name: arm64 安装系统 fpm
+        if: matrix.arch == 'arm64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ruby ruby-dev build-essential
+          sudo gem install --no-document fpm
+          echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
+
       - name: 打包 Linux（AppImage + deb）
         working-directory: desktop
         run: npx electron-builder --linux AppImage deb --${{ matrix.arch }} --publish never
