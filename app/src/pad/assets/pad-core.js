@@ -806,7 +806,7 @@ window.hgTvLogin = function (ok) {
   if (!ok) { toast('登录没成功，重新扫一次', true); startLoginHostAndRender(); return; }
   api('account').then(function (profile) {
     setAccount(profile);
-    if (profile && profile.loggedIn) { hideAuth(); toast('已登录'); loadReservations(); checkReservations(); }
+    if (profile && profile.loggedIn) { hideAuth(); toast('已登录'); loadReservations(); checkReservations(); if (typeof startHomeOnce === 'function') startHomeOnce(); }
   }).catch(function () { });
 };
 function startQrScan() {

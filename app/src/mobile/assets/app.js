@@ -446,10 +446,21 @@ function setAccount(profile) {
   if (state.route === 'account-management' && !content.querySelector('#password-form')?.contains(document.activeElement)) renderAccountManagement();
   scroll.scrollTop = savedScroll;
 }
-api('account').then(profile => {
+/* 启动强校验：满七天打开先真打后端验证登录态，连不上/失效原生已清登录态，
+   这里踢回登录页并提示；校验通过前不 startHome，不闪首页再踢。
+   老包热更新到新前端时没有 verify-session action（未知请求），回退旧 account 行为不崩。 */
+let homeStarted = false;
+function startHomeOnce() { if (!homeStarted) { homeStarted = true; startHome(); } }
+const sessionReady = api('verify-session').catch(error => {
+  if (String(error?.message || '').includes('未知请求')) return api('account');
+  return { loggedIn: false, kicked: true, reason: '无法连接后端，已退出登录' };
+});
+sessionReady.then(profile => {
   setAccount(profile);
-  if (!profile?.loggedIn) showAuth(); // 强制登录：未登录必须先登录/注册才能使用
-  else { loadReservations(); checkReservations(); }
+  if (!profile?.loggedIn) {
+    showAuth(); // 强制登录：未登录/被强校验踢出必须先登录/注册才能使用
+    if (profile?.kicked) toast(profile.reason || '无法连接后端，已退出登录', true);
+  } else { loadReservations(); checkReservations(); }
 }).catch(() => showAuth());
 api('server-base').then(serverBase => {
   const input = document.getElementById('auth-server');
@@ -579,7 +590,7 @@ window.hgTvLogin = (ok) => {
   if (!ok) { toast('登录没成功，重新扫一次', true); requestTvLoginQr(); return; }
   api('account').then(profile => {
     setAccount(profile);
-    if (profile?.loggedIn) { hideAuth(); toast('已登录'); loadReservations(); checkReservations(); }
+    if (profile?.loggedIn) { hideAuth(); toast('已登录'); loadReservations(); checkReservations(); startHomeOnce(); }
   }).catch(() => { });
 };
 
@@ -688,6 +699,7 @@ document.getElementById('auth-form').addEventListener('submit', async event => {
     const profile = await api(mode, { username, password, server, code: mode === 'register' ? (document.getElementById('auth-code')?.value.trim() || '') : undefined });
     hideAuth();
     setAccount(profile);
+    startHomeOnce();
     if (state.route === 'library') goLibrary(state.libraryTab);
     toast(mode === 'login' ? '登录成功，片单正在同步' : '注册成功，片单正在同步');
   } catch (failure) {
@@ -6969,7 +6981,9 @@ api('crash-log').then(result => {
 document.getElementById('age-confirm').addEventListener('click', async () => { await api('confirm-private-age'); location.reload(); });
 document.getElementById('age-exit').textContent = '返回红果';
 document.getElementById('age-exit').addEventListener('click', () => { document.getElementById('age-gate').hidden = true; });
-contentReady.then(() => startHome()).catch(error => renderError(error, 'home'));
+Promise.all([contentReady, sessionReady]).then(([, profile]) => {
+  if (profile?.loggedIn) startHomeOnce(); // 强校验没过/未登录：停在登录页，不加载首页
+}).catch(error => renderError(error, 'home'));
 setTimeout(() => { swipePrefetchAll().catch(() => { }); }, 5000);
 
 let pendingResourceRevision = 0;

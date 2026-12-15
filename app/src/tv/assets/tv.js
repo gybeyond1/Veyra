@@ -4925,6 +4925,7 @@ window.hgTvLogin = function (ok) {
     if (profile && profile.loggedIn) {
       loginLayer.hidden = true;
       toast('已登录');
+      go('home'); // 强校验/未登录时没进过首页，登录成功才进（go 内会 loadFeed）
       if (!state.feed) loadFeed(state.feedId || categoryList()[0][0], true, false);
       loadLibrary();
       state.focusKey = '';
@@ -5530,9 +5531,15 @@ function boot() {
     state.version = String(version || '');
   }).catch(function () { });
 
+  /* 启动强校验：满七天打开先真打后端验证登录态，连不上/失效原生已清登录态，
+     直接进登录页并提示，不先闪首页。老包无 verify-session 时回退 account。 */
   Promise.all([
     api('content-status').catch(function () { return null; }),
-    api('account').catch(function () { return null; })
+    api('verify-session').catch(function (error) {
+      if (String((error && error.message) || '').indexOf('未知请求') >= 0)
+        return api('account').catch(function () { return null; });
+      return { loggedIn: false, kicked: true, reason: '无法连接后端，已退出登录' };
+    })
   ]).then(function (results) {
     var status = results[0];
     if (status && status.source) state.source = status.source;
@@ -5551,10 +5558,11 @@ function boot() {
         if (data && data.available && data.available.length) window.hgReservationReady(data.available);
       }).catch(function () { });
     }
-    go('home');
     if (!results[1] || !results[1].loggedIn) {
       enterLogin();
+      if (results[1] && results[1].kicked) toast(results[1].reason || '无法连接后端，已退出登录', true);
     } else {
+      go('home');
       loadLibrary();
     }
   });

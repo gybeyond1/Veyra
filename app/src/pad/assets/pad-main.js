@@ -1622,6 +1622,7 @@ document.getElementById('auth-form').addEventListener('submit', function (event)
       toast('已登录');
       loadReservations();
       checkReservations();
+      startHomeOnce();
       if (state.route === 'home') refreshHomeHistory();
       if (state.route === 'library') goLibrary(state.libraryTab);
     } else authError('登录状态异常，请重试');
@@ -1876,15 +1877,27 @@ function startHome() {
     setTimeout(function () { checkUpdate(false); }, 3000);
   });
 }
+var sessionReady = Promise.resolve({ loggedIn: false });
+var homeStarted = false;
+function startHomeOnce() { if (!homeStarted) { homeStarted = true; startHome(); } }
 function boot() {
   bindBingeGestures();
   /* 脚本已全部加载，补刷一次刷剧按钮状态（contentReady 回调时
      pad-binge.js 可能还没执行，见 pad-core.js applyNavLabels 注释） */
   updateBingeChrome();
-  api('account').then(function (profile) {
+  /* 启动强校验：满七天打开先真打后端验证登录态，连不上/失效原生已清登录态，
+     踢回登录页并提示；通过前不 startHome，不闪首页再踢。
+     老包无 verify-session action（未知请求）时回退旧 account，不崩。 */
+  sessionReady = api('verify-session').catch(function (error) {
+    if (String((error && error.message) || '').indexOf('未知请求') >= 0) return api('account');
+    return { loggedIn: false, kicked: true, reason: '无法连接后端，已退出登录' };
+  });
+  sessionReady.then(function (profile) {
     setAccount(profile);
-    if (!profile || !profile.loggedIn) showAuth('scan');
-    else { loadReservations(); checkReservations(); }
+    if (!profile || !profile.loggedIn) {
+      showAuth('scan');
+      if (profile && profile.kicked) toast(profile.reason || '无法连接后端，已退出登录', true);
+    } else { loadReservations(); checkReservations(); }
   }).catch(function () { showAuth('scan'); });
   api('server-base').then(function (base) {
     var input = document.getElementById('auth-server');
@@ -1925,7 +1938,9 @@ function boot() {
     var tasks = asArray(list);
     updateDownloadBadge(tasks.filter(downloadTaskActive).length, tasks.length);
   }).catch(function () { });
-  contentReady.then(startHome).catch(function (error) { renderError(error, 'home'); });
+  Promise.all([contentReady, sessionReady]).then(function (pair) {
+    if (pair[1] && pair[1].loggedIn) startHomeOnce(); // 强校验没过/未登录：停登录页
+  }).catch(function (error) { renderError(error, 'home'); });
   if (window.hgBootReady) window.hgBootReady();
 }
 boot();

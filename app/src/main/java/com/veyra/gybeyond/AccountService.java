@@ -99,6 +99,55 @@ final class AccountService {
 
     JSONObject profile() throws Exception { return profile(false); }
 
+    /**
+     * 强校验（Gy 2026-12-15 改七天周期）：登录成功时在 applyAuth 记
+     * lastVerifiedAt 时间戳；打开 App 时距上次成功校验满 7 天才真打一次
+     * 后端 api/me 验证连通 + 登录态有效，未满 7 天不校验、不打后端。
+     * 到期校验连不上 / 超时 / 登录态失效一律清本地登录态，返回
+     * {loggedIn:false, kicked:true, reason}，前端踢回登录页并提示；
+     * 校验成功或重新登录成功都重置七天周期。
+     * 未登录（无 token）直接返回未登录，首次打开走正常登录流程；
+     * 存量登录无时间戳（lastVerifiedAt=0）视为到期，打开即校验一次。
+     * 超时单独收紧：连接 4s、读 6s、整单 8s，启动不无限转圈。
+     * 后端地址（ServerConfig）不清，登录页预填照旧，方便重登。
+     */
+    private static final long VERIFY_INTERVAL_MS = 7L * 24 * 60 * 60 * 1000;
+
+    synchronized JSONObject verifySessionOnLaunch() throws Exception {
+        String token = prefs.getString("token", "");
+        if (token.isEmpty()) return new JSONObject().put("loggedIn", false);
+        long lastVerifiedAt = prefs.getLong("lastVerifiedAt", 0);
+        long now = System.currentTimeMillis();
+        if (lastVerifiedAt > 0 && lastVerifiedAt <= now && now - lastVerifiedAt < VERIFY_INTERVAL_MS)
+            return profile(false);   // 未满七天：不校验、不打扰
+        try {
+            if (baseUrl == null || baseUrl.trim().isEmpty())
+                throw new IllegalStateException("服务器地址未设置");
+            OkHttpClient verifyClient = client.newBuilder()
+                    .connectTimeout(4, TimeUnit.SECONDS)
+                    .readTimeout(6, TimeUnit.SECONDS)
+                    .callTimeout(8, TimeUnit.SECONDS)
+                    .build();
+            JSONObject user = call("GET", "api/me", null, true, verifyClient).getJSONObject("user");
+            lastProfileRefresh = System.currentTimeMillis();
+            prefs.edit().putString("userId", user.optString("id", prefs.getString("userId", "")))
+                    .putString("username", user.optString("username", prefs.getString("username", "")))
+                    .putBoolean("huangguoUnlocked", user.optBoolean("huangguoUnlocked", false))
+                    .putLong("lastVerifiedAt", System.currentTimeMillis())   // 校验成功，重置七天周期
+                    .putString("role", user.optString("role", "user")).apply();
+            store.activateUser(prefs.getString("userId", ""));
+            return profile(false).put("verified", true);
+        } catch (Exception error) {
+            int status = error instanceof AccountApiException ? ((AccountApiException) error).status : 0;
+            String reason = (status == 401 || status == 403)
+                    ? "登录已失效，已退出登录" : "无法连接后端，已退出登录";
+            Log.w(TAG, "启动强校验失败，清除登录态 status=" + status + " error=" + error.getMessage());
+            prefs.edit().clear().apply();
+            store.activateUser("");
+            return new JSONObject().put("loggedIn", false).put("kicked", true).put("reason", reason);
+        }
+    }
+
     JSONObject refreshProfile() throws Exception {
         if (!refreshingProfile.compareAndSet(false, true)) return profile(false);
         try { return profile(true); }
@@ -227,6 +276,7 @@ final class AccountService {
         prefs.edit().putString("token", token).putString("userId", user.getString("id"))
                 .putString("username", user.optString("username", ""))
                 .putString("role", user.optString("role", "user"))
+                .putLong("lastVerifiedAt", System.currentTimeMillis())   // 登录成功，七天周期从此刻算
                 .putBoolean("huangguoUnlocked", user.optBoolean("huangguoUnlocked", false)).apply();
         store.activateUser(user.getString("id"));
     }
@@ -496,6 +546,10 @@ final class AccountService {
     }
 
     private JSONObject call(String method, String path, JSONObject body, boolean auth) throws Exception {
+        return call(method, path, body, auth, client);
+    }
+
+    private JSONObject call(String method, String path, JSONObject body, boolean auth, OkHttpClient http) throws Exception {
         if (baseUrl == null || baseUrl.trim().isEmpty()) {
             throw new IllegalStateException("服务器地址未设置：请到登录页重新填写服务器地址并登录，再使用下载到 NAS");
         }
@@ -503,7 +557,7 @@ final class AccountService {
         if (body != null) builder.method(method, RequestBody.create(JSON, body.toString()));
         else builder.method(method, null);
         if (auth) builder.header("Authorization", "Bearer " + prefs.getString("token", ""));
-        try (Response response = execute(client, builder.build())) {
+        try (Response response = execute(http, builder.build())) {
             String text = response.body() == null ? "" : response.body().string();
             JSONObject json = null;
             try { if (!text.isEmpty()) json = new JSONObject(text); } catch (Exception ignored) { }

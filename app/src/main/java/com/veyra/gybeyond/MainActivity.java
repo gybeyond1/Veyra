@@ -1652,6 +1652,8 @@ public final class MainActivity extends Activity {
             case "window-insets": return statusBarInsetDp;
             case "window-safe-insets": return new float[]{bottomInsetDp, leftInsetDp};
             case "account": return account.profile();
+            // 启动强校验：满七天才真打后端 api/me，连不上/失效清登录态（见 AccountService）
+            case "verify-session": return account.verifySessionOnLaunch();
             // 下载目标：在线设备（电脑/其他手机/电视）与远程存储，全部从后端账号维度拉
             case "download-targets": {
                 JSONObject out = new JSONObject();
