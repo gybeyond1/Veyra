@@ -149,8 +149,9 @@ export default function App() {
     let alive = true;
     (async () => {
       try {
-        const [state, config, mode, list] = await Promise.all([
-          call<SessionState>('auth.session'),
+        const [verified, config, mode, list] = await Promise.all([
+          // 启动强校验：满七天等后端验证完才进首页，连不上/失效直接落登录页，不闪首页再踢
+          call<{ state: SessionState; error?: string }>('auth.verify'),
           call<AppSettings>('app.settings'),
           // 私密模式是主进程的内存状态：设置页切源会整页重载，重载后必须把它读回来，
           // 否则 source 回到初值 hongguo —— 表现就是「换个源就掉回红果」
@@ -158,7 +159,9 @@ export default function App() {
           call<SiteRow[]>('privateSite.sources').catch(() => []),
         ]);
         if (!alive) return;
+        const state = verified.state;
         setSession(state);
+        if (verified.error && !state.user) notify(verified.error, 'error');
         setSettings(config);
         setSites(Array.isArray(list) ? list : []);
         if (mode?.unlocked) setUnlocked(true);
@@ -173,14 +176,14 @@ export default function App() {
     const off = window.veyra.onEvent((event) => {
       if (event.type === 'downloads') setTasks(event.data as DownloadTask[]);
       if (event.type === 'auth') {
-        const next = event.data as SessionState & { expired?: boolean };
+        const next = event.data as SessionState & { expired?: boolean; error?: string };
         setSession(next);
         if (next.user) {
           setView('home');
           notify(`已登录：${next.user.username}`);
           void refreshTasks();
         } else if (next.expired) {
-          notify('登录已失效，请重新登录', 'error');
+          notify(next.error || '登录已失效，已退出登录', 'error');
         }
       }
       if (event.type === 'cast') {

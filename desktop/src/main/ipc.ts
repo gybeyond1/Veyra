@@ -47,24 +47,32 @@ export function bindWindow(win: BrowserWindow): void {
 }
 
 /**
- * 启动后跟服务器核一次会话。
- * 网络不通时 auth.restore 会保留本地会话（离线也能看已下载内容），
- * 只有服务器明确回 401/403 才真的踢人。
+ * 启动强校验：满七天打开才跟服务器核一次会话，连不上/失效清会话踢回登录页。
+ * 渲染层 boot 时经 auth.verify 等它完成才进首页（不闪首页再踢）；
+ * 主进程启动后也会调一次兜底，两处共用同一 Promise，只真打一次后端。
  */
-export async function restoreSession(): Promise<void> {
-  const before = session();
-  if (!before) return;
-  try {
-    const result = await auth.restore();
-    const changed = (before.user?.id || '') !== (result.state.user?.id || '');
-    if (changed) {
-      // user 变空说明服务器判定凭据失效，带上标记让界面提示一句，别让人莫名其妙回到登录页
-      emit('auth', { ...result.state, expired: !result.state.user });
-    }
-    if (result.error) console.warn('[auth] 会话校验：' + result.error);
-  } catch (error) {
-    console.warn('[auth] 会话校验失败', (error as Error).message);
+let restorePromise: Promise<{ state: SessionState; error?: string }> | null = null;
+export function restoreSession(): Promise<{ state: SessionState; error?: string }> {
+  if (!restorePromise) {
+    restorePromise = (async () => {
+      const before = session();
+      if (!before) return { state: { server: '', user: null } };
+      try {
+        const result = await auth.restore();
+        const changed = (before.user?.id || '') !== (result.state.user?.id || '');
+        if (changed) {
+          // user 变空 = 被强校验踢出，带原因让界面提示，别让人莫名其妙回到登录页
+          emit('auth', { ...result.state, expired: !result.state.user, error: result.error });
+        }
+        if (result.error) console.warn('[auth] 会话校验：' + result.error);
+        return { state: result.state, error: result.error };
+      } catch (error) {
+        console.warn('[auth] 会话校验失败', (error as Error).message);
+        return { state: state(), error: (error as Error).message };
+      }
+    })();
   }
+  return restorePromise;
 }
 
 function emit(type: string, data: unknown): void {
@@ -261,6 +269,8 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
   },
 
   'auth.session': () => state(),
+  // 启动强校验：渲染层 boot 等它返回才决定进首页还是登录页
+  'auth.verify': () => restoreSession(),
   'auth.login': async (payload: { server: string; username: string; password: string }) => {
     const next = await auth.login(payload);
     device.refresh();

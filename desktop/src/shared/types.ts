@@ -287,6 +287,8 @@ export interface Api {
   'app.pipNavigate': (payload: { action: 'prev' | 'next' | 'back' | 'close'; position?: number }) => Promise<void>;
 
   'auth.session': () => Promise<SessionState>;
+  /** 启动强校验：满七天才真打后端 /api/me，连不上/失效清会话，error 为踢出原因 */
+  'auth.verify': () => Promise<{ state: SessionState; error?: string }>;
   'auth.login': (payload: { server: string; username: string; password: string }) => Promise<SessionState>;
   'auth.register': (payload: { server: string; username: string; password: string; code?: string }) => Promise<SessionState>;
   'auth.logout': () => Promise<void>;
