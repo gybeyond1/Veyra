@@ -1746,7 +1746,7 @@ function openClientDownload() {
     + '<button type="button" class="pop-close" data-pop-close="1" aria-label="关闭">✕</button></div>'
     + '<div class="settings-list">'
     + [['mobile', '手机端 · Android', '最新版本 · 安装在手机'], ['desktop', '电脑端 · Windows', '最新版本 · 桌面客户端'],
-       ['tv', '电视端 · TV 版', '最新版本 · 智能电视 / 电视盒子'], ['tvlegacy', '电视端 · Legacy 版', '最新版本 · 旧版电视 / 低版本系统'], ['pad', '平板端 · Pad 版', '最新版本 · Android 平板']]
+       ['tv', '电视端 · TV 版', '最新版本 · 智能电视 / 电视盒子'], ['tvlegacy', '电视端 · Legacy 版', '最新版本 · 旧版电视 / 低版本系统'], ['pad', '平板端 · Pad 版', '最新版本 · Android 平板'], ['linux', '电脑端 · Linux', '最新版本 · AppImage，chmod +x 后运行']]
       .map(([ch, t, s]) => '<a class="settings-entry" href="/api/client-download/' + ch + '" style="text-decoration:none"><span class="settings-entry-main"><strong>' + t + '</strong><small>' + s + '</small></span><span class="settings-chevron">↓</span></a>').join('')
     + '</div><p class="pop-note">若浏览器拦截下载，请到 GitHub Releases 页面手动下载。</p>', true);
 }
@@ -3713,7 +3713,7 @@ async function adminUpdate(main) {
     try {
       const d = await api('/api/update/progress', { token: '' });
       const channels = d.channels || {};
-      const names = { mobile: '手机端', desktop: '电脑端', tv: '电视端', tvlegacy: '电视 Legacy', pad: '平板端' };
+      const names = { mobile: '手机端', desktop: '电脑端', tv: '电视端', tvlegacy: '电视 Legacy', pad: '平板端', linux: 'Linux 端' };
       main.innerHTML = adminCard('更新包', '后端在后台把各端安装包拉到本地缓存，客户端从本机下载（国内直连 GitHub 不稳时靠它）',
         '<div class="stat-grid">'
         + '<div class="stat-cell"><b>' + esc(d.version ? 'v' + d.version : '-') + '</b><span>最新版本</span></div>'

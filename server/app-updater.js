@@ -71,7 +71,7 @@ const DEFAULT_MIRRORS = [
 ];
 
 /** 只有这两个渠道的包会被缓存和分发。 */
-const CHANNELS = ['mobile', 'tv', 'tvlegacy', 'desktop', 'pad'];
+const CHANNELS = ['mobile', 'tv', 'tvlegacy', 'desktop', 'pad', 'linux'];
 /** 发版必须齐的渠道：桌面端安装包可以后补，不能因此让手机/电视的更新卡住。 */
 const REQUIRED_CHANNELS = ['mobile', 'tv'];
 
@@ -105,6 +105,7 @@ function fileName(channel, version) {
   if (channel === 'pad') return `Veyra-Pad-${version}.apk`;
   if (channel === 'tv') return `Veyra-TV-${version}.apk`;
   if (channel === 'desktop') return `Veyra-Desktop-${version}.exe`;
+  if (channel === 'linux') return `Veyra-Linux-${version}.AppImage`;
   return `Veyra-${version}.apk`;
 }
 
@@ -112,6 +113,7 @@ function fileName(channel, version) {
 function matchesChannel(channel, name) {
   const value = String(name || '');
   if (channel === 'desktop') return /\.exe$/i.test(value) && /desktop/i.test(value);
+  if (channel === 'linux') return /\.AppImage$/i.test(value) && /linux/i.test(value);
   if (!value.endsWith('.apk')) return false;
   const legacy = /tv[-_.]?legacy/i.test(value);
   if (channel === 'tvlegacy') return legacy;
@@ -543,12 +545,12 @@ function createAppUpdater(options) {
     // 文件头校验：APK 是 zip（"PK"），Windows 安装包是 PE（"MZ"）。
     // 以前这里只认 PK，桌面端 exe 每轮都下完 100MB 再被当成坏包删掉 —— 分块也跟着清空，
     // 表现就是「有分块在下载，过会儿文件夹里啥也没有」。反代维护页 / 404 页两种都过不了。
-    const magic = channel === 'desktop' ? [0x4d, 0x5a] : [0x50, 0x4b];
-    const kindName = channel === 'desktop' ? 'EXE' : 'APK';
-    const head = Buffer.alloc(2);
+    const magic = channel === 'desktop' ? [0x4d, 0x5a] : channel === 'linux' ? [0x7f, 0x45, 0x4c, 0x46] : [0x50, 0x4b];
+    const kindName = channel === 'desktop' ? 'EXE' : channel === 'linux' ? 'AppImage(ELF)' : 'APK';
+    const head = Buffer.alloc(magic.length);
     const fd = fs.openSync(apk, 'r');
-    try { fs.readSync(fd, head, 0, 2, 0); } finally { fs.closeSync(fd); }
-    if (head[0] !== magic[0] || head[1] !== magic[1]) {
+    try { fs.readSync(fd, head, 0, magic.length, 0); } finally { fs.closeSync(fd); }
+    if (!magic.every((b, i) => head[i] === b)) {
       fs.rmSync(apk, { force: true });
       throw new Error(`${channel} 下到的不是 ${kindName}（开头不是 ${String.fromCharCode(...magic)}），已丢弃`);
     }
@@ -567,7 +569,7 @@ function createAppUpdater(options) {
       const dir = channelDir(channel);
       let names = [];
       try { names = fs.readdirSync(dir); } catch { continue; }
-      const apks = names.filter(n => /\.(apk|exe)$/.test(n))
+      const apks = names.filter(n => /\.(apk|exe|AppImage|deb)$/i.test(n))
         .map(n => ({ n, v: (n.match(/(\d+\.\d+\.\d+)\.(?:apk|exe)$/) || [])[1] || '0.0.0' }))
         .sort((a, b) => compareVersion(b.v, a.v));
       for (const stale of apks.slice(KEEP_VERSIONS)) {
@@ -626,7 +628,7 @@ function createAppUpdater(options) {
             continue;
           }
           // 桌面/Pad 还没发安装包时直接跳过，不要让它拖慢手机/电视的更新
-          if ((channel === 'desktop' || channel === 'pad') && Array.isArray(info.assets) && info.assets.length && !hasAsset(info.assets, channel)) continue;
+          if ((channel === 'desktop' || channel === 'pad' || channel === 'linux') && Array.isArray(info.assets) && info.assets.length && !hasAsset(info.assets, channel)) continue;
           try {
             manifest.channels[channel] = await fetchChannel(channel, info.version, info.tag, info.assets,
               // 快车道：只探两个源，每轮换个起点，别让超时把 5 秒的节奏拖没

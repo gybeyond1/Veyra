@@ -1,6 +1,6 @@
 # Veyra
 
-自建短剧播放系统：**Android 手机 + Android Pad（平板）+ Android TV + 老 TV + Windows 桌面端 + Node.js 后端 + WebUI**。
+自建短剧播放系统：**Android 手机 + Android Pad（平板）+ Android TV + 老 TV + Windows/Linux 桌面端 + Node.js 后端 + WebUI**。
 
 不是套壳聚合——片源接入、播放解密、下载合并、账号权限、多端界面、设备互通、热更新，都在这一个仓库里。后端部署在自己的 NAS / 服务器上，账号、片单、下载任务和产物都归自己管。
 
@@ -67,7 +67,7 @@ TV 端是**独立的一套前端**（`app/src/tv/assets/tv.html` / `tv.js` / `tv
 - **与手机/电视互通**：桌面端注册为 `platform=desktop` 设备——手机投屏列表里会出现「电脑」；桌面下载任务上报后端，手机和电视的下载页直接看到「电脑」那一栏；同一局域网内可直连电脑播放成品（Windows 首次启动会弹防火墙授权，选「允许专用网络」）
 - 关窗隐藏到托盘，下载与设备轮询继续跑
 - **检查更新**：设置页问后端 `/api/app/latest?platform=desktop`，安装包由后端从同一个 `vX.Y.Z` Release 缓存后分发
-- 自带 ffmpeg 与 mpv，装完即用
+- Windows 自带 ffmpeg 与 mpv，装完即用；Linux 出 AppImage + deb（x64），自带 ffmpeg，H.265 原片直放用系统 mpv（deb 已声明依赖，AppImage 请自行安装 mpv 与 curl），没装 mpv 时退回转码兜底
 
 ### 后端（`server/`，Node.js + Express，单镜像）
 
@@ -95,7 +95,7 @@ app/                         Android 客户端（单模块 :app，四个 flavor�
   src/tv/assets/             电视前端 tv.*
   src/tvlegacy/assets/       老电视覆盖文件（polyfill / 降级 CSS）
 server/                      后端 API + 下载器 + 私密源网关 + 管理台 WebUI
-desktop/                     Windows 桌面端（Electron + React，复用 server 解析与下载）
+desktop/                     Windows/Linux 桌面端（Electron + React，复用 server 解析与下载）
 third_party/hongguo/         红果内容接入层（Kotlin，构建时编译成 jar）
 scripts/                     红果核心编译、热更新签名等脚本
 docker-compose.yml           后端部署

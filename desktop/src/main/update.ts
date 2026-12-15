@@ -44,7 +44,8 @@ async function checkGithub(): Promise<{ latest: string; exeUrl: string } | null>
     );
     const rel = JSON.parse(text) as GithubRelease;
     const latest = String(rel?.tag_name || '').replace(/^v/i, '');
-    const asset = (rel?.assets || []).find((item) => /^Veyra-Desktop-.*\.exe$/i.test(String(item?.name || '')));
+    const assetPattern = process.platform === 'linux' ? /^Veyra-Linux-.*\.AppImage$/i : /^Veyra-Desktop-.*\.exe$/i;
+    const asset = (rel?.assets || []).find((item) => assetPattern.test(String(item?.name || '')));
     const exeUrl = String(asset?.browser_download_url || '');
     return latest || exeUrl ? { latest, exeUrl } : null;
   } catch {
@@ -66,7 +67,7 @@ export async function check(): Promise<UpdateInfo> {
   const [local, github] = await Promise.all([
     requestJson<{ version?: string; url?: string; notes?: string; size?: number }>(
       current.server,
-      '/api/app/latest?platform=desktop',
+      `/api/app/latest?platform=${process.platform === 'linux' ? 'linux' : 'desktop'}`,
       { token: current.token, timeoutMs: 15000 },
     ).catch(() => null),
     checkGithub(),
@@ -127,7 +128,10 @@ export function install(url: string, latest: string): Promise<{ file: string }> 
   if (!/^https?:\/\//i.test(url)) return Promise.reject(new Error('下载地址无效'));
   const dir = path.join(app.getPath('temp'), 'veyra-update');
   fs.mkdirSync(dir, { recursive: true });
-  const name = `Veyra-${String(latest || '').replace(/[^0-9.]/g, '') || 'setup'}-setup.exe`;
+  const isLinux = process.platform === 'linux';
+  const name = isLinux
+    ? `Veyra-Linux-${String(latest || '').replace(/[^0-9.]/g, '') || 'update'}.AppImage`
+    : `Veyra-${String(latest || '').replace(/[^0-9.]/g, '') || 'setup'}-setup.exe`;
   const file = path.join(dir, name);
   const partial = `${file}.part`;
 
@@ -167,6 +171,8 @@ export function install(url: string, latest: string): Promise<{ file: string }> 
         }
         emitEvent('update', { phase: 'installing', percent: 100 });
         try {
+          if (isLinux) fs.chmodSync(file, 0o755); // AppImage 要可执行位才能拉起
+          if (isLinux) fs.chmodSync(file, 0o755);
           spawn(file, [], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
         } catch (err) {
           reject(new Error('下载完成但打不开安装程序：' + (err as Error).message));
