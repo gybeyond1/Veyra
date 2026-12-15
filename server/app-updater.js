@@ -71,7 +71,7 @@ const DEFAULT_MIRRORS = [
 ];
 
 /** 只有这两个渠道的包会被缓存和分发。 */
-const CHANNELS = ['mobile', 'tv', 'tvlegacy', 'desktop', 'pad', 'linux'];
+const CHANNELS = ['mobile', 'tv', 'tvlegacy', 'desktop', 'pad', 'linux', 'linux-arm64', 'ios'];
 /** 发版必须齐的渠道：桌面端安装包可以后补，不能因此让手机/电视的更新卡住。 */
 const REQUIRED_CHANNELS = ['mobile', 'tv'];
 
@@ -105,7 +105,9 @@ function fileName(channel, version) {
   if (channel === 'pad') return `Veyra-Pad-${version}.apk`;
   if (channel === 'tv') return `Veyra-TV-${version}.apk`;
   if (channel === 'desktop') return `Veyra-Desktop-${version}.exe`;
+  if (channel === 'linux-arm64') return `Veyra-Linux-${version}-arm64.AppImage`;
   if (channel === 'linux') return `Veyra-Linux-${version}.AppImage`;
+  if (channel === 'ios') return `Veyra-iOS-${version}.ipa`;
   return `Veyra-${version}.apk`;
 }
 
@@ -113,7 +115,11 @@ function fileName(channel, version) {
 function matchesChannel(channel, name) {
   const value = String(name || '');
   if (channel === 'desktop') return /\.exe$/i.test(value) && /desktop/i.test(value);
-  if (channel === 'linux') return /\.AppImage$/i.test(value) && /linux/i.test(value);
+  // Linux 双架构隔离：arm64 包带 -arm64 后缀只给 linux-arm64，x64 的 linux 渠道排除它，
+  // 否则 assets 排序里 -arm64 排前面，x64 客户端会被喂 arm64 包。
+  if (channel === 'linux-arm64') return /-arm64\.AppImage$/i.test(value) && /linux/i.test(value);
+  if (channel === 'linux') return /\.AppImage$/i.test(value) && /linux/i.test(value) && !/-arm64\.AppImage$/i.test(value);
+  if (channel === 'ios') return /\.ipa$/i.test(value) && /ios/i.test(value);
   if (!value.endsWith('.apk')) return false;
   const legacy = /tv[-_.]?legacy/i.test(value);
   if (channel === 'tvlegacy') return legacy;
@@ -378,7 +384,7 @@ function createAppUpdater(options) {
     let names = [];
     try { names = fs.readdirSync(channelDir(channel)); } catch { return found; }
     for (const name of names) {
-      const m = name.match(/^Veyra(?:-TV|-Desktop)?-(\d+\.\d+\.\d+)\.(?:apk|exe)$/);
+      const m = name.match(/^Veyra(?:-TV(?:-Legacy)?|-Desktop|-Pad|-Linux|-iOS)?-(\d+\.\d+\.\d+)(?:-arm64)?\.(?:apk|exe|AppImage|ipa)$/);
       if (!m) continue;
       if (name !== fileName(channel, m[1])) continue;
       const stat = fs.statSync(path.join(channelDir(channel), name));
@@ -545,8 +551,9 @@ function createAppUpdater(options) {
     // 文件头校验：APK 是 zip（"PK"），Windows 安装包是 PE（"MZ"）。
     // 以前这里只认 PK，桌面端 exe 每轮都下完 100MB 再被当成坏包删掉 —— 分块也跟着清空，
     // 表现就是「有分块在下载，过会儿文件夹里啥也没有」。反代维护页 / 404 页两种都过不了。
-    const magic = channel === 'desktop' ? [0x4d, 0x5a] : channel === 'linux' ? [0x7f, 0x45, 0x4c, 0x46] : [0x50, 0x4b];
-    const kindName = channel === 'desktop' ? 'EXE' : channel === 'linux' ? 'AppImage(ELF)' : 'APK';
+    const isLinux = channel === 'linux' || channel === 'linux-arm64';
+    const magic = channel === 'desktop' ? [0x4d, 0x5a] : isLinux ? [0x7f, 0x45, 0x4c, 0x46] : [0x50, 0x4b];
+    const kindName = channel === 'desktop' ? 'EXE' : isLinux ? 'AppImage(ELF)' : channel === 'ios' ? 'IPA' : 'APK';
     const head = Buffer.alloc(magic.length);
     const fd = fs.openSync(apk, 'r');
     try { fs.readSync(fd, head, 0, magic.length, 0); } finally { fs.closeSync(fd); }
@@ -569,8 +576,8 @@ function createAppUpdater(options) {
       const dir = channelDir(channel);
       let names = [];
       try { names = fs.readdirSync(dir); } catch { continue; }
-      const apks = names.filter(n => /\.(apk|exe|AppImage|deb)$/i.test(n))
-        .map(n => ({ n, v: (n.match(/(\d+\.\d+\.\d+)\.(?:apk|exe)$/) || [])[1] || '0.0.0' }))
+      const apks = names.filter(n => /\.(apk|exe|AppImage|deb|ipa)$/i.test(n))
+        .map(n => ({ n, v: (n.match(/(\d+\.\d+\.\d+)(?:-arm64)?\.(?:apk|exe|AppImage|deb|ipa)$/i) || [])[1] || '0.0.0' }))
         .sort((a, b) => compareVersion(b.v, a.v));
       for (const stale of apks.slice(KEEP_VERSIONS)) {
         try { fs.rmSync(path.join(dir, stale.n), { force: true }); } catch { /* ignore */ }
@@ -628,7 +635,7 @@ function createAppUpdater(options) {
             continue;
           }
           // 桌面/Pad 还没发安装包时直接跳过，不要让它拖慢手机/电视的更新
-          if ((channel === 'desktop' || channel === 'pad' || channel === 'linux') && Array.isArray(info.assets) && info.assets.length && !hasAsset(info.assets, channel)) continue;
+          if ((channel === 'desktop' || channel === 'pad' || channel === 'linux' || channel === 'linux-arm64' || channel === 'ios') && Array.isArray(info.assets) && info.assets.length && !hasAsset(info.assets, channel)) continue;
           try {
             manifest.channels[channel] = await fetchChannel(channel, info.version, info.tag, info.assets,
               // 快车道：只探两个源，每轮换个起点，别让超时把 5 秒的节奏拖没
@@ -784,7 +791,7 @@ function createAppUpdater(options) {
   /** 下载路由用：只允许清单里登记过的文件，挡住路径穿越。 */
   function fileOf(channel, name) {
     if (CHANNELS.indexOf(channel) < 0) return null;
-    if (!/^Veyra(?:-TV|-Desktop)?-\d+\.\d+\.\d+\.(?:apk|exe)$/.test(name)) return null;
+    if (!/^Veyra(?:-TV(?:-Legacy)?|-Desktop|-Pad|-Linux|-iOS)?-\d+\.\d+\.\d+(?:-arm64)?\.(?:apk|exe|AppImage|ipa)$/.test(name)) return null;
     const file = path.join(channelDir(channel), name);
     if (!file.startsWith(channelDir(channel) + path.sep)) return null;
     return fs.existsSync(file) ? file : null;

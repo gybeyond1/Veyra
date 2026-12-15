@@ -1958,7 +1958,7 @@ app.get('/api/app-update', (req, res) => {
 
 // 桌面端更新检测：跟 /api/app-update 同一个缓存，只是桌面端要的是 exe 和完整下载地址。
 app.get('/api/app/latest', (req, res) => {
-  const platform = ['desktop', 'linux', 'tv'].includes(req.query.platform) ? req.query.platform : 'mobile';
+  const platform = ['desktop', 'linux', 'linux-arm64', 'ios', 'tv'].includes(req.query.platform) ? req.query.platform : 'mobile';
   const current = String(req.query.current || '').trim();
   try {
     const status = appUpdater.status(platform, current);
@@ -1990,7 +1990,7 @@ app.get('/api/app/latest', (req, res) => {
 // 立即返回，进度看 /api/update/progress；不要在这里等下载完（一次 10MB+ 会顶到超时）。
 app.post('/api/update/check', (req, res) => {
   const raw = String((req.query && req.query.channel) || '').toLowerCase();
-  const channel = ['tv', 'desktop', 'linux'].includes(raw) ? raw : raw === 'mobile' ? 'mobile' : 'all';
+  const channel = ['tv', 'desktop', 'linux', 'linux-arm64', 'ios'].includes(raw) ? raw : raw === 'mobile' ? 'mobile' : 'all';
   try { res.json(Object.assign({ ok: true, channel }, appUpdater.checkNow(channel))); }
   catch (e) { res.status(500).json({ ok: false, channel, error: e && e.message ? e.message : '检查失败' }); }
 });
@@ -2520,12 +2520,14 @@ app.get('/api/update/apk', (req, res) => {
 //   ① 优先发 appUpdater 后台已拉好的最新版（它自动更新清单、自动清理旧版）；
 //   ② 兜底查 GitHub releases/latest，按通道匹配资产，curl 流式下载并按版本命名缓存。
 // 关键是绝不写死版本号——软件发新版、后端清掉旧缓存后，这里自动指向新版本。
-const CLIENT_CHANNELS = ['mobile', 'desktop', 'tv', 'tvlegacy', 'pad', 'linux'];
+const CLIENT_CHANNELS = ['mobile', 'desktop', 'tv', 'tvlegacy', 'pad', 'linux', 'linux-arm64', 'ios'];
 const CLIENT_CACHE_DIR = path.join(DATA_DIR, 'client-download');
 function clientMatchesChannel(channel, name) {
   const v = String(name || '');
   if (channel === 'desktop') return /\.exe$/i.test(v) && /desktop/i.test(v);
-  if (channel === 'linux') return /\.AppImage$/i.test(v) && /linux/i.test(v);
+  if (channel === 'linux-arm64') return /-arm64\.AppImage$/i.test(v) && /linux/i.test(v);
+  if (channel === 'linux') return /\.AppImage$/i.test(v) && /linux/i.test(v) && !/-arm64\.AppImage$/i.test(v);
+  if (channel === 'ios') return /\.ipa$/i.test(v) && /ios/i.test(v);
   if (!v.endsWith('.apk')) return false;
   const legacy = /tv[-_.]?legacy/i.test(v);
   if (channel === 'tvlegacy') return legacy;
@@ -2561,8 +2563,10 @@ app.get('/api/client-download/:channel', (req, res) => {
   if (CLIENT_CHANNELS.indexOf(channel) < 0) return res.status(404).json({ error: '客户端不存在' });
   const ct = channel === 'desktop'
     ? 'application/vnd.microsoft.portable-executable'
-    : channel === 'linux'
+    : channel === 'linux' || channel === 'linux-arm64'
       ? 'application/x-executable'
+      : channel === 'ios'
+        ? 'application/octet-stream'
       : 'application/vnd.android.package-archive';
   const send = (file, name) => {
     res.setHeader('Content-Type', ct);

@@ -1,6 +1,6 @@
 # Veyra
 
-自建短剧播放系统：**Android 手机 + Android Pad（平板）+ Android TV + 老 TV + Windows/Linux 桌面端 + Node.js 后端 + WebUI**。
+自建短剧播放系统：**Android 手机 + Android Pad（平板）+ Android TV + 老 TV + Windows/Linux 桌面端 + iOS（自签）+ Node.js 后端 + WebUI**。
 
 不是套壳聚合——片源接入、播放解密、下载合并、账号权限、多端界面、设备互通、热更新，都在这一个仓库里。后端部署在自己的 NAS / 服务器上，账号、片单、下载任务和产物都归自己管。
 
@@ -67,7 +67,16 @@ TV 端是**独立的一套前端**（`app/src/tv/assets/tv.html` / `tv.js` / `tv
 - **与手机/电视互通**：桌面端注册为 `platform=desktop` 设备——手机投屏列表里会出现「电脑」；桌面下载任务上报后端，手机和电视的下载页直接看到「电脑」那一栏；同一局域网内可直连电脑播放成品（Windows 首次启动会弹防火墙授权，选「允许专用网络」）
 - 关窗隐藏到托盘，下载与设备轮询继续跑
 - **检查更新**：设置页问后端 `/api/app/latest?platform=desktop`，安装包由后端从同一个 `vX.Y.Z` Release 缓存后分发
-- Windows 自带 ffmpeg 与 mpv，装完即用；Linux 出 AppImage + deb（x64），自带 ffmpeg，H.265 原片直放用系统 mpv（deb 已声明依赖，AppImage 请自行安装 mpv 与 curl），没装 mpv 时退回转码兜底
+- Windows 自带 ffmpeg 与 mpv，装完即用；Linux 出 AppImage + deb（x64 与 arm64，arm64 包名带 `-arm64` 后缀），自带对应架构 ffmpeg，H.265 原片直放用系统 mpv（deb 已声明依赖，AppImage 请自行安装 mpv 与 curl），没装 mpv 时退回转码兜底
+
+### iOS 端（`ios/`，自签侧载）
+
+无开发者账号，走自签：Release 资产 `Veyra-iOS-<版本>.ipa` 是**未签名通用包**，不含任何密钥，任何人用自己的 Apple ID 自签安装，不用越狱。
+
+- 安装：电脑装 AltStore / SideStore，手机与电脑同一 WiFi，把 IPA 导入自签安装；首次打开填后端地址
+- 限制：免费签名 **7 天过期**，需电脑在同一 WiFi 续签；同一 Apple ID 最多同时装 **3 个**自签 App
+- 功能：SwiftUI 原生界面 + AVPlayer 原生播放（选集/续播/倍速/画中画/后台播放），登录/首页/搜索/详情/演员出品方/历史收藏同步走后端接口，取流固定后端转发；七天强校验与其它端一致
+- 没有的：原生下载合并、投屏发送、画中画、后台播放（下载任务可在 WebUI 里下到后端/NAS）
 
 ### 后端（`server/`，Node.js + Express，单镜像）
 
@@ -96,6 +105,7 @@ app/                         Android 客户端（单模块 :app，四个 flavor�
   src/tvlegacy/assets/       老电视覆盖文件（polyfill / 降级 CSS）
 server/                      后端 API + 下载器 + 私密源网关 + 管理台 WebUI
 desktop/                     Windows/Linux 桌面端（Electron + React，复用 server 解析与下载）
+ios/                         iOS 原生自签端（SwiftUI + AVPlayer，未签名 IPA）
 third_party/hongguo/         红果内容接入层（Kotlin，构建时编译成 jar）
 scripts/                     红果核心编译、热更新签名等脚本
 docker-compose.yml           后端部署
