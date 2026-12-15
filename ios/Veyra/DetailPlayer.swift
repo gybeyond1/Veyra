@@ -1,0 +1,1185 @@
+import SwiftUI
+import AVKit
+import AVFoundation
+
+// 详情页（模糊背景/选集分组/演员/出品方/相关作品）+ 原生 AVPlayer 播放页。
+
+struct DetailView: View {
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
+    @EnvironmentObject var app: AppState
+    let item: Item
+    @State private var detail: AppState.DetailData? = nil
+    @State private var cast: [Actor] = []
+    @State private var related: [Item] = []
+    @State private var loading = true
+    @State private var error: String? = nil
+    @State private var bookmarked = false
+    @State private var reserved = false
+    @State private var epGroup: Int? = nil
+    @State private var showDownload = false
+    @State private var descExpanded = false
+    @State private var sheetActor: Actor? = nil
+
+    private var current: Item { detail?.item ?? item }
+    private var producer: Actor? { cast.first { $0.isProducer } }
+    private var actors: [Actor] { cast.filter { !$0.isProducer } }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            // 模糊背景固定视口（安卓 fixed inset:-80 blur16 sat1.4 bright1.05），滚动不动
+            T.hex(0x171210).ignoresSafeArea()
+            if let url = app.coverURL(current) {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                            .ignoresSafeArea()
+                            .blur(radius: 16)
+                            .saturation(1.4)
+                            .brightness(0.05)
+                            .overlay(LinearGradient(
+                                colors: [Color.black.opacity(0.25),
+                                         Color.black.opacity(0.55),
+                                         Color.black.opacity(0.92)],
+                                startPoint: .top, endPoint: .bottom)
+                                .ignoresSafeArea())
+                    }
+                }
+                .ignoresSafeArea()
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    head
+                    actions
+                    if !actors.isEmpty { castSection }
+                    episodesSection
+                    if !related.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("相关作品").font(.headline).foregroundColor(.white)
+                                .padding(.horizontal, 14)
+                            RelatedGrid(items: related)
+                        }
+                    }
+                }
+                .padding(.top, 16)
+                .padding(.bottom, 30)
+            }
+        }
+        .navigationTitle(current.title)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await load() }
+        .sheet(item: $sheetActor) { actor in
+            ActorView(actor: actor)
+        }
+        .sheet(isPresented: $showDownload) {
+            if let detail {
+                DownloadSheet(item: detail.item, episodes: detail.episodes, album: detail.album)
+            }
+        }
+    }
+
+    private var head: some View {
+        HStack(alignment: .top, spacing: 16) {
+            CoverImage(item: current).frame(width: 150, height: 208)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                .shadow(color: .black.opacity(0.4), radius: 12, y: 8)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(current.title)
+                    .font(.system(size: 27, weight: .heavy)).foregroundColor(T.hex(0xF5F1EA)).lineLimit(3)
+                if !current.metaLine.isEmpty {
+                    Text(current.metaLine)
+                        .font(.subheadline).foregroundColor(.white.opacity(0.75))
+                }
+                if let producer {
+                    Button { sheetActor = producer } label: {
+                        HStack(spacing: 8) {
+                            AvatarView(actor: producer, size: 28)
+                            Text("出品方 · \(producer.name)")
+                                .font(.subheadline.bold())
+                            Image(systemName: "chevron.right").font(.caption2)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 7)
+                        .background(T.accent.opacity(0.9))
+                        .foregroundColor(.black)
+                        .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+                if !current.tags.isEmpty {
+                    Text(current.tags.prefix(6).joined(separator: " · "))
+                        .font(.caption).foregroundColor(.white.opacity(0.6))
+                }
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 18)
+    }
+
+    private var playLabel: String {
+        guard let detail else { return "立即播放" }
+        if detail.unavailable { return reserved ? "★ 已预约 · 点此取消" : "⏰ 立即预约" }
+        if let p = app.progressOf(current.id), p.episode > 1, !p.completed {
+            let sec = Int(p.positionMs / 1000)
+            let time = sec > 0
+                ? String(format: " %02d:%02d", sec / 60, sec % 60) : ""
+            return "继续播放 第 \(p.episode) 集\(time)"
+        }
+        if app.progressOf(current.id)?.completed == true { return "再次播放" }
+        return "立即播放"
+    }
+
+    private var actions: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if !current.description.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("　　" + current.description)
+                        .font(.subheadline)
+                        .foregroundColor(.white.opacity(0.85))
+                        .lineLimit(descExpanded ? nil : 4)
+                    if current.description.count > 120 {
+                        Button(descExpanded ? "收起简介" : "展开简介") {
+                            descExpanded.toggle()
+                        }
+                        .font(.caption).foregroundColor(T.accent)
+                    }
+                }
+                .padding(.horizontal, 14)
+            }
+            HStack(spacing: 10) {
+                if let detail, !detail.episodes.isEmpty, !detail.unavailable {
+                    let p = app.progressOf(current.id)
+                    let startEp = (p != nil && !p!.completed && p!.episode > 1)
+                        ? min(p!.episode, detail.episodes.count) : 1
+                    NavigationLink(destination: PlayerView(
+                        item: detail.item, episodes: detail.episodes,
+                        album: detail.album, startEpisode: startEp,
+                        resumeSec: (p != nil && !p!.completed) ? p!.positionMs / 1000 : 0)) {
+                        Label(playLabel, systemImage: "play.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity).padding(.vertical, 13)
+                            .background(T.hex(0xA8C8F7)).foregroundColor(T.hex(0x1A3A5C))
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    if p != nil && !p!.completed && p!.episode > 1 {
+                        NavigationLink(destination: PlayerView(
+                            item: detail.item, episodes: detail.episodes,
+                            album: detail.album, startEpisode: 1, resumeSec: 0)) {
+                            Image(systemName: "arrow.counterclockwise")
+                                .frame(width: 46, height: 46)
+                                .background(Color.white.opacity(0.14))
+                                .foregroundColor(.white)
+                                .clipShape(Circle())
+                        }
+                    }
+                } else {
+                    Button {
+                        if detail?.unavailable == true {
+                            Task {
+                                do {
+                                    reserved = try await app.toggleReservation(current)
+                                    app.showToast(reserved ? "预约成功，上线后提醒你" : "已取消预约")
+                                } catch { app.showToast(error.localizedDescription) }
+                            }
+                        } else {
+                            app.showToast(loading ? "选集加载中…" : "暂时没有可播放的剧集")
+                        }
+                    } label: {
+                        Label(playLabel, systemImage: "play.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity).padding(.vertical, 13)
+                            .background(T.accent).foregroundColor(T.accentInk)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                }
+                Button {
+                    showDownload = true
+                } label: {
+                    Label("下载", systemImage: "arrow.down.circle")
+                        .padding(.horizontal, 14).padding(.vertical, 13)
+                        .background(T.surface(dark)).foregroundColor(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                .disabled(detail?.episodes.isEmpty ?? true)
+                Button {
+                    Task {
+                        bookmarked = await app.toggleBookmark(current)
+                        app.showToast(bookmarked ? "已加入收藏（多端同步）" : "已取消收藏")
+                    }
+                } label: {
+                    Label(bookmarked ? "已收藏" : "收藏",
+                          systemImage: bookmarked ? "star.fill" : "star")
+                        .padding(.horizontal, 14).padding(.vertical, 13)
+                        .background(T.surface(dark))
+                        .foregroundColor(bookmarked ? T.accent : .white)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+
+    private var castSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("演员").font(.headline).foregroundColor(.white)
+                .padding(.horizontal, 14)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 13) {
+                    ForEach(actors) { actor in
+                        Button { sheetActor = actor } label: {
+                            VStack(spacing: 5) {
+                                AvatarView(actor: actor, size: 62)
+                                Text(actor.name)
+                                    .font(.caption).foregroundColor(.white).lineLimit(1)
+                                Text(actor.subLine)
+                                    .font(.caption2).foregroundColor(.white.opacity(0.55))
+                                    .lineLimit(1)
+                            }
+                            .frame(width: 66)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 14)
+            }
+        }
+    }
+
+    private var episodesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("选集").font(.headline).foregroundColor(.white)
+                Spacer()
+                if let detail, !detail.episodes.isEmpty {
+                    Text("共 \(detail.episodes.count) 集")
+                        .font(.caption).foregroundColor(.white.opacity(0.55))
+                }
+            }
+            .padding(.horizontal, 14)
+            if loading {
+                HStack(spacing: 10) {
+                    ProgressView().tint(.white)
+                    Text("正在获取选集…").foregroundColor(.white.opacity(0.7))
+                }
+                .padding(.horizontal, 14)
+            } else if let error {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(error).foregroundColor(.white.opacity(0.7))
+                    Button("重试") { Task { await load() } }.foregroundColor(T.accent)
+                }
+                .padding(.horizontal, 14)
+            } else if let detail, detail.unavailable {
+                Text("暂时没有可播放的剧集，可以先预约，上线后自动提醒你。")
+                    .font(.subheadline).foregroundColor(.white.opacity(0.65))
+                    .padding(.horizontal, 14)
+            } else if let detail {
+                EpisodeGrid(item: detail.item, episodes: detail.episodes,
+                            album: detail.album,
+                            currentEpisode: app.progressOf(current.id)?.episode ?? 1,
+                            group: $epGroup)
+            }
+        }
+    }
+
+    private func load() async {
+        loading = true; error = nil
+        bookmarked = app.isBookmarked(item.id)
+        reserved = app.isReserved(item)
+        if app.source == "hongguo" {
+            Task { cast = await app.cast(item.id) }
+        }
+        do {
+            detail = try await app.detail(item)
+            bookmarked = app.isBookmarked(item.id)
+            if let detail {
+                related = await app.related(detail.item)
+            }
+        } catch let e {
+            error = e.localizedDescription
+        }
+        loading = false
+    }
+}
+
+struct AvatarView: View {
+    @EnvironmentObject var app: AppState
+    let actor: Actor
+    var size: CGFloat = 58
+    var body: some View {
+        ZStack {
+            Circle().fill(T.surface2(dark))
+            Text(String(actor.name.prefix(1)))
+                .foregroundColor(.white.opacity(0.6))
+            if let url = app.coverURL(raw: actor.avatar) {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                            .frame(minWidth: 0, maxWidth: .infinity,
+                                   minHeight: 0, maxHeight: .infinity)
+                            .clipped()
+                    } else { Color.clear }
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+    }
+}
+
+struct ActorView: View {
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
+    @EnvironmentObject var app: AppState
+    let actor: Actor
+    @State private var works: [Item]? = nil
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 14) {
+                    AvatarView(actor: actor, size: 72)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(actor.name).font(.title3.bold()).foregroundColor(.white)
+                        if !actor.subLine.isEmpty {
+                            Text(actor.subLine).foregroundColor(.white.opacity(0.65))
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                if !actor.intro.isEmpty {
+                    Text(actor.intro)
+                        .font(.subheadline).foregroundColor(.white.opacity(0.8))
+                        .padding(.horizontal, 14)
+                }
+                Text(actor.isProducer ? "出品作品" : "参演作品")
+                    .font(.headline).foregroundColor(.white)
+                    .padding(.horizontal, 14)
+                if let works {
+                    if works.isEmpty {
+                        Text("暂无作品").foregroundColor(.white.opacity(0.6))
+                            .padding(.horizontal, 14)
+                    } else {
+                        WallGrid(items: works)
+                    }
+                } else {
+                    ProgressView().tint(.white)
+                        .frame(maxWidth: .infinity).padding(.top, 30)
+                }
+            }
+            .padding(.top, 16)
+            .padding(.bottom, 30)
+        }
+        .background(T.bg(dark).ignoresSafeArea())
+        .navigationTitle(actor.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .task { works = await app.castWorks(actor) }
+    }
+}
+
+// 选集网格：20 集/组（手机户口径），分组菜单切换
+struct EpisodeGrid: View {
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
+    let item: Item
+    let episodes: [Episode]
+    let album: Bool
+    var currentEpisode: Int = 1
+    @Binding var group: Int?
+    private let pageSize = 20
+
+    private var groupCount: Int {
+        max(1, (episodes.count + pageSize - 1) / pageSize)
+    }
+    private var activeGroup: Int {
+        if let group { return min(group, groupCount - 1) }
+        let idx = episodes.firstIndex { $0.number == currentEpisode } ?? 0
+        return idx / pageSize
+    }
+    private var visible: [Episode] {
+        let start = activeGroup * pageSize
+        return Array(episodes[start..<min(start + pageSize, episodes.count)])
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if groupCount > 1 {
+                Menu {
+                    ForEach(0..<groupCount, id: \.self) { g in
+                        Button("第 \(g * pageSize + 1)-\(min((g + 1) * pageSize, episodes.count)) 集") {
+                            group = g
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text("第 \(activeGroup * pageSize + 1)-\(min((activeGroup + 1) * pageSize, episodes.count)) 集")
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }
+                    .font(.subheadline)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(T.surface(dark)).foregroundColor(.white)
+                    .clipShape(Capsule())
+                }
+                .padding(.horizontal, 14)
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 8), spacing: 8) {
+                ForEach(visible) { ep in
+                    NavigationLink(destination: PlayerView(
+                        item: item, episodes: episodes, album: album,
+                        startEpisode: ep.number, resumeSec: 0)) {
+                        Text("\(ep.number)")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .frame(maxWidth: .infinity).frame(height: 38)
+                            .background(ep.number == currentEpisode
+                                        ? T.hex(0xE9C46A) : Color.white.opacity(0.10))
+                            .foregroundColor(ep.number == currentEpisode
+                                             ? T.hex(0x2B1D04) : .white)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                            .overlay(RoundedRectangle(cornerRadius: 9)
+                                .stroke(Color.white.opacity(0.14), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+        }
+    }
+}
+
+// MARK: 原生播放器
+@MainActor
+final class PlayerController: ObservableObject {
+    let player = AVPlayer()
+    @Published var episode: Int
+    @Published var rate: Float = 1.0
+    @Published var error: String? = nil
+    @Published var loading = false
+    @Published var playing = false
+    @Published var position: Double = 0
+    @Published var duration: Double = 0
+    @Published var videoSize: CGSize = .zero
+    private var timeObserver: Any? = nil
+    private var endObserver: NSObjectProtocol? = nil
+    var onTick: ((Double, Double) -> Void)? = nil
+    var onEnded: (() -> Void)? = nil
+
+    init(startEpisode: Int) {
+        episode = startEpisode
+        // 后台播放：音频会话 playback + Info.plist UIBackgroundModes=audio
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+    }
+
+    func play(url: URL, resumeSec: Double) {
+        loading = true
+        error = nil
+        let asset = AVURLAsset(url: url)
+        let playerItem = AVPlayerItem(asset: asset)
+        player.replaceCurrentItem(with: playerItem)
+        player.rate = rate
+        if resumeSec > 3 {
+            player.seek(to: CMTime(seconds: resumeSec, preferredTimescale: 600))
+        }
+        player.play()
+        player.rate = rate
+        playing = true
+        loading = false
+        installObservers()
+        Task { @MainActor in
+            if let track = try? await asset.loadTracks(withMediaType: .video).first,
+               let size = try? await track.load(.naturalSize) {
+                videoSize = size
+            }
+        }
+    }
+
+    func togglePlay() {
+        if player.timeControlStatus == .playing {
+            player.pause(); playing = false
+            onTick?(positionSec, durationSec)
+        } else {
+            player.play(); player.rate = rate; playing = true
+        }
+    }
+    func seek(to sec: Double) {
+        player.seek(to: CMTime(seconds: max(0, sec), preferredTimescale: 600),
+                    toleranceBefore: .zero, toleranceAfter: .zero)
+        position = max(0, sec)
+    }
+    func setRate(_ r: Float) {
+        rate = r
+        if player.timeControlStatus == .playing { player.rate = r }
+    }
+
+    var positionSec: Double {
+        let t = player.currentTime().seconds
+        return t.isFinite ? t : 0
+    }
+    var durationSec: Double {
+        let d = player.currentItem?.duration.seconds ?? 0
+        return d.isFinite ? d : 0
+    }
+
+    private func installObservers() {
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+        var lastSave = Date.distantPast
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.5, preferredTimescale: 2), queue: .main
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.position = self.positionSec
+            self.duration = self.durationSec
+            self.playing = self.player.timeControlStatus == .playing
+            if Date().timeIntervalSince(lastSave) > 8, self.positionSec > 0 {
+                lastSave = Date()
+                self.onTick?(self.positionSec, self.durationSec)
+            }
+        }
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: player.currentItem, queue: .main
+        ) { [weak self] _ in
+            self?.onEnded?()
+        }
+    }
+
+    func stop() {
+        onTick?(positionSec, durationSec)
+        player.pause()
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = nil
+    }
+}
+
+// AVPlayerViewController 承载：全屏 + 画中画（allowsPictureInPicturePlayback）
+struct PlayerVC: UIViewControllerRepresentable {
+    let player: AVPlayer
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let vc = AVPlayerViewController()
+        vc.player = player
+        vc.allowsPictureInPicturePlayback = true
+        vc.canStartPictureInPictureAutomaticallyFromInline = true
+        vc.showsPlaybackControls = true
+        return vc
+    }
+    func updateUIViewController(_ vc: AVPlayerViewController, context: Context) {
+        if vc.player !== player { vc.player = player }
+    }
+}
+
+struct PlayerView: View {
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
+    @EnvironmentObject var app: AppState
+    @Environment(\.presentationMode) var presentationMode
+    let item: Item
+    let episodes: [Episode]
+    let album: Bool
+    let startEpisode: Int
+    let resumeSec: Double
+    @StateObject private var controller: PlayerController
+    @StateObject private var danmakuSettings = DanmakuSettings.shared
+    @State private var showControls = true
+    @State private var controlsTask: Task<Void, Never>? = nil
+    @State private var panel: Panel? = nil
+    @State private var bookmarked = false
+    @State private var sequel: [Item] = []
+    @State private var showSequel = false
+    @State private var scrubbing: Double? = nil
+    enum Panel { case episodes, speed, danmaku, comments, cast }
+
+    init(item: Item, episodes: [Episode], album: Bool,
+         startEpisode: Int, resumeSec: Double) {
+        self.item = item
+        self.episodes = episodes
+        self.album = album
+        self.startEpisode = startEpisode
+        self.resumeSec = resumeSec
+        _controller = StateObject(wrappedValue: PlayerController(startEpisode: startEpisode))
+    }
+
+    private var currentEpisode: Episode {
+        episodes.first { $0.number == controller.episode }
+            ?? Episode(number: controller.episode, vid: "")
+    }
+    private var isPublic: Bool { app.source == "hongguo" }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            PlayerLayerView(player: controller.player,
+                            gravity: controller.videoSize.height > controller.videoSize.width
+                                && controller.videoSize.width > 0
+                                ? .resizeAspectFill : .resizeAspect)
+                .ignoresSafeArea()
+            if isPublic {
+                DanmakuOverlayView(item: item, episode: currentEpisode,
+                                   player: controller.player,
+                                   settings: danmakuSettings)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
+            PlayerGestureLayerView(
+                player: controller.player, baseRate: controller.rate,
+                currentEpisode: controller.episode, episodeCount: episodes.count,
+                onToggleControls: { toggleControls() },
+                onTogglePlay: { controller.togglePlay(); pokeControls() },
+                onStepEpisode: { step($0) })
+                .ignoresSafeArea()
+            if controller.loading {
+                ProgressView().tint(.white).scaleEffect(1.4)
+            }
+            if let error = controller.error {
+                VStack(spacing: 12) {
+                    Text(error).font(.system(size: 13)).foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                    Button("重试") {
+                        Task { await play(controller.episode, resume: controller.position) }
+                    }
+                    .padding(.horizontal, 20).frame(height: 40)
+                    .background(T.accent).foregroundColor(T.accentInk)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                }.padding(24)
+            }
+            if showControls {
+                controlsOverlay
+            } else {
+                miniProgress
+            }
+            panelOverlay
+            if showSequel { sequelOverlay }
+        }
+        .navigationBarHidden(true)
+        .statusBar(hidden: !showControls)
+        .task {
+            bookmarked = app.isBookmarked(item.id)
+            controller.onTick = { pos, dur in
+                Task {
+                    await app.recordProgress(item: item, episode: controller.episode,
+                                             positionMs: pos * 1000,
+                                             durationMs: dur * 1000,
+                                             episodeCount: episodes.count)
+                }
+            }
+            controller.onEnded = {
+                let next = controller.episode + 1
+                if episodes.contains(where: { $0.number == next }) {
+                    Task { await play(next, resume: 0) }
+                } else {
+                    Task {
+                        sequel = await app.related(item)
+                        if !sequel.isEmpty { showSequel = true }
+                    }
+                }
+            }
+            await play(startEpisode, resume: resumeSec)
+            pokeControls()
+        }
+        .onDisappear {
+            controlsTask?.cancel()
+            controller.stop()
+        }
+    }
+
+    // MARK: 控件层（安卓 PlayerActivity：顶栏返回+标题+时钟，底栏玻璃条）
+    private var controlsOverlay: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Button { presentationMode.wrappedValue.dismiss() } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 18, weight: .semibold))
+                        .frame(width: 40, height: 42)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title).font(.system(size: 15, weight: .bold))
+                        .lineLimit(1)
+                    Text("第 \(controller.episode) 集 / 共 \(episodes.count) 集")
+                        .font(.system(size: 11)).foregroundColor(.white.opacity(0.7))
+                }
+                Spacer()
+                TimelineView(.periodic(from: .now, by: 30)) { ctx in
+                    Text(ctx.date, style: .time)
+                        .font(.system(size: 13, weight: .semibold))
+                }
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 8).padding(.top, 24)
+            .frame(height: 70)
+            .background(LinearGradient(colors: [.black.opacity(0.55), .clear],
+                                       startPoint: .top, endPoint: .bottom))
+            Spacer()
+            if !controller.playing && !controller.loading {
+                Button { controller.togglePlay(); pokeControls() } label: {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 26)).foregroundColor(.white)
+                        .frame(width: 62, height: 62)
+                        .background(Color.black.opacity(0.35))
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(Color.white.opacity(0.6), lineWidth: 1.5))
+                }
+                Spacer()
+            }
+            bottomBar
+        }
+    }
+
+    private var bottomBar: some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 10) {
+                Text(timeText(scrubbing ?? controller.position))
+                    .font(.system(size: 11)).foregroundColor(.white)
+                    .frame(width: 44, alignment: .trailing)
+                Slider(value: Binding(
+                    get: { scrubbing ?? controller.position },
+                    set: { scrubbing = $0 }),
+                       in: 0...max(1, controller.duration),
+                       onEditingChanged: { editing in
+                           if !editing, let target = scrubbing {
+                               controller.seek(to: target)
+                               scrubbing = nil
+                               pokeControls()
+                           }
+                       })
+                    .accentColor(T.hex(0xFFD45B))
+                Text(timeText(controller.duration))
+                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.75))
+                    .frame(width: 44, alignment: .leading)
+            }
+            .frame(height: 37)
+            HStack(spacing: 0) {
+                barButton(controller.playing ? "pause.fill" : "play.fill") {
+                    controller.togglePlay()
+                }
+                barButton("forward.end.fill") { step(1) }
+                barText("选集") { panel = panel == .episodes ? nil : .episodes }
+                barText(rateText) { panel = panel == .speed ? nil : .speed }
+                barButton(bookmarked ? "star.fill" : "star") {
+                    Task {
+                        bookmarked = await app.toggleBookmark(item)
+                        app.showToast(bookmarked ? "已加入收藏（多端同步）" : "已取消收藏")
+                    }
+                }
+                if isPublic {
+                    barText("弹幕") { panel = panel == .danmaku ? nil : .danmaku }
+                    barButton("text.bubble") { panel = panel == .comments ? nil : .comments }
+                    barButton("airplayvideo") { panel = panel == .cast ? nil : .cast }
+                }
+                barButton("arrow.up.left.and.arrow.down.right") { rotate() }
+            }
+            .frame(height: 52)
+        }
+        .padding(.horizontal, 10).padding(.bottom, 14)
+        .background(LinearGradient(colors: [.clear, .black.opacity(0.72)],
+                                   startPoint: .top, endPoint: .bottom))
+    }
+
+    private func barButton(_ icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            action(); pokeControls()
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 19))
+                .foregroundColor(icon == "star.fill" ? T.hex(0xFFD45B) : .white)
+                .frame(maxWidth: .infinity).frame(height: 52)
+        }
+    }
+    private func barText(_ text: String, action: @escaping () -> Void) -> some View {
+        Button {
+            action(); pokeControls()
+        } label: {
+            Text(text).font(.system(size: 12, weight: .bold))
+                .foregroundColor(T.hex(0xFFD45B))
+                .frame(maxWidth: .infinity).frame(height: 52)
+        }
+    }
+
+    private var miniProgress: some View {
+        VStack {
+            Spacer()
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Rectangle().fill(Color.white.opacity(0.25))
+                    Rectangle().fill(T.hex(0xFFD45B))
+                        .frame(width: geo.size.width * progressFraction)
+                }
+            }
+            .frame(height: 3).padding(.horizontal, 5).padding(.bottom, 2)
+        }
+        .allowsHitTesting(false)
+    }
+    private var progressFraction: CGFloat {
+        guard controller.duration > 0 else { return 0 }
+        return CGFloat(min(1, controller.position / controller.duration))
+    }
+
+    // MARK: 面板（选集/倍速/弹幕/评论/投屏）
+    @ViewBuilder
+    private var panelOverlay: some View {
+        switch panel {
+        case .episodes:
+            bottomSheet(title: "选集") {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8),
+                                         count: 8), spacing: 8) {
+                    ForEach(episodes) { ep in
+                        Button("\(ep.number)") {
+                            panel = nil
+                            Task { await play(ep.number, resume: 0) }
+                        }
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .frame(maxWidth: .infinity).frame(height: 38)
+                        .background(ep.number == controller.episode
+                                    ? T.hex(0xE9C46A) : Color.white.opacity(0.10))
+                        .foregroundColor(ep.number == controller.episode
+                                         ? T.hex(0x2B1D04) : .white)
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                    }
+                }
+            }
+        case .speed:
+            bottomSheet(title: "播放速度") {
+                HStack(spacing: 4) {
+                    ForEach([0.5, 0.75, 1.0, 1.25, 2.0, 3.0] as [Float], id: \.self) { r in
+                        Button(rateLabel(r)) {
+                            controller.setRate(r)
+                            panel = nil
+                            pokeControls()
+                        }
+                        .font(.system(size: 13, weight: .bold))
+                        .frame(width: 54, height: 39)
+                        .background(controller.rate == r
+                                    ? T.hex(0xFFD45B) : Color.white.opacity(0.12))
+                        .foregroundColor(controller.rate == r ? .black : .white)
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+        case .danmaku:
+            bottomSheet(title: "弹幕设置") {
+                DanmakuSettingsPanel(settings: danmakuSettings)
+            }
+        case .comments:
+            CommentDrawerView(item: item, episode: currentEpisode,
+                              isPresented: Binding(
+                                get: { panel == .comments },
+                                set: { if !$0 { panel = nil } }))
+        case .cast:
+            ZStack(alignment: .bottomTrailing) {
+                CastPanelView(item: item, episode: controller.episode,
+                              positionSec: controller.position,
+                              durationSec: controller.duration,
+                              isPresented: Binding(
+                                get: { panel == .cast },
+                                set: { if !$0 { panel = nil } }))
+                AirPlayRoutePickerView()
+                    .frame(width: 44, height: 44)
+                    .padding(.trailing, 320).padding(.bottom, 96)
+            }
+        case nil:
+            EmptyView()
+        }
+    }
+
+    private func bottomSheet<Content: View>(title: String,
+                                            @ViewBuilder content: () -> Content) -> some View {
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.35).ignoresSafeArea()
+                .onTapGesture { panel = nil }
+            VStack(alignment: .leading, spacing: 12) {
+                Text(title).font(.system(size: 16, weight: .bold)).foregroundColor(.white)
+                ScrollView { content() }
+                    .frame(maxHeight: 320)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(T.hex(0x242320).opacity(0.97))
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .overlay(RoundedRectangle(cornerRadius: 18)
+                .stroke(T.hex(0x796D53), lineWidth: 1))
+            .padding(.horizontal, 10).padding(.bottom, 88)
+        }
+    }
+
+    private var sequelOverlay: some View {
+        ZStack {
+            Color.black.opacity(0.72).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 14) {
+                Text("全剧播完 · 续作推荐").font(.system(size: 18, weight: .bold))
+                    .foregroundColor(.white)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(sequel.prefix(10)) { it in
+                            NavigationLink(destination: DetailView(item: it)) {
+                                ItemCard(item: it)
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+                Button("关闭") { showSequel = false }
+                    .font(.system(size: 13)).foregroundColor(.white.opacity(0.8))
+            }
+            .padding(20)
+        }
+    }
+
+    private var rateText: String { rateLabel(controller.rate) }
+    private func rateLabel(_ r: Float) -> String {
+        r == 1 ? "1.0×" : String(format: "%g×", r)
+    }
+    private func timeText(_ sec: Double) -> String {
+        let s = max(0, Int(sec))
+        return String(format: "%02d:%02d", s / 60, s % 60)
+    }
+    private func toggleControls() {
+        withAnimation(.easeInOut(duration: 0.2)) { showControls.toggle() }
+        if showControls { pokeControls() }
+    }
+    private func pokeControls() {
+        showControls = true
+        controlsTask?.cancel()
+        controlsTask = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled && panel == nil {
+                withAnimation(.easeInOut(duration: 0.25)) { showControls = false }
+            }
+        }
+    }
+    private func rotate() {
+        let isLandscape = UIScreen.main.bounds.width > UIScreen.main.bounds.height
+        let target: UIInterfaceOrientation = isLandscape ? .portrait : .landscapeRight
+        UIDevice.current.setValue(target.rawValue, forKey: "orientation")
+        UIViewController.attemptRotationToDeviceOrientation()
+    }
+    private func step(_ delta: Int) {
+        let target = controller.episode + delta
+        guard episodes.contains(where: { $0.number == target }) else {
+            app.showToast(delta > 0 ? "已经是最后一集" : "已经是第一集")
+            return
+        }
+        Task { await play(target, resume: 0) }
+    }
+    private func play(_ number: Int, resume: Double) async {
+        guard let ep = episodes.first(where: { $0.number == number }) else { return }
+        controller.episode = number
+        controller.loading = true
+        controller.error = nil
+        do {
+            let url = try await app.streamURL(item: item, episode: ep, album: album)
+            controller.play(url: url, resumeSec: resume)
+        } catch {
+            controller.loading = false
+            controller.error = "播放失败：\(error.localizedDescription)"
+        }
+        pokeControls()
+    }
+}
+
+// 本地离线播放（全屏自绘层 + 手势，与在线播放器同形态）
+struct LocalPlayerView: View {
+    @Environment(\.presentationMode) var presentationMode
+    let entry: LocalDownload
+    @State private var player: AVPlayer? = nil
+    @State private var showControls = true
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let player {
+                PlayerLayerView(player: player, gravity: .resizeAspect)
+                    .ignoresSafeArea()
+                PlayerGestureLayerView(
+                    player: player,
+                    onToggleControls: { withAnimation { showControls.toggle() } })
+                    .ignoresSafeArea()
+            } else {
+                ProgressView().tint(.white)
+            }
+            if showControls {
+                VStack {
+                    HStack(spacing: 10) {
+                        Button { presentationMode.wrappedValue.dismiss() } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 18, weight: .semibold))
+                                .frame(width: 40, height: 42)
+                        }
+                        Text(entry.title).font(.system(size: 15, weight: .bold))
+                            .lineLimit(1)
+                        Spacer()
+                        Text("离线").font(.system(size: 11, weight: .bold))
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(T.accent).foregroundColor(T.accentInk)
+                            .clipShape(Capsule())
+                    }
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 8).padding(.top, 24)
+                    Spacer()
+                }
+            }
+        }
+        .navigationBarHidden(true)
+        .onAppear {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            try? AVAudioSession.sharedInstance().setActive(true)
+            let url = AppState.localDownloadsDir().appendingPathComponent(entry.fileName)
+            let p = AVPlayer(url: url)
+            player = p
+            p.play()
+        }
+        .onDisappear { player?.pause() }
+    }
+}
+
+// 下载选集（下到后端服务器，完成后在「我的-下载」拉回本机离线）
+struct DownloadSheet: View {
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
+    @EnvironmentObject var app: AppState
+    @Environment(\.presentationMode) var presentationMode
+    let item: Item
+    let episodes: [Episode]
+    var album: Bool = false
+    @State private var selected: Set<Int>
+    @State private var busy = false
+    @State private var showTargets = false
+
+    init(item: Item, episodes: [Episode], album: Bool = false) {
+        self.item = item
+        self.episodes = episodes
+        self.album = album
+        _selected = State(initialValue: Set(episodes.map { $0.number }))
+    }
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text("点集数选中/取消，默认全选。选好集数后选下载目标：本机直下 / 后端服务器 / 其他设备 / 远程服务器。")
+                        .font(.footnote).foregroundColor(.white.opacity(0.65))
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
+                        ForEach(episodes) { ep in
+                            Button("\(ep.number)") {
+                                if selected.contains(ep.number) { selected.remove(ep.number) }
+                                else { selected.insert(ep.number) }
+                            }
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .frame(maxWidth: .infinity).frame(height: 38)
+                            .background(selected.contains(ep.number) ? T.hex(0xE9C46A) : Color.white.opacity(0.10))
+                            .foregroundColor(selected.contains(ep.number) ? T.hex(0x2B1D04) : .white)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                        }
+                    }
+                    HStack(spacing: 12) {
+                        Button(selected.count == episodes.count ? "取消全选" : "全选") {
+                            selected = selected.count == episodes.count
+                                ? [] : Set(episodes.map { $0.number })
+                        }
+                        .foregroundColor(T.accent)
+                        Spacer()
+                        Button("选下载目标（\(selected.count) 集）") {
+                            showTargets = true
+                        }
+                        .disabled(busy || selected.isEmpty)
+                        .padding(.horizontal, 18).padding(.vertical, 11)
+                        .background(T.accent).foregroundColor(T.accentInk)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+                .padding(16)
+            }
+            .background(T.bg(dark).ignoresSafeArea())
+            .navigationTitle("下载《\(item.title)》")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("关闭") { presentationMode.wrappedValue.dismiss() }
+                }
+            }
+            .sheet(isPresented: $showTargets) {
+                DownloadTargetPickerView(
+                    item: item,
+                    episodes: episodes.filter { selected.contains($0.number) },
+                    album: album)
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+}
+
+// 相关作品：同系列归并合集卡（季数角标，点开季列表浮层；搜索结果不合集、相关合集）
+struct RelatedGrid: View {
+    let items: [Item]
+    @State private var openGroup: [Item]? = nil
+    private var groups: [[Item]] {
+        var order: [String] = []
+        var map: [String: [Item]] = [:]
+        for it in items {
+            let b = SeriesSort.base(it.title)
+            if map[b] == nil { order.append(b) }
+            map[b, default: []].append(it)
+        }
+        return order.map { SeriesSort.sorted(map[$0] ?? []) }
+    }
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+                  spacing: 16) {
+            ForEach(groups, id: \.first?.id) { group in
+                if let first = group.first {
+                    if group.count > 1 {
+                        Button { openGroup = group } label: {
+                            ZStack(alignment: .topTrailing) {
+                                ItemCard(item: first)
+                                Text("共 \(group.count) 季")
+                                    .font(.system(size: 10, weight: .bold))
+                                    .padding(.horizontal, 6).padding(.vertical, 3)
+                                    .background(T.accent).foregroundColor(T.accentInk)
+                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                                    .padding(5)
+                            }
+                        }.buttonStyle(.plain)
+                    } else {
+                        NavigationLink(destination: DetailView(item: first)) {
+                            ItemCard(item: first)
+                        }.buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .sheet(isPresented: Binding(get: { openGroup != nil },
+                                     set: { if !$0 { openGroup = nil } })) {
+            NavigationView {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(openGroup ?? []) { it in
+                            NavigationLink(destination: DetailView(item: it)) {
+                                HStack(spacing: 12) {
+                                    CoverImage(item: it).frame(width: 50, height: 66)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(it.title).font(.system(size: 14, weight: .bold))
+                                            .lineLimit(2)
+                                        Text(it.metaLine).font(.system(size: 11))
+                                            .foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .foregroundColor(.secondary)
+                                }
+                                .padding(.horizontal, 18).padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }.padding(.vertical, 12)
+                }
+                .navigationTitle("选择季")
+                .navigationBarTitleDisplayMode(.inline)
+            }.navigationViewStyle(.stack)
+        }
+    }
+}

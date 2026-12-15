@@ -1,0 +1,77 @@
+name: iOS Build
+
+# iOS 自签侧载版：无开发者账号，产出未签名通用 IPA，
+# 任何人用自己的 Apple ID 经 AltStore/SideStore 自签安装（7 天续签）。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '可选：版本号（留空用 tag 或 app/build.gradle 的 versionName）'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 版本号
+        shell: bash
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VER="${{ github.event.inputs.version }}"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER=$(grep -m1 'versionName' app/build.gradle | sed 's/.*"\(.*\)".*/\1/' | tr -d ' ')
+          fi
+          echo "VER=$VER" >> $GITHUB_ENV
+          echo "iOS 版本号: $VER"
+
+      # 未签名构建：CODE_SIGNING_ALLOWED=NO，产物 .app 手工打 Payload 成 IPA。
+      # 签名在用户自签安装时用他自己的 Apple ID 完成，包内不含任何密钥。
+      - name: 构建未签名 IPA
+        shell: bash
+        run: |
+          set -e
+          xcodebuild -project ios/Veyra.xcodeproj -scheme Veyra \
+            -configuration Release -sdk iphoneos \
+            -derivedDataPath ios/build \
+            MARKETING_VERSION="$VER" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+          APP=$(find ios/build -name 'Veyra.app' -path '*Release-iphoneos*' | head -1)
+          test -n "$APP"
+          rm -rf ios/Payload
+          mkdir -p ios/Payload
+          cp -R "$APP" ios/Payload/
+          (cd ios && zip -qr "Veyra-iOS-$VER.ipa" Payload)
+          ls -lh "ios/Veyra-iOS-$VER.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veyra-ios
+          path: ios/Veyra-iOS-*.ipa
+          if-no-files-found: error
+
+      - name: 附到 Release（打 tag 时）
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          for i in $(seq 1 30); do
+            gh release view "$TAG" >/dev/null 2>&1 && break
+            sleep 10
+          done
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" --title "Veyra $TAG" \
+              --notes "iOS 未签名 IPA：用 AltStore/SideStore 以自己的 Apple ID 自签安装，7 天续签。" --draft
+          gh release upload "$TAG" "ios/Veyra-iOS-$VER.ipa" --clobber

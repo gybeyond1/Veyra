@@ -1,0 +1,249 @@
+import SwiftUI
+
+// 安卓手机端 Sunny UI 令牌还原（app/src/mobile/assets/sunny-theme.css +
+// appearance.js 默认档：浅色 / soft 柔软浮雕 / veyra 金青配色 / 液态玻璃）。
+// 数值逐项取自 CSS：bg #eceff4、text #18212e、muted #6c7a8d、
+// accent 金 #d9a441、accent-2 青 #12b8a6、dock 高 68 圆角 24 边距 14/12、
+// 顶栏高 58、搜索框高 43 圆角 15、hero 高 250 圆角 15 边距 16、
+// 卡片宽 106、标题 12px/700/1.35、选集钮高 38 圆角 9、
+// segmented 高 51 圆角 19、toast 圆角 8、联想面板圆角 16。
+
+struct Appearance: Codable, Equatable {
+    var dark: Bool = false          // bg light/dark（安卓默认 light）
+    var liquidGlass: Bool = true    // btnMat liquid/fuzzy
+    var navText: Bool = true        // 底栏文字
+    var motion: Bool = true         // 界面动效
+    var specular: Double = 138      // 高光 %
+    var blur: Double = 2.2          // 玻璃模糊 dp
+    var refract: Double = 158       // 折射强度
+}
+
+final class AppearanceStore: ObservableObject {
+    @Published var value: Appearance {
+        didSet { save() }
+    }
+    init() {
+        if let data = UserDefaults.standard.data(forKey: "veyra.appearance.v2"),
+           let v = try? JSONDecoder().decode(Appearance.self, from: data) {
+            value = v
+        } else {
+            value = Appearance()
+        }
+    }
+    private func save() {
+        if let data = try? JSONEncoder().encode(value) {
+            UserDefaults.standard.set(data, forKey: "veyra.appearance.v2")
+        }
+    }
+    func reset() { value = Appearance() }
+    var summary: String {
+        "\(value.liquidGlass ? "液态玻璃" : "模糊") · \(value.dark ? "暗色" : "浅色")"
+            + " · 高光 \(Int(value.specular))% · 模糊 \(String(format: "%.1f", value.blur))dp"
+    }
+}
+
+enum T {
+    // 令牌随明暗切换；视图通过 @EnvironmentObject AppearanceStore 读 dark
+    static func bg(_ dark: Bool) -> Color { dark ? hex(0x24232C) : hex(0xECEFF4) }
+    static func surface(_ dark: Bool) -> Color { dark ? hex(0x302E3A) : hex(0xFFFFFF) }
+    static func surface2(_ dark: Bool) -> Color { dark ? hex(0x202834) : hex(0xF7F8FB) }
+    static func softBase(_ dark: Bool) -> Color { dark ? hex(0x2B2936) : hex(0xF3F5F9) }
+    static func text(_ dark: Bool) -> Color { dark ? hex(0xE9EEF6) : hex(0x18212E) }
+    static func text2(_ dark: Bool) -> Color { dark ? hex(0xBCC7D6) : hex(0x465468) }
+    static func muted(_ dark: Bool) -> Color { dark ? hex(0x93A1B4) : hex(0x6C7A8D) }
+    static func line(_ dark: Bool) -> Color { dark ? hex(0x2B3542) : hex(0xE1E6EE) }
+    static let accent = hex(0xD9A441)      // 金
+    static let accent2 = hex(0x12B8A6)     // 青
+    static let accent3 = hex(0xB98A32)
+    static let accentInk = hex(0x1A1E26)
+    static let danger = hex(0xBF4A56)
+    static func hex(_ v: UInt32) -> Color {
+        Color(red: Double((v >> 16) & 0xFF) / 255,
+              green: Double((v >> 8) & 0xFF) / 255,
+              blue: Double(v & 0xFF) / 255)
+    }
+}
+
+// 旧 Theme 名保留兼容（播放器等深色场景仍用）
+enum Theme {
+    static let bg = Color(red: 0.055, green: 0.067, blue: 0.086)
+    static let card = Color(red: 0.09, green: 0.11, blue: 0.14)
+    static let teal = T.accent2
+    static let gold = T.accent
+}
+
+// 玻璃面板：安卓液态玻璃近似 = 半透明材质 + 亮边 + 投影
+struct GlassPanel: ViewModifier {
+    var dark: Bool
+    var radius: CGFloat = 24
+    func body(content: Content) -> some View {
+        content
+            .background(.ultraThinMaterial)
+            .background(T.surface(dark).opacity(dark ? 0.55 : 0.72))
+            .clipShape(RoundedRectangle(cornerRadius: radius))
+            .overlay(RoundedRectangle(cornerRadius: radius)
+                .stroke(Color.white.opacity(dark ? 0.14 : 0.55), lineWidth: 1))
+            .shadow(color: Color.black.opacity(dark ? 0.35 : 0.10),
+                    radius: 12, x: 0, y: 10)
+    }
+}
+
+extension View {
+    func glassPanel(dark: Bool, radius: CGFloat = 24) -> some View {
+        modifier(GlassPanel(dark: dark, radius: radius))
+    }
+    // 安卓 sheet 形态：底部抽屉大圆角 + 抓手
+    func androidSheet(dark: Bool) -> some View {
+        self.background(T.bg(dark).ignoresSafeArea())
+    }
+}
+
+// 胶囊标签（home-tag 高36 圆角20 字12）
+struct TagChip: View {
+    var dark: Bool
+    var title: String
+    var active: Bool
+    var action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12, weight: active ? .bold : .regular))
+                .padding(.horizontal, 14)
+                .frame(height: 36)
+                .background(active ? T.accent : T.surface(dark))
+                .foregroundColor(active ? T.accentInk : T.text2(dark))
+                .clipShape(Capsule())
+                .overlay(Capsule().stroke(T.line(dark), lineWidth: active ? 0 : 1))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// segmented（高51 圆角19 内距4，选中金底）
+struct SegmentedTabs: View {
+    var dark: Bool
+    var titles: [String]
+    @Binding var index: Int
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(titles.indices, id: \.self) { i in
+                Button {
+                    withAnimation(.easeOut(duration: 0.14)) { index = i }
+                } label: {
+                    Text(titles[i])
+                        .font(.system(size: 14, weight: .bold))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(index == i ? T.accent : Color.clear)
+                        .foregroundColor(index == i ? T.accentInk : T.muted(dark))
+                        .clipShape(RoundedRectangle(cornerRadius: 15))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .frame(height: 51)
+        .background(T.surface(dark))
+        .clipShape(RoundedRectangle(cornerRadius: 19))
+        .overlay(RoundedRectangle(cornerRadius: 19)
+            .stroke(T.line(dark), lineWidth: 1))
+    }
+}
+
+// 底栏 dock（高68 圆角24 左右14 底12，图标+10px文字，选中金字加粗，
+// 液态玻璃透镜近似为选中项金色胶囊底）
+struct DockBar: View {
+    @State private var dragIndex: Int? = nil
+    var dark: Bool
+    var items: [(icon: String, title: String)]
+    @Binding var index: Int
+    var showText: Bool = true
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(items.indices, id: \.self) { i in
+                Button {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.72)) {
+                        index = i
+                    }
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: items[i].icon)
+                            .font(.system(size: 19, weight: (dragIndex ?? index) == i ? .bold : .regular))
+                        if showText {
+                            Text(items[i].title)
+                                .font(.system(size: 10,
+                                              weight: (dragIndex ?? index) == i ? .bold : .regular))
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 49)
+                    .background((dragIndex ?? index) == i
+                                ? T.accent.opacity(dark ? 0.28 : 0.22) : Color.clear)
+                    .foregroundColor((dragIndex ?? index) == i
+                                     ? (dark ? T.accent : T.hex(0x3A2C06))
+                                     : T.muted(dark))
+                    .clipShape(RoundedRectangle(cornerRadius: 17))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 5)
+        .frame(height: 64)
+        .glassPanel(dark: dark, radius: 22)
+        .padding(.horizontal, 14)
+        .padding(.bottom, 12)
+        .gesture(DragGesture(minimumDistance: 12).onChanged { v in
+            let w = UIScreen.main.bounds.width - 28
+            let idx = Int((v.location.x / max(1, w)) * CGFloat(items.count))
+            dragIndex = min(max(idx, 0), items.count - 1)
+        }.onEnded { _ in
+            if let d = dragIndex { withAnimation(.spring(response: 0.46, dampingFraction: 0.72)) { index = d } }
+            dragIndex = nil
+        })
+    }
+}
+
+// Toast（安卓 .toast：13px/600 圆角8 边框投影）
+struct AndroidToast: View {
+    var dark: Bool
+    var text: String
+    var body: some View {
+        Text(text)
+            .font(.system(size: 13, weight: .semibold))
+            .padding(.horizontal, 15).padding(.vertical, 10)
+            .background(T.surface(dark))
+            .foregroundColor(T.text(dark))
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8)
+                .stroke(T.line(dark), lineWidth: 1))
+            .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 5)
+    }
+}
+
+// 输入框（settings-input 高43 圆角10 字13）
+struct AndroidField: View {
+    var dark: Bool
+    var placeholder: String
+    @Binding var text: String
+    var secure: Bool = false
+    var keyboard: UIKeyboardType = .default
+    var body: some View {
+        Group {
+            if secure {
+                SecureField(placeholder, text: $text)
+            } else {
+                TextField(placeholder, text: $text)
+            }
+        }
+        .font(.system(size: 13))
+        .autocapitalization(.none)
+        .disableAutocorrection(true)
+        .keyboardType(keyboard)
+        .padding(.horizontal, 12)
+        .frame(height: 43)
+        .background(T.bg(dark))
+        .foregroundColor(T.text(dark))
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10)
+            .stroke(T.line(dark), lineWidth: 1))
+    }
+}

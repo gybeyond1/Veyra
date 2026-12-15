@@ -1,0 +1,788 @@
+import SwiftUI
+import AVFoundation
+
+// 我的（观看历史/我的收藏/我的下载）+ 设置（安卓 settings-page 形态）+ 扫码。
+// 安卓参数：my-heading h1 26、segmented 高51 圆角19、history-card 高118 圆角16、
+// settings-group 12/700 muted、section h2 16、p 12、按钮高40-43 圆角10-11。
+
+struct LibraryView: View {
+    @EnvironmentObject var app: AppState
+    @EnvironmentObject var appearance: AppearanceStore
+    @State private var tab = 0
+    @State private var query = ""
+
+    private var dark: Bool { appearance.value.dark }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("我的").font(.system(size: 26, weight: .bold))
+                        .foregroundColor(T.text(dark))
+                    Spacer()
+                    if tab != 2 {
+                        Button {
+                            Task { await app.clearLibrary(favorites: tab == 1) }
+                        } label: {
+                            Image(systemName: "trash")
+                                .font(.system(size: 18))
+                                .frame(width: 42, height: 42)
+                                .background(T.surface(dark))
+                                .foregroundColor(T.text(dark))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                        }
+                    }
+                }
+                .padding(.horizontal, 18).padding(.top, 10)
+                SegmentedTabs(dark: dark,
+                              titles: ["观看历史", "我的收藏", "我的下载"],
+                              index: $tab)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 18).padding(.bottom, 17)
+                if tab != 2 {
+                    AndroidField(dark: dark, placeholder: "搜索片单", text: $query)
+                        .padding(.horizontal, 18).padding(.bottom, 14)
+                }
+                Group {
+                    if tab == 0 { historyList }
+                    else if tab == 1 { favoritesList }
+                    else { DownloadsList() }
+                }
+                .padding(.bottom, 30)
+            }
+        }
+        .background(T.bg(dark))
+        .task { await app.refreshLibrary(app.libSource) }
+        .onChange(of: app.source) { _ in
+            Task { await app.refreshLibrary(app.libSource) }
+        }
+    }
+
+    private var historyList: some View {
+        let rows = app.historyItems(app.libSource).filter {
+            query.isEmpty || $0.item.title.contains(query)
+        }
+        return Group {
+            if rows.isEmpty {
+                emptyText("还没有观看历史")
+            } else {
+                LazyVStack(spacing: 12) {
+                    ForEach(rows, id: \.item.id) { row in
+                        NavigationLink(destination: DetailView(item: row.item)) {
+                            HStack(spacing: 12) {
+                                CoverImage(item: row.item)
+                                    .frame(width: 74, height: 98)
+                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(row.progress.completed
+                                         ? "已看完"
+                                         : "继续观看 · 第 \(row.progress.episode) 集")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundColor(T.accent2)
+                                    Text(row.item.title)
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundColor(T.text(dark)).lineLimit(2)
+                                    if row.progress.durationMs > 0 {
+                                        ProgressView(
+                                            value: min(1, row.progress.positionMs
+                                                       / row.progress.durationMs))
+                                            .tint(T.accent)
+                                    }
+                                    Text(timeText(row.progress))
+                                        .font(.system(size: 11))
+                                        .foregroundColor(T.muted(dark))
+                                }
+                                Spacer()
+                            }
+                            .padding(10)
+                            .frame(minHeight: 118)
+                            .background(T.surface(dark))
+                            .clipShape(RoundedRectangle(cornerRadius: 16))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 18)
+            }
+        }
+    }
+
+    private func timeText(_ p: ProgressInfo) -> String {
+        let pos = Int(p.positionMs / 1000), dur = Int(p.durationMs / 1000)
+        func f(_ s: Int) -> String { String(format: "%02d:%02d", s / 60, s % 60) }
+        return dur > 0 ? "\(f(pos)) / \(f(dur))" : f(pos)
+    }
+
+    private var favoritesList: some View {
+        let items = app.bookmarks(app.libSource).filter {
+            query.isEmpty || $0.title.contains(query)
+        }
+        return Group {
+            if items.isEmpty {
+                emptyText("还没有收藏")
+            } else {
+                WallGrid(items: items)
+            }
+        }
+    }
+
+    private func emptyText(_ s: String) -> some View {
+        Text(s).font(.system(size: 13)).foregroundColor(T.muted(dark))
+            .frame(maxWidth: .infinity).padding(.top, 60)
+    }
+}
+
+struct DownloadsList: View {
+    @EnvironmentObject var app: AppState
+    @EnvironmentObject var appearance: AppearanceStore
+    @State private var tasks: [DownloadTaskInfo] = []
+    @State private var locals: [LocalDownload] = AppState.loadLocalDownloads()
+    @State private var loading = false
+    @State private var error: String? = nil
+    @State private var pulling: Set<String> = []
+
+    private var dark: Bool { appearance.value.dark }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            OfflineDownloadsView()
+            if !locals.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    SectionHeading(title: "本机离线")
+                    ForEach(locals) { entry in
+                        HStack {
+                            NavigationLink(destination: LocalPlayerView(entry: entry)) {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "play.circle.fill")
+                                        .foregroundColor(T.accent)
+                                    Text(entry.title)
+                                        .font(.system(size: 14))
+                                        .foregroundColor(T.text(dark)).lineLimit(2)
+                                    Spacer()
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            Button {
+                                AppState.deleteLocalDownload(entry)
+                                locals = AppState.loadLocalDownloads()
+                            } label: {
+                                Image(systemName: "trash").foregroundColor(T.danger)
+                            }
+                        }
+                        .padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(T.surface(dark))
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .padding(.horizontal, 18)
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("服务器下载任务").font(.system(size: 20, weight: .bold))
+                        .foregroundColor(T.text(dark))
+                    Spacer()
+                    Button("刷新") { Task { await reload() } }
+                        .font(.system(size: 13)).foregroundColor(T.accent2)
+                }
+                .padding(.horizontal, 18)
+                if loading && tasks.isEmpty {
+                    ProgressView().tint(T.muted(dark))
+                        .frame(maxWidth: .infinity).padding(.top, 30)
+                } else if let error, tasks.isEmpty {
+                    Text(error).foregroundColor(T.muted(dark))
+                        .padding(.horizontal, 18)
+                } else if tasks.isEmpty {
+                    Text("还没有下载任务，在详情页点「下载」创建")
+                        .font(.system(size: 13)).foregroundColor(T.muted(dark))
+                        .padding(.horizontal, 18)
+                } else {
+                    ForEach(tasks) { task in taskCard(task) }
+                }
+            }
+        }
+        .task { await reload() }
+    }
+
+    private func taskCard(_ task: DownloadTaskInfo) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(task.title).font(.system(size: 14, weight: .bold))
+                    .foregroundColor(T.text(dark)).lineLimit(2)
+                Spacer()
+                Text(task.statusText)
+                    .font(.system(size: 11, weight: .bold))
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(T.accent.opacity(0.22))
+                    .foregroundColor(dark ? T.accent : T.hex(0x7A5500))
+                    .clipShape(Capsule())
+            }
+            ProgressView(value: min(100, max(0, task.percent)), total: 100)
+                .tint(T.accent)
+            Text("\(task.doneCount)/\(task.totalCount) 集 · \(task.source == "hongguo" ? "红果" : "私密源")"
+                 + (task.detail.isEmpty ? "" : " · \(task.detail)"))
+                .font(.system(size: 11)).foregroundColor(T.muted(dark))
+            HStack(spacing: 14) {
+                if task.status == "ready" {
+                    Button("合并成单文件") {
+                        Task {
+                            do {
+                                try await app.mergeTask(task.id)
+                                app.showToast("开始合并")
+                                await reload()
+                            } catch { app.showToast(error.localizedDescription) }
+                        }
+                    }
+                    .foregroundColor(T.accent2)
+                }
+                if task.status == "done" {
+                    if locals.contains(where: { $0.id == task.id }) {
+                        Text("已拉回本机").font(.system(size: 11))
+                            .foregroundColor(T.muted(dark))
+                    } else {
+                        Button(pulling.contains(task.id) ? "拉取中…" : "拉回本机离线") {
+                            pulling.insert(task.id)
+                            Task {
+                                do {
+                                    _ = try await app.pullMergedToLocal(task) { _ in }
+                                    locals = AppState.loadLocalDownloads()
+                                    app.showToast("已下载到本机，可离线播放")
+                                } catch {
+                                    app.showToast(error.localizedDescription)
+                                }
+                                pulling.remove(task.id)
+                            }
+                        }
+                        .disabled(pulling.contains(task.id))
+                        .foregroundColor(T.accent2)
+                    }
+                }
+                Spacer()
+                Button("删除") {
+                    Task {
+                        do {
+                            try await app.deleteTask(task.id)
+                            await reload()
+                        } catch { app.showToast(error.localizedDescription) }
+                    }
+                }
+                .foregroundColor(T.danger)
+            }
+            .font(.system(size: 13))
+        }
+        .padding(14)
+        .background(T.surface(dark))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, 18)
+    }
+
+    private func reload() async {
+        loading = true
+        do {
+            tasks = try await app.downloadTasks()
+            error = nil
+        } catch let e {
+            error = e.localizedDescription
+        }
+        locals = AppState.loadLocalDownloads()
+        loading = false
+    }
+}
+
+// MARK: 设置（安卓 settings-page：分组标题 + section 分隔线 + 链接行）
+struct SettingsView: View {
+    @EnvironmentObject var app: AppState
+    @EnvironmentObject var appearance: AppearanceStore
+    @Environment(\.presentationMode) var presentationMode
+    @State private var backendText = Store.backend
+    @State private var oldPassword = ""
+    @State private var newPassword = ""
+    @State private var proxyText = UserDefaults.standard.string(forKey: "huangguoProxy") ?? ""
+    @State private var busy = false
+    @State private var showAppearance = false
+    @State private var showRemote = false
+    @State private var showDevices = false
+    @State private var updateInfo: String? = nil
+    @State private var showAvatarPicker = false
+    @State private var proxyTestResult: String? = nil
+    @State private var diagResult: String? = nil
+    @State private var showUpdate = false
+
+    private var dark: Bool { appearance.value.dark }
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("设置").font(.system(size: 26, weight: .bold))
+                        .foregroundColor(T.text(dark))
+                        .padding(.top, 12).padding(.bottom, 8)
+                    group("账号")
+                    section {
+                        HStack(spacing: 12) {
+                            Button { showAvatarPicker = true } label: {
+                                ZStack {
+                                    Circle().fill(T.hex(0xE5DDCA))
+                                    if let avatar = app.user?.avatar, !avatar.isEmpty,
+                                       let url = URL(string: avatar.hasPrefix("http")
+                                                     ? avatar : app.backend + avatar) {
+                                        AsyncImage(url: url) { phase in
+                                            if let image = phase.image {
+                                                image.resizable().scaledToFill()
+                                            }
+                                        }
+                                    } else {
+                                        Text(String((app.user?.username ?? "V").prefix(1)).uppercased())
+                                            .font(.system(size: 18, weight: .bold))
+                                            .foregroundColor(T.hex(0x8F8065))
+                                    }
+                                }
+                                .frame(width: 56, height: 56)
+                                .clipShape(Circle())
+                                .overlay(Circle().stroke(T.accent, lineWidth: 2).padding(-2))
+                            }
+                            .buttonStyle(.plain)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(app.user?.username ?? "")
+                                    .font(.system(size: 16, weight: .bold))
+                                    .foregroundColor(T.text(dark))
+                                Text((app.user?.roleText ?? "普通用户") + " · 点头像更换")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(T.muted(dark))
+                            }
+                            Spacer()
+                        }
+                        AndroidField(dark: dark, placeholder: "当前密码",
+                                     text: $oldPassword, secure: true)
+                            .padding(.top, 12)
+                        AndroidField(dark: dark, placeholder: "新密码",
+                                     text: $newPassword, secure: true)
+                            .padding(.top, 9)
+                        HStack(spacing: 9) {
+                            settingsButton("修改密码") {
+                                busy = true
+                                Task {
+                                    do {
+                                        try await app.changePassword(
+                                            old: oldPassword, new: newPassword)
+                                        oldPassword = ""; newPassword = ""
+                                        app.showToast("密码已修改")
+                                    } catch { app.showToast(error.localizedDescription) }
+                                    busy = false
+                                }
+                            }
+                            .disabled(busy || oldPassword.isEmpty || newPassword.isEmpty)
+                            settingsButton("立即同步片单") {
+                                Task {
+                                    await app.refreshLibrary("hongguo")
+                                    await app.refreshLibrary("huangguo")
+                                    await app.loadReservations()
+                                    app.showToast("已同步")
+                                }
+                            }
+                        }
+                        .padding(.top, 12)
+                    }
+                    group("外观")
+                    section {
+                        linkRow("外观", appearance.summary) { showAppearance = true }
+                    }
+                    group("内容与网络")
+                    section {
+                        Text("私密模式与内容源（切源也可回首页左上角）")
+                            .font(.system(size: 12)).foregroundColor(T.muted(dark))
+                            .padding(.bottom, 10)
+                        HStack(spacing: 8) {
+                            TagChip(dark: dark, title: "红果（公开）",
+                                    active: app.source == "hongguo") {
+                                app.switchSource("hongguo")
+                            }
+                            ForEach(app.sites) { site in
+                                TagChip(dark: dark, title: site.name,
+                                        active: app.source == site.id) {
+                                    if app.privateUnlocked {
+                                        app.switchSource(site.id)
+                                    } else {
+                                        app.showToast("先回首页切源验证动态码解锁私密模式")
+                                    }
+                                }
+                            }
+                        }
+                        .padding(.bottom, 14)
+                        Text("私密源网络通道（公开内容永远直连）")
+                            .font(.system(size: 12)).foregroundColor(T.muted(dark))
+                            .padding(.bottom, 10)
+                        SegmentedTabs(dark: dark, titles: ["仅直连", "仅代理", "走后端转发"],
+                                      index: Binding(
+                                        get: { app.proxyMode - 1 },
+                                        set: { app.setProxy(mode: $0 + 1, address: proxyText) }))
+                        .padding(.bottom, 12)
+                        AndroidField(dark: dark,
+                                     placeholder: "代理地址 host:port，如 192.168.3.10:7890",
+                                     text: $proxyText)
+                        HStack(spacing: 9) {
+                            settingsButton("保存代理") {
+                                app.setProxy(mode: app.proxyMode, address: proxyText)
+                                app.showToast("代理已保存，立即生效")
+                            }
+                            settingsButton("检测代理") {
+                                Task {
+                                    app.setProxy(mode: app.proxyMode, address: proxyText)
+                                    proxyTestResult = "检测中…"
+                                    proxyTestResult = await app.testProxy()
+                                }
+                            }
+                            settingsButton("远程服务器") { showRemote = true }
+                            settingsButton("我的设备") { showDevices = true }
+                        }
+                        .padding(.top, 12)
+                        if let proxyTestResult {
+                            Text(proxyTestResult).font(.system(size: 12))
+                                .foregroundColor(T.muted(dark)).padding(.top, 9)
+                        }
+                        Text("取址方式：iOS 版红果内容经后端转发取流（安卓为本地签名直连）；后端需常驻，关后端 iOS 端无法播放。")
+                            .font(.system(size: 12)).foregroundColor(T.muted(dark))
+                            .padding(.top, 14)
+                        HStack(spacing: 9) {
+                            settingsButton("链路诊断") {
+                                Task { diagResult = await diagnose() }
+                            }
+                            settingsButton("清内容缓存") {
+                                URLCache.shared.removeAllCachedResponses()
+                                app.showToast("缓存已清")
+                            }
+                        }
+                        .padding(.top, 12)
+                        if let diagResult {
+                            Text(diagResult).font(.system(size: 12))
+                                .foregroundColor(T.muted(dark)).padding(.top, 9)
+                        }
+                    }
+                    group("后端")
+                    section {
+                        AndroidField(dark: dark, placeholder: "后端地址",
+                                     text: $backendText, keyboard: .URL)
+                        HStack(spacing: 9) {
+                            settingsButton("保存并重连") {
+                                busy = true
+                                Task {
+                                    do {
+                                        try await app.setBackend(backendText)
+                                        app.showToast("后端已切换")
+                                    } catch { app.showToast(error.localizedDescription) }
+                                    busy = false
+                                }
+                            }
+                            .disabled(busy)
+                        }
+                        .padding(.top, 12)
+                    }
+                    group("关于")
+                    section {
+                        HStack {
+                            Text("版本").font(.system(size: 16))
+                                .foregroundColor(T.text(dark))
+                            Spacer()
+                            Text(Bundle.main.infoDictionary?["CFBundleShortVersionString"]
+                                 as? String ?? "")
+                                .font(.system(size: 13)).foregroundColor(T.muted(dark))
+                        }
+                        HStack(spacing: 9) {
+                            settingsButton("检查更新") { showUpdate = true }
+                        }
+                        .padding(.top, 12)
+                        if let updateInfo {
+                            Text(updateInfo).font(.system(size: 12))
+                                .foregroundColor(T.muted(dark)).padding(.top, 9)
+                        }
+                        Link("项目地址 github.com/gybeyond1/Veyra",
+                             destination: URL(string: "https://github.com/gybeyond1/Veyra")!)
+                            .font(.system(size: 12)).foregroundColor(T.accent2)
+                            .padding(.top, 12)
+                        Text("开源协议 GPL-3.0。iOS 自签侧载版：未签名 IPA 用自己的 Apple ID 经 AltStore/SideStore 安装，7 天续签。")
+                            .font(.system(size: 12)).foregroundColor(T.muted(dark))
+                            .padding(.top, 12)
+                    }
+                    section {
+                        Button("退出登录") {
+                            Task {
+                                await app.logout()
+                                presentationMode.wrappedValue.dismiss()
+                            }
+                        }
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(T.hex(0xAA3A28))
+                    }
+                }
+                .padding(.horizontal, 17).padding(.bottom, 24)
+            }
+            .background(T.bg(dark))
+            .navigationBarHidden(true)
+            .sheet(isPresented: $showAppearance) { AppearanceView() }
+            .sheet(isPresented: $showRemote) { RemoteServersView() }
+            .sheet(isPresented: $showDevices) { DeviceListView() }
+            .sheet(isPresented: $showUpdate) { UpdateCheckView() }
+            .sheet(isPresented: $showAvatarPicker) {
+                AvatarPicker { image in
+                    showAvatarPicker = false
+                    guard let image else { return }
+                    Task {
+                        let jpeg = Self.avatarJPEG(image)
+                        guard let jpeg else { app.showToast("头像处理失败"); return }
+                        do {
+                            try await app.uploadAvatar(jpeg: jpeg)
+                            app.showToast("头像已更换")
+                        } catch { app.showToast(error.localizedDescription) }
+                    }
+                }
+            }
+        }
+        .navigationViewStyle(.stack)
+    }
+
+    private func group(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 12, weight: .bold))
+            .foregroundColor(T.muted(dark))
+            .padding(.top, 22).padding(.bottom, 2)
+    }
+    private func section<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) { content() }
+            .padding(.vertical, 14)
+            .overlay(alignment: .top) {
+                Rectangle().fill(T.line(dark)).frame(height: 1)
+            }
+    }
+    private func settingsButton(_ title: String,
+                                action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .font(.system(size: 12))
+            .padding(.horizontal, 13).frame(minHeight: 43)
+            .background(T.surface(dark)).foregroundColor(T.text(dark))
+            .clipShape(RoundedRectangle(cornerRadius: 11))
+            .overlay(RoundedRectangle(cornerRadius: 11)
+                .stroke(T.line(dark), lineWidth: 1))
+    }
+    private func linkRow(_ title: String, _ sub: String,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(T.text(dark))
+                    Text(sub).font(.system(size: 12)).foregroundColor(T.muted(dark))
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .foregroundColor(T.muted(dark))
+            }
+        }
+        .buttonStyle(.plain)
+    }
+    private static func avatarJPEG(_ image: UIImage) -> Data? {
+        let size = CGSize(width: 256, height: 256)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let scaled = renderer.image { _ in
+            let scale = max(size.width / image.size.width, size.height / image.size.height)
+            let w = image.size.width * scale, h = image.size.height * scale
+            image.draw(in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2,
+                                  width: w, height: h))
+        }
+        return scaled.jpegData(compressionQuality: 0.85)
+    }
+    private func diagnose() async -> String {
+        var lines: [String] = []
+        let t0 = Date()
+        if (try? await app.request("/api/health", auth: false, timeout: 8)) != nil {
+            lines.append("后端健康检查 \(Int(Date().timeIntervalSince(t0) * 1000))ms")
+        } else { lines.append("后端连不上") }
+        let t1 = Date()
+        if (try? await app.request("/api/web/hongguo/home", auth: false, timeout: 20)) != nil {
+            lines.append("红果经后端取首页 \(Int(Date().timeIntervalSince(t1) * 1000))ms")
+        } else { lines.append("红果经后端取流失败") }
+        lines.append("当前私密通道：\(["仅直连", "仅代理", "走后端转发"][app.proxyMode - 1])")
+        return lines.joined(separator: "\n")
+    }
+}
+
+// 外观面板（安卓 appearance-pop：暗色/液态玻璃/底栏文字/动效/高光/模糊/折射）
+struct AppearanceView: View {
+    @EnvironmentObject var appearance: AppearanceStore
+    @Environment(\.presentationMode) var presentationMode
+    private var dark: Bool { appearance.value.dark }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    Text("外观").font(.system(size: 20, weight: .bold))
+                        .foregroundColor(T.text(dark))
+                    Spacer()
+                    Button("完成") { presentationMode.wrappedValue.dismiss() }
+                        .foregroundColor(T.accent2)
+                }
+                // 预览 dock
+                DockBar(dark: dark,
+                        items: [("house", "首页"), ("clapperboard", "剧场"),
+                                ("sparkles", "漫剧"), ("person.crop.circle", "我的")],
+                        index: .constant(0),
+                        showText: appearance.value.navText)
+                    .padding(.horizontal, -14)
+                toggleRow("暗色模式", "深色背景", $appearance.value.dark)
+                toggleRow("液态玻璃", "关=模糊材质", $appearance.value.liquidGlass)
+                toggleRow("底栏文字", "dock 显示文字", $appearance.value.navText)
+                toggleRow("界面动效", "页面切换动画", $appearance.value.motion)
+                sliderRow("高光", $appearance.value.specular, 40...220, "%")
+                sliderRow("模糊", $appearance.value.blur, 0...24, "dp")
+                sliderRow("折射", $appearance.value.refract, 0...200, "")
+                Button("恢复默认") { appearance.reset() }
+                    .font(.system(size: 13)).foregroundColor(T.accent2)
+                Text(appearance.summary)
+                    .font(.system(size: 12)).foregroundColor(T.muted(dark))
+            }
+            .padding(20)
+        }
+        .background(T.bg(dark).ignoresSafeArea())
+    }
+
+    private func toggleRow(_ title: String, _ sub: String,
+                           _ value: Binding<Bool>) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(T.text(dark))
+                Text(sub).font(.system(size: 12)).foregroundColor(T.muted(dark))
+            }
+            Spacer()
+            Toggle("", isOn: value).labelsHidden().tint(T.accent)
+        }
+        .padding(14)
+        .background(T.surface(dark))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+    private func sliderRow(_ title: String, _ value: Binding<Double>,
+                           _ range: ClosedRange<Double>, _ unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(title).font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(T.text(dark))
+                Spacer()
+                Text("\(Int(value.wrappedValue))\(unit)")
+                    .font(.system(size: 12)).foregroundColor(T.muted(dark))
+            }
+            Slider(value: value, in: range).tint(T.accent)
+        }
+        .padding(14)
+        .background(T.surface(dark))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+}
+// MARK: 扫码（AVCapture 原生扫码，给电视/网页扫码登录）
+struct QRScannerView: UIViewControllerRepresentable {
+    var onCode: (String) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onCode: onCode) }
+
+    func makeUIViewController(context: Context) -> ScannerVC {
+        let vc = ScannerVC()
+        vc.onCode = { code in context.coordinator.handle(code) }
+        return vc
+    }
+    func updateUIViewController(_ vc: ScannerVC, context: Context) {}
+
+    final class Coordinator {
+        let onCode: (String) -> Void
+        var done = false
+        init(onCode: @escaping (String) -> Void) { self.onCode = onCode }
+        func handle(_ code: String) {
+            if done { return }
+            done = true
+            onCode(code)
+        }
+    }
+}
+
+final class ScannerVC: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+    var onCode: ((String) -> Void)? = nil
+    private let session = AVCaptureSession()
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .black
+        guard let device = AVCaptureDevice.default(for: .video),
+              let input = try? AVCaptureDeviceInput(device: device),
+              session.canAddInput(input) else {
+            showHint("相机不可用")
+            return
+        }
+        session.addInput(input)
+        let output = AVCaptureMetadataOutput()
+        guard session.canAddOutput(output) else {
+            showHint("相机不可用")
+            return
+        }
+        session.addOutput(output)
+        output.setMetadataObjectsDelegate(self, queue: .main)
+        output.metadataObjectTypes = [.qr]
+        let preview = AVCaptureVideoPreviewLayer(session: session)
+        preview.videoGravity = .resizeAspectFill
+        preview.frame = view.bounds
+        view.layer.addSublayer(preview)
+        showHint("对准电视 / 网页上的 Veyra 登录二维码")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            self?.session.startRunning()
+        }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if session.isRunning { session.stopRunning() }
+    }
+
+    private func showHint(_ text: String) {
+        let label = UILabel()
+        label.text = text
+        label.textColor = .white
+        label.textAlignment = .center
+        label.numberOfLines = 0
+        label.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 24),
+            label.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -24),
+            label.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -32),
+        ])
+    }
+
+    func metadataOutput(_ output: AVCaptureMetadataOutput,
+                        didOutput metadataObjects: [AVMetadataObject],
+                        from connection: AVCaptureConnection) {
+        guard let obj = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
+              obj.type == .qr, let value = obj.stringValue else { return }
+        session.stopRunning()
+        onCode?(value)
+    }
+}
+
+// 头像选择（相册，iOS 15 UIImagePickerController）
+struct AvatarPicker: UIViewControllerRepresentable {
+    var onPick: (UIImage?) -> Void
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .photoLibrary
+        picker.allowsEditing = true
+        picker.delegate = context.coordinator
+        return picker
+    }
+    func updateUIViewController(_ vc: UIImagePickerController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick) }
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate,
+                             UINavigationControllerDelegate {
+        let onPick: (UIImage?) -> Void
+        init(onPick: @escaping (UIImage?) -> Void) { self.onPick = onPick }
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            onPick((info[.editedImage] ?? info[.originalImage]) as? UIImage)
+        }
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { onPick(nil) }
+    }
+}

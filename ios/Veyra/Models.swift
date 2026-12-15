@@ -1,0 +1,237 @@
+import Foundation
+
+// 后端 JSON 形态与 WebUI/桌面共用同一套口径。id 全程字符串传输
+// （上游 19 位 id 超 JS 安全整数，后端已转字符串，这里绝不再转数字）。
+
+typealias JSONDict = [String: Any]
+
+extension Dictionary where Key == String, Value == Any {
+    func str(_ key: String) -> String {
+        if let s = self[key] as? String { return s }
+        if let n = self[key] as? NSNumber { return n.stringValue }
+        return ""
+    }
+    func int(_ key: String) -> Int {
+        if let n = self[key] as? NSNumber { return n.intValue }
+        if let s = self[key] as? String { return Int(s) ?? 0 }
+        return 0
+    }
+    func dbl(_ key: String) -> Double {
+        if let n = self[key] as? NSNumber { return n.doubleValue }
+        if let s = self[key] as? String { return Double(s) ?? 0 }
+        return 0
+    }
+    func bool(_ key: String) -> Bool {
+        if let b = self[key] as? Bool { return b }
+        if let n = self[key] as? NSNumber { return n.boolValue }
+        return false
+    }
+    func dict(_ key: String) -> JSONDict { self[key] as? JSONDict ?? [:] }
+    func arr(_ key: String) -> [JSONDict] {
+        (self[key] as? [Any] ?? []).compactMap { $0 as? JSONDict }
+    }
+    func strArr(_ key: String) -> [String] {
+        (self[key] as? [Any] ?? []).compactMap { $0 as? String }
+    }
+}
+
+struct Item: Identifiable, Hashable {
+    var id: String
+    var title: String
+    var cover: String
+    var description: String
+    var badge: String
+    var score: String
+    var type: String
+    var episodeCount: Int
+    var tags: [String]
+    var site: String // 私密源 id，红果为 ""
+    var upcoming: Bool
+
+    init(_ d: JSONDict, site: String = "") {
+        id = d.str("id")
+        title = d.str("title")
+        cover = d.str("cover")
+        description = d.str("description")
+        badge = d.str("badge").isEmpty ? d.str("episodeLabel") : d.str("badge")
+        score = d.str("score")
+        type = d.str("type")
+        episodeCount = d.int("episodeCount")
+        tags = d.strArr("tags")
+        self.site = site.isEmpty ? d.str("site") : site
+        upcoming = d.bool("upcoming") || badge.contains("待上线")
+    }
+
+    init(id: String, title: String, cover: String, site: String = "") {
+        self.id = id; self.title = title; self.cover = cover
+        description = ""; badge = ""; score = ""; type = ""
+        episodeCount = 0; tags = []; self.site = site; upcoming = false
+    }
+
+    var isComic: Bool {
+        type.contains("comic") || type.contains("漫") || tags.contains { $0.contains("漫剧") }
+    }
+    var metaLine: String {
+        var parts: [String] = []
+        if !score.isEmpty { parts.append("评分 \(score)") }
+        if !badge.isEmpty { parts.append(badge) }
+        else if episodeCount > 0 { parts.append("共 \(episodeCount) 集") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+struct Episode: Identifiable, Hashable {
+    var number: Int
+    var vid: String
+    var id: Int { number }
+}
+
+struct Actor: Identifiable, Hashable {
+    var name: String
+    var duty: String
+    var role: String
+    var avatar: String
+    var uid: String
+    var encId: String
+    var intro: String
+    var id: String { name + "|" + uid + "|" + encId }
+    var isProducer: Bool { duty == "出品方" }
+    var subLine: String { !duty.isEmpty ? duty : (role.isEmpty ? "" : "饰 \(role)") }
+
+    init(_ d: JSONDict) {
+        name = d.str("name"); duty = d.str("duty"); role = d.str("role")
+        avatar = d.str("avatar"); uid = d.str("uid"); encId = d.str("encId")
+        intro = d.str("intro")
+    }
+}
+
+struct UserInfo: Hashable {
+    var id: String
+    var username: String
+    var role: String
+    var avatar: String
+    var huangguoUnlocked: Bool
+    var roleText: String {
+        switch role {
+        case "admin": return "管理员"
+        case "vip": return "特权组"
+        default: return "普通用户"
+        }
+    }
+    init(_ d: JSONDict) {
+        id = d.str("id"); username = d.str("username"); role = d.str("role")
+        avatar = d.str("avatar"); huangguoUnlocked = d.bool("huangguoUnlocked")
+    }
+}
+
+struct SourceSite: Identifiable, Hashable {
+    var id: String
+    var name: String
+    var description: String
+    init(_ d: JSONDict) {
+        id = d.str("id"); name = d.str("name"); description = d.str("description")
+    }
+}
+
+struct CategoryTag: Identifiable, Hashable {
+    var slug: String
+    var name: String
+    var group: String
+    var id: String { group + "|" + slug }
+    init(_ d: JSONDict) {
+        slug = d.str("slug"); name = d.str("name"); group = d.str("group")
+    }
+}
+
+struct DownloadTaskInfo: Identifiable, Hashable {
+    var id: String
+    var title: String
+    var status: String
+    var percent: Double
+    var detail: String
+    var doneCount: Int
+    var totalCount: Int
+    var source: String
+    var createdAt: Double
+    var statusText: String {
+        ["queued": "排队中", "downloading": "下载中", "merging": "合并中",
+         "ready": "待合并", "done": "已完成", "failed": "失败"][status] ?? status
+    }
+    init(_ d: JSONDict) {
+        id = d.str("id"); title = d.str("title"); status = d.str("status")
+        percent = d.dbl("percent"); detail = d.str("detail")
+        doneCount = d.int("doneCount"); totalCount = d.int("totalCount")
+        source = d.str("source"); createdAt = d.dbl("createdAt")
+    }
+}
+
+struct LocalDownload: Identifiable, Hashable, Codable {
+    var id: String // taskId
+    var title: String
+    var fileName: String
+    var addedAt: Double
+}
+
+struct ProgressInfo {
+    var episode: Int
+    var positionMs: Double
+    var durationMs: Double
+    var completed: Bool
+    init(_ d: JSONDict) {
+        episode = max(1, d.int("episode"))
+        positionMs = d.dbl("position")
+        durationMs = d.dbl("duration")
+        completed = d.bool("completed")
+    }
+}
+
+// 搜索结果单条平铺排序：同系列相邻、季号递增（与手机/Pad/WebUI 同规则的简化版，
+// 只做排序不做合集）。无后缀 = 第 1 季，番外类排主线之后。
+enum SeriesSort {
+    static func base(_ title: String) -> String {
+        var t = title
+        let patterns = ["第\\s*[0-9一二两三四五六七八九十百]+\\s*[季部]",
+                        "(番外|外传|前传|特别篇).*$"]
+        for p in patterns {
+            if let r = t.range(of: p, options: .regularExpression) {
+                t = String(t[..<r.lowerBound])
+            }
+        }
+        return t.trimmingCharacters(in: .whitespaces)
+    }
+    static func season(_ title: String) -> Int {
+        if title.contains("番外") || title.contains("外传")
+            || title.contains("前传") || title.contains("特别篇") {
+            return 10000
+        }
+        if let r = title.range(of: "第\\s*([0-9]+)\\s*[季部]", options: .regularExpression) {
+            let s = String(title[r]).filter { $0.isNumber }
+            return Int(s) ?? 1
+        }
+        let cn: [Character: Int] = ["一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,
+                                    "六": 6, "七": 7, "八": 8, "九": 9, "十": 10]
+        if let r = title.range(of: "第\\s*([一二两三四五六七八九十]+)\\s*[季部]",
+                               options: .regularExpression) {
+            let chars = Array(String(title[r]).filter { cn[$0] != nil })
+            if chars.count == 1 { return cn[chars[0]] ?? 1 }
+            if chars.count == 2, chars[0] == "十" { return 10 + (cn[chars[1]] ?? 0) }
+            if chars.count == 2, chars[1] == "十" { return (cn[chars[0]] ?? 1) * 10 }
+            if chars.count == 3 { return (cn[chars[0]] ?? 1) * 10 + (cn[chars[2]] ?? 0) }
+        }
+        return 1
+    }
+    static func sorted(_ items: [Item]) -> [Item] {
+        var order: [String: Int] = [:]
+        for (i, it) in items.enumerated() {
+            let b = base(it.title)
+            if order[b] == nil { order[b] = i }
+        }
+        return items.enumerated().sorted { a, b in
+            let ba = base(a.element.title), bb = base(b.element.title)
+            if ba != bb { return (order[ba] ?? 0) < (order[bb] ?? 0) }
+            let sa = season(a.element.title), sb = season(b.element.title)
+            if sa != sb { return sa < sb }
+            return a.offset < b.offset
+        }.map { $0.element }
+    }
+}
