@@ -48,6 +48,11 @@ jobs:
             build
           APP=$(find ios/build -name 'Veyra.app' -path '*Release-iphoneos*' | head -1)
           test -n "$APP"
+          # 校验主二进制：Info.plist 的 CFBundleExecutable 必须指向包内真实文件，
+          # 缺失时自签工具报 Parse Error 303 Unable to locate main binary。
+          EXEC=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")
+          test -n "$EXEC" && test -f "$APP/$EXEC"
+          echo "主二进制校验通过: $EXEC"
           rm -rf ios/Payload
           mkdir -p ios/Payload
           cp -R "$APP" ios/Payload/
