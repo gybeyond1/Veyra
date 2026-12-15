@@ -979,10 +979,67 @@ html[data-binge-boot] #scroll{visibility:hidden}
 .diag-out{white-space:pre-wrap;word-break:break-all;font-size:12.5px;line-height:1.75;color:var(--text-2);background:rgba(0,0,0,.25);border-radius:12px;padding:14px;max-height:52dvh;overflow-y:auto}
 .dl-group-h{display:flex;align-items:center;gap:10px;margin:16px 0 10px;font-weight:600}
 .dl-group-h .role{color:var(--gold);font-size:12px;border:1px solid rgba(217,164,65,.45);border-radius:999px;padding:1px 9px}
+/* 纯管理页移动适配（按宽度断点，不嗅探 UA）：桌面布局原样，只在窄屏收纳。
+   顶栏两行（标题/徽章一行、刷新/退出一行右对齐）、8 板块导航横滑胶囊、
+   概览统计双列、用户/设备表格转卡片（data-label 作行标签）、表单按钮可点。 */
 @media (max-width:820px){
-  .admin-shell{grid-template-columns:minmax(0,1fr)}
-  .admin-nav{flex-direction:row;overflow-x:auto;position:static;padding-bottom:4px}
-  .admin-nav button{white-space:nowrap}
+  #admin-app{overflow-x:clip}
+  .admin-top{flex-wrap:wrap;gap:10px;padding:12px 16px}
+  .admin-top img{height:26px;flex:none}
+  .admin-top h1{font-size:16px;white-space:nowrap;flex:none}
+  .admin-top .admin-who{white-space:nowrap;flex:none;padding:3px 10px}
+  .admin-top .spacer{flex:1 1 auto}
+  .admin-top .dl-btn,.admin-top .btn-danger{white-space:nowrap;flex:none;min-height:40px;padding:0 16px}
+  .admin-shell{grid-template-columns:minmax(0,1fr);gap:14px;padding:16px 14px 48px}
+  .admin-nav{flex-direction:row;overflow-x:auto;position:static;gap:8px;padding:2px 2px 6px;
+    -webkit-overflow-scrolling:touch;scrollbar-width:none}
+  .admin-nav::-webkit-scrollbar{display:none}
+  .admin-nav button{white-space:nowrap;flex:none;min-height:44px;padding:0 16px;text-align:center;
+    border:1px solid var(--line);background:var(--panel);border-radius:999px;font-size:14px}
+  .admin-nav button.active{border-color:rgba(18,184,166,.55)}
+  .admin-main{gap:14px}
+  .admin-card{padding:16px;border-radius:14px}
+  .admin-card h2{font-size:16px}
+  .admin-card .sub{font-size:12.5px;margin-bottom:14px}
+  .stat-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .stat-cell{padding:12px}
+  .stat-cell b{font-size:18px;overflow-wrap:anywhere}
+  .stat-cell span{font-size:12px}
+  .admin-btns{gap:10px}
+  .admin-btns .btn-primary,.admin-btns .btn-secondary,.admin-btns .btn-danger{
+    flex:1 1 140px;min-height:46px;padding:0 12px;justify-content:center;text-align:center}
+  .admin-input{height:48px;font-size:16px;min-width:0}
+  .admin-card div[style*="display:flex"]{align-items:stretch}
+  .admin-card div[style*="display:flex"] .admin-input{flex:1 1 auto}
+  .admin-card div[style*="display:flex"] button{flex:none;white-space:nowrap;padding:0 16px}
+  .admin-row{gap:12px}
+  .admin-row strong{font-size:14.5px}
+  .admin-row small{display:block;line-height:1.55}
+  /* 表格转卡片：每行一张卡，首列作卡题，其余列「标签 : 值」逐行 */
+  .admin-table,.admin-table tbody,.admin-table tr{display:block}
+  .admin-table thead{display:none}
+  .admin-table tr{border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.02);
+    padding:4px 14px;margin-bottom:12px}
+  .admin-table tr:last-child{margin-bottom:0}
+  .admin-table td{display:flex;align-items:center;justify-content:space-between;gap:14px;
+    padding:9px 0;font-size:14px;overflow-wrap:anywhere}
+  .admin-table td::before{content:attr(data-label);color:var(--muted);font-size:12.5px;flex:none}
+  .admin-table td:first-child{display:block;font-size:15px;font-weight:600;padding:12px 0 9px}
+  .admin-table td:first-child::before{content:none}
+  .admin-table td:last-child{border-bottom:0}
+  .admin-table select{height:44px;min-width:148px;font-size:15px}
+  .admin-table .dl-btn{min-height:42px;padding:0 18px;white-space:nowrap;flex:1}
+  .dl-group-h{flex-wrap:wrap}
+  #admin-app .wall{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:14px 12px}
+  .task-card{padding:14px}
+  .task-top{flex-wrap:wrap}
+  .task-ops .dl-btn{flex:1 1 100px}
+  .diag-out{padding:12px;font-size:12px}
+}
+@media (max-width:640px){
+  /* 手机竖屏：顶栏固定两行，第二行按钮靠右，标题/徽章/按钮永不逐字换行 */
+  .admin-top .spacer{flex:1 0 100%;height:0}
+  #admin-refresh{margin-left:auto}
 }
 /* ===== 头像首字占位（归一化+原图代理都失败时，尺寸对齐各处 img） ===== */
 .avatar-fallback{display:inline-grid;place-items:center;border-radius:50%;flex:none;
@@ -3360,6 +3417,11 @@ function renderAdmin(user) {
     + sections.map(([k, label]) => '<button type="button" data-admin-section="' + k + '" class="' + (adminSection === k ? 'active' : '') + '">' + label + '</button>').join('')
     + '</nav><main class="admin-main" id="admin-main"></main></div>';
   bindHScroll($('.admin-nav', host));
+  // 窄屏横滑导航：把当前板块胶囊滚进视野（靠后的板块不藏在横滑区外）
+  if (window.matchMedia('(max-width:820px)').matches) {
+    const activeBtn = $('.admin-nav button.active', host);
+    if (activeBtn) activeBtn.scrollIntoView({ block: 'nearest', inline: 'center' });
+  }
   $$('[data-admin-section]', host).forEach(b => b.onclick = () => { adminSection = b.dataset.adminSection; renderAdmin(); });
   $('#admin-logout', host).onclick = logoutAdmin;
   $('#admin-refresh', host).onclick = () => renderAdmin();
@@ -3411,10 +3473,10 @@ async function adminUsers(main) {
     const opts = ['user', 'vip', 'admin'].map(k => '<option value="' + k + '">' + roleNames[k] + '</option>').join('');
     main.innerHTML = adminCard('用户管理', '设置用户组（管理员 / 特权组 / 普通用户）或删除用户。管理员可进后台管理与 NAS 下载；管理员与特权组免动态码进私密源。',
       '<table class="admin-table"><thead><tr><th>用户</th><th>设备</th><th>私密解锁</th><th>用户组</th><th>操作</th></tr></thead><tbody>'
-      + asArray(d.users).map(u => '<tr><td>' + esc(u.username) + '</td><td>' + esc(u.device || '-') + '</td>'
-        + '<td>' + (u.huangguoUnlocked ? '已解锁' : '-') + '</td>'
-        + '<td><select data-role-uid="' + esc(u.id) + '">' + opts + '</select></td>'
-        + '<td><button type="button" class="dl-btn" data-del-user="' + esc(u.id) + '" data-del-name="' + esc(u.username) + '">删除</button></td></tr>').join('')
+      + asArray(d.users).map(u => '<tr><td data-label="用户">' + esc(u.username) + '</td><td data-label="设备">' + esc(u.device || '-') + '</td>'
+        + '<td data-label="私密解锁">' + (u.huangguoUnlocked ? '已解锁' : '-') + '</td>'
+        + '<td data-label="用户组"><select data-role-uid="' + esc(u.id) + '">' + opts + '</select></td>'
+        + '<td data-label="操作"><button type="button" class="dl-btn" data-del-user="' + esc(u.id) + '" data-del-name="' + esc(u.username) + '">删除</button></td></tr>').join('')
       + '</tbody></table>');
     $$('[data-role-uid]', main).forEach(sel => {
       const u = asArray(d.users).find(x => String(x.id) === sel.dataset.roleUid);
@@ -3443,9 +3505,9 @@ async function adminDevices(main) {
     main.innerHTML = adminCard('设备管理', '全部账号的设备。改名无需验证；移除会让它退出登录，需要 6 位动态码。',
       list.length
         ? '<table class="admin-table"><thead><tr><th>设备</th><th>账号</th><th>状态</th><th>操作</th></tr></thead><tbody>'
-          + list.map(v => '<tr><td><b>' + esc(v.name || '未命名设备') + '</b><br><span class="muted-note">' + esc([plat[v.platform] || v.platform, v.model].filter(Boolean).join(' · ')) + '</span></td>'
-            + '<td>' + esc(v.username || '') + '</td><td>' + (v.online ? '在线' : '离线') + '</td>'
-            + '<td><button type="button" class="dl-btn" data-dev-rename="' + esc(v.id) + '">改名</button> '
+          + list.map(v => '<tr><td data-label="设备"><b>' + esc(v.name || '未命名设备') + '</b><br><span class="muted-note">' + esc([plat[v.platform] || v.platform, v.model].filter(Boolean).join(' · ')) + '</span></td>'
+            + '<td data-label="账号">' + esc(v.username || '') + '</td><td data-label="状态">' + (v.online ? '在线' : '离线') + '</td>'
+            + '<td data-label="操作"><button type="button" class="dl-btn" data-dev-rename="' + esc(v.id) + '">改名</button> '
             + '<button type="button" class="dl-btn" data-dev-revoke="' + esc(v.id) + '">移除</button></td></tr>').join('')
           + '</tbody></table>'
         : '<p class="muted-note">还没有设备上报。</p>');
