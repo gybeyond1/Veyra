@@ -23,11 +23,17 @@ enum Store {
 }
 
 func normalizedBackend(_ raw: String) -> String? {
+    // 宽容解析：去空白、全角标点转半角、无协议自动补 http、尾斜杠容忍
     var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        .replacingOccurrences(of: " ", with: "")
+        .replacingOccurrences(of: "：", with: ":")
+        .replacingOccurrences(of: "／", with: "/")
+        .replacingOccurrences(of: "．", with: ".")
     if s.isEmpty { return nil }
     if !s.contains("://") { s = "http://" + s }
     while s.hasSuffix("/") { s.removeLast() }
-    guard let url = URL(string: s), let host = url.host, !host.isEmpty else { return nil }
+    guard let url = URL(string: s), let host = url.host, !host.isEmpty,
+          url.scheme == "http" || url.scheme == "https" else { return nil }
     return s
 }
 
@@ -216,6 +222,13 @@ final class AppState: ObservableObject {
         kickMessage = nil
         bootState = .ready
         Task { await afterLogin() }
+    }
+    /// 扫码登录落地（安卓 LanTextRelay.onLogin）：另一台已登录设备把会话推给本机。
+    func adoptExternalLogin(server: String, token: String, user: JSONDict) {
+        if let base = normalizedBackend(server) {
+            backend = base; Store.backend = base
+        }
+        adoptSession(["token": token, "user": user])
     }
     func logout() async {
         _ = try? await request("/api/logout", method: "POST", body: [:])
@@ -650,16 +663,6 @@ final class AppState: ObservableObject {
         let d = try await request("/api/avatar", method: "POST",
                                   body: ["data": jpeg.base64EncodedString()], timeout: 20)
         user = UserInfo(d.dict("user"))
-    }
-    func qrLoginStart() async throws -> (t: String, code: String, url: String) {
-        let d = try await request("/api/qr/start", method: "POST", body: [:], auth: false)
-        return (d.str("t"), d.str("code"), d.str("url"))
-    }
-    func qrLoginPoll(t: String) async -> String {
-        guard let d = try? await request("/api/qr/poll?t=\(t)", auth: false, timeout: 8) else { return "pending" }
-        let status = d.str("status")
-        if status == "ok" { adoptSession(d) }
-        return status
     }
     func homeSections() async throws -> (slides: [Item], recommend: [Item], newest: [Item]) {
         if source == "hongguo" {

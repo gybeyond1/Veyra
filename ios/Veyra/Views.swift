@@ -1,4 +1,5 @@
 import SwiftUI
+import Network
 
 // 安卓手机端 UI 还原：Sunny 浅色默认、顶栏头像+搜索、玻璃 dock
 // （首页/剧场/漫剧/我的，私密模式只剩首页/我的）、hero、继续观看、
@@ -165,20 +166,23 @@ struct LoginView: View {
     @State private var mode: Mode = .login
     @State private var busy = false
     @State private var error: String? = nil
+    @State private var notice: String? = nil
+    @FocusState private var focus: Field?
+    enum Field { case server, username, password, code }
     @State private var showScanner = false
     @State private var stage: Stage = .landing
     @State private var qrImage: UIImage? = nil
-    @State private var qrCode = ""
+    @State private var qrNote = ""
+    @State private var qrReady = false
     @State private var qrTask: Task<Void, Never>? = nil
+    @StateObject private var lanHost = LanLoginHost()
     enum Mode { case login, register }
-    enum Stage { case landing, form, qr }
+    enum Stage { case landing, form }
 
     var body: some View {
         AuthBackdrop {
             if stage == .landing {
                 landingCard
-            } else if stage == .qr {
-                qrCard
             } else {
             VStack(alignment: .leading, spacing: 0) {
                 Text(mode == .login ? "登录 Veyra" : "注册 Veyra")
@@ -194,31 +198,42 @@ struct LoginView: View {
                         .frame(maxWidth: .infinity).padding(.bottom, 8)
                 }
                 fieldLabel("服务器地址")
-                AndroidField(dark: false, placeholder: "https://你的后端地址:端口",
-                             text: $server, keyboard: .URL, auth: true).padding(.bottom, 11)
+                AndroidField(dark: false, placeholder: "192.168.1.10:8765（可不写 http）",
+                             text: $server, keyboard: .URL, auth: true,
+                             submitLabel: .next, onSubmit: { testServer() })
+                    .focused($focus, equals: .server).padding(.bottom, 11)
                 fieldLabel("账号")
                 AndroidField(dark: false, placeholder: "字母、数字或下划线",
-                             text: $username, auth: true).padding(.bottom, 11)
+                             text: $username, auth: true,
+                             submitLabel: .next, onSubmit: { focus = .password })
+                    .focused($focus, equals: .username).padding(.bottom, 11)
                 fieldLabel("密码")
                 AndroidField(dark: false, placeholder: "不限长度", text: $password,
-                             secure: true, auth: true).padding(.bottom, 11)
+                             secure: true, auth: true,
+                             submitLabel: .go, onSubmit: { submit() })
+                    .focused($focus, equals: .password).padding(.bottom, 11)
                 if mode == .register {
                     fieldLabel("动态码")
                     AndroidField(dark: false, placeholder: "6 位动态码", text: $code,
-                                 keyboard: .numberPad, auth: true).padding(.bottom, 11)
+                                 keyboard: .numberPad, auth: true,
+                                 submitLabel: .go, onSubmit: { submit() })
+                        .focused($focus, equals: .code).padding(.bottom, 11)
                 }
                 if let error {
                     Text(error).font(.system(size: 12)).foregroundColor(T.hex(0xBB3C2D))
                         .padding(.bottom, 12)
                 }
+                if let notice {
+                    Text(notice).font(.system(size: 12)).foregroundColor(T.hex(0x0E8A7A))
+                        .padding(.bottom, 12)
+                }
                 Button(busy ? "处理中…" : (mode == .login ? "登录" : "注册")) { submit() }
-                    .disabled(busy || server.trimmingCharacters(in: .whitespaces).isEmpty
-                              || username.isEmpty || password.isEmpty)
+                    .disabled(busy)
                     .frame(maxWidth: .infinity).frame(height: 42)
                     .background(T.hex(0x12B8A6)).foregroundColor(.white)
                     .font(.system(size: 14, weight: .bold))
                     .clipShape(RoundedRectangle(cornerRadius: 11))
-                    .opacity(busy || username.isEmpty || password.isEmpty ? 0.55 : 1)
+                    .opacity(busy ? 0.55 : 1)
                 if mode == .login {
                     Button { mode = .register; error = nil } label: {
                         Text("还没有账号？注册").underline()
@@ -238,6 +253,8 @@ struct LoginView: View {
             }
             }
         }
+        .onAppear { startLanQr() }
+        .onDisappear { qrTask?.cancel(); lanHost.stop() }
         .sheet(isPresented: $showScanner) {
             QRScannerView { payload in
                 showScanner = false
@@ -247,6 +264,7 @@ struct LoginView: View {
     }
 
 
+    // 安卓落地页（showAuth('scan')）：默认二维码 + 说明 + 登录/注册两钮，无第三钮
     private var landingCard: some View {
         VStack(spacing: 0) {
             Text("登录 Veyra").font(.system(size: 20, weight: .semibold))
@@ -259,8 +277,24 @@ struct LoginView: View {
                 Text(error).font(.system(size: 12)).foregroundColor(T.hex(0xBB3C2D))
                     .padding(.bottom, 8)
             }
+            if qrReady, let qrImage {
+                Image(uiImage: qrImage).interpolation(.none).resizable()
+                    .frame(width: 138, height: 138).padding(6)
+                    .background(Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .shadow(color: .black.opacity(0.08), radius: 6, x: 0, y: 2)
+                    .padding(.top, 10).padding(.bottom, 8)
+            } else {
+                // 安卓 showQrUnavailable：局域网没起来给重试钮
+                authButton("重试") { startLanQr() }.padding(.top, 10)
+            }
+            if !qrNote.isEmpty {
+                Text(qrNote).font(.system(size: 12)).lineSpacing(7)
+                    .foregroundColor(T.hex(0x5C6472))
+                    .multilineTextAlignment(.center)
+                    .padding(.top, 4)
+            }
             VStack(spacing: 10) {
-                authButton("显示登录二维码") { startQrLogin() }
                 authButton("登录") { mode = .login; stage = .form; error = nil }
                 authButton("注册") { mode = .register; stage = .form; error = nil }
             }.padding(.top, 12)
@@ -294,52 +328,29 @@ struct LoginView: View {
                 .foregroundColor(T.hex(0xC0C6D3)).padding(.top, 10)
         }
     }
-    private var qrCard: some View {
-        VStack(spacing: 12) {
-            Text("登录 Veyra").font(.system(size: 20, weight: .semibold))
-                .foregroundColor(T.hex(0x1A1E26))
-            if let qrImage {
-                Image(uiImage: qrImage).interpolation(.none).resizable()
-                    .frame(width: 150, height: 150)
-                    .background(Color.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-            } else {
-                ProgressView().frame(width: 150, height: 150)
-            }
-            if !qrCode.isEmpty {
-                Text("校验码 \(qrCode)").font(.system(size: 13, weight: .bold))
-                    .foregroundColor(T.hex(0x5C6472))
-            }
-            Button("刷新二维码") { startQrLogin() }
-                .font(.system(size: 13)).foregroundColor(T.hex(0x00BFA8))
-            Button("← 返回") { qrTask?.cancel(); stage = .landing }
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundColor(T.hex(0x5C6472))
-            authFooter
-        }
-    }
-    private func startQrLogin() {
-        // 安卓二维码靠后端出码；未填服务器地址先去登录表单填（与安卓同流程）
-        if app.backend.isEmpty {
-            mode = .login; stage = .form
-            error = "先填写服务器地址，再显示登录二维码"
-            return
-        }
-        stage = .qr; qrImage = nil; qrCode = ""
+    // 安卓 startLoginHostAndRender：本机起局域网服务出码，未填后端也显示；
+    // 服务异步 bind，轮询几次；码 5 分钟过期，4 分钟自动刷新（安卓 tvLoginInfo 同口径）
+    private func startLanQr() {
         qrTask?.cancel()
+        let appRef = app
+        lanHost.onLogin = { [weak appRef] server, token, user in
+            Task { @MainActor in appRef?.adoptExternalLogin(server: server, token: token, user: user) }
+        }
         qrTask = Task {
-            do {
-                let start = try await app.qrLoginStart()
-                qrCode = start.code
-                qrImage = Self.makeQR(start.url)
-                for _ in 0..<150 {
-                    if Task.isCancelled { return }
-                    try? await Task.sleep(nanoseconds: 2_000_000_000)
-                    let status = await app.qrLoginPoll(t: start.t)
-                    if status == "ok" { return }
-                    if status == "expired" { error = "二维码已过期，请刷新"; return }
+            for _ in 0..<12 {
+                if Task.isCancelled { return }
+                if let info = lanHost.start(backend: app.backend) {
+                    qrImage = Self.makeQR(info.url)
+                    qrReady = qrImage != nil
+                    qrNote = "用另一台已登录的 Veyra 扫这个码：电视 / 电脑 / 平板 / 手机都行（\(info.host):\(info.port)）"
+                    try? await Task.sleep(nanoseconds: 240_000_000_000)
+                    if !Task.isCancelled { lanHost.refreshCode(); startLanQr() }
+                    return
                 }
-            } catch let e { error = e.localizedDescription; stage = .landing }
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
+            qrReady = false
+            qrNote = "局域网没起来，确认这台设备和扫码的设备连在同一个 Wi-Fi 后再试"
         }
     }
     private static func makeQR(_ text: String) -> UIImage? {
@@ -352,8 +363,36 @@ struct LoginView: View {
         return UIImage(cgImage: cg)
     }
 
+    // 服务器地址回车：当场测连接并给明确反馈（旧版回车无绑定、失败静默，看着像没反应）
+    private func testServer() {
+        guard !busy else { return }
+        guard normalizedBackend(server) != nil else {
+            error = "服务器地址格式不对，例：192.168.1.10:8765"; notice = nil; return
+        }
+        busy = true; error = nil; notice = "正在连接后端…"
+        Task {
+            do {
+                try await app.setBackend(server)
+                server = app.backend
+                notice = "后端连接成功，填账号密码登录"
+                focus = .username
+            } catch let e { error = e.localizedDescription; notice = nil }
+            busy = false
+        }
+    }
+
     private func submit() {
-        busy = true; error = nil
+        guard !busy else { return }
+        if normalizedBackend(server) == nil {
+            error = "先填服务器地址，例：192.168.1.10:8765"; notice = nil; focus = .server; return
+        }
+        if username.trimmingCharacters(in: .whitespaces).isEmpty {
+            error = "先填账号"; focus = .username; return
+        }
+        if password.isEmpty {
+            error = "先填密码"; focus = .password; return
+        }
+        busy = true; error = nil; notice = nil
         Task {
             do {
                 if normalizedBackend(server) != app.backend {
@@ -374,25 +413,29 @@ struct LoginView: View {
     }
 
     private func handleScan(_ payload: String) {
-        guard let comps = URLComponents(string: payload), comps.scheme == "veyra" else {
+        // 安卓 QrLink：http://host:port/web-login?t=&k=login&c= 或老 veyra://tv-login?h=&p=&t=&c=
+        guard let comps = URLComponents(string: payload) else {
             error = "不是 Veyra 登录二维码"; return
         }
         let q = Dictionary(uniqueKeysWithValues:
             (comps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
-        guard let h = q["h"], let t = q["t"], let c = q["c"] else {
-            error = "二维码内容不完整"; return
+        let host = comps.scheme == "veyra" ? q["h"] : comps.host
+        let port = comps.scheme == "veyra" ? q["p"] : comps.port.map(String.init)
+        guard let host, let port, let t = q["t"], let c = q["c"] else {
+            error = "不是 Veyra 登录二维码"; return
         }
-        guard !app.token.isEmpty else {
+        guard !app.token.isEmpty, let me = app.user else {
             error = "先在本机登录账号，再扫码给电视/网页登录"; return
         }
-        let scheme = q["s"] ?? "http"
-        let port = q["p"] ?? "8888"
-        guard let url = URL(string: "\(scheme)://\(h):\(port)/login?t=\(t)") else { return }
+        let scheme = comps.scheme == "veyra" ? "http" : (comps.scheme ?? "http")
+        guard let url = URL(string: "\(scheme)://\(host):\(port)/login?t=\(t)") else { return }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: [
             "code": c, "token": app.token, "server": app.backend,
+            "user": ["id": me.id, "username": me.username, "role": me.role,
+                     "avatar": me.avatar, "huangguoUnlocked": me.huangguoUnlocked],
         ])
         URLSession.shared.dataTask(with: req) { _, resp, err in
             DispatchQueue.main.async {
@@ -400,6 +443,155 @@ struct LoginView: View {
                 app.showToast(ok ? "已确认扫码登录" : "扫码登录失败，检查是否同一后端")
             }
         }.resume()
+    }
+}
+
+
+// MARK: 局域网扫码登录服务（安卓 LanTextRelay 登录通道同协议）
+// 本机监听 8765–8784，二维码 http://<局域网IP>:<port>/web-login?t=&k=login&c=&n=&s=
+// 已登录设备扫码后 POST /login?t= {code,token,server,user} 把会话推给本机；
+// 未填后端也出码（后端地址由扫码端随会话带过来），与安卓一致。
+final class LanLoginHost: ObservableObject {
+    var onLogin: ((String, String, JSONDict) -> Void)? = nil
+    private var listener: NWListener? = nil
+    private let queue = DispatchQueue(label: "veyra.lan-login")
+    private var token = String(format: "%06x", Int.random(in: 0...0xFFFFFF))
+    private var code = ""
+    private var codeExpiresAt: TimeInterval = 0
+    private(set) var port: UInt16 = 0
+
+    struct Info { let url: String; let host: String; let port: UInt16 }
+
+    func start(backend: String) -> Info? {
+        guard let host = Self.lanIPv4(), !host.isEmpty else { return nil }
+        if listener == nil { bind(from: 8765) }
+        guard port != 0 else { return nil }
+        if code.isEmpty || Date().timeIntervalSince1970 >= codeExpiresAt - 60 {
+            code = String(format: "%06d", Int.random(in: 0...999999))
+            codeExpiresAt = Date().timeIntervalSince1970 + 300
+        }
+        var q = "t=\(token)&k=login&c=\(code)&n=\(enc(UIDevice.current.name))"
+        if !backend.isEmpty { q += "&s=\(enc(backend))" }
+        return Info(url: "http://\(host):\(port)/web-login?\(q)", host: host, port: port)
+    }
+
+    func refreshCode() { code = ""; codeExpiresAt = 0 }
+
+    func stop() {
+        listener?.cancel(); listener = nil; port = 0; refreshCode()
+    }
+
+    private func enc(_ v: String) -> String {
+        v.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? v
+    }
+
+    private func bind(from candidate: UInt16) {
+        guard candidate <= 8784, let nwPort = NWEndpoint.Port(rawValue: candidate),
+              let l = try? NWListener(using: .tcp, on: nwPort) else { return }
+        l.newConnectionHandler = { [weak self] conn in self?.handle(conn) }
+        l.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .ready: self?.port = candidate
+            case .failed: self?.listener = nil; self?.port = 0; self?.bind(from: candidate + 1)
+            default: break
+            }
+        }
+        listener = l
+        l.start(queue: queue)
+    }
+
+    private func handle(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        var buffer = Data()
+        func receive() {
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, _ in
+                guard let self else { conn.cancel(); return }
+                if let data { buffer.append(data) }
+                if let req = Self.parseRequest(buffer) {
+                    self.respond(conn, req)
+                } else if done || buffer.count > 262144 {
+                    conn.cancel()
+                } else { receive() }
+            }
+        }
+        receive()
+    }
+
+    private struct Request { let method: String; let path: String; let query: [String: String]; let body: Data }
+
+    private static func parseRequest(_ data: Data) -> Request? {
+        guard let headEnd = data.range(of: Data("\r\n\r\n".utf8)) else { return nil }
+        let head = String(decoding: data[..<headEnd.lowerBound], as: UTF8.self)
+        let lines = head.components(separatedBy: "\r\n")
+        let parts = (lines.first ?? "").split(separator: " ")
+        guard parts.count >= 2 else { return Request(method: "", path: "", query: [:], body: Data()) }
+        var length = 0
+        for line in lines.dropFirst() where line.lowercased().hasPrefix("content-length:") {
+            length = Int(line.dropFirst(15).trimmingCharacters(in: .whitespaces)) ?? 0
+        }
+        let bodyStart = headEnd.upperBound
+        guard data.count - bodyStart >= length else { return nil }
+        let target = String(parts[1])
+        let comps = URLComponents(string: target)
+        var query: [String: String] = [:]
+        for item in comps?.queryItems ?? [] { query[item.name] = item.value ?? "" }
+        return Request(method: String(parts[0]), path: comps?.path ?? target,
+                       query: query, body: data.subdata(in: bodyStart..<(bodyStart + length)))
+    }
+
+    private func respond(_ conn: NWConnection, _ req: Request) {
+        func send(_ status: Int, _ type: String, _ body: String) {
+            let text = "HTTP/1.1 \(status) OK\r\nContent-Type: \(type)\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+            conn.send(content: Data(text.utf8), completion: .contentProcessed { _ in conn.cancel() })
+        }
+        guard req.query["t"] == token else {
+            send(403, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"token\"}"); return
+        }
+        if req.method == "POST" && req.path == "/login" {
+            guard Date().timeIntervalSince1970 < codeExpiresAt else {
+                send(410, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"expired\"}"); return
+            }
+            let payload = (try? JSONSerialization.jsonObject(with: req.body)) as? JSONDict ?? [:]
+            guard (payload["code"] as? String) == code else {
+                send(403, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"code\"}"); return
+            }
+            let accountToken = payload["token"] as? String ?? ""
+            let user = payload["user"] as? JSONDict ?? [:]
+            guard !accountToken.isEmpty, !(user["id"] as? String ?? "").isEmpty else {
+                send(400, "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"payload\"}"); return
+            }
+            refreshCode()
+            send(200, "application/json; charset=utf-8", "{\"ok\":true}")
+            onLogin?(payload["server"] as? String ?? "", accountToken, user)
+            return
+        }
+        if req.method == "GET" && req.path == "/web-login" {
+            send(200, "text/html; charset=utf-8",
+                 "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>登录 Veyra</title><body style='font-family:sans-serif;background:#0b0e16;color:#fff;text-align:center;padding:48px 20px'><h2>登录 Veyra</h2><p style='color:#9aa5bb'>请用另一台已登录的 Veyra 扫码登录，或回到设备上用账号密码登录。</p></body>")
+            return
+        }
+        send(404, "application/json; charset=utf-8", "{\"ok\":false}")
+    }
+
+    private static func lanIPv4() -> String? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>? = nil
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+        var fallback: String? = nil
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            defer { ptr = cur.pointee.ifa_next }
+            guard let addr = cur.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET) else { continue }
+            let name = String(cString: cur.pointee.ifa_name)
+            var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(addr, socklen_t(addr.pointee.sa_len), &host, socklen_t(host.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { continue }
+            let ip = String(cString: host)
+            if ip.hasPrefix("127.") || ip.hasPrefix("169.254.") { continue }
+            if name == "en0" { return ip }
+            if fallback == nil { fallback = ip }
+        }
+        return fallback
     }
 }
 

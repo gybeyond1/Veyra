@@ -227,6 +227,8 @@ struct AndroidField: View {
     var secure: Bool = false
     var keyboard: UIKeyboardType = .default
     var auth: Bool = false // 登录卡字段：白底 #fff / 边框 #dfe3ea / 高 42（安卓 auth-panel input）
+    var submitLabel: SubmitLabel = .return
+    var onSubmit: (() -> Void)? = nil
     var body: some View {
         Group {
             if secure {
@@ -239,6 +241,8 @@ struct AndroidField: View {
         .autocapitalization(.none)
         .disableAutocorrection(true)
         .keyboardType(keyboard)
+        .submitLabel(submitLabel)
+        .onSubmit { onSubmit?() }
         .padding(.horizontal, 12)
         .frame(height: auth ? 42 : 43)
         .background(auth ? Color.white : T.bg(dark))
