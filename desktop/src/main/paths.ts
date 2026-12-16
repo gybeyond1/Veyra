@@ -67,13 +67,19 @@ export function bundledMpv(): string {
 /** 没内置就用系统装的；都没有返回空，调用方退回 Chromium 播放。 */
 export function mpvAvailable(): string {
   const bundled = bundledMpv();
-  if (fs.existsSync(bundled)) return bundled;
+  try {
+    fs.accessSync(bundled, fs.constants.X_OK);
+    return bundled;
+  } catch {
+    /* 自带的不存在/不可执行（Linux 包不带 mpv），找系统版 */
+  }
   const exe = process.platform === 'win32' ? 'mpv.exe' : 'mpv';
   for (const dir of (process.env.PATH || '').split(path.delimiter)) {
     if (!dir) continue;
     const candidate = path.join(dir, exe);
     try {
-      if (fs.existsSync(candidate)) return candidate;
+      fs.accessSync(candidate, fs.constants.X_OK);
+      return candidate;
     } catch {
       /* 目录没权限，跳过 */
     }

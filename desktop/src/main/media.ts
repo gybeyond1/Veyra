@@ -1019,7 +1019,8 @@ async function streamDecrypt(res: http.ServerResponse, enc: { url: string; key: 
     if (!encoders.length) throw new Error('这个 ffmpeg 没有 H.264 编码器，放不了 H.265 视频');
     const encoder = encoders[0];
     args.push('-c:v', encoder);
-    if (encoder === 'libx264') args.push('-preset', 'veryfast', '-crf', '23');
+    // 边转边播拼的是首帧和不断流：ultrafast 比 veryfast 快一倍以上，画质差一点但不卡
+    if (encoder === 'libx264') args.push('-preset', 'ultrafast', '-crf', '23', '-tune', 'zerolatency');
     args.push('-vf', 'scale=-2:min(1280\\,ih)', '-c:a', 'aac', '-b:a', '128k');
   } else {
     args.push('-c', 'copy');

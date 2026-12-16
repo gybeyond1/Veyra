@@ -400,7 +400,7 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
 
   'player.mpvAvailable': () => Boolean(mpv.available()),
 
-  'player.mpvPlay': async (payload: { url: string; title?: string; start?: number; decryptionKey?: string }) => {
+  'player.mpvPlay': async (payload: { url: string; title?: string; start?: number; decryptionKey?: string; bounds?: { x: number; y: number; width: number; height: number } }) => {
     if (!payload?.url) throw new Error('播放地址为空');
     const start = Number(payload.start) || 0;
     return mpv.play({
@@ -409,8 +409,11 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
       start,
       decryptionKey: typeof payload.decryptionKey === 'string' ? payload.decryptionKey : undefined,
       parent: mainWindow,
+      bounds: payload.bounds,
     });
   },
+
+  'player.mpvBounds': (rect: { x: number; y: number; width: number; height: number }) => { mpv.setBounds(rect); return true; },
 
   'player.mpvControl': (action: string, value?: number) => mpv.control(action, value),
 

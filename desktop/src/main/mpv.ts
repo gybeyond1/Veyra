@@ -18,6 +18,9 @@ import { mpvAvailable, userDataDir } from './paths';
 
 let proc: ChildProcess | null = null;
 let host: BrowserWindow | null = null;
+let parentWin: BrowserWindow | null = null;
+let stageRect: StageRect | null = null;
+let followParent: (() => void) | null = null;
 let sock: net.Socket | null = null;
 let socketPath = '';
 let seq = 0;
@@ -124,7 +127,11 @@ async function command(...args: unknown[]): Promise<unknown> {
   });
 }
 
+export interface StageRect { x: number; y: number; width: number; height: number }
+
 export interface PlayOptions {
+  /** 播放区在主窗口内容区内的矩形（CSS 像素）；给了就把 mpv 子窗口贴合到播放区，嵌入主窗口 */
+  bounds?: StageRect;
   url: string;
   title?: string;
   /** 秒，从上次看到的位置接着放 */
@@ -143,6 +150,23 @@ export interface PlayResult {
   embedded: boolean;
 }
 
+function placeHost(): void {
+  if (!host || host.isDestroyed() || !parentWin || parentWin.isDestroyed() || !stageRect) return;
+  const c = parentWin.getContentBounds();
+  host.setBounds({
+    x: Math.round(c.x + stageRect.x),
+    y: Math.round(c.y + stageRect.y),
+    width: Math.max(160, Math.round(stageRect.width)),
+    height: Math.max(90, Math.round(stageRect.height)),
+  });
+}
+
+/** 渲染层播放区位置/尺寸变化（窗口缩放、全屏、滚动）时同步子窗口位置 */
+export function setBounds(rect: StageRect): void {
+  stageRect = rect;
+  placeHost();
+}
+
 function shutdown(): void {
   closeSocket();
   if (proc && !proc.killed) {
@@ -153,6 +177,13 @@ function shutdown(): void {
     }
   }
   proc = null;
+  if (parentWin && followParent) {
+    parentWin.removeListener('move', followParent);
+    parentWin.removeListener('resize', followParent);
+  }
+  followParent = null;
+  parentWin = null;
+  stageRect = null;
   if (host && !host.isDestroyed()) {
     const win = host;
     host = null;
@@ -192,11 +223,19 @@ export async function play(options: PlayOptions): Promise<PlayResult> {
     /* 日志写不进去不影响播放 */
   }
 
+  const embedded = Boolean(options.bounds && options.parent);
+  parentWin = embedded ? options.parent! : null;
+  stageRect = embedded ? options.bounds! : null;
   host = new BrowserWindow({
-    width: 1280,
-    height: 720,
-    minWidth: 640,
-    minHeight: 360,
+    width: embedded ? Math.round(options.bounds!.width) : 1280,
+    height: embedded ? Math.round(options.bounds!.height) : 720,
+    minWidth: embedded ? 160 : 640,
+    minHeight: embedded ? 90 : 360,
+    frame: !embedded,
+    resizable: !embedded,
+    movable: !embedded,
+    skipTaskbar: embedded,
+    focusable: !embedded,
     parent: options.parent || undefined,
     backgroundColor: '#000000',
     title: options.title || '播放',
@@ -216,7 +255,13 @@ export async function play(options: PlayOptions): Promise<PlayResult> {
   void host.loadURL('data:text/html,<!doctype html><meta charset="utf-8"><body style="margin:0;background:%23000"></body>');
 
   const win = host;
-  win.once('ready-to-show', () => win.show());
+  if (embedded && parentWin) {
+    followParent = () => placeHost();
+    parentWin.on('move', followParent);
+    parentWin.on('resize', followParent);
+    placeHost();
+  }
+  win.once('ready-to-show', () => { placeHost(); if (embedded) win.showInactive(); else win.show(); });
   win.on('closed', () => {
     if (host === win) {
       host = null;
@@ -241,14 +286,15 @@ export async function play(options: PlayOptions): Promise<PlayResult> {
 
   // 显卡驱动异常时可以用环境变量换输出方式（VEYRA_MPV_VO=direct3d / x11 / null），
   // 不用为了一台机器改代码重打包
-  const vo = process.env.VEYRA_MPV_VO || 'gpu';
+  // Wayland 下 --wid 嵌窗走 XWayland：gpu 输出嵌不进去会黑屏，x11 输出才认 wid
+  const vo = process.env.VEYRA_MPV_VO || (process.platform === 'linux' && process.env.WAYLAND_DISPLAY ? 'x11' : 'gpu');
   const hwdec = process.env.VEYRA_MPV_HWDEC || 'auto-safe';
   const args = [
     `--wid=${handleOf(win)}`,
     '--no-config',
     '--no-terminal',
     `--input-ipc-server=${socketPath}`,
-    '--osc=yes',
+    embedded ? '--osc=no' : '--osc=yes',
     // auto-safe 只走被标记为安全的硬解（D3D11VA/DXVA2/VideoToolbox），失败自动软解
     `--hwdec=${hwdec}`,
     `--vo=${vo}`,
@@ -290,7 +336,7 @@ export async function play(options: PlayOptions): Promise<PlayResult> {
     shutdown();
     throw new Error(`${(error as Error).message}（看 ${detail}）`);
   }
-  return { ok: true, embedded: true };
+  return { ok: true, embedded };
 }
 
 /** 播放控制：toggle / seek / volume，界面上的按钮都走这里。 */

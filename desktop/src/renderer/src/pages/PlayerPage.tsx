@@ -140,6 +140,10 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   });
   /** 当前这一集是不是正在本机转码（只影响提示文案） */
   const [transcoding, setTranscoding] = useState(false);
+  /** mpv 原流直放：Chromium 解不了 H.265 时优先走它（Linux 系统 mpv / Windows 自带），零转码 */
+  const [mpvOk, setMpvOk] = useState<boolean | null>(null);
+  const [mpvMode, setMpvMode] = useState(false);
+  const mpvModeRef = useRef(false);
   /** 滚轮切集的上一次触发时间：一次拨动会连发好几帧 wheel，必须节流 */
   const wheelAt = useRef(0);
   /** 加密集：地址秒回但首帧还要等，loading 遮罩先别撤 */
@@ -220,6 +224,13 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPip, setIsPip] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
+  /** 播放区矩形（留出底部控制条高度，mpv 子窗口贴合其余区域嵌入主窗口） */
+  const stageRect = () => {
+    const el = stageRef.current;
+    if (!el) return undefined;
+    const r = el.getBoundingClientRect();
+    return { x: r.left, y: r.top, width: r.width, height: Math.max(90, r.height - 64) };
+  };
   /** 拖动进度条时暂停 timeupdate 回填，避免和手拖位置打架 */
   const seekingRef = useRef(false);
   /** 画中画状态：浮窗是独立 BrowserWindow，进/出时暂停、最小化或恢复主窗口 */
@@ -274,6 +285,16 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     }
   }, [forceH264]);
 
+  useEffect(() => {
+    let alive = true;
+    call<boolean>('player.mpvAvailable')
+      .then((ok) => { if (alive) setMpvOk(Boolean(ok)); })
+      .catch(() => { if (alive) setMpvOk(false); });
+    return () => { alive = false; };
+  }, []);
+  /** 解不了 H.265 又有 mpv：原流直放，别走整集转码（Linux 加载慢/切集卡的根源） */
+  const useMpv = !hevcOk && mpvOk === true;
+
   // 没从详情页带集数过来（例如手机投屏）时，自己拉一次，保证「下一集」可用；
   // 顺便把 vids 记下来给弹幕/评论用（拿不到就算了，不影响播放）
   useEffect(() => {
@@ -322,8 +343,12 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   }, [id]);
 
   useEffect(() => {
+    // 还不知道有没有 mpv 时先等探测结果（本地 IPC，毫秒级），别抢先走转码老路
+    if (!hevcOk && mpvOk === null && !remoteUrl && !localTaskId) return;
     let alive = true;
     setLoading(true);
+    setMpvMode(false);
+    mpvModeRef.current = false;
     setError('');
     setUrl('');
     decryptRef.current = null;
@@ -354,14 +379,56 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
       );
     const job = localTaskId
       ? call<{ url: string; rawUrl?: string }>('downloads.play', { id: localTaskId, index: 0, hevc: hevcOk })
-      : source === 'hongguo'
-        ? call<{ url: string } | null>('player.cacheEpisode', { source, id, episode, hevc: hevcOk })
-            .then((cached) => (cached?.url ? { url: cached.url, kind: 'file' as const } : streamFallback()))
-            .catch(streamFallback)
-        : streamFallback();
+      : source === 'hongguo' && useMpv
+        ? // mpv 原流：hevc:true 表示不用转 H.264，拿直链+密钥交给 mpv 边下边解，首帧秒出；
+          // 以前这里先 cacheEpisode 等整集转码落盘才播，Linux 上就是加载慢、切集卡半天
+          call<{ url: string; kind: 'hls' | 'file' | 'stream'; decrypt?: { url: string; key: string } }>(
+            'catalog.play', { source, id, episode, hevc: true },
+          )
+        : source === 'hongguo' && hevcOk
+          ? call<{ url: string } | null>('player.cacheEpisode', { source, id, episode, hevc: hevcOk })
+              .then((cached) => (cached?.url ? { url: cached.url, kind: 'file' as const } : streamFallback()))
+              .catch(streamFallback)
+          : // 没 mpv 又解不了 H.265：直接边转边播（stream），不要等整集转码完才出首帧
+            streamFallback();
     job
-      .then((result) => {
+      .then(async (result) => {
         if (!alive) return;
+        const enc = (result as { decrypt?: { url: string; key: string } }).decrypt || null;
+        if (useMpv && source === 'hongguo' && !localTaskId && !remoteUrl && (enc || (result as { kind?: string }).kind === 'file')) {
+          const resume = Number(localStorage.getItem(`pos:${source}:${id}:${episode}`) || 0);
+          const startAt = episode === 1 && position ? position / 1000 : resume;
+          try {
+            await call('player.mpvPlay', {
+              url: enc ? enc.url : result.url,
+              title: `${title || ''} 第 ${episode} 集`,
+              start: startAt > 5 ? Math.floor(startAt) : 0,
+              decryptionKey: enc?.key,
+              bounds: stageRect(),
+            });
+            if (!alive) { void call('player.mpvClose').catch(() => undefined); return; }
+            mpvModeRef.current = true;
+            setMpvMode(true);
+            setTranscoding(false);
+            setLoading(false);
+            // 下一集只做解密落盘（-c copy，不转码），切集时 mpv 直接放本地文件
+            window.setTimeout(() => {
+              void call('player.cacheEpisode', { source, id, episode: episode + 1, hevc: true }).catch(() => undefined);
+            }, 4000);
+            return;
+          } catch {
+            // mpv 起不来（Wayland 嵌窗/版本问题）：回退边转边播，别让用户对着黑屏
+            if (!alive) return;
+            const fallback = await streamFallback().catch(() => null);
+            if (!alive || !fallback) return;
+            decryptRef.current = fallback.decrypt || null;
+            holdLoading.current = Boolean(fallback.decrypt);
+            setKind(fallback.kind === 'hls' ? 'hls' : 'file');
+            setTranscoding(true);
+            setUrl(fallback.url);
+            return;
+          }
+        }
         const nextKind = (result as { kind?: 'hls' | 'file' | 'stream' }).kind;
         setKind(nextKind === 'hls' ? 'hls' : 'file');
         const encrypted = (result as { decrypt?: { url: string; key: string } }).decrypt || null;
@@ -378,8 +445,13 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
       });
     return () => {
       alive = false;
+      if (mpvModeRef.current) {
+        mpvModeRef.current = false;
+        void call('player.mpvClose').catch(() => undefined);
+      }
     };
-  }, [source, id, episode, localTaskId, remoteUrl, attempt, hevcOk, remoteFallback]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [source, id, episode, localTaskId, remoteUrl, attempt, hevcOk, remoteFallback, mpvOk]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -576,6 +648,75 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     // position 只在首次挂载时生效，换集不该再跳回手机的位置
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url, kind, source, id, episode, remoteUrl, remoteFallback]);
+
+  /* mpv 嵌入：播放区尺寸/位置变化时同步子窗口（窗口缩放、全屏、滚动） */
+  useEffect(() => {
+    if (!mpvMode) return;
+    const sync = () => { const r = stageRect(); if (r) void call('player.mpvBounds', r).catch(() => undefined); };
+    sync();
+    const ro = stageRef.current ? new ResizeObserver(sync) : null;
+    if (ro && stageRef.current) ro.observe(stageRef.current);
+    window.addEventListener('resize', sync);
+    window.addEventListener('scroll', sync, true);
+    const timer = window.setInterval(sync, 1000);
+    return () => { ro?.disconnect(); window.removeEventListener('resize', sync); window.removeEventListener('scroll', sync, true); window.clearInterval(timer); };
+  }, [mpvMode]);
+
+  /* ---- mpv 模式：轮询进度同步控制条/观看历史，播完自动下一集 ---- */
+  useEffect(() => {
+    if (!mpvMode) return;
+    let alive = true;
+    let lastPos = 0;
+    let lastDur = 0;
+    let lastRecordAt = 0;
+    let advanced = false;
+    const goNext = () => {
+      if (advanced) return;
+      advanced = true;
+      const numbers = list.length ? list : episodes || [];
+      const idx = numbers.indexOf(episode);
+      const next = (idx >= 0 ? numbers[idx + 1] : undefined) ?? (numbers.length ? undefined : episode + 1);
+      if (next) onEpisode(next);
+    };
+    const timer = window.setInterval(() => {
+      void call<{ position: number; duration: number; paused: boolean }>('player.mpvStatus')
+        .then((st) => {
+          if (!alive || !st) return;
+          lastPos = Number(st.position) || 0;
+          lastDur = Number(st.duration) || 0;
+          setCurTime(lastPos);
+          if (lastDur > 0) { setTotalTime(lastDur); setBuffered(lastDur); }
+          setPlaying(!st.paused);
+          if (lastPos > 5) localStorage.setItem(`pos:${source}:${id}:${episode}`, String(lastPos));
+          const now = Date.now();
+          if (canSocial && lastDur > 0 && lastPos > 2 && now - lastRecordAt >= 20000) {
+            lastRecordAt = now;
+            void call('library.record', {
+              id, episode,
+              position: Math.floor(lastPos * 1000),
+              duration: Math.floor(lastDur * 1000),
+              title, cover: cover || '',
+              episodeCount: (list.length ? list : episodes || []).length,
+              completed: lastPos >= lastDur - 1,
+            }).catch(() => undefined);
+          }
+          if (lastDur > 0 && lastPos >= lastDur - 0.6 && !st.paused) goNext();
+        })
+        .catch(() => {
+          if (!alive || advanced) return;
+          // mpv 窗口关了：接近片尾当播完切下一集，否则提示重试
+          if (lastDur > 0 && lastPos >= lastDur - 5) goNext();
+          else {
+            mpvModeRef.current = false;
+            setMpvMode(false);
+            setPlaying(false);
+            setError('mpv 播放窗口已关闭，点「重试」重新播放');
+          }
+        });
+    }, 1000);
+    return () => { alive = false; window.clearInterval(timer); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mpvMode, episode, id, source]);
 
   const vid = vidsRef.current[episode - 1] || '';
 
@@ -877,6 +1018,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
 
   /* ---- 自定义控制条操作 ---- */
   const togglePlay = () => {
+    if (mpvModeRef.current) { void call('player.mpvControl', 'pause').catch(() => undefined); return; }
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) void video.play().catch(() => undefined);
@@ -895,6 +1037,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     if (dur <= 0) return;
     const t = Number(event.target.value);
     setCurTime(t);
+    if (mpvModeRef.current) { void call('player.mpvControl', 'seekTo', t).catch(() => undefined); return; }
     const video = videoRef.current;
     if (video) video.currentTime = t;
   };
@@ -907,6 +1050,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     setMuted(value === 0);
   };
   const toggleMute = () => {
+    if (mpvModeRef.current) { void call('player.mpvControl', 'mute').catch(() => undefined); setMuted((v) => !v); return; }
     const video = videoRef.current;
     if (!video) return;
     video.muted = !video.muted;
@@ -1149,6 +1293,12 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
           <>
             {/* 注意：不能加 disablePictureInPicture，否则下面自绘的画中画按钮点了没反应 */}
             <video ref={videoRef} playsInline preload="auto" controlsList="nodownload noplaybackrate" />
+            {mpvMode && (
+              <div className="player-error" aria-live="polite">
+                <h3>mpv 原片直放中</h3>
+                <p>mpv 原流直放中（H.265 零转码）。</p>
+              </div>
+            )}
             {/* 时间轴弹幕：顶部轨道飘屏，轨道由引擎按绝对时间分配、同轨不重叠；pointer-events:none 不挡控制 */}
             {canSocial && danmakuOn && liveDanmaku.length > 0 && (
               <div className="danmaku-layer" aria-hidden="true">

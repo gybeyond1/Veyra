@@ -361,7 +361,8 @@ export interface Api {
 
   /** 原生播放内核（mpv）：H.265 原片直放，不转码 */
   'player.mpvAvailable': () => Promise<boolean>;
-  'player.mpvPlay': (payload: { url: string; title?: string; start?: number }) => Promise<{ ok: boolean; embedded: boolean }>;
+  'player.mpvPlay': (payload: { url: string; title?: string; start?: number; decryptionKey?: string; bounds?: { x: number; y: number; width: number; height: number } }) => Promise<{ ok: boolean; embedded: boolean }>;
+  'player.mpvBounds': (rect: { x: number; y: number; width: number; height: number }) => Promise<boolean>;
   'player.mpvControl': (action: string, value?: number) => Promise<unknown>;
   'player.mpvStatus': () => Promise<{ position: number; duration: number; paused: boolean }>;
   'player.mpvClose': () => Promise<void>;
