@@ -59,6 +59,7 @@ final class DanmakuView extends View {
     private boolean relayoutPending = false;
 
     private int laneCount = 6;
+    private int topInsetPx = 0;
     private float laneHeight = 0f;
     private float areaTop = 0f;
     private float areaBottom = 0f;
@@ -82,6 +83,14 @@ final class DanmakuView extends View {
     }
 
     boolean danmakuEnabled() { return enabled; }
+
+    /** 顶部避让（手机端标题栏下方）：弹幕整体下移，不跟标题重叠。0=不避让。 */
+    void setTopInsetPx(int px) {
+        int value = Math.max(0, px);
+        if (value == topInsetPx) return;
+        topInsetPx = value;
+        relayout();
+    }
 
     void setFontSize(int sp) {
         fontSize = Math.max(12, Math.min(48, sp));
@@ -205,6 +214,10 @@ final class DanmakuView extends View {
                 areaTop = height * 0.06f;
                 areaBottom = height * 0.46f;
                 break;
+        }
+        /* 顶部/全屏区域先让开标题栏；中间/底部区域本就在标题下方，不动 */
+        if (("top".equals(area) || "full".equals(area)) && topInsetPx > areaTop) {
+            areaTop = Math.min(topInsetPx, Math.max(areaTop, areaBottom - laneHeight));
         }
         int fit = Math.max(1, (int) ((areaBottom - areaTop) / laneHeight));
         laneCount = fixedLanes > 0 ? Math.min(fixedLanes, fit) : Math.min(fit, 8);

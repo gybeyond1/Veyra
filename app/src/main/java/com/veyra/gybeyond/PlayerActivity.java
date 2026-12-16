@@ -334,6 +334,8 @@ public final class PlayerActivity extends Activity {
     private int sourceAutoRetry;
     private boolean fullscreenMode;
     private boolean videoLandscape;
+    private boolean videoSizeKnown;
+    private int titleTopInset;
     /* ---- Pad 融合页（档 C）：左原生舞台 + 全屏 WebView 垫底画右栏/下方选集。
        padMode 是编译期常量：mobile/tv/tvlegacy 里下面所有融合分支被 javac 折掉，
        播放器行为逐字不变；只有 Pad 包会建 WebView、缩舞台。见 FUSION.md。 ---- */
@@ -439,7 +441,7 @@ public final class PlayerActivity extends Activity {
             startPosition = Math.max(0, payload.optLong("position", 0));
             startPositionPending = startPosition > 0;
             fusionDetail = payload.optJSONObject("detail");
-            if (padMode) fusionAspect = guessFusionAspect();
+            if (!tvMode) { fusionAspect = guessFusionAspect(); videoLandscape = fusionAspect >= 1f; }
         } catch (Exception error) { finish(); return; }
 
         buildUi();
@@ -632,18 +634,25 @@ public final class PlayerActivity extends Activity {
     private void updateVideoGeometry(androidx.media3.common.VideoSize size) {
         resizeVideo(activeView, size);
         if (size.width > 0 && size.height > 0) {
+            boolean wasLandscape = videoLandscape;
             videoLandscape = (double) size.width * size.pixelWidthHeightRatio >= size.height;
+            videoSizeKnown = true;
             if (fullscreenMode) applyFullscreenOrientation();
             if (!tvMode) {
                 float aspect = (float) (size.width * size.pixelWidthHeightRatio / size.height);
-                if (aspect > 0.2f && aspect < 5f
-                        && Math.abs(aspect - fusionAspect) / fusionAspect > 0.02f) {
+                if (aspect > 0.2f && aspect < 5f) {
+                    boolean changed = Math.abs(aspect - fusionAspect) / fusionAspect > 0.02f;
                     fusionAspect = aspect;
-                    if (padMode) applyFusionLayout();
+                    if (changed && padMode) applyFusionLayout();
                     /* PiP 里切到不同比例的集：小窗宽高比跟着换 */
-                    if (pipActive && Build.VERSION.SDK_INT >= 26) {
+                    if (changed && pipActive && Build.VERSION.SDK_INT >= 26) {
                         try { setPictureInPictureParams(pipParams()); }
                         catch (Exception ignored) { }
+                    }
+                    /* 手机全屏钮/标题位置按视频本身横竖判，尺寸一到就纠正首帧前的猜测 */
+                    if (!padMode && (changed || wasLandscape != videoLandscape)) {
+                        updateControlLayout();
+                        layoutTitleBar();
                     }
                 }
             }
@@ -698,6 +707,10 @@ public final class PlayerActivity extends Activity {
             applyFusionLayout();
             updateControlLayout();
             updateTitleVisibility();
+        } else if (!tvMode) {
+            /* 手机进/出全屏后全屏钮显隐（竖屏视频全屏中要留退出钮）与标题位置跟着切 */
+            updateControlLayout();
+            layoutTitleBar();
         }
         revealControls();
     }
@@ -1036,13 +1049,8 @@ public final class PlayerActivity extends Activity {
                 if (!fullscreenMode && !fusionFallback) bottomInset = 0;
                 fusionOuter.post(this::applyFusionLayout);
             }
-            FrameLayout.LayoutParams titleLayout = (FrameLayout.LayoutParams) top.getLayoutParams();
-            int titleMargin = Math.max(dp(24), topInset + dp(8));
-            if (isLandscapeFullscreen()) titleMargin = Math.round(titleMargin * 0.50f);
-            if (titleLayout.topMargin != titleMargin) {
-                titleLayout.topMargin = titleMargin;
-                top.setLayoutParams(titleLayout);
-            }
+            titleTopInset = topInset;
+            layoutTitleBar();
             FrameLayout.LayoutParams controlsLayout = (FrameLayout.LayoutParams) controls.getLayoutParams();
             if (controlsLayout.bottomMargin != bottomInset) {
                 controlsLayout.bottomMargin = bottomInset;
@@ -1057,8 +1065,14 @@ public final class PlayerActivity extends Activity {
             return insets;
         });
         root.requestApplyInsets();
+        if (!padMode && !tvMode) {
+            root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, orr, ob) -> {
+                if (r - l != orr - ol || b - t != ob - ot) layoutTitleBar();
+            });
+        }
         updateSystemBars();
         updateControlLayout();
+        layoutTitleBar();
         if (tvMode) {
             /* 起播先露 4 秒标题，之后自动收掉；想再看按一下确定键。
                底部那条常显的黄进度条不再画：整块压在画面上太破坏沉浸感，
@@ -2561,11 +2575,11 @@ public final class PlayerActivity extends Activity {
         }
         if (seekBar != null) ((View) seekBar.getParent()).setVisibility(View.VISIBLE);
         if (timeText != null) timeText.setVisibility(View.VISIBLE);
-        /* 仅手机竖屏去掉全屏钮；横屏保留退出全屏，Pad/TV 不受影响。 */
-        if (fullscreenButton != null && !tvMode) {
-            boolean landscape = getResources().getConfiguration().orientation
-                    == Configuration.ORIENTATION_LANDSCAPE;
-            fullscreenButton.setVisibility(landscape ? View.VISIBLE : View.GONE);
+        /* 仅手机端：竖屏「视频」去掉全屏钮（不是竖屏状态！横屏视频在竖屏
+           状态下必须留全屏钮进横屏全屏）；已在全屏中留退出钮。Pad/TV 不动。 */
+        if (fullscreenButton != null && !padMode && !tvMode) {
+            fullscreenButton.setVisibility(fullscreenMode || videoLandscape
+                    ? View.VISIBLE : View.GONE);
         }
         updateTitleVisibility();
     }
@@ -2573,6 +2587,59 @@ public final class PlayerActivity extends Activity {
     private void updateBookmarkButton() {
         /* 播放控件收藏钮已删（收藏在详情页点）；只保留融合页状态推送。 */
         if (padMode) pushFusionPlayback();
+    }
+
+    /**
+     * 标题栏位置。Pad/TV 沿用原顶部叠加；仅手机端：
+     * 竖屏视频有上下黑边时，标题收成一行放到画面外黑边里、贴着画面顶上，
+     * 不再压画面；横屏视频（或黑边不够）沿用顶部叠加。
+     * 弹幕顶部同时下移到标题下方，不跟标题重叠（仅手机端传偏移）。
+     */
+    private void layoutTitleBar() {
+        if (titleBar == null || root == null) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) titleBar.getLayoutParams();
+        if (padMode || tvMode) {
+            int margin = Math.max(dp(24), titleTopInset + dp(8));
+            if (isLandscapeFullscreen()) margin = Math.round(margin * 0.50f);
+            if (lp.topMargin != margin) { lp.topMargin = margin; titleBar.setLayoutParams(lp); }
+            return;
+        }
+        int rootW = root.getWidth(), rootH = root.getHeight();
+        boolean outside = false;
+        int videoTop = 0;
+        if (!videoLandscape && rootW > 0 && rootH > 0) {
+            float aspect = Math.max(0.3f, Math.min(0.99f, fusionAspect));
+            float dispH = rootW / aspect;
+            if (dispH < rootH) {
+                videoTop = Math.round((rootH - dispH) / 2f);
+                outside = videoTop >= dp(40);
+            }
+        }
+        int margin, height, danmakuTop;
+        if (outside) {
+            /* 紧凑一行：底边贴画面顶上一点，尽量塞进黑边、不压画面；
+               黑边太窄塞不下时贴状态栏下方，压得最少。 */
+            height = dp(30);
+            margin = Math.max(videoTop - dp(34), Math.max(dp(28), titleTopInset + dp(2)));
+            danmakuTop = margin + dp(36);
+            titleBar.setPadding(dp(18), dp(2), dp(16), dp(2));
+            LinearLayout.LayoutParams tp = (LinearLayout.LayoutParams) title.getLayoutParams();
+            if (tp.height != dp(26)) { tp.height = dp(26); title.setLayoutParams(tp); }
+        } else {
+            height = dp(70);
+            margin = Math.max(dp(24), titleTopInset + dp(8));
+            if (isLandscapeFullscreen()) margin = Math.round(margin * 0.50f);
+            danmakuTop = margin + dp(58);
+            titleBar.setPadding(dp(18), dp(12), dp(16), dp(10));
+            LinearLayout.LayoutParams tp = (LinearLayout.LayoutParams) title.getLayoutParams();
+            if (tp.height != dp(42)) { tp.height = dp(42); title.setLayoutParams(tp); }
+        }
+        if (lp.topMargin != margin || lp.height != height) {
+            lp.topMargin = margin;
+            lp.height = height;
+            titleBar.setLayoutParams(lp);
+        }
+        if (danmakuView != null) danmakuView.setTopInsetPx(danmakuTop);
     }
 
     private void updateTitleVisibility() {
