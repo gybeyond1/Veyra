@@ -1288,7 +1288,7 @@ struct BingeView: View {
                     }
                 }
                 if onComment != nil, let ep = detail?.episodes.first {
-                    iconButton("text.bubble", active: false) { onComment?(item, ep) }
+                    iconButton("player_comment", active: false) { onComment?(item, ep) }
                 }
                 Spacer()
             }
@@ -1329,8 +1329,14 @@ struct BingeView: View {
     private func iconButton(_ systemName: String, active: Bool,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: 16))
+            Group {
+                if systemName.hasPrefix("player_") {
+                    // 与手机/电视同一套控件图标（Gy 图标包）
+                    Image(systemName).resizable().scaledToFit().frame(width: 22, height: 22)
+                } else {
+                    Image(systemName: systemName).font(.system(size: 16))
+                }
+            }
                 .foregroundColor(active ? PlayerPanelColor.yellow : .white)
                 .frame(width: 38, height: 38)
                 .background(Color.white.opacity(0.14))

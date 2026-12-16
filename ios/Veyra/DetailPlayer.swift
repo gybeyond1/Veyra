@@ -757,18 +757,24 @@ struct PlayerView: View {
     private var bottomBar: some View {
         VStack(spacing: 2) {
             HStack(spacing: 0) {
-                barButton(controller.playing ? "pause.fill" : "play.fill") {
+                // 控件图标与手机/电视同一套（Gy 图标包）：纯图标、状态分图，无下一集/音量钮
+                barIcon(controller.playing ? "player_pause" : "player_play") {
                     controller.togglePlay()
                 }
-                barButton("forward.end.fill") { step(1) }
-                barText("选集") { panel = panel == .episodes ? nil : .episodes }
-                barText(rateText) { panel = panel == .speed ? nil : .speed }
-                if isPublic {
-                    barText("弹幕") { panel = panel == .danmaku ? nil : .danmaku }
-                    barButton("text.bubble") { panel = panel == .comments ? nil : .comments }
-                    barButton("airplayvideo") { panel = panel == .cast ? nil : .cast }
+                barIcon("player_episodes") { panel = panel == .episodes ? nil : .episodes }
+                if let speedIcon = speedIconName {
+                    barIcon(speedIcon, wide: true) { panel = panel == .speed ? nil : .speed }
+                } else {
+                    barText(rateText) { panel = panel == .speed ? nil : .speed }
                 }
-                barButton("arrow.up.left.and.arrow.down.right") { rotate() }
+                if isPublic {
+                    barIcon(danmakuSettings.enabled ? "player_danmaku_on" : "player_danmaku_off") {
+                        panel = panel == .danmaku ? nil : .danmaku
+                    }
+                    barIcon("player_comment") { panel = panel == .comments ? nil : .comments }
+                    barIcon("player_cast") { panel = panel == .cast ? nil : .cast }
+                }
+                barIcon(isLandscapeNow ? "player_shrink" : "player_fullscreen") { rotate() }
             }
             .frame(height: 52)
             HStack(spacing: 10) {
@@ -798,17 +804,6 @@ struct PlayerView: View {
         .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
-    private func barButton(_ icon: String, action: @escaping () -> Void) -> some View {
-        Button {
-            action(); pokeControls()
-        } label: {
-            Image(systemName: icon)
-                .font(.system(size: 19))
-                .foregroundColor(icon == "star.fill" ? T.hex(0xFFD45B) : .white)
-                .frame(width: 44, height: 52)
-                .contentShape(Rectangle())
-        }
-    }
     private func barText(_ text: String, action: @escaping () -> Void) -> some View {
         Button {
             action(); pokeControls()
@@ -818,6 +813,32 @@ struct PlayerView: View {
                 .frame(width: 44, height: 52)
                 .contentShape(Rectangle())
         }
+    }
+
+    private func barIcon(_ name: String, wide: Bool = false, action: @escaping () -> Void) -> some View {
+        Button {
+            action(); pokeControls()
+        } label: {
+            Image(name)
+                .resizable().scaledToFit()
+                .frame(width: wide ? 52 : 30, height: 30)
+                .frame(width: wide ? 56 : 44, height: 52)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+    /// 倍速状态图（包内 0.5/1/1.5/2 四档）；其余档位走文字兜底
+    private var speedIconName: String? {
+        switch controller.rate {
+        case 0.5: return "player_speed_0_5"
+        case 1.0: return "player_speed_1"
+        case 1.5: return "player_speed_1_5"
+        case 2.0: return "player_speed_2"
+        default: return nil
+        }
+    }
+    private var isLandscapeNow: Bool {
+        UIScreen.main.bounds.width > UIScreen.main.bounds.height
     }
 
     private var miniProgress: some View {
