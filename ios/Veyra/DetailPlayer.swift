@@ -778,7 +778,8 @@ struct PlayerView: View {
             .frame(height: 52)
         }
         .padding(.horizontal, 10).padding(.bottom, 14)
-        .background(LinearGradient(colors: [.clear, .black.opacity(0.72)],
+        .shadow(color: .black.opacity(0.8), radius: 3, y: 1)
+        .background(LinearGradient(colors: [.clear, .black.opacity(0.20), .black.opacity(0.42)],
                                    startPoint: .top, endPoint: .bottom))
     }
 

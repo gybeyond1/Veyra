@@ -885,7 +885,7 @@ public final class PlayerActivity extends Activity {
         controls.setGravity(Gravity.CENTER_HORIZONTAL);
         controls.setPadding(dp(15), dp(38), dp(15), dp(16));
         controls.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
-                new int[]{0xDD000000, 0x00000000}));
+                new int[]{0x73000000, 0x33000000, 0x00000000}));
         episodeText = label("", 13, 0xFFFFD45B);
         episodeText.setVisibility(View.GONE);
         LinearLayout timeline = new LinearLayout(this);
@@ -907,7 +907,7 @@ public final class PlayerActivity extends Activity {
         LinearLayout buttons = new LinearLayout(this);
         buttons.setGravity(Gravity.CENTER_VERTICAL);
         buttons.setPadding(dp(5), 0, dp(5), 0);
-        GradientDrawable remote = background(0xF2292720, 12);
+        GradientDrawable remote = background(0x66292720, 12);
         remote.setStroke(dp(1), 0xFF796D53);
         buttons.setBackground(remote);
         buttons.setElevation(dp(12));
@@ -3208,7 +3208,7 @@ public final class PlayerActivity extends Activity {
         /* 贴底一条渐隐黑带，六个控件一字排开、均分宽度。
            以前是一块浮在画面下部的圆角卡片，两行八颗按钮，既挡画面又像设置面板。 */
         tvBar.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
-                new int[]{0xF2000000, 0x00000000}));
+                new int[]{0x80000000, 0x38000000, 0x00000000}));
         for (int i = 0; i < TV_BAR_LABELS.length; i++) {
             final int index = i;
             TextView item = label(TV_BAR_LABELS[i], 16, Color.WHITE);

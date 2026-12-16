@@ -2620,7 +2620,8 @@ input::placeholder {
   bottom: 0;
   z-index: 6;
   padding: 18px 14px 8px;
-  background: linear-gradient(to top, rgba(0, 0, 0, 0.88) 0%, rgba(0, 0, 0, 0.55) 55%, transparent 100%);
+  background: linear-gradient(to top, rgba(0, 0, 0, 0.45) 0%, rgba(0, 0, 0, 0.22) 55%, transparent 100%);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
   opacity: 0;
   transform: translateY(6px);
   transition: opacity 0.2s, transform 0.2s;
