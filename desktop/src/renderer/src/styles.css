@@ -2727,8 +2727,8 @@ input::placeholder {
 .pc-btn svg { width: 18px; height: 18px; display: block; }
 /* 与手机/电视同一套控件图标（Gy 图标包 PNG）：统一 22px 高，倍速宽图同高 */
 .pc-icon { width: 22px; height: 22px; display: block; object-fit: contain; }
-.pc-icon-wide { width: 37px; }
-.pc-rate-btn { min-width: 48px; }
+.pc-icon-wide { width: 59px; }
+.pc-rate-btn { min-width: 67px; }
 .pc-btn:hover:not(:disabled),
 .pc-text:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); }
 .pc-btn:disabled,

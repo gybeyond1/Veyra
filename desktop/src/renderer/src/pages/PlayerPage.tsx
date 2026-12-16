@@ -17,11 +17,14 @@ import iconPip from '../assets/player-icons/player_pip.png';
 import iconFullscreen from '../assets/player-icons/player_fullscreen.png';
 import iconShrink from '../assets/player-icons/player_shrink.png';
 import iconSpeed05 from '../assets/player-icons/player_speed_0_5.png';
+import iconSpeed075 from '../assets/player-icons/player_speed_0_75.png';
 import iconSpeed1 from '../assets/player-icons/player_speed_1.png';
+import iconSpeed125 from '../assets/player-icons/player_speed_1_25.png';
 import iconSpeed15 from '../assets/player-icons/player_speed_1_5.png';
 import iconSpeed2 from '../assets/player-icons/player_speed_2.png';
+import iconSpeed3 from '../assets/player-icons/player_speed_3.png';
 /* 控件图标与手机/电视同一套（Gy 图标包）：状态分图，包内无档位文字兜底 */
-const SPEED_ICONS: Record<number, string> = { 0.5: iconSpeed05, 1: iconSpeed1, 1.5: iconSpeed15, 2: iconSpeed2 };
+const SPEED_ICONS: Record<number, string> = { 0.5: iconSpeed05, 0.75: iconSpeed075, 1: iconSpeed1, 1.25: iconSpeed125, 1.5: iconSpeed15, 2: iconSpeed2, 3: iconSpeed3 };
 
 /** 卡片标题：超出宽度时渐隐、悬停跑马灯（照抄详情页制作方作品卡） */
 function MarqueeTitle({ text }: { text: string }) {
@@ -1351,7 +1354,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
                   <button type="button" className="pc-btn pc-rate-btn" onClick={() => setRateOpen((v) => !v)} title="播放速度">{SPEED_ICONS[rate] ? <img className="pc-icon pc-icon-wide" src={SPEED_ICONS[rate]} alt="" /> : `${rate}x`}</button>
                   {rateOpen && (
                     <div className="pc-rate-menu">
-                      {[0.75, 1, 1.25, 1.5, 2].map((r) => (
+                      {[0.5, 0.75, 1, 1.25, 1.5, 2, 3].map((r) => (
                         <button type="button" key={r} className={rate === r ? 'on' : ''} onClick={() => changeRate(r)}>
                           {r === 1 ? '正常' : `${r}x`}
                         </button>
