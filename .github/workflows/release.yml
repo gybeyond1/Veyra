@@ -71,17 +71,20 @@ jobs:
       # 以前是直接 pull latest——打 tag 时 docker-build 可能还在排队，打进 release 的就是
       # 上一版镜像。现在在这里自己构建一次（命中 registry 缓存通常 1~2 分钟），
       # 顺带把 amd64+arm64 的 manifest list 推到 Hub。
+      # 先登录再装 QEMU/Buildx：setup-buildx 要拉 moby/buildkit 镜像，
+      # Docker Hub 匿名拉取会被拒（authentication required），认证后拉才稳。
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Restore signing keystore
         run: |

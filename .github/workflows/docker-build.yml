@@ -17,17 +17,20 @@ jobs:
 
       # arm64 镜像要在 amd64 的 runner 上靠 QEMU 跑 RUN 指令（apk add / npm ci）。
       # 这里是真的编译，不是只下载，所以必须装。
+      # 先登录再装 QEMU/Buildx：setup-buildx 要拉 moby/buildkit 镜像，
+      # Docker Hub 匿名拉取会被拒（authentication required），认证后拉才稳。
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Login to Docker Hub
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # 一次构建两个平台，registry 侧合成为一个 manifest list。
       # 同一个 tag 下 x86 / ARM 机器各取所需，compose 里的镜像名一个字都不用改。
