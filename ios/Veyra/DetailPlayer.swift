@@ -102,6 +102,7 @@ struct DetailView: View {
                         .background(T.accent.opacity(0.9))
                         .foregroundColor(.black)
                         .clipShape(Capsule())
+                        .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                 }
@@ -137,10 +138,13 @@ struct DetailView: View {
                         .foregroundColor(.white.opacity(0.85))
                         .lineLimit(descExpanded ? nil : 4)
                     if current.description.count > 120 {
-                        Button(descExpanded ? "收起简介" : "展开简介") {
-                            descExpanded.toggle()
+                        Button { descExpanded.toggle() } label: {
+                            Text(descExpanded ? "收起简介" : "展开简介")
+                                .font(.caption)
+                                .padding(.horizontal, 8).frame(height: 32)
+                                .contentShape(Rectangle())
                         }
-                        .font(.caption).foregroundColor(T.accent)
+                        .buttonStyle(.plain).foregroundColor(T.accent)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -159,6 +163,7 @@ struct DetailView: View {
                             .frame(maxWidth: .infinity).padding(.vertical, 13)
                             .background(T.hex(0xA8C8F7)).foregroundColor(T.hex(0x1A3A5C))
                             .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .contentShape(Rectangle())
                     }
                     if p != nil && !p!.completed && p!.episode > 1 {
                         NavigationLink(destination: PlayerView(
@@ -169,6 +174,7 @@ struct DetailView: View {
                                 .background(Color.white.opacity(0.14))
                                 .foregroundColor(.white)
                                 .clipShape(Circle())
+                                .contentShape(Circle())
                         }
                     }
                 } else {
@@ -189,6 +195,7 @@ struct DetailView: View {
                             .frame(maxWidth: .infinity).padding(.vertical, 13)
                             .background(T.accent).foregroundColor(T.accentInk)
                             .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .contentShape(Rectangle())
                     }
                 }
                 Button {
@@ -198,6 +205,7 @@ struct DetailView: View {
                         .padding(.horizontal, 14).padding(.vertical, 13)
                         .background(T.surface(dark)).foregroundColor(.white)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
                 }
                 .disabled(detail?.episodes.isEmpty ?? true)
                 Button {
@@ -212,6 +220,7 @@ struct DetailView: View {
                         .background(T.surface(dark))
                         .foregroundColor(bookmarked ? T.accent : .white)
                         .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
                 }
             }
             .padding(.horizontal, 14)
@@ -235,6 +244,7 @@ struct DetailView: View {
                                     .lineLimit(1)
                             }
                             .frame(width: 66)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -264,7 +274,11 @@ struct DetailView: View {
             } else if let error {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(error).foregroundColor(.white.opacity(0.7))
-                    Button("重试") { Task { await load() } }.foregroundColor(T.accent)
+                    Button { Task { await load() } } label: {
+                        Text("重试").padding(.horizontal, 12).frame(height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).foregroundColor(T.accent)
                 }
                 .padding(.horizontal, 14)
             } else if let detail, detail.unavailable {
@@ -420,6 +434,7 @@ struct EpisodeGrid: View {
                     .padding(.horizontal, 12).padding(.vertical, 7)
                     .background(T.surface(dark)).foregroundColor(.white)
                     .clipShape(Capsule())
+                    .contentShape(Capsule())
                 }
                 .padding(.horizontal, 14)
             }
@@ -438,6 +453,7 @@ struct EpisodeGrid: View {
                             .clipShape(RoundedRectangle(cornerRadius: 9))
                             .overlay(RoundedRectangle(cornerRadius: 9)
                                 .stroke(Color.white.opacity(0.14), lineWidth: 1))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
@@ -642,12 +658,16 @@ struct PlayerView: View {
                 VStack(spacing: 12) {
                     Text(error).font(.system(size: 13)).foregroundColor(.white)
                         .multilineTextAlignment(.center)
-                    Button("重试") {
+                    Button {
                         Task { await play(controller.episode, resume: controller.position) }
+                    } label: {
+                        Text("重试")
+                            .padding(.horizontal, 20).frame(height: 40)
+                            .background(T.accent).foregroundColor(T.accentInk)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 20).frame(height: 40)
-                    .background(T.accent).foregroundColor(T.accentInk)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .buttonStyle(.plain)
                 }.padding(24)
             }
             if showControls {
@@ -698,6 +718,7 @@ struct PlayerView: View {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 18, weight: .semibold))
                         .frame(width: 40, height: 42)
+                        .contentShape(Rectangle())
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.title).font(.system(size: 15, weight: .bold))
@@ -725,6 +746,7 @@ struct PlayerView: View {
                         .background(Color.black.opacity(0.35))
                         .clipShape(Circle())
                         .overlay(Circle().stroke(Color.white.opacity(0.6), lineWidth: 1.5))
+                        .contentShape(Circle())
                 }
                 Spacer()
             }
@@ -784,6 +806,7 @@ struct PlayerView: View {
                 .font(.system(size: 19))
                 .foregroundColor(icon == "star.fill" ? T.hex(0xFFD45B) : .white)
                 .frame(width: 44, height: 52)
+                .contentShape(Rectangle())
         }
     }
     private func barText(_ text: String, action: @escaping () -> Void) -> some View {
@@ -793,6 +816,7 @@ struct PlayerView: View {
             Text(text).font(.system(size: 12, weight: .bold))
                 .foregroundColor(T.hex(0xFFD45B))
                 .frame(width: 44, height: 52)
+                .contentShape(Rectangle())
         }
     }
 
@@ -824,17 +848,21 @@ struct PlayerView: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8),
                                          count: 8), spacing: 8) {
                     ForEach(episodes) { ep in
-                        Button("\(ep.number)") {
+                        Button {
                             panel = nil
                             Task { await play(ep.number, resume: 0) }
+                        } label: {
+                            Text("\(ep.number)")
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .frame(maxWidth: .infinity).frame(height: 38)
+                                .background(ep.number == controller.episode
+                                            ? T.hex(0xE9C46A) : Color.white.opacity(0.10))
+                                .foregroundColor(ep.number == controller.episode
+                                                 ? T.hex(0x2B1D04) : .white)
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .frame(maxWidth: .infinity).frame(height: 38)
-                        .background(ep.number == controller.episode
-                                    ? T.hex(0xE9C46A) : Color.white.opacity(0.10))
-                        .foregroundColor(ep.number == controller.episode
-                                         ? T.hex(0x2B1D04) : .white)
-                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -842,17 +870,21 @@ struct PlayerView: View {
             bottomSheet(title: "播放速度") {
                 HStack(spacing: 4) {
                     ForEach([0.5, 0.75, 1.0, 1.25, 2.0, 3.0] as [Float], id: \.self) { r in
-                        Button(rateLabel(r)) {
+                        Button {
                             controller.setRate(r)
                             panel = nil
                             pokeControls()
+                        } label: {
+                            Text(rateLabel(r))
+                                .font(.system(size: 13, weight: .bold))
+                                .frame(width: 54, height: 39)
+                                .background(controller.rate == r
+                                            ? T.hex(0xFFD45B) : Color.white.opacity(0.12))
+                                .foregroundColor(controller.rate == r ? .black : .white)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 13, weight: .bold))
-                        .frame(width: 54, height: 39)
-                        .background(controller.rate == r
-                                    ? T.hex(0xFFD45B) : Color.white.opacity(0.12))
-                        .foregroundColor(controller.rate == r ? .black : .white)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -917,8 +949,12 @@ struct PlayerView: View {
                         }
                     }
                 }
-                Button("关闭") { showSequel = false }
-                    .font(.system(size: 13)).foregroundColor(.white.opacity(0.8))
+                Button { showSequel = false } label: {
+                    Text("关闭").font(.system(size: 13))
+                        .padding(.horizontal, 12).frame(height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundColor(.white.opacity(0.8))
             }
             .padding(20)
         }
@@ -1003,6 +1039,7 @@ struct LocalPlayerView: View {
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 18, weight: .semibold))
                                 .frame(width: 40, height: 42)
+                                .contentShape(Rectangle())
                         }
                         Text(entry.title).font(.system(size: 15, weight: .bold))
                             .lineLimit(1)
@@ -1059,31 +1096,41 @@ struct DownloadSheet: View {
                         .font(.footnote).foregroundColor(.white.opacity(0.65))
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
                         ForEach(episodes) { ep in
-                            Button("\(ep.number)") {
+                            Button {
                                 if selected.contains(ep.number) { selected.remove(ep.number) }
                                 else { selected.insert(ep.number) }
+                            } label: {
+                                Text("\(ep.number)")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .frame(maxWidth: .infinity).frame(height: 38)
+                                    .background(selected.contains(ep.number) ? T.hex(0xE9C46A) : Color.white.opacity(0.10))
+                                    .foregroundColor(selected.contains(ep.number) ? T.hex(0x2B1D04) : .white)
+                                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                                    .contentShape(Rectangle())
                             }
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .frame(maxWidth: .infinity).frame(height: 38)
-                            .background(selected.contains(ep.number) ? T.hex(0xE9C46A) : Color.white.opacity(0.10))
-                            .foregroundColor(selected.contains(ep.number) ? T.hex(0x2B1D04) : .white)
-                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                            .buttonStyle(.plain)
                         }
                     }
                     HStack(spacing: 12) {
-                        Button(selected.count == episodes.count ? "取消全选" : "全选") {
+                        Button {
                             selected = selected.count == episodes.count
                                 ? [] : Set(episodes.map { $0.number })
+                        } label: {
+                            Text(selected.count == episodes.count ? "取消全选" : "全选")
+                                .padding(.horizontal, 10).frame(height: 40)
+                                .contentShape(Rectangle())
                         }
-                        .foregroundColor(T.accent)
+                        .buttonStyle(.plain).foregroundColor(T.accent)
                         Spacer()
-                        Button("选下载目标（\(selected.count) 集）") {
-                            showTargets = true
+                        Button { showTargets = true } label: {
+                            Text("选下载目标（\(selected.count) 集）")
+                                .padding(.horizontal, 18).padding(.vertical, 11)
+                                .background(T.accent).foregroundColor(T.accentInk)
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .disabled(busy || selected.isEmpty)
-                        .padding(.horizontal, 18).padding(.vertical, 11)
-                        .background(T.accent).foregroundColor(T.accentInk)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
                     }
                 }
                 .padding(16)
@@ -1137,6 +1184,7 @@ struct RelatedGrid: View {
                                     .clipShape(RoundedRectangle(cornerRadius: 4))
                                     .padding(5)
                             }
+                            .contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     } else {
                         NavigationLink(destination: DetailView(item: first)) {

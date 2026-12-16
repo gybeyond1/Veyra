@@ -31,6 +31,7 @@ struct RootView: View {
                     AndroidToast(dark: appearance.value.dark, text: toast)
                         .padding(.bottom, 96)
                 }
+                .allowsHitTesting(false)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -78,12 +79,14 @@ struct AuthBackdrop<Content: View>: View {
                 .opacity(0.9)
             }
             .ignoresSafeArea()
+            .allowsHitTesting(false)
             RadialGradient(colors: [Color.black.opacity(0.5),
                                     Color.black.opacity(0.72),
                                     Color.black.opacity(0.94)],
                            center: UnitPoint(x: 0.5, y: 0.24),
                            startRadius: 60, endRadius: 620)
                 .ignoresSafeArea()
+                .allowsHitTesting(false)
             ScrollView {
                 VStack(spacing: 0) {
                     Spacer(minLength: 44)
@@ -227,25 +230,37 @@ struct LoginView: View {
                     Text(notice).font(.system(size: 12)).foregroundColor(T.hex(0x0E8A7A))
                         .padding(.bottom, 12)
                 }
-                Button(busy ? "处理中…" : (mode == .login ? "登录" : "注册")) { submit() }
-                    .disabled(busy)
-                    .frame(maxWidth: .infinity).frame(height: 42)
-                    .background(T.hex(0x12B8A6)).foregroundColor(.white)
-                    .font(.system(size: 14, weight: .bold))
-                    .clipShape(RoundedRectangle(cornerRadius: 11))
-                    .opacity(busy ? 0.55 : 1)
+                Button { submit() } label: {
+                    Text(busy ? "处理中…" : (mode == .login ? "登录" : "注册"))
+                        .frame(maxWidth: .infinity).frame(height: 42)
+                        .background(T.hex(0x12B8A6)).foregroundColor(.white)
+                        .font(.system(size: 14, weight: .bold))
+                        .clipShape(RoundedRectangle(cornerRadius: 11))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+                .opacity(busy ? 0.55 : 1)
                 if mode == .login {
                     Button { mode = .register; error = nil } label: {
                         Text("还没有账号？注册").underline()
+                            .frame(maxWidth: .infinity).frame(height: 32)
+                            .contentShape(Rectangle())
                     }
-                        .font(.system(size: 12.5, weight: .medium))
-                        .foregroundColor(T.hex(0x5C6472))
-                        .frame(maxWidth: .infinity).padding(.top, 10)
-                }
-                Button("← 返回") { stage = .landing; error = nil }
+                    .buttonStyle(.plain)
                     .font(.system(size: 12.5, weight: .medium))
                     .foregroundColor(T.hex(0x5C6472))
-                    .frame(maxWidth: .infinity).padding(.top, 9)
+                    .padding(.top, 10)
+                }
+                Button { stage = .landing; error = nil } label: {
+                    Text("← 返回")
+                        .frame(maxWidth: .infinity).frame(height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundColor(T.hex(0x5C6472))
+                .padding(.top, 9)
                 Text("忘记密码请联系管理员重置。")
                     .font(.system(size: 11)).foregroundColor(T.hex(0x8B93A3))
                     .padding(.top, 14)
@@ -302,11 +317,18 @@ struct LoginView: View {
         }
     }
     private func authButton(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .frame(maxWidth: .infinity).frame(height: 42)
-            .background(T.hex(0x12B8A6)).foregroundColor(.white)
-            .font(.system(size: 14, weight: .bold))
-            .clipShape(RoundedRectangle(cornerRadius: 11))
+        // frame/background 必须写进 label 并加 contentShape，否则命中区只有
+        // 标题文字本身，点 teal 按钮区域没反应（测试者反馈登录/注册点不动，
+        // 联系开发者 Link 全文可点所以正常）
+        Button(action: action) {
+            Text(title)
+                .frame(maxWidth: .infinity).frame(height: 42)
+                .background(T.hex(0x12B8A6)).foregroundColor(.white)
+                .font(.system(size: 14, weight: .bold))
+                .clipShape(RoundedRectangle(cornerRadius: 11))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
     private func fieldLabel(_ title: String) -> some View {
         Text(title).font(.system(size: 12, weight: .bold))
@@ -699,12 +721,17 @@ struct ShellView: View {
                                 .padding(.horizontal, 14).frame(height: 34)
                                 .background(T.accent).foregroundColor(T.accentInk)
                                 .clipShape(RoundedRectangle(cornerRadius: 9))
+                                .contentShape(Rectangle())
                         }
                         .simultaneousGesture(TapGesture().onEnded {
                             app.reservationAlerts.removeFirst()
                         })
-                        Button("知道了") { app.reservationAlerts.removeFirst() }
-                            .font(.system(size: 13)).foregroundColor(T.muted(dark))
+                        Button { app.reservationAlerts.removeFirst() } label: {
+                            Text("知道了").font(.system(size: 13))
+                                .padding(.horizontal, 10).frame(height: 34)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).foregroundColor(T.muted(dark))
                     }
                 }
                 .padding(14).frame(maxWidth: 320)
@@ -742,6 +769,7 @@ struct ShellView: View {
                     .frame(width: 38, height: 38)
                     .clipShape(Circle())
                     .overlay(Circle().stroke(T.accent, lineWidth: 2).padding(-2))
+                    .contentShape(Circle())
                 }
                 HStack(spacing: 9) {
                     Image(systemName: "magnifyingglass")
@@ -758,11 +786,15 @@ struct ShellView: View {
                         Button { clearSearch() } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundColor(T.muted(dark))
+                                .frame(width: 32, height: 43)
+                                .contentShape(Rectangle())
                         }
                     }
                     Button { showScanner = true } label: {
                         Image(systemName: "qrcode.viewfinder")
                             .font(.system(size: 17)).foregroundColor(T.accent)
+                            .frame(width: 32, height: 43)
+                            .contentShape(Rectangle())
                     }
                 }
                 .padding(.horizontal, 13)
@@ -791,6 +823,7 @@ struct ShellView: View {
                         .frame(width: 52, height: 52)
                         .foregroundColor(T.text(dark))
                         .glassPanel(dark: dark, radius: 26)
+                        .contentShape(Circle())
                 }
                 .padding(.trailing, 16)
                 .padding(.bottom, 96)
@@ -809,8 +842,12 @@ struct ShellView: View {
                                 .font(.system(size: 15, weight: .bold))
                                 .foregroundColor(T.text(dark))
                             Spacer()
-                            Button("清除") { clearSearch() }
-                                .font(.system(size: 13)).foregroundColor(T.accent2)
+                            Button { clearSearch() } label: {
+                                Text("清除").font(.system(size: 13))
+                                    .padding(.horizontal, 8).frame(height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).foregroundColor(T.accent2)
                         }
                         .padding(.horizontal, 14).padding(.vertical, 10)
                         ScrollView(.horizontal, showsIndicators: false) {
@@ -867,21 +904,31 @@ struct ShellView: View {
                             Text("搜索历史").font(.system(size: 11, weight: .bold))
                                 .foregroundColor(T.muted(dark))
                             Spacer()
-                            Button("清空") { app.clearSearchHistory() }
-                                .font(.system(size: 11)).foregroundColor(T.muted(dark))
+                            Button { app.clearSearchHistory() } label: {
+                                Text("清空").font(.system(size: 11))
+                                    .padding(.horizontal, 8).frame(height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).foregroundColor(T.muted(dark))
                         }
                         .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
                         ForEach(app.searchHistory, id: \.self) { h in
                             HStack(spacing: 10) {
                                 Image(systemName: "clock")
                                     .font(.system(size: 13)).foregroundColor(T.muted(dark))
-                                Button(h) { query = h; Task { await doSearch() } }
-                                    .font(.system(size: 13)).foregroundColor(T.text(dark))
-                                    .lineLimit(1)
-                                Spacer()
+                                Button { query = h; Task { await doSearch() } } label: {
+                                    Text(h).font(.system(size: 13))
+                                        .foregroundColor(T.text(dark)).lineLimit(1)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .frame(height: 32)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
                                 Button { app.removeSearchHistory(h) } label: {
                                     Image(systemName: "xmark").font(.system(size: 11))
                                         .foregroundColor(T.muted(dark))
+                                        .frame(width: 36, height: 36)
+                                        .contentShape(Rectangle())
                                 }
                             }
                             .padding(.horizontal, 14).padding(.vertical, 8)
@@ -1028,6 +1075,7 @@ struct ItemCard: View {
                     .foregroundColor(T.muted(appearance.value.dark)).lineLimit(1)
             }
         }
+        .contentShape(Rectangle())
     }
 }
 
@@ -1112,8 +1160,11 @@ struct HomeView: View {
                 if let error, items.isEmpty {
                     VStack(spacing: 10) {
                         Text(error).foregroundColor(T.muted(dark))
-                        Button("重试") { Task { await reload() } }
-                            .foregroundColor(T.accent2)
+                        Button { Task { await reload() } } label: {
+                            Text("重试").padding(.horizontal, 16).frame(height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).foregroundColor(T.accent2)
                     }
                     .padding(.top, 60)
                 } else if items.isEmpty && loading {
@@ -1204,6 +1255,7 @@ struct HomeView: View {
                 .background(T.surface(dark)).foregroundColor(T.text(dark))
                 .clipShape(Capsule())
                 .overlay(Capsule().stroke(T.line(dark), lineWidth: 1))
+                .contentShape(Capsule())
             }
             Spacer()
         }
@@ -1295,6 +1347,7 @@ struct HomeView: View {
             }
             .frame(height: 235)
             .clipShape(RoundedRectangle(cornerRadius: 15))
+            .contentShape(RoundedRectangle(cornerRadius: 15))
             .padding(.horizontal, 16).padding(.top, 4)
         }
         .buttonStyle(.plain)
@@ -1328,6 +1381,7 @@ struct HomeView: View {
                         .padding(.horizontal, 12).padding(.vertical, 9)
                         .background(T.surface(dark))
                         .clipShape(RoundedRectangle(cornerRadius: 14))
+                        .contentShape(Rectangle())
                         .padding(.horizontal, 18)
                     }
                     .buttonStyle(.plain)
@@ -1355,6 +1409,7 @@ struct HomeView: View {
                             .padding(.horizontal, 13).frame(height: 36)
                             .background(T.accent).foregroundColor(T.accentInk)
                             .clipShape(Capsule())
+                            .contentShape(Capsule())
                     }
                     ForEach(tags.prefix(8)) { tag in
                         TagChip(dark: dark, title: tag.name,
@@ -1405,6 +1460,8 @@ struct HomeView: View {
                 ForEach(slides.indices, id: \.self) { i in
                     Capsule().fill(i == heroIndex ? T.accent : T.muted(dark).opacity(0.4))
                         .frame(width: i == heroIndex ? 20 : 5, height: 5)
+                        .padding(.horizontal, 4).padding(.vertical, 12)
+                        .contentShape(Rectangle())
                         .onTapGesture { withAnimation { heroIndex = i } }
                 }
                 Spacer()
@@ -1432,7 +1489,10 @@ struct HomeView: View {
                     HStack(spacing: 2) {
                         Text("更多").font(.system(size: 11))
                         Image(systemName: "chevron.right").font(.system(size: 11))
-                    }.foregroundColor(T.muted(dark))
+                    }
+                    .foregroundColor(T.muted(dark))
+                    .padding(.horizontal, 8).frame(height: 36)
+                    .contentShape(Rectangle())
                 }
             }
             .padding(.horizontal, 18).padding(.bottom, 13)
@@ -1485,16 +1545,24 @@ struct AgeGateView: View {
                 Text("本应用展示成人内容，仅供已达到所在地法定年龄的用户使用。")
                     .font(.system(size: 13)).foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
-                Button("我已年满 18 周岁") {
+                Button {
                     UserDefaults.standard.set(true, forKey: "ageConfirmed")
                     onConfirm()
+                } label: {
+                    Text("我已年满 18 周岁")
+                        .font(.system(size: 14, weight: .bold))
+                        .frame(maxWidth: .infinity).frame(height: 46)
+                        .background(T.accent).foregroundColor(T.accentInk)
+                        .clipShape(RoundedRectangle(cornerRadius: 11))
+                        .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity).frame(height: 46)
-                .background(T.accent).foregroundColor(T.accentInk)
-                .font(.system(size: 14, weight: .bold))
-                .clipShape(RoundedRectangle(cornerRadius: 11))
-                Button("退出应用") { onExit() }
-                    .font(.system(size: 13)).foregroundColor(.secondary)
+                .buttonStyle(.plain)
+                Button { onExit() } label: {
+                    Text("退出应用").font(.system(size: 13))
+                        .padding(.horizontal, 16).frame(height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundColor(.secondary)
             }
             .padding(24)
             .background(Color(.systemBackground))
@@ -1655,6 +1723,7 @@ struct TagsPageView: View {
                                         .clipShape(RoundedRectangle(cornerRadius: 22))
                                         .overlay(RoundedRectangle(cornerRadius: 22)
                                             .stroke(T.line(dark), lineWidth: 1))
+                                        .contentShape(Rectangle())
                                 }.buttonStyle(.plain)
                             }
                         }

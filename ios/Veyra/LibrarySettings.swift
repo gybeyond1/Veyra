@@ -30,6 +30,7 @@ struct LibraryView: View {
                                 .background(T.surface(dark))
                                 .foregroundColor(T.text(dark))
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .contentShape(Rectangle())
                         }
                     }
                 }
@@ -98,6 +99,7 @@ struct LibraryView: View {
                             .frame(minHeight: 118)
                             .background(T.surface(dark))
                             .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
@@ -160,6 +162,8 @@ struct DownloadsList: View {
                                         .foregroundColor(T.text(dark)).lineLimit(2)
                                     Spacer()
                                 }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             Button {
@@ -167,6 +171,8 @@ struct DownloadsList: View {
                                 locals = AppState.loadLocalDownloads()
                             } label: {
                                 Image(systemName: "trash").foregroundColor(T.danger)
+                                    .frame(width: 38, height: 38)
+                                    .contentShape(Rectangle())
                             }
                         }
                         .padding(.horizontal, 14).padding(.vertical, 10)
@@ -181,8 +187,12 @@ struct DownloadsList: View {
                     Text("服务器下载任务").font(.system(size: 20, weight: .bold))
                         .foregroundColor(T.text(dark))
                     Spacer()
-                    Button("刷新") { Task { await reload() } }
-                        .font(.system(size: 13)).foregroundColor(T.accent2)
+                    Button { Task { await reload() } } label: {
+                        Text("刷新").font(.system(size: 13))
+                            .padding(.horizontal, 10).frame(height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).foregroundColor(T.accent2)
                 }
                 .padding(.horizontal, 18)
                 if loading && tasks.isEmpty {
@@ -223,7 +233,7 @@ struct DownloadsList: View {
                 .font(.system(size: 11)).foregroundColor(T.muted(dark))
             HStack(spacing: 14) {
                 if task.status == "ready" {
-                    Button("合并成单文件") {
+                    Button {
                         Task {
                             do {
                                 try await app.mergeTask(task.id)
@@ -231,15 +241,19 @@ struct DownloadsList: View {
                                 await reload()
                             } catch { app.showToast(error.localizedDescription) }
                         }
+                    } label: {
+                        Text("合并成单文件")
+                            .padding(.horizontal, 8).frame(height: 36)
+                            .contentShape(Rectangle())
                     }
-                    .foregroundColor(T.accent2)
+                    .buttonStyle(.plain).foregroundColor(T.accent2)
                 }
                 if task.status == "done" {
                     if locals.contains(where: { $0.id == task.id }) {
                         Text("已拉回本机").font(.system(size: 11))
                             .foregroundColor(T.muted(dark))
                     } else {
-                        Button(pulling.contains(task.id) ? "拉取中…" : "拉回本机离线") {
+                        Button {
                             pulling.insert(task.id)
                             Task {
                                 do {
@@ -251,21 +265,30 @@ struct DownloadsList: View {
                                 }
                                 pulling.remove(task.id)
                             }
+                        } label: {
+                            Text(pulling.contains(task.id) ? "拉取中…" : "拉回本机离线")
+                                .padding(.horizontal, 8).frame(height: 36)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                         .disabled(pulling.contains(task.id))
                         .foregroundColor(T.accent2)
                     }
                 }
                 Spacer()
-                Button("删除") {
+                Button {
                     Task {
                         do {
                             try await app.deleteTask(task.id)
                             await reload()
                         } catch { app.showToast(error.localizedDescription) }
                     }
+                } label: {
+                    Text("删除")
+                        .padding(.horizontal, 10).frame(height: 36)
+                        .contentShape(Rectangle())
                 }
-                .foregroundColor(T.danger)
+                .buttonStyle(.plain).foregroundColor(T.danger)
             }
             .font(.system(size: 13))
         }
@@ -339,6 +362,7 @@ struct SettingsView: View {
                                 .frame(width: 56, height: 56)
                                 .clipShape(Circle())
                                 .overlay(Circle().stroke(T.accent, lineWidth: 2).padding(-2))
+                                .contentShape(Circle())
                             }
                             .buttonStyle(.plain)
                             VStack(alignment: .leading, spacing: 3) {
@@ -494,22 +518,33 @@ struct SettingsView: View {
                             Text(updateInfo).font(.system(size: 12))
                                 .foregroundColor(T.muted(dark)).padding(.top, 9)
                         }
-                        Link("项目地址 github.com/gybeyond1/Veyra",
-                             destination: URL(string: "https://github.com/gybeyond1/Veyra")!)
-                            .font(.system(size: 12)).foregroundColor(T.accent2)
-                            .padding(.top, 12)
+                        Link(destination: URL(string: "https://github.com/gybeyond1/Veyra")!) {
+                            Text("项目地址 github.com/gybeyond1/Veyra")
+                                .font(.system(size: 12))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .foregroundColor(T.accent2)
+                        .padding(.top, 6)
                         Text("开源协议 GPL-3.0。iOS 自签侧载版：未签名 IPA 用自己的 Apple ID 经 AltStore/SideStore 安装，7 天续签。")
                             .font(.system(size: 12)).foregroundColor(T.muted(dark))
                             .padding(.top, 12)
                     }
                     section {
-                        Button("退出登录") {
+                        Button {
                             Task {
                                 await app.logout()
                                 presentationMode.wrappedValue.dismiss()
                             }
+                        } label: {
+                            Text("退出登录")
+                                .font(.system(size: 14, weight: .semibold))
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(height: 44)
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 14, weight: .semibold))
+                        .buttonStyle(.plain)
                         .foregroundColor(T.hex(0xAA3A28))
                     }
                 }
@@ -554,13 +589,17 @@ struct SettingsView: View {
     }
     private func settingsButton(_ title: String,
                                 action: @escaping () -> Void) -> some View {
-        Button(title, action: action)
-            .font(.system(size: 12))
-            .padding(.horizontal, 13).frame(minHeight: 43)
-            .background(T.surface(dark)).foregroundColor(T.text(dark))
-            .clipShape(RoundedRectangle(cornerRadius: 11))
-            .overlay(RoundedRectangle(cornerRadius: 11)
-                .stroke(T.line(dark), lineWidth: 1))
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12))
+                .padding(.horizontal, 13).frame(minHeight: 43)
+                .background(T.surface(dark)).foregroundColor(T.text(dark))
+                .clipShape(RoundedRectangle(cornerRadius: 11))
+                .overlay(RoundedRectangle(cornerRadius: 11)
+                    .stroke(T.line(dark), lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
     private func linkRow(_ title: String, _ sub: String,
                          action: @escaping () -> Void) -> some View {
@@ -575,6 +614,8 @@ struct SettingsView: View {
                 Image(systemName: "chevron.right")
                     .foregroundColor(T.muted(dark))
             }
+            .frame(maxWidth: .infinity).frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -617,8 +658,11 @@ struct AppearanceView: View {
                     Text("外观").font(.system(size: 20, weight: .bold))
                         .foregroundColor(T.text(dark))
                     Spacer()
-                    Button("完成") { presentationMode.wrappedValue.dismiss() }
-                        .foregroundColor(T.accent2)
+                    Button { presentationMode.wrappedValue.dismiss() } label: {
+                        Text("完成").padding(.horizontal, 12).frame(height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).foregroundColor(T.accent2)
                 }
                 // 预览 dock
                 DockBar(dark: dark,
@@ -634,8 +678,12 @@ struct AppearanceView: View {
                 sliderRow("高光", $appearance.value.specular, 40...220, "%")
                 sliderRow("模糊", $appearance.value.blur, 0...24, "dp")
                 sliderRow("折射", $appearance.value.refract, 0...200, "")
-                Button("恢复默认") { appearance.reset() }
-                    .font(.system(size: 13)).foregroundColor(T.accent2)
+                Button { appearance.reset() } label: {
+                    Text("恢复默认").font(.system(size: 13))
+                        .padding(.horizontal, 12).frame(height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundColor(T.accent2)
                 Text(appearance.summary)
                     .font(.system(size: 12)).foregroundColor(T.muted(dark))
             }

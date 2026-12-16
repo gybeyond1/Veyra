@@ -114,6 +114,7 @@ struct TagChip: View {
                 .foregroundColor(active ? T.accentInk : T.text2(dark))
                 .clipShape(Capsule())
                 .overlay(Capsule().stroke(T.line(dark), lineWidth: active ? 0 : 1))
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
@@ -136,6 +137,7 @@ struct SegmentedTabs: View {
                         .background(index == i ? T.accent : Color.clear)
                         .foregroundColor(index == i ? T.accentInk : T.muted(dark))
                         .clipShape(RoundedRectangle(cornerRadius: 15))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -182,6 +184,7 @@ struct DockBar: View {
                                      ? (dark ? T.accent : T.hex(0x3A2C06))
                                      : T.muted(dark))
                     .clipShape(RoundedRectangle(cornerRadius: 17))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }

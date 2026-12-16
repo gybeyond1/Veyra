@@ -521,6 +521,7 @@ struct DanmakuSettingsPanel: View {
                         .frame(height: 30)
                         .background(settings.enabled ? PlayerPanelColor.yellow : PlayerPanelColor.chip)
                         .clipShape(RoundedRectangle(cornerRadius: 8))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 Spacer()
@@ -573,6 +574,7 @@ struct DanmakuSettingsPanel: View {
                 .frame(height: 30)
                 .background(active ? PlayerPanelColor.yellow : PlayerPanelColor.chip)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -683,14 +685,18 @@ struct CommentDrawerView: View {
                 }
             }
             if failed {
-                Button("重试") { load() }
-                    .font(.system(size: 13))
-                    .foregroundColor(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 10)
-                    .background(Color(red: 0.149, green: 0.165, blue: 0.192))
-                    .clipShape(RoundedRectangle(cornerRadius: 12))
-                    .padding(.top, 8)
+                Button { load() } label: {
+                    Text("重试")
+                        .font(.system(size: 13))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(Color(red: 0.149, green: 0.165, blue: 0.192))
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.top, 8)
             }
         }
         .padding(.horizontal, 16)
@@ -893,24 +899,32 @@ struct CastPanelView: View {
                     .foregroundColor(PlayerPanelColor.muted)
                     .padding(.top, 6)
                 HStack(spacing: 8) {
-                    Button("停止投屏") {
+                    Button {
                         self.casted = nil
                         onStopLocal?()
                         app.showToast("已停止投屏（本机）")
                         isPresented = false
+                    } label: {
+                        Text("停止投屏")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(.black)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 40)
+                            .background(PlayerPanelColor.yellow)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .contentShape(Rectangle())
                     }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.black)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 40)
-                    .background(PlayerPanelColor.yellow)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    Button("关闭") { isPresented = false }
-                        .font(.system(size: 13))
-                        .foregroundColor(.white)
-                        .frame(width: 72, height: 40)
-                        .background(PlayerPanelColor.row)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .buttonStyle(.plain)
+                    Button { isPresented = false } label: {
+                        Text("关闭")
+                            .font(.system(size: 13))
+                            .foregroundColor(.white)
+                            .frame(width: 72, height: 40)
+                            .background(PlayerPanelColor.row)
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
                 .padding(.top, 12)
             } else if loading {
@@ -926,9 +940,13 @@ struct CastPanelView: View {
                     .font(.system(size: 12))
                     .foregroundColor(PlayerPanelColor.subText)
                     .padding(.vertical, 8)
-                Button("重试") { Task { await load() } }
-                    .font(.system(size: 13))
-                    .foregroundColor(PlayerPanelColor.yellow)
+                Button { Task { await load() } } label: {
+                    Text("重试").font(.system(size: 13))
+                        .padding(.horizontal, 12).frame(height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(PlayerPanelColor.yellow)
             } else if devices.isEmpty {
                 Text("没有在线的电视/电脑：确认设备已打开并登录同一账号")
                     .font(.system(size: 12))
@@ -963,6 +981,7 @@ struct CastPanelView: View {
                                 .frame(height: 48)
                                 .background(PlayerPanelColor.row)
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .disabled(sendingId != nil)
@@ -1138,8 +1157,12 @@ struct BingeView: View {
                     VStack(spacing: 12) {
                         Text(message ?? "暂时拿不到剧集，稍后再试")
                             .foregroundColor(.white.opacity(0.8))
-                        Button("退出") { exit() }
-                            .foregroundColor(PlayerPanelColor.yellow)
+                        Button { exit() } label: {
+                            Text("退出").padding(.horizontal, 16).frame(height: 40)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundColor(PlayerPanelColor.yellow)
                     }
                 }
                 if let message, current != nil {
@@ -1298,6 +1321,7 @@ struct BingeView: View {
                 .background(primary ? Color(red: 1, green: 0.788, blue: 0.243)
                                     : Color.white.opacity(0.14))
                 .clipShape(RoundedRectangle(cornerRadius: 11))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
@@ -1311,6 +1335,7 @@ struct BingeView: View {
                 .frame(width: 38, height: 38)
                 .background(Color.white.opacity(0.14))
                 .clipShape(Circle())
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
     }
@@ -1328,6 +1353,7 @@ struct BingeView: View {
                         .background(Color.white.opacity(0.12))
                         .clipShape(Circle())
                         .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .padding(.trailing, 16)

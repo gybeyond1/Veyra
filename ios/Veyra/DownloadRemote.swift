@@ -2255,20 +2255,38 @@ struct OfflineDownloadsView: View {
                         packId: pack.id, title: pack.title,
                         startEpisode: pack.episodes.first { $0.status == .done }?.episode ?? 1)) {
                         Label("离线播放", systemImage: "play.circle.fill")
+                            .padding(.horizontal, 6).frame(height: 36)
+                            .contentShape(Rectangle())
                     }
                     .foregroundColor(Theme.teal)
                 }
                 if pack.episodes.contains(where: { $0.status == .downloading }) {
-                    Button("全部暂停") { center.pausePack(id: pack.id) }
+                    Button { center.pausePack(id: pack.id) } label: {
+                        Text("全部暂停").padding(.horizontal, 6).frame(height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
                 if pack.episodes.contains(where: { $0.status == .paused || $0.status == .failed }) {
-                    Button("继续下载") { center.resumePack(id: pack.id) }
+                    Button { center.resumePack(id: pack.id) } label: {
+                        Text("继续下载").padding(.horizontal, 6).frame(height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
                 if pack.doneCount > 0 {
-                    Button("传到远程") { uploadPack = pack }
+                    Button { uploadPack = pack } label: {
+                        Text("传到远程").padding(.horizontal, 6).frame(height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
                 Spacer()
-                Button("删除", role: .destructive) { center.deletePack(id: pack.id) }
+                Button(role: .destructive) { center.deletePack(id: pack.id) } label: {
+                    Text("删除").foregroundColor(.red).padding(.horizontal, 8).frame(height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
             .font(.subheadline)
             .foregroundColor(.white.opacity(0.85))
@@ -2289,6 +2307,8 @@ struct OfflineDownloadsView: View {
                 NavigationLink(destination: OfflinePackPlayerView(
                     packId: pack.id, title: pack.title, startEpisode: episode.episode)) {
                     Image(systemName: "play.circle").foregroundColor(Theme.teal)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Rectangle())
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -2305,16 +2325,26 @@ struct OfflineDownloadsView: View {
             }
             Spacer()
             if episode.status == .downloading {
-                Button("暂停") { center.pause(id: episode.id) }
-                    .font(.caption).foregroundColor(Theme.teal)
+                Button { center.pause(id: episode.id) } label: {
+                    Text("暂停").font(.caption)
+                        .padding(.horizontal, 8).frame(height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundColor(Theme.teal)
             } else if episode.status == .paused || episode.status == .failed {
-                Button("继续") { center.resume(id: episode.id) }
-                    .font(.caption).foregroundColor(Theme.teal)
+                Button { center.resume(id: episode.id) } label: {
+                    Text("继续").font(.caption)
+                        .padding(.horizontal, 8).frame(height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).foregroundColor(Theme.teal)
             }
             Button {
                 center.delete(id: episode.id)
             } label: {
                 Image(systemName: "trash").font(.caption).foregroundColor(.red)
+                    .frame(width: 36, height: 36)
+                    .contentShape(Rectangle())
             }
         }
     }
@@ -2333,13 +2363,25 @@ struct OfflineDownloadsView: View {
                 .font(.caption).foregroundColor(.white.opacity(0.6))
             HStack(spacing: 14) {
                 if job.status == .queued || job.status == .running {
-                    Button("取消") { transfers.cancel(id: job.id) }
+                    Button { transfers.cancel(id: job.id) } label: {
+                        Text("取消").padding(.horizontal, 8).frame(height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
                 if job.status == .failed || job.status == .canceled {
-                    Button("重试") { transfers.retry(id: job.id) }
+                    Button { transfers.retry(id: job.id) } label: {
+                        Text("重试").padding(.horizontal, 8).frame(height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
                 Spacer()
-                Button("删除记录", role: .destructive) { transfers.remove(id: job.id) }
+                Button(role: .destructive) { transfers.remove(id: job.id) } label: {
+                    Text("删除记录").foregroundColor(.red).padding(.horizontal, 8).frame(height: 36)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
             .font(.subheadline)
             .foregroundColor(.white.opacity(0.85))
@@ -2375,6 +2417,8 @@ struct OfflineDownloadsView: View {
                                  : server.addressDescription)
                                 .font(.caption).foregroundColor(.white.opacity(0.55))
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                 }
             }
@@ -2420,8 +2464,16 @@ struct OfflinePackPlayerView: View {
                         .padding(.horizontal, 14)
                 }
                 HStack(spacing: 14) {
-                    Button("上一集") { step(-1) }
-                    Button("下一集") { step(1) }
+                    Button { step(-1) } label: {
+                        Text("上一集").padding(.horizontal, 10).frame(height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    Button { step(1) } label: {
+                        Text("下一集").padding(.horizontal, 10).frame(height: 40)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                     Spacer()
                     Text("播完自动连播下一集")
                         .font(.caption).foregroundColor(.white.opacity(0.5))
@@ -2430,15 +2482,19 @@ struct OfflinePackPlayerView: View {
                 .padding(.horizontal, 14)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 52), spacing: 10)], spacing: 10) {
                     ForEach(pack?.episodes ?? []) { episode in
-                        Button("\(episode.episode)") { play(episode.episode) }
-                            .font(.subheadline)
-                            .frame(maxWidth: .infinity).padding(.vertical, 12)
-                            .background(episode.episode == currentEpisode
-                                        ? Theme.teal : Theme.card)
-                            .foregroundColor(episode.status == .done
-                                             ? .white : .white.opacity(0.35))
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .disabled(episode.status != .done)
+                        Button { play(episode.episode) } label: {
+                            Text("\(episode.episode)")
+                                .font(.subheadline)
+                                .frame(maxWidth: .infinity).padding(.vertical, 12)
+                                .background(episode.episode == currentEpisode
+                                            ? Theme.teal : Theme.card)
+                                .foregroundColor(episode.status == .done
+                                                 ? .white : .white.opacity(0.35))
+                                .clipShape(RoundedRectangle(cornerRadius: 10))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(episode.status != .done)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -2600,6 +2656,8 @@ struct DownloadTargetPickerView: View {
                 Text(title).foregroundColor(.white)
                 Text(note).font(.caption).foregroundColor(.white.opacity(0.55))
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
         .disabled(busy)
     }
@@ -2638,6 +2696,8 @@ struct RemoteServersView: View {
                                  + (server.kind == .smb ? " · iOS 不能直传，见说明" : ""))
                                 .font(.caption).foregroundColor(.white.opacity(0.55))
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                     }
                 }
                 .onDelete { offsets in
@@ -2647,8 +2707,12 @@ struct RemoteServersView: View {
                 Text("配置会随设备心跳同步到你的后端（SMB 除外），其它端能直接选；密码本机存 Keychain。")
             }
             Section {
-                Button("添加远程服务器") { adding = true }
-                Button("从后端恢复配置") {
+                Button { adding = true } label: {
+                    Text("添加远程服务器")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                Button {
                     Task {
                         do {
                             let count = try await store.restoreFromBackend(app: app)
@@ -2657,6 +2721,10 @@ struct RemoteServersView: View {
                             app.showToast(error.localizedDescription)
                         }
                     }
+                } label: {
+                    Text("从后端恢复配置")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
             }
         }
@@ -2734,7 +2802,7 @@ struct RemoteServerFormView: View {
                     Toggle("传完删除本地文件", isOn: $draft.cleanup)
                 }
                 Section {
-                    Button(busy ? "测试中…" : "测试连接") {
+                    Button {
                         busy = true
                         Task {
                             do {
@@ -2747,9 +2815,13 @@ struct RemoteServerFormView: View {
                             }
                             busy = false
                         }
+                    } label: {
+                        Text(busy ? "测试中…" : "测试连接")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .disabled(busy)
-                    Button("保存") {
+                    Button {
                         do {
                             _ = try RemoteServerStore.shared.save(
                                 draftWithPort(),
@@ -2759,6 +2831,10 @@ struct RemoteServerFormView: View {
                         } catch {
                             app.showToast(error.localizedDescription)
                         }
+                    } label: {
+                        Text("保存")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                 }
             }
@@ -2804,20 +2880,32 @@ struct DeviceListView: View {
                     Circle().fill(link.isPolling ? Theme.teal : Color.gray)
                         .frame(width: 10, height: 10)
                 }
-                Button(link.isPolling ? "停止接收指令" : "开始接收指令") {
+                Button {
                     if link.isPolling { link.stopPolling() }
                     else { link.startPolling(app: app) }
+                } label: {
+                    Text(link.isPolling ? "停止接收指令" : "开始接收指令")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-                Button("立即注册 / 心跳") {
+                Button {
                     Task {
                         let ok = await link.register(app: app)
                         await link.refreshDevices(app: app)
                         app.showToast(ok ? "已上报到后端" : (link.lastError ?? "上报失败"))
                     }
+                } label: {
+                    Text("立即注册 / 心跳")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
-                Button("给这台设备改名") {
+                Button {
                     newName = link.deviceName
                     renaming = true
+                } label: {
+                    Text("给这台设备改名")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
             }
             Section("同账号设备") {
@@ -2840,8 +2928,12 @@ struct DeviceListView: View {
                         Circle().fill(device.online ? Theme.teal : Color.gray)
                             .frame(width: 10, height: 10)
                         if device.id != link.deviceId {
-                            Button("移除") { removing = device }
-                                .font(.caption).foregroundColor(.red)
+                            Button { removing = device } label: {
+                                Text("移除").font(.caption)
+                                    .padding(.horizontal, 10).frame(height: 40)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).foregroundColor(.red)
                         }
                     }
                 }
@@ -2860,7 +2952,7 @@ struct DeviceListView: View {
             NavigationView {
                 Form {
                     TextField("设备名", text: $newName)
-                    Button("保存") {
+                    Button {
                         Task {
                             do {
                                 link.setCustomName(newName)
@@ -2872,6 +2964,10 @@ struct DeviceListView: View {
                             }
                             renaming = false
                         }
+                    } label: {
+                        Text("保存")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                 }
                 .navigationTitle("设备改名")
@@ -2903,7 +2999,7 @@ private struct RemoveDeviceSheet: View {
                         .font(.subheadline).foregroundColor(.white.opacity(0.75))
                     TextField("6 位动态码", text: $code)
                         .keyboardType(.numberPad)
-                    Button(busy ? "移除中…" : "确认移除", role: .destructive) {
+                    Button(role: .destructive) {
                         busy = true
                         Task {
                             do {
@@ -2916,6 +3012,10 @@ private struct RemoveDeviceSheet: View {
                             }
                             busy = false
                         }
+                    } label: {
+                        Text(busy ? "移除中…" : "确认移除")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .disabled(busy || code.filter { $0.isNumber }.count != 6)
                 }
@@ -2949,11 +3049,15 @@ struct CastReceiverView: View {
             }
             Text("投屏 · \(command.title) 第\(command.episode)集")
                 .font(.headline).foregroundColor(.white)
-            Button("结束投屏") {
+            Button {
                 player?.pause()
                 DeviceLinkCenter.shared.clearCast()
                 presentationMode.wrappedValue.dismiss()
+            } label: {
+                Text("结束投屏").padding(.horizontal, 18).frame(height: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
             .foregroundColor(Theme.teal)
             Spacer()
         }
@@ -3031,8 +3135,12 @@ struct UpdateCheckView: View {
                 if let error = center.lastError {
                     Text(error).font(.caption).foregroundColor(.orange)
                 }
-                Button(center.checking ? "检查中…" : "检查更新") {
+                Button {
                     Task { _ = await center.check(app: app, manual: true) }
+                } label: {
+                    Text(center.checking ? "检查中…" : "检查更新")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 .disabled(center.checking)
             }
@@ -3043,7 +3151,7 @@ struct UpdateCheckView: View {
                         Text("下载中 \(Int(center.downloadProgress * 100))%")
                             .font(.caption).foregroundColor(.white.opacity(0.6))
                     }
-                    Button(center.downloadedIPA == nil ? "下载 IPA 到本机" : "重新下载 IPA") {
+                    Button {
                         Task {
                             do {
                                 _ = try await center.downloadIPA(app: app)
@@ -3052,10 +3160,18 @@ struct UpdateCheckView: View {
                                 app.showToast(error.localizedDescription)
                             }
                         }
+                    } label: {
+                        Text(center.downloadedIPA == nil ? "下载 IPA 到本机" : "重新下载 IPA")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                     .disabled(center.downloading)
                     if let ipa = center.downloadedIPA {
-                        Button("分享 / 保存到「文件」") { sharingIPA = ipa }
+                        Button { sharingIPA = ipa } label: {
+                            Text("分享 / 保存到「文件」")
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
                     }
                     Text(UpdateCenter.reinstallNote)
                         .font(.caption).foregroundColor(.white.opacity(0.55))
@@ -3064,11 +3180,15 @@ struct UpdateCheckView: View {
             Section("资源更新") {
                 Text(UpdateCenter.hotUpdateNote)
                     .font(.caption).foregroundColor(.white.opacity(0.55))
-                Button("重新拉取后端源列表") {
+                Button {
                     Task {
                         await center.refreshRemoteConfig(app: app)
                         app.showToast("已同步后端配置")
                     }
+                } label: {
+                    Text("重新拉取后端源列表")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
                 }
                 if let note = center.remoteConfigNote {
                     Text(note).font(.caption).foregroundColor(Theme.teal)
