@@ -74,7 +74,7 @@ public final class LocalPlayerActivity extends Activity {
     private String auth = "";
     private String title = "";
     private float manualSpeed = 1f;
-    private static final float[] SPEEDS = {0.75f, 1f, 1.25f, 1.5f, 2f, 3f};
+    private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f};
 
     // ---- 竖滑切集手势 ----
     private static final int GESTURE_PENDING = 0, GESTURE_VERTICAL = 2;

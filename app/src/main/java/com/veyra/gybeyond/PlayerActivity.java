@@ -286,7 +286,7 @@ public final class PlayerActivity extends Activity {
     private static final int GESTURE_VERTICAL = 1;
     private static final int GESTURE_HORIZONTAL = 2;
     private static final int GESTURE_HOLD = 3;
-    private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 2f, 3f};
+    private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f, 3f};
     private float manualSpeed = 1f;
     private boolean speedLocked;
     private boolean speedHoldActive;
@@ -928,11 +928,10 @@ public final class PlayerActivity extends Activity {
         speedIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         speedIcon.setImageResource(R.drawable.player_speed_1);
         /* 倍速状态图标（Gy 图标包 0.5/1/1.5/2 四档）是横排文字图，
-           320x192 宽画布、字高与整行图标同级；图标盒按画布比例加宽，
-           否则方盒里字会被压得比邻居小一截。包内没有的档位
-           （0.75/1.25/3）用同式白字兜底，功能不删。 */
+           384x144 宽画布、字高与整行图标同级；图标盒按画布比例加宽，
+           否则方盒里字会被压得比邻居小一截。七档同字体同字高同笔画。 */
         FrameLayout.LayoutParams speedIconParams = new FrameLayout.LayoutParams(
-                dp(padMode ? 57 : 48), dp(padMode ? 34 : 32), Gravity.CENTER);
+                dp(padMode ? 72 : 64), dp(padMode ? 27 : 24), Gravity.CENTER);
         speedTrigger.addView(speedIcon, speedIconParams);
         speedValue = label("1×", 15, Color.WHITE);
         speedValue.setTypeface(null, Typeface.BOLD);
@@ -980,7 +979,7 @@ public final class PlayerActivity extends Activity {
             if (child instanceof ImageButton) child.setPadding(dp(2), dp(2), dp(2), dp(2));
         }
         /* 按钮少了底栏就跟着收短：固定槽位 + 整条居中收成胶囊，
-           不再弹性均分摊满通栏超出画面（Pad 52dp、手机 38dp+倍速 48dp，
+           不再弹性均分摊满通栏超出画面（Pad 52dp、手机 37dp+倍速 64dp，
            手机 8 颗共约 330dp，竖屏窄机也放得下不超画面）。 */
         buttons.setGravity(Gravity.CENTER);
         buttons.setPadding(dp(8), 0, dp(8), 0);
@@ -989,7 +988,7 @@ public final class PlayerActivity extends Activity {
             LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) child.getLayoutParams();
             /* 倍速槽加宽装横排文字图，字高才能与整行一样大 */
             if (params.weight > 0) params.width = dp(child == speedTrigger
-                    ? (padMode ? 62 : 48) : (padMode ? 52 : 38));
+                    ? (padMode ? 72 : 64) : (padMode ? 52 : 37));
             params.weight = 0;
             params.leftMargin = 0;
             child.setLayoutParams(params);
@@ -1078,9 +1077,12 @@ public final class PlayerActivity extends Activity {
     /** 倍速状态图标资源；包内没有的档位返回 0，走文字兜底。 */
     private static int speedIconResource(float speed) {
         if (Math.abs(speed - 0.5f) < .01f) return R.drawable.player_speed_0_5;
+        if (Math.abs(speed - 0.75f) < .01f) return R.drawable.player_speed_0_75;
         if (Math.abs(speed - 1f) < .01f) return R.drawable.player_speed_1;
+        if (Math.abs(speed - 1.25f) < .01f) return R.drawable.player_speed_1_25;
         if (Math.abs(speed - 1.5f) < .01f) return R.drawable.player_speed_1_5;
         if (Math.abs(speed - 2f) < .01f) return R.drawable.player_speed_2;
+        if (Math.abs(speed - 3f) < .01f) return R.drawable.player_speed_3;
         return 0;
     }
 
@@ -2559,6 +2561,12 @@ public final class PlayerActivity extends Activity {
         }
         if (seekBar != null) ((View) seekBar.getParent()).setVisibility(View.VISIBLE);
         if (timeText != null) timeText.setVisibility(View.VISIBLE);
+        /* 仅手机竖屏去掉全屏钮；横屏保留退出全屏，Pad/TV 不受影响。 */
+        if (fullscreenButton != null && !tvMode) {
+            boolean landscape = getResources().getConfiguration().orientation
+                    == Configuration.ORIENTATION_LANDSCAPE;
+            fullscreenButton.setVisibility(landscape ? View.VISIBLE : View.GONE);
+        }
         updateTitleVisibility();
     }
 
@@ -3196,8 +3204,8 @@ public final class PlayerActivity extends Activity {
                 default: res = R.drawable.player_comment; break;
             }
             if (res != 0) {
-                /* 倍速横排文字图按 320x192 画布比例加宽，字高与整行一样大 */
-                int width = kind == 2 ? Math.round(73 * u) : size;
+                /* 倍速横排文字图按 384x144 画布比例加宽，字高与整行一样大 */
+                int width = kind == 2 ? Math.round(117 * u) : size;
                 android.graphics.Bitmap bmp = iconBitmap(res, width, size);
                 float x = cx - width / 2f, y = cy - size / 2f;
                 canvas.drawBitmap(bmp, x, y, null);
@@ -3244,7 +3252,7 @@ public final class PlayerActivity extends Activity {
             item.setContentDescription(descriptions[i]);
             item.setClickable(true);
             item.setOnClickListener(v -> tvBarAction(index));
-            LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(dp(84), dp(60));
+            LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(dp(i == 2 ? 124 : 84), dp(60));
             itemParams.setMargins(dp(4), 0, dp(4), 0);
             tvBar.addView(item, itemParams);
             tvBarItems.add(item);
@@ -3348,7 +3356,7 @@ public final class PlayerActivity extends Activity {
                 showTvEpisodes();
                 break;
             case 2: {
-                float[] speeds = {1f, 1.25f, 1.5f, 2f, .75f};
+                float[] speeds = {1f, 1.25f, 1.5f, 2f, 3f, .5f, .75f};
                 int at = 0;
                 for (int i = 0; i < speeds.length; i++) if (Math.abs(speeds[i] - manualSpeed) < .01f) at = i;
                 manualSpeed = speeds[(at + 1) % speeds.length];
