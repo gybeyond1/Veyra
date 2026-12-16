@@ -821,8 +821,8 @@ struct PlayerView: View {
         } label: {
             Image(name)
                 .resizable().scaledToFit()
-                .frame(width: wide ? 52 : 30, height: 30)
-                .frame(width: wide ? 56 : 44, height: 52)
+                .frame(width: wide ? 69 : 30, height: wide ? 26 : 30)
+                .frame(width: wide ? 73 : 44, height: 52)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -831,9 +831,12 @@ struct PlayerView: View {
     private var speedIconName: String? {
         switch controller.rate {
         case 0.5: return "player_speed_0_5"
+        case 0.75: return "player_speed_0_75"
         case 1.0: return "player_speed_1"
+        case 1.25: return "player_speed_1_25"
         case 1.5: return "player_speed_1_5"
         case 2.0: return "player_speed_2"
+        case 3.0: return "player_speed_3"
         default: return nil
         }
     }
@@ -890,7 +893,7 @@ struct PlayerView: View {
         case .speed:
             bottomSheet(title: "播放速度") {
                 HStack(spacing: 4) {
-                    ForEach([0.5, 0.75, 1.0, 1.25, 2.0, 3.0] as [Float], id: \.self) { r in
+                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0] as [Float], id: \.self) { r in
                         Button {
                             controller.setRate(r)
                             panel = nil
