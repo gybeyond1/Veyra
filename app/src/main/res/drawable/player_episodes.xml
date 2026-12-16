@@ -1,0 +1,8 @@
+<!-- 图标来自 Gy 提供的图标包 选集.xml，统一规格:24视口/内容最大边18/纯白 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <group android:scaleX="0.9231" android:scaleY="0.9231" android:translateX="2.7692" android:translateY="4.6154">
+    <path android:fillColor="#FFFFFFFF" android:fillType="evenOdd" android:pathData="M1,0.25C0.5858,0.25 0.25,0.5858 0.25,1C0.25,1.4142 0.5858,1.75 1,1.75H19C19.4142,1.75 19.75,1.4142 19.75,1C19.75,0.5858 19.4142,0.25 19,0.25H1ZM1,7.25C0.5858,7.25 0.25,7.5858 0.25,8C0.25,8.4142 0.5858,8.75 1,8.75H19C19.4142,8.75 19.75,8.4142 19.75,8C19.75,7.5858 19.4142,7.25 19,7.25H1ZM0.25,15C0.25,14.5858 0.5858,14.25 1,14.25H13C13.4142,14.25 13.75,14.5858 13.75,15C13.75,15.4142 13.4142,15.75 13,15.75H1C0.5858,15.75 0.25,15.4142 0.25,15ZM17.25,11C16.426,10.382 15.25,10.9699 15.25,12V16C15.25,17.0301 16.426,17.618 17.25,17L19.9167,15C20.5833,14.5 20.5833,13.5 19.9167,13L17.25,11Z" />
+    </group>
+</vector>

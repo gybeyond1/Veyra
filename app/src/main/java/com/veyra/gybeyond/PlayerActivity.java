@@ -12,7 +12,12 @@ import android.graphics.Rect;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -48,6 +53,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 
+import androidx.core.graphics.PathParser;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.C;
@@ -163,12 +169,9 @@ public final class PlayerActivity extends Activity {
     private ProgressBar previewLoading;
     private TextView previewTime;
     private TextView previewHint;
-    private ImageButton volumeButton;
     private ImageButton fullscreenButton;
     private ImageButton castButton;
-    /* Pad 控件重做（bug7）：下一集按钮要能按 PAD 门控隐藏（改上下滑切集），
-       画中画按钮只在 Pad 创建；上下滑切集的集数提示牌也只在 Pad 用。 */
-    private ImageButton nextButton;
+    /* 画中画按钮只在 Pad 创建；上下滑切集的集数提示牌也只在 Pad 用。 */
     private ImageButton pipButton;
     private TextView padEpisodeHint;
     private boolean pipActive;
@@ -212,11 +215,14 @@ public final class PlayerActivity extends Activity {
     /* 投屏设备面板：跟选集同一套皮（深色圆角、贴右下角、点空白收起） */
     private LinearLayout castPanel;
     private View castScrim;
-    private TextView episodeTrigger;
-    private TextView speedTrigger;
+    private ImageButton episodeTrigger;
+    private FrameLayout speedTrigger;
+    private ImageView speedIcon;
+    private TextView speedValue;
     /* ---- 电视端：暂停后的控件条 / 分组选集面板（遥控器专用，手机端不创建） ---- */
     private LinearLayout tvBar;
-    private final java.util.List<TextView> tvBarItems = new java.util.ArrayList<>();
+    private final java.util.List<TvBarItem> tvBarItems = new java.util.ArrayList<>();
+    private TextView tvTime;
     private int tvBarIndex;
     private boolean tvBarShown;
     private FrameLayout tvEpPanel;
@@ -356,9 +362,6 @@ public final class PlayerActivity extends Activity {
        手机包里不会留下电视那半边代码，电视包里也不会留下手机那半边。 */
     private static final boolean tvMode = BuildConfig.TV;
     private boolean tvInfoShown;
-    /* 控件条唤出时右上角常驻的「当前 / 总长」，控件条收起就一起消失。
-       以前是用 toast 在顶部弹一下，左右快进每按一次弹一次，很吵。 */
-    private TextView tvClock;
     private android.app.Dialog exitDialog;
     private final Runnable hideTvInfo = () -> {
         if (!tvInfoShown) return;
@@ -378,8 +381,9 @@ public final class PlayerActivity extends Activity {
                     danmakuView.setPosition(position);
                     maybeFetchDanmaku(position);
                 }
-                if (tvClock != null && tvClock.getVisibility() == View.VISIBLE) {
-                    tvClock.setText(clock(position) + " / " + clock(duration));
+                if (tvBarShown) paintTvBar();
+                if (tvTime != null && tvTime.getVisibility() == View.VISIBLE) {
+                    tvTime.setText(clock(position) + " / " + clock(duration));
                 }
                 if (System.currentTimeMillis() - lastSaved > 5000) saveProgress(false);
                 maybePrepareNext();
@@ -630,15 +634,15 @@ public final class PlayerActivity extends Activity {
         if (size.width > 0 && size.height > 0) {
             videoLandscape = (double) size.width * size.pixelWidthHeightRatio >= size.height;
             if (fullscreenMode) applyFullscreenOrientation();
-            if (padMode) {
+            if (!tvMode) {
                 float aspect = (float) (size.width * size.pixelWidthHeightRatio / size.height);
                 if (aspect > 0.2f && aspect < 5f
                         && Math.abs(aspect - fusionAspect) / fusionAspect > 0.02f) {
                     fusionAspect = aspect;
-                    applyFusionLayout();
+                    if (padMode) applyFusionLayout();
                     /* PiP 里切到不同比例的集：小窗宽高比跟着换 */
                     if (pipActive && Build.VERSION.SDK_INT >= 26) {
-                        try { setPictureInPictureParams(padPipParams()); }
+                        try { setPictureInPictureParams(pipParams()); }
                         catch (Exception ignored) { }
                     }
                 }
@@ -822,16 +826,6 @@ public final class PlayerActivity extends Activity {
         top.addView(title, titleParams);
         /* 弹幕 / 评论不再挂标题栏右上角：它们跟播放/选集一样是「播放操作」，
            统一收进底部控件条，控件收起时一起消失，画面只有一个标题。 */
-        if (tvMode) {
-            /* 标题靠左占满，时间贴右边。只在控件条唤出期间可见 */
-            tvClock = label("", 14, 0xFFD5D0CD);
-            tvClock.setGravity(Gravity.CENTER_VERTICAL);
-            tvClock.setIncludeFontPadding(false);
-            tvClock.setVisibility(View.GONE);
-            LinearLayout.LayoutParams clockParams = new LinearLayout.LayoutParams(-2, -2);
-            clockParams.leftMargin = dp(16);
-            top.addView(tvClock, clockParams);
-        }
         FrameLayout.LayoutParams topParams = new FrameLayout.LayoutParams(-1, dp(tvMode ? 86 : 70), Gravity.TOP);
         topParams.topMargin = dp(24);
         root.addView(top, topParams);
@@ -907,67 +901,71 @@ public final class PlayerActivity extends Activity {
         LinearLayout buttons = new LinearLayout(this);
         buttons.setGravity(Gravity.CENTER_VERTICAL);
         buttons.setPadding(dp(5), 0, dp(5), 0);
-        GradientDrawable remote = background(0x66292720, 12);
+        GradientDrawable remote = background(0x66292720, padMode ? 28 : 26);
         remote.setStroke(dp(1), 0xFF796D53);
         buttons.setBackground(remote);
         buttons.setElevation(dp(12));
+        /* 手机控件照电视 redesign3：纯图标胶囊一排——播放/暂停、选集、倍速、
+           弹幕、评论、投屏、全屏。下一集钮去掉（上下滑/选集切集），
+           音量钮去掉（系统音量键）；Pad 门控显隐逻辑不变，只是图标换统一描边风。 */
         playButton = icon(R.drawable.player_play, "播放或暂停");
         playButton.setBackgroundColor(Color.TRANSPARENT);
         playButton.setOnClickListener(v -> { if (player != null) player.setPlayWhenReady(!player.getPlayWhenReady()); revealControls(); });
         buttons.addView(playButton, flexLp());
-        nextButton = icon(R.drawable.player_next, "下一集");
-        nextButton.setBackgroundColor(Color.TRANSPARENT);
-        nextButton.setOnClickListener(v -> { Selection item = adjacent(1); if (item != null) animateSwitch(item, 1); else toast("已经是最后一集"); });
-        LinearLayout.LayoutParams nextParams = flexLp();
-        nextParams.leftMargin = dp(1);
-        buttons.addView(nextButton, nextParams);
-        volumeButton = icon(R.drawable.player_volume, "静音");
-        volumeButton.setBackgroundColor(Color.TRANSPARENT);
-        volumeButton.setOnClickListener(v -> {
-            if (player == null) return;
-            boolean mute = player.getVolume() > 0;
-            player.setVolume(mute ? 0 : 1f);
-            volumeButton.setImageResource(mute ? R.drawable.player_mute : R.drawable.player_volume);
-        });
-        buttons.addView(volumeButton, new LinearLayout.LayoutParams(dp(34), dp(38)));
-        /* 竖屏也只排一排：选集 / 倍速 / 收藏 / 弹幕 / 评论 紧跟时间，投屏和全屏收在右端。
-           以前拆两排是因为 360dp 宽按死尺寸加起来 430dp 放不下；现在图标按钮改成
-           弹性宽度（weight=1），窄屏自动均分收窄，不会再被挤出屏幕，也不用第二排。 */
-        episodeTrigger = label("选集", 13, 0xFFF5D782);
-        episodeTrigger.setGravity(Gravity.CENTER);
+        episodeTrigger = icon(R.drawable.player_episodes, "选集");
+        episodeTrigger.setColorFilter(null);
         episodeTrigger.setBackgroundColor(Color.TRANSPARENT);
         episodeTrigger.setOnClickListener(v -> showEpisodes());
-        buttons.addView(episodeTrigger, new LinearLayout.LayoutParams(dp(40), dp(38)));
-        speedTrigger = label("1×", 12, 0xFFF5D782);
-        speedTrigger.setGravity(Gravity.CENTER);
-        speedTrigger.setBackgroundColor(Color.TRANSPARENT);
+        buttons.addView(episodeTrigger, flexLp());
+        speedTrigger = new FrameLayout(this);
         speedTrigger.setContentDescription("播放倍速");
+        speedTrigger.setClickable(true);
+        speedIcon = new ImageView(this);
+        speedIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        speedIcon.setImageResource(R.drawable.player_speed_1);
+        /* 倍速状态图标（Gy 图标包 0.5/1/1.5/2 四档）是横排文字图，
+           320x192 宽画布、字高与整行图标同级；图标盒按画布比例加宽，
+           否则方盒里字会被压得比邻居小一截。包内没有的档位
+           （0.75/1.25/3）用同式白字兜底，功能不删。 */
+        FrameLayout.LayoutParams speedIconParams = new FrameLayout.LayoutParams(
+                dp(padMode ? 57 : 54), dp(padMode ? 34 : 32), Gravity.CENTER);
+        speedTrigger.addView(speedIcon, speedIconParams);
+        speedValue = label("1×", 15, Color.WHITE);
+        speedValue.setTypeface(null, Typeface.BOLD);
+        speedValue.setGravity(Gravity.CENTER);
+        speedValue.setIncludeFontPadding(false);
+        FrameLayout.LayoutParams speedValueParams = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
+        speedTrigger.addView(speedValue, speedValueParams);
         speedTrigger.setOnClickListener(v -> showSpeedPanel());
-        buttons.addView(speedTrigger, new LinearLayout.LayoutParams(dp(34), dp(38)));
+        buttons.addView(speedTrigger, flexLp());
         if (!tvMode) {
-            danmakuButton = icon(R.drawable.player_danmaku, "弹幕设置");
+            danmakuButton = icon(danmakuOn ? R.drawable.player_danmaku_on : R.drawable.player_danmaku_off, "弹幕设置");
+            danmakuButton.setColorFilter(null);
             danmakuButton.setBackgroundColor(Color.TRANSPARENT);
             danmakuButton.setOnClickListener(v -> { showDanmakuPanel(); revealControls(); });
             buttons.addView(danmakuButton, flexLp());
             commentButton = icon(R.drawable.player_comment, "本集评论");
+            commentButton.setColorFilter(null);
             commentButton.setBackgroundColor(Color.TRANSPARENT);
             commentButton.setOnClickListener(v -> toggleComments());
             buttons.addView(commentButton, flexLp());
         }
         castButton = icon(R.drawable.player_cast, "投到电视");
+        castButton.setColorFilter(null);
         castButton.setBackgroundColor(Color.TRANSPARENT);
         castButton.setOnClickListener(v -> { showCastDevices(); revealControls(); });
         buttons.addView(castButton, flexLp());
-        if (padMode) {
-            /* Pad 画中画：半屏/全屏都保留（Gy 指定的三颗之一）。
-               manifest 的 supportsPictureInPicture 只在 pad 源集声明，
-               手机/TV 包不进 PiP、按钮也不创建。 */
+        if (!tvMode) {
+            /* 画中画：Pad 半屏/全屏都保留（Gy 指定的三颗之一），手机同套图标加钮。
+               manifest 的 supportsPictureInPicture 在 pad/mobile 源集声明，TV 不进 PiP。 */
             pipButton = icon(R.drawable.player_pip, "画中画");
+            pipButton.setColorFilter(null);
             pipButton.setBackgroundColor(Color.TRANSPARENT);
-            pipButton.setOnClickListener(v -> enterPadPip());
+            pipButton.setOnClickListener(v -> enterPip());
             buttons.addView(pipButton, flexLp());
         }
         fullscreenButton = icon(R.drawable.player_fullscreen, "全屏");
+        fullscreenButton.setColorFilter(null);
         fullscreenButton.setBackgroundColor(Color.TRANSPARENT);
         fullscreenButton.setOnClickListener(v -> setFullscreenMode(!fullscreenMode));
         buttons.addView(fullscreenButton, flexLp());
@@ -978,18 +976,21 @@ public final class PlayerActivity extends Activity {
             if (child instanceof ImageButton) child.setPadding(dp(2), dp(2), dp(2), dp(2));
         }
         /* 按钮少了底栏就跟着收短：固定槽位 + 整条居中收成胶囊，
-           不再弹性均分摊满通栏超出画面（Pad 52dp、手机 42dp，竖屏也放得下）。 */
+           不再弹性均分摊满通栏超出画面（Pad 52dp、手机 38dp+倍速 48dp，
+           手机 8 颗共约 330dp，竖屏窄机也放得下不超画面）。 */
         buttons.setGravity(Gravity.CENTER);
         buttons.setPadding(dp(8), 0, dp(8), 0);
         for (int i = 0; i < buttons.getChildCount(); i++) {
             View child = buttons.getChildAt(i);
             LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) child.getLayoutParams();
-            if (params.weight > 0) params.width = dp(padMode ? 52 : 42);
+            /* 倍速槽加宽装横排文字图，字高才能与整行一样大 */
+            if (params.weight > 0) params.width = dp(child == speedTrigger
+                    ? (padMode ? 62 : 48) : (padMode ? 52 : 38));
             params.weight = 0;
             params.leftMargin = 0;
             child.setLayoutParams(params);
             if (child instanceof ImageButton) {
-                int pad = padMode ? 11 : 8;
+                int pad = padMode ? 10 : 5;
                 child.setPadding(dp(pad), dp(pad), dp(pad), dp(pad));
             }
         }
@@ -1008,8 +1009,9 @@ public final class PlayerActivity extends Activity {
         miniProgress.addView(miniProgressFill, new FrameLayout.LayoutParams(0, -1, Gravity.LEFT));
         // 电视端这条黄条是常显的（也是唯一保留的进度反馈），做粗一点、通栏
         FrameLayout.LayoutParams miniParams = new FrameLayout.LayoutParams(-1, dp(tvMode ? 5 : 3), Gravity.BOTTOM);
-        miniParams.leftMargin = dp(tvMode ? 0 : 5);
-        miniParams.rightMargin = dp(tvMode ? 0 : 5);
+        miniParams.leftMargin = dp(tvMode ? 28 : 5);
+        /* 电视端时间文本在进度条右边，进度条给它让位 */
+        miniParams.rightMargin = dp(tvMode ? 150 : 5);
         miniParams.bottomMargin = collapsedProgressBottomMargin(0);
         root.addView(miniProgress, miniParams);
         buildCommentHost();
@@ -1069,9 +1071,28 @@ public final class PlayerActivity extends Activity {
         return (speed == (int) speed ? String.valueOf((int) speed) : String.valueOf(speed)) + "×";
     }
 
+    /** 倍速状态图标资源；包内没有的档位返回 0，走文字兜底。 */
+    private static int speedIconResource(float speed) {
+        if (Math.abs(speed - 0.5f) < .01f) return R.drawable.player_speed_0_5;
+        if (Math.abs(speed - 1f) < .01f) return R.drawable.player_speed_1;
+        if (Math.abs(speed - 1.5f) < .01f) return R.drawable.player_speed_1_5;
+        if (Math.abs(speed - 2f) < .01f) return R.drawable.player_speed_2;
+        return 0;
+    }
+
     private void applyPlaybackSpeed(float speed) {
         if (player != null) player.setPlaybackSpeed(speed);
-        if (speedTrigger != null) speedTrigger.setText(speedLocked ? "2×锁" : speedLabel(speed));
+        if (speedIcon != null) {
+            int res = speedIconResource(speedLocked ? 2f : speed);
+            speedIcon.setVisibility(res != 0 ? View.VISIBLE : View.GONE);
+            if (res != 0) speedIcon.setImageResource(res);
+            if (speedValue != null) {
+                speedValue.setVisibility(res != 0 && !speedLocked ? View.GONE : View.VISIBLE);
+                speedValue.setText(speedLocked ? "锁" : speedLabel(speed));
+                speedValue.setTextSize(speedLocked ? 10 : 18);
+            }
+        }
+        if (tvBar != null) paintTvBar();
     }
 
     private void closeSpeedPanel() {
@@ -1163,9 +1184,14 @@ public final class PlayerActivity extends Activity {
         if (padMode) pushFusionPlayback();
     }
 
+
+    /* 控件图标统一来自 Gy 图标包：24视口/192画布、内容最大边75%、纯白居中；
+       弹幕开=「弹」字图、关=关闭弹幕矢量，倍速 0.5/1/1.5/2 四档状态图，
+       手机/Pad/TV 共用同一批 drawable 资源。 */
     private void updateDanmakuButton() {
         if (danmakuButton == null) return;
-        danmakuButton.setColorFilter(danmakuOn ? Color.WHITE : 0xFF7C8087);
+        danmakuButton.setColorFilter(null);
+        danmakuButton.setImageResource(danmakuOn ? R.drawable.player_danmaku_on : R.drawable.player_danmaku_off);
         danmakuButton.setContentDescription(danmakuOn ? "弹幕设置（已开启）" : "弹幕设置（已关闭）");
     }
 
@@ -2472,7 +2498,6 @@ public final class PlayerActivity extends Activity {
         root.addView(panel, params);
         episodePanel = panel;
         episodesOpen = true;
-        episodeTrigger.setText("收起");
         panel.setPivotX(dp(286));
         panel.setPivotY(dp(380));
         panel.setAlpha(0);
@@ -2493,7 +2518,6 @@ public final class PlayerActivity extends Activity {
             root.removeView(episodeScrim);
             episodeScrim = null;
         }
-        episodeTrigger.setText("选集");
         closing.animate().alpha(0).scaleX(.72f).scaleY(.12f).translationY(dp(10)).setDuration(220)
                 .withEndAction(() -> root.removeView(closing)).start();
         revealControls();
@@ -2501,7 +2525,7 @@ public final class PlayerActivity extends Activity {
 
     /** 图标按钮的弹性位：竖屏窄的时候一起收窄，横屏富余的时候一起摊开。 */
     private LinearLayout.LayoutParams flexLp() {
-        return new LinearLayout.LayoutParams(0, dp(34), 1f);
+        return new LinearLayout.LayoutParams(0, dp(padMode ? 52 : 42), 1f);
     }
 
     /** 竖屏、横屏都只有一排控件，这里只切横屏专属的进度/音量，不再搬动按钮。 */
@@ -2521,8 +2545,6 @@ public final class PlayerActivity extends Activity {
                没有右栏了，选集/评论/弹幕必须在舞台上能找到。 */
             boolean expanded = fullscreenMode || fusionFallback;
             if (seekBar != null) ((View) seekBar.getParent()).setVisibility(View.GONE);
-            if (volumeButton != null) volumeButton.setVisibility(View.GONE);
-            if (nextButton != null) nextButton.setVisibility(View.GONE);
             if (speedTrigger != null) speedTrigger.setVisibility(View.GONE);
             if (timeText != null) timeText.setVisibility(View.GONE);
             if (episodeTrigger != null) episodeTrigger.setVisibility(expanded ? View.VISIBLE : View.GONE);
@@ -2531,8 +2553,6 @@ public final class PlayerActivity extends Activity {
             updateTitleVisibility();
             return;
         }
-        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
-        if (volumeButton != null) volumeButton.setVisibility(landscape ? View.VISIBLE : View.GONE);
         if (seekBar != null) ((View) seekBar.getParent()).setVisibility(View.VISIBLE);
         if (timeText != null) timeText.setVisibility(View.VISIBLE);
         updateTitleVisibility();
@@ -2976,10 +2996,10 @@ public final class PlayerActivity extends Activity {
     }
 
     @Override protected void onPause() {
-        /* Pad 画中画：进 PiP 也会走 onPause，但小窗里要继续播——
+        /* 画中画（Pad/手机）：进 PiP 也会走 onPause，但小窗里要继续播——
            只存进度，不暂停播放器/弹幕/融合页。pipActive 在点按钮时已置位，
            isInPictureInPictureMode 兜系统侧触发的情形。 */
-        boolean inPip = padMode && (pipActive
+        boolean inPip = !tvMode && (pipActive
                 || (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode()));
         foreground = inPip;
         if (padMode && fusionWeb != null && !inPip) fusionWeb.onPause();
@@ -3014,14 +3034,14 @@ public final class PlayerActivity extends Activity {
         maybePrepareNext();
     }
 
-    /* ================= Pad 画中画 =================
-       只在 Pad 包启用：manifest supportsPictureInPicture 只写在 pad 源集，
-       按钮只在 padMode 创建，下面所有分支手机/TV 都折掉。
-       进 PiP 时舞台撑满小窗、融合 WebView 藏起（applyFusionLayout 按
-       pipActive 走全屏同款几何）；点小窗回前台后按原融合/全屏状态复原。
+    /* ================= 画中画（Pad/手机） =================
+       manifest supportsPictureInPicture 写在 pad/mobile 源集，TV 不进 PiP。
+       Pad 进 PiP 时舞台撑满小窗、融合 WebView 藏起（applyFusionLayout 按
+       pipActive 走全屏同款几何）；手机小窗只留画面。点小窗回前台后按原
+       融合/全屏状态复原。
        不做 onUserLeaveHint 自动进 PiP：Gy 只要求按钮触发，按 Home 就该回桌面。 */
-    private void enterPadPip() {
-        if (!padMode || pipActive) return;
+    private void enterPip() {
+        if (tvMode || pipActive) return;
         if (Build.VERSION.SDK_INT < 26
                 || !getPackageManager().hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
             toast("这台设备不支持画中画");
@@ -3036,7 +3056,7 @@ public final class PlayerActivity extends Activity {
         if (padEpisodeHint != null) padEpisodeHint.setVisibility(View.GONE);
         pipActive = true;
         try {
-            enterPictureInPictureMode(padPipParams());
+            enterPictureInPictureMode(pipParams());
         } catch (Exception error) {
             pipActive = false;
             Log.w("HuangGuoPlayback", "enter PiP failed", error);
@@ -3044,7 +3064,7 @@ public final class PlayerActivity extends Activity {
         }
     }
 
-    private PictureInPictureParams padPipParams() {
+    private PictureInPictureParams pipParams() {
         /* PiP 宽高比系统限制约 1:2.39 ~ 2.39:1，竖屏短剧 9:16 在限内；
            极端比例钳到边界，画面 FIT 居中不裁切。 */
         float aspect = Math.max(0.42f, Math.min(2.38f, fusionAspect));
@@ -3059,7 +3079,7 @@ public final class PlayerActivity extends Activity {
 
     @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration configuration) {
         super.onPictureInPictureModeChanged(inPip, configuration);
-        if (!padMode) return;
+        if (tvMode) return;
         pipActive = inPip;
         if (inPip) {
             /* 小窗只留画面：控件/标题/中心钮全收，舞台撑满（applyFusionLayout） */
@@ -3129,50 +3149,135 @@ public final class PlayerActivity extends Activity {
        播放中方向键仍是「左右拖进度 / 上下切集」，不弹控件；
        一旦暂停，方向键改为在控件条里走，确定键执行。 */
 
-    private static final String[] TV_BAR_LABELS = {
-            "播放/暂停", "上一集", "下一集", "选集", "倍速", "弹幕", "评论"
-    };
+    /* 电视控件 redesign3（Gy 拍板）：5 项纯图标胶囊——播放/暂停、选集、
+       倍速（仪表盘+数值）、弹幕、评论。上一集/下一集去掉，上下键/频道键切集保留；
+       无字体标签；焦点不要框框（Gy 2026-12-16）：选中整体放大+加粗+提亮，
+       未选中带一点透明。 */
+    private final class TvBarItem extends View {
+        final int kind;
+        boolean focused;
+        boolean playing;
+        boolean danmaku;
+        float speed = 1f;
+        boolean locked;
+        private final java.util.Map<Integer, android.graphics.Bitmap> cache = new java.util.HashMap<>();
+        TvBarItem(int kind) { super(PlayerActivity.this); this.kind = kind; }
+        /** 与手机同源图标资源画到电视条：统一规格/纯白，焦点态也保持白色。 */
+        private android.graphics.Bitmap iconBitmap(int res, int widthPx, int heightPx) {
+            int key = res;
+            android.graphics.Bitmap bmp = cache.get(key);
+            if (bmp != null) return bmp;
+            android.graphics.drawable.Drawable d = getResources().getDrawable(res, null).mutate();
+            d.setTint(Color.WHITE);
+            bmp = android.graphics.Bitmap.createBitmap(widthPx, heightPx, android.graphics.Bitmap.Config.ARGB_8888);
+            Canvas c = new Canvas(bmp);
+            d.setBounds(0, 0, widthPx, heightPx);
+            d.draw(c);
+            cache.put(key, bmp);
+            return bmp;
+        }
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float u = getResources().getDisplayMetrics().density;
+            float cx = getWidth() / 2f;
+            float cy = getHeight() / 2f;
+            int main = Color.WHITE;
+            int size = Math.round(44 * u);
+            int res;
+            switch (kind) {
+                case 0: res = playing ? R.drawable.player_pause : R.drawable.player_play; break;
+                case 1: res = R.drawable.player_episodes; break;
+                case 2: res = speedIconResource(locked ? 2f : speed); break;
+                case 3: res = danmaku ? R.drawable.player_danmaku_on : R.drawable.player_danmaku_off; break;
+                default: res = R.drawable.player_comment; break;
+            }
+            if (res != 0) {
+                /* 倍速横排文字图按 320x192 画布比例加宽，字高与整行一样大 */
+                int width = kind == 2 ? Math.round(73 * u) : size;
+                android.graphics.Bitmap bmp = iconBitmap(res, width, size);
+                float x = cx - width / 2f, y = cy - size / 2f;
+                canvas.drawBitmap(bmp, x, y, null);
+                if (focused) {
+                    /* 选中加粗：同图四向微偏移叠画一遍，笔画变粗又不糊形 */
+                    float o = 0.8f * u;
+                    canvas.drawBitmap(bmp, x - o, y, null);
+                    canvas.drawBitmap(bmp, x + o, y, null);
+                    canvas.drawBitmap(bmp, x, y - o, null);
+                    canvas.drawBitmap(bmp, x, y + o, null);
+                }
+            }
+            if (kind == 2 && (res == 0 || locked)) {
+                Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+                text.setColor(main);
+                text.setTypeface(Typeface.DEFAULT_BOLD);
+                text.setTextAlign(Paint.Align.CENTER);
+                if (locked) {
+                    text.setTextSize(11 * u);
+                    canvas.drawText("锁", cx, cy + 20 * u, text);
+                } else {
+                    text.setTextSize(20 * u);
+                    Paint.FontMetrics fm = text.getFontMetrics();
+                    canvas.drawText(speedLabel(speed), cx, cy - (fm.ascent + fm.descent) / 2f, text);
+                }
+            }
+        }
+    }
 
     private void buildTvBar() {
         if (!tvMode || tvBar != null) return;
         tvBar = new LinearLayout(this);
         tvBar.setOrientation(LinearLayout.HORIZONTAL);
         tvBar.setGravity(Gravity.CENTER);
-        tvBar.setPadding(dp(20), dp(16), dp(20), dp(12));
-        /* 贴底一条渐隐黑带，六个控件一字排开、均分宽度。
-           以前是一块浮在画面下部的圆角卡片，两行八颗按钮，既挡画面又像设置面板。 */
-        tvBar.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
-                new int[]{0x80000000, 0x38000000, 0x00000000}));
-        for (int i = 0; i < TV_BAR_LABELS.length; i++) {
+        tvBar.setPadding(dp(16), dp(8), dp(16), dp(8));
+        GradientDrawable capsule = background(0x66292720, 38);
+        capsule.setStroke(dp(1), 0xFF796D53);
+        tvBar.setBackground(capsule);
+        tvBar.setElevation(dp(12));
+        String[] descriptions = {"播放或暂停", "选集", "播放倍速", "弹幕设置", "本集评论"};
+        for (int i = 0; i < descriptions.length; i++) {
             final int index = i;
-            TextView item = label(TV_BAR_LABELS[i], 16, Color.WHITE);
-            item.setGravity(Gravity.CENTER);
-            item.setTypeface(null, Typeface.BOLD);
+            TvBarItem item = new TvBarItem(i);
+            item.setContentDescription(descriptions[i]);
             item.setClickable(true);
             item.setOnClickListener(v -> tvBarAction(index));
-            LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(dp(104), dp(50));
-            itemParams.setMargins(dp(6), 0, dp(6), 0);
+            LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(dp(84), dp(60));
+            itemParams.setMargins(dp(4), 0, dp(4), 0);
             tvBar.addView(item, itemParams);
             tvBarItems.add(item);
         }
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        params.bottomMargin = navigationInsetBottom + dp(22);
+        params.bottomMargin = navigationInsetBottom + dp(46);
         root.addView(tvBar, params);
         tvBar.setVisibility(View.GONE);
+        /* 时间文本放进度条右边，只在控件条唤出期间可见 */
+        tvTime = label("", 15, Color.WHITE);
+        tvTime.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        tvTime.setIncludeFontPadding(false);
+        tvTime.setVisibility(View.GONE);
+        FrameLayout.LayoutParams timeParams = new FrameLayout.LayoutParams(dp(122), dp(24),
+                Gravity.BOTTOM | Gravity.RIGHT);
+        timeParams.rightMargin = dp(28);
+        timeParams.bottomMargin = dp(8);
+        root.addView(tvTime, timeParams);
         paintTvBar();
     }
 
     private void paintTvBar() {
         for (int i = 0; i < tvBarItems.size(); i++) {
-            TextView item = tvBarItems.get(i);
+            TvBarItem item = tvBarItems.get(i);
             boolean on = i == tvBarIndex;
-            item.setBackground(background(on ? 0xFFFFFFFF : 0x00FFFFFF, 10));
-            item.setTextColor(on ? 0xFF14181D : 0xFFF2F3F5);
-            item.setScaleX(on ? 1.05f : 1f);
-            item.setScaleY(on ? 1.05f : 1f);
+            item.focused = on;
+            item.playing = player != null && player.isPlaying();
+            item.danmaku = danmakuOn;
+            item.speed = manualSpeed;
+            item.locked = speedLocked;
+            /* 选中不要框：整体变大+加粗（onDraw 叠画）+全亮，未选中带一点透明 */
+            item.setBackground(null);
+            item.setAlpha(on ? 1f : 0.55f);
+            item.setScaleX(on ? 1.18f : 1f);
+            item.setScaleY(on ? 1.18f : 1f);
+            item.invalidate();
         }
-        if (tvBarItems.size() > 4) tvBarItems.get(4).setText("倍速 " + speedLabel(manualSpeed));
-        if (tvBarItems.size() > 5) tvBarItems.get(5).setText(danmakuOn ? "弹幕" : "弹幕 关");
     }
 
     private void showTvBar() {
@@ -3194,11 +3299,10 @@ public final class PlayerActivity extends Activity {
         if (centerToggle != null && player != null && !player.isPlaying()) {
             centerToggle.setVisibility(View.VISIBLE);
         }
-        /* 顶部时间常驻：控件条在的时候就一直显示，别用 toast 一下一下地弹 */
-        if (tvClock != null) {
-            tvClock.setText(player != null && player.getDuration() > 0
+        if (tvTime != null) {
+            tvTime.setText(player != null && player.getDuration() > 0
                     ? clock(player.getCurrentPosition()) + " / " + clock(player.getDuration()) : "");
-            tvClock.setVisibility(View.VISIBLE);
+            tvTime.setVisibility(View.VISIBLE);
         }
         tvInfoShown = true;
         handler.removeCallbacks(hideTvInfo);
@@ -3223,7 +3327,7 @@ public final class PlayerActivity extends Activity {
         if (tvBar != null) tvBar.setVisibility(View.GONE);
         if (miniProgress != null) miniProgress.setVisibility(View.GONE);
         if (centerToggle != null) centerToggle.setVisibility(View.GONE);
-        if (tvClock != null) tvClock.setVisibility(View.GONE);
+        if (tvTime != null) tvTime.setVisibility(View.GONE);
         tvInfoShown = false;
         handler.removeCallbacks(hideTvInfo);
         updateTitleVisibility();
@@ -3234,17 +3338,12 @@ public final class PlayerActivity extends Activity {
         switch (index) {
             case 0:
                 tvTogglePlay();
+                paintTvBar();
                 break;
             case 1:
-                tvSwitchEpisode(-1);
-                break;
-            case 2:
-                tvSwitchEpisode(1);
-                break;
-            case 3:
                 showTvEpisodes();
                 break;
-            case 4: {
+            case 2: {
                 float[] speeds = {1f, 1.25f, 1.5f, 2f, .75f};
                 int at = 0;
                 for (int i = 0; i < speeds.length; i++) if (Math.abs(speeds[i] - manualSpeed) < .01f) at = i;
@@ -3254,12 +3353,12 @@ public final class PlayerActivity extends Activity {
                 showTvInfo();
                 break;
             }
-            case 5:
+            case 3:
                 /* 面板开在控件条上面会打架：先收条，再弹板 */
                 hideTvBar();
                 showDanmakuPanel();
                 break;
-            case 6:
+            case 4:
                 hideTvBar();
                 toggleComments();
                 break;

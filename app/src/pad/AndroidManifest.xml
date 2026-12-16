@@ -28,8 +28,7 @@
              重建 Activity、播放从进度点重起。Pad 覆盖 configChanges 后自己重排舞台
              （onConfigurationChanged → applyFusionLayout），播放不中断。
              只覆盖这一个属性，其余声明仍合并 main 的。 -->
-        <!-- supportsPictureInPicture 只在 Pad 声明：手机/TV 包 PlayerActivity
-             仍是 main 那份声明，不进 PiP。configChanges 已含 PiP 进出会变的
+        <!-- supportsPictureInPicture 在 Pad/手机声明（TV 不进 PiP）。configChanges 已含 PiP 进出会变的
              screenSize/smallestScreenSize/screenLayout/orientation，不重建。 -->
         <activity
             android:name=".PlayerActivity"
