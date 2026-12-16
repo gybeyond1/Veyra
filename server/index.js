@@ -634,6 +634,16 @@ app.get('/api/web/hongguo/search', async (req, res) => {
         const seen = new Set((data.items || []).map(it => String(it.id)));
         for (const it of extra) {
           if (seen.has(String(it.id))) continue;
+          /* App 搜索补充项封面字段/形态不一（空、相对 uri、签名 HEIC），统一归一，
+             否则相关作品墙全是首字占位 */
+          let cov = it.cover || it.series_cover || it.cover_url || it.thumb_url || it.poster || it.image || it.cover_uri || it.thumb_uri || '';
+          if (cov && typeof cov === 'object') cov = cov.url || cov.uri || (Array.isArray(cov.url_list) ? cov.url_list[0] : '') || '';
+          cov = String(cov || '').trim().replace(/\\\//g, '/');
+          if (cov && !/^https?:\/\//i.test(cov)) {
+            if (/^\/\//.test(cov)) cov = 'https:' + cov;
+            else if (/novel-pic\//.test(cov)) cov = 'https://p3-novel.byteimg.com/' + cov.replace(/^\/+/, '');
+          }
+          it.cover = cov.replace(/^http:\/\//i, 'https://');
           seen.add(String(it.id));
           data.items.push(it);
         }
@@ -786,7 +796,7 @@ app.get('/api/web/hongguo/cover', (req, res) => {
   };
   const headers = {
     'User-Agent': 'Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
-    'Referer': 'https://hongguoduanju.com/', 'Accept': 'image/avif,image/webp,image/*,*/*;q=0.8',
+    'Referer': 'https://hongguoduanju.com/', 'Accept': 'image/webp,image/jpeg,image/png,image/*,*/*;q=0.8',
   };
   const normalized = normalizeCoverTarget(target);
   const attempt = (url, isRetry) => coverFetchOnce(url, headers, (err, result) => {
@@ -797,8 +807,9 @@ app.get('/api/web/hongguo/cover', (req, res) => {
       return fail(err ? String(err.message || err) : '图床返回 ' + (result && result.status));
     }
     const body = result.body;
+    const brand = body.length > 12 ? body.toString('latin1', 8, 12) : '';
     const isHeic = body.length > 12 && body[4] === 0x66 && body[5] === 0x74
-      && body[6] === 0x79 && body[7] === 0x70;
+      && body[6] === 0x79 && body[7] === 0x70 && /heic|heix|hevc|mif1|msf1/.test(brand);
     const finish = (type, buf) => {
       coverCache.set(target, { at: Date.now(), type, body: buf });
       while (coverCache.size > 300) coverCache.delete(coverCache.keys().next().value);
@@ -827,13 +838,15 @@ app.get('/api/web/hongguo/cover', (req, res) => {
       (body[0] === 0xff && body[1] === 0xd8) ||
       (body[0] === 0x89 && body[1] === 0x50 && body[2] === 0x4e && body[3] === 0x47) ||
       (body[0] === 0x47 && body[1] === 0x49 && body[2] === 0x46) ||
-      (body[0] === 0x52 && body[1] === 0x49 && body[8] === 0x57 && body[9] === 0x45 && body[10] === 0x42 && body[11] === 0x50)
+      (body[0] === 0x52 && body[1] === 0x49 && body[8] === 0x57 && body[9] === 0x45 && body[10] === 0x42 && body[11] === 0x50) ||
+      /avif|avis/.test(brand)
     );
     if (!isImg) return fail('图床返回的不是图片');
     let type = 'image/jpeg';
     if (body[0] === 0x89) type = 'image/png';
     else if (body[0] === 0x47) type = 'image/gif';
     else if (body[0] === 0x52) type = 'image/webp';
+    else if (/avif|avis/.test(brand)) type = 'image/avif';
     finish(type, body);
   });
   attempt(normalized, false);
@@ -1971,10 +1984,11 @@ setInterval(async () => {
 // 后端还没拉到包时回 preparing，客户端据此回退 GitHub，不会卡住。
 // 关掉的渠道不走后端分发，改 GitHub Release 直链（省后端流量，用户仍能下）。
 // 只解析资产直链（5 分钟缓存的小 JSON），包本体由用户浏览器直连 GitHub。
-function githubAssetUrl(channel, cb) {
+function githubAssetUrl(channel, format, cb) {
+  if (typeof format === 'function') { cb = format; format = ''; }
   latestReleaseForClient((err, rel) => {
     if (err || !rel) return cb(null, 'https://github.com/gybeyond1/Veyra/releases/latest');
-    const asset = (rel.assets || []).find(a => a && typeof a.name === 'string' && clientMatchesChannel(channel, a.name));
+    const asset = (rel.assets || []).find(a => a && typeof a.name === 'string' && clientMatchesChannel(channel, a.name, format));
     cb(null, (asset && asset.browser_download_url) || 'https://github.com/gybeyond1/Veyra/releases/latest');
   });
 }
@@ -1985,8 +1999,9 @@ app.get('/api/app/download-channels', (_req, res) => {
   latestReleaseForClient((err, rel) => {
     const github = {};
     for (const ch of disabled) {
-      const asset = !err && rel && (rel.assets || []).find(a => a && typeof a.name === 'string' && clientMatchesChannel(ch, a.name));
-      github[ch] = (asset && asset.browser_download_url) || 'https://github.com/gybeyond1/Veyra/releases/latest';
+      const find = (format) => { const a = !err && rel && (rel.assets || []).find(x => x && typeof x.name === 'string' && clientMatchesChannel(ch, x.name, format)); return (a && a.browser_download_url) || 'https://github.com/gybeyond1/Veyra/releases/latest'; };
+      github[ch] = find('');
+      if (ch === 'linux' || ch === 'linux-arm64') { github[ch + ':deb'] = find('deb'); github[ch + ':appimage'] = find('appimage'); }
     }
     res.json({ channels: downloadChannels, github });
   });
@@ -2570,11 +2585,16 @@ app.get('/api/update/apk', (req, res) => {
 // 关键是绝不写死版本号——软件发新版、后端清掉旧缓存后，这里自动指向新版本。
 const CLIENT_CHANNELS = ['mobile', 'desktop', 'tv', 'tvlegacy', 'pad', 'linux', 'linux-arm64', 'ios'];
 const CLIENT_CACHE_DIR = path.join(DATA_DIR, 'client-download');
-function clientMatchesChannel(channel, name) {
+function clientMatchesChannel(channel, name, format) {
   const v = String(name || '');
   if (channel === 'desktop') return /\.exe$/i.test(v) && /desktop/i.test(v);
-  if (channel === 'linux-arm64') return /-arm64\.AppImage$/i.test(v) && /linux/i.test(v);
-  if (channel === 'linux') return /\.AppImage$/i.test(v) && /linux/i.test(v) && !/-arm64\.AppImage$/i.test(v);
+  if (channel === 'linux-arm64' || channel === 'linux') {
+    if (!/linux/i.test(v)) return false;
+    const arm = /-arm64\.(AppImage|deb)$/i.test(v);
+    if ((channel === 'linux-arm64') !== arm) return false;
+    if (format === 'deb') return /\.deb$/i.test(v);
+    return /\.AppImage$/i.test(v); // 默认/AppImage：更新链与旧入口不变
+  }
   if (channel === 'ios') return /\.ipa$/i.test(v) && /ios/i.test(v);
   if (!v.endsWith('.apk')) return false;
   const legacy = /tv[-_.]?legacy/i.test(v);
@@ -2609,10 +2629,13 @@ function latestReleaseForClient(cb) {
 app.get('/api/client-download/:channel', (req, res) => {
   const channel = String(req.params.channel || '');
   if (CLIENT_CHANNELS.indexOf(channel) < 0) return res.status(404).json({ error: '客户端不存在' });
+  const format = (channel === 'linux' || channel === 'linux-arm64') && req.query.format === 'deb' ? 'deb' : '';
   if (!channelEnabled(channel))
-    return githubAssetUrl(channel, (_e, url) => res.redirect(302, url));
+    return githubAssetUrl(channel, format, (_e, url) => res.redirect(302, url));
   const ct = channel === 'desktop'
     ? 'application/vnd.microsoft.portable-executable'
+    : format === 'deb'
+      ? 'application/vnd.debian.binary-package'
     : channel === 'linux' || channel === 'linux-arm64'
       ? 'application/x-executable'
       : channel === 'ios'
@@ -2627,6 +2650,7 @@ app.get('/api/client-download/:channel', (req, res) => {
   };
   // ① 优先：appUpdater 清单里该通道的最新版本地包（已自动拉好、自动清旧版）
   try {
+    if (format === 'deb') throw new Error('deb 走 GitHub 资产缓存');
     const snap = appUpdater.snapshot();
     const entry = snap && snap.channels && snap.channels[channel];
     if (entry && entry.file && path.basename(entry.file) === entry.file) {
@@ -2635,15 +2659,16 @@ app.get('/api/client-download/:channel', (req, res) => {
     }
   } catch { /* 清单不可用则走兜底 */ }
 
-  // ② 兜底：查 GitHub 最新发布，按通道匹配资产；curl 流式下载，缓存按真实文件名（含版本）命名。
+  // ② 后端没有：查 GitHub 最新发布，按通道匹配资产，后端 curl 拉回缓存再发；
+  //    后端拉不到（GitHub API/curl 失败）就 302 让浏览器直连 GitHub 资产，不给用户吃 502。
   latestReleaseForClient((err, rel) => {
     if (err || !rel) {
-      if (!res.headersSent) return res.status(502).json({ error: '获取最新版本失败' + (err ? ': ' + err.message : '') });
+      if (!res.headersSent) return res.redirect(302, 'https://github.com/gybeyond1/Veyra/releases/latest');
       return res.end();
     }
-    const asset = (rel.assets || []).find(a => a && typeof a.name === 'string' && clientMatchesChannel(channel, a.name));
+    const asset = (rel.assets || []).find(a => a && typeof a.name === 'string' && clientMatchesChannel(channel, a.name, format));
     if (!asset || !asset.browser_download_url) {
-      if (!res.headersSent) return res.status(404).json({ error: '最新发布中暂无该渠道安装包' });
+      if (!res.headersSent) return res.redirect(302, 'https://github.com/gybeyond1/Veyra/releases/latest');
       return res.end();
     }
     const name = asset.name;
@@ -2661,20 +2686,20 @@ app.get('/api/client-download/:channel', (req, res) => {
     if (backendProxy) curlArgs.push('-x', backendProxy);
     curlArgs.push(asset.browser_download_url);
     const proc = require('child_process').spawn('curl', curlArgs, { stdio: 'ignore' });
-    proc.on('error', e => {
-      if (!res.headersSent) res.status(502).json({ error: '下载失败: ' + e.message });
+    proc.on('error', () => {
+      if (!res.headersSent) res.redirect(302, asset.browser_download_url);
     });
     proc.on('close', code => {
       if (code !== 0 || !fs.existsSync(tmp) || fs.statSync(tmp).size < 100000) {
         try { fs.unlinkSync(tmp); } catch {}
-        if (!res.headersSent) return res.status(502).json({ error: '下载失败（curl ' + code + '）' });
+        if (!res.headersSent) return res.redirect(302, asset.browser_download_url);
         return res.end();
       }
       try { fs.renameSync(tmp, finalFile); } catch { /* 落盘失败不影响本次下载 */ }
       // 只保留当前版本包，清掉同通道旧版本，避免发新版后磁盘堆积
       try {
         for (const f of fs.readdirSync(dir)) {
-          if (f !== name && /\.(apk|exe)$/i.test(f)) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
+          if (f !== name && /\.(apk|exe|deb|AppImage|ipa)$/i.test(f)) { try { fs.unlinkSync(path.join(dir, f)); } catch {} }
         }
       } catch {}
       send(fs.existsSync(finalFile) ? finalFile : tmp, name);

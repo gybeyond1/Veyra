@@ -404,7 +404,9 @@ function searchItemFromRow(row, fallbackTitle) {
   /* 预约/番外：video_data 空、id 在 keyword 里（与原生同形态），标 upcoming 待上线。 */
   const upcoming = !album && !text(video.series_id);
   return {
-    id, title, cover: cleanUrl(video.series_cover || video.cover),
+    id, title, cover: cleanUrl(video.series_cover || video.cover || video.cover_url || video.series_cover_url
+      || video.thumb_url || video.poster || video.image || video.cover_uri || video.thumb_uri
+      || (video.cover && typeof video.cover === 'object' ? (video.cover.url || (Array.isArray(video.cover.url_list) ? video.cover.url_list[0] : '')) : '')),
     description: text(video.series_intro), type: searchType(video.genre),
     badge: text(video.episode_right_text) || (count > 0 ? `全 ${count} 集` : (album ? '合集' : (upcoming ? '待上线' : ''))),
     upcoming,
