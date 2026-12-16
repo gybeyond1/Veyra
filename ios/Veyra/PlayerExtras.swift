@@ -196,6 +196,7 @@ struct DanmakuItem: Identifiable {
     var timeMS: Double
     var lane: Int = 0
     var textWidth: CGFloat = 0
+    var durationMS: Double = 9_000
 }
 
 /// 弹幕数据与车道排布。拉取节奏对齐安卓：换集先按 3 分钟估一段
@@ -213,6 +214,8 @@ final class DanmakuController: ObservableObject {
     private var exhausted = false
     private var token = 0
     private var laneCount = 6
+    private var viewportWidth: CGFloat = 390
+    var viewportWidthForLayout: CGFloat { viewportWidth }
     private var settings: DanmakuSettings? = nil
 
     private weak var app: AppState? = nil
@@ -269,10 +272,11 @@ final class DanmakuController: ObservableObject {
     }
 
     /// 画面尺寸/设置变化时由 Overlay 告知可容纳车道数并重排。
-    func setLaneCount(_ count: Int) {
+    func setLaneCount(_ count: Int, width: CGFloat) {
         let value = max(1, count)
-        if value != laneCount {
+        if value != laneCount || abs(width - viewportWidth) > 1 {
             laneCount = value
+            viewportWidth = max(1, width)
             relayout()
         }
     }
@@ -336,41 +340,47 @@ final class DanmakuController: ObservableObject {
         }
     }
 
-    /// 车道分配 + 相同内容合并，与安卓 DanmakuView.relayout 同规则：
-    /// 每条占一条车道直到上一条走完（横穿 9 秒）；全满放最早空出的车道。
+    /// 车道分配 + 相同内容合并（与安卓同规则，参考 CommentCoreLibrary #77）：
+    /// 恒定像素速度（屏宽/9s）不追尾；同轨等上一条尾巴进屏+28pt 间隔；
+    /// 全轨忙或同屏超上限就丢弃，绝不硬塞重叠。
     private func relayout() {
         guard let settings else { laidOut = items; return }
-        let font = UIFont.systemFont(ofSize: CGFloat(settings.fontSize))
-        var freeAt = [Double](repeating: 0, count: laneCount)
+        let font = UIFont.systemFont(ofSize: CGFloat(settings.fontSize), weight: .semibold)
+        let speed = viewportWidth / DanmakuOverlayView.travelMS // pt/ms
+        let maxOnScreen = max(12, laneCount * 3)
+        var laneLast: [DanmakuItem?] = Array(repeating: nil, count: laneCount)
+        var activeExitAt: [Double] = []
         var mergedCount: [String: Int] = [:]
         var out: [DanmakuItem] = []
         out.reserveCapacity(items.count)
         for var item in items {
             if settings.merge {
                 if let seen = mergedCount[item.text] {
-                    // 近 40 条内已有同文案（带 ×N）就只计数不新增（安卓同）
                     let recent = out.suffix(40)
-                    if recent.contains(where: { $0.text.hasPrefix(item.text) }) {
-                        mergedCount[item.text] = seen + 1
-                        continue
-                    }
+                    mergedCount[item.text] = seen + 1
+                    if recent.contains(where: { $0.text.hasPrefix(item.text) }) { continue }
                     item.text = item.text + " ×\(seen + 1)"
+                } else {
+                    mergedCount[item.text] = 1
                 }
-                mergedCount[item.text] = 1
             }
-            var lane = -1
-            for i in 0..<laneCount where freeAt[i] <= item.timeMS {
-                lane = i
-                break
-            }
-            if lane < 0 {
-                lane = 0
-                for i in 0..<laneCount where freeAt[i] < freeAt[lane] { lane = i }
-            }
-            item.lane = lane
             item.textWidth = (item.text as NSString)
                 .size(withAttributes: [.font: font]).width
-            freeAt[lane] = item.timeMS + DanmakuOverlayView.travelMS
+            item.durationMS = Double(viewportWidth + item.textWidth) / Double(speed)
+            activeExitAt.removeAll { $0 <= item.timeMS }
+            if activeExitAt.count >= maxOnScreen { continue }
+            var lane = -1
+            for i in 0..<laneCount {
+                if let prev = laneLast[i] {
+                    if item.timeMS >= prev.timeMS + Double(prev.textWidth + 28) / Double(speed) {
+                        lane = i; break
+                    }
+                } else { lane = i; break }
+            }
+            if lane < 0 { continue }
+            item.lane = lane
+            laneLast[lane] = item
+            activeExitAt.append(item.timeMS + item.durationMS)
             out.append(item)
         }
         laidOut = out
@@ -414,11 +424,11 @@ struct DanmakuOverlayView: View {
                     }
                     .onAppear {
                         lastHeight = geo.size.height
-                        updateLanes(height: geo.size.height)
+                        updateLanes(size: geo.size)
                     }
                     .onChange(of: geo.size) { size in
                         lastHeight = size.height
-                        updateLanes(height: size.height)
+                        updateLanes(size: size)
                     }
                 }
             }
@@ -438,21 +448,22 @@ struct DanmakuOverlayView: View {
             }
         }
         .onChange(of: settings.fontSize) { _ in
-            updateLanes(height: lastHeight)
+            updateLanes(size: CGSize(width: controller.viewportWidthForLayout, height: lastHeight))
             controller.refreshLayout()
         }
-        .onChange(of: settings.lanes) { _ in updateLanes(height: lastHeight) }
-        .onChange(of: settings.area) { _ in updateLanes(height: lastHeight) }
+        .onChange(of: settings.lanes) { _ in updateLanes(size: CGSize(width: controller.viewportWidthForLayout, height: lastHeight)) }
+        .onChange(of: settings.area) { _ in updateLanes(size: CGSize(width: controller.viewportWidthForLayout, height: lastHeight)) }
         .onChange(of: settings.merge) { _ in controller.refreshLayout() }
     }
 
-    private func updateLanes(height: CGFloat) {
+    private func updateLanes(size: CGSize) {
+        let height = size.height
         guard height > 0 else { return }
         let laneHeight = CGFloat(settings.fontSize) * 1.55
         let f = settings.area.fractions
         let fit = max(1, Int((height * (f.bottom - f.top)) / laneHeight))
         let count = settings.lanes > 0 ? min(settings.lanes, fit) : min(fit, 8)
-        controller.setLaneCount(count)
+        controller.setLaneCount(count, width: size.width)
     }
 
     private func canvas(size: CGSize) -> some View {
@@ -467,7 +478,7 @@ struct DanmakuOverlayView: View {
             var lo = 0
             var hi = items.count - 1
             var start = items.count
-            let from = nowMS - Self.travelMS
+            let from = nowMS - Self.travelMS * 2.5
             while lo <= hi {
                 let mid = (lo + hi) / 2
                 if items[mid].timeMS >= from {
@@ -481,18 +492,21 @@ struct DanmakuOverlayView: View {
                 let item = items[index]
                 let elapsed = nowMS - item.timeMS
                 if elapsed < 0 { break }
-                if elapsed > Self.travelMS { continue }
-                let travel = canvasSize.width + item.textWidth
-                let x = canvasSize.width - travel * CGFloat(elapsed / Self.travelMS)
+                if elapsed > item.durationMS { continue }
+                let x = canvasSize.width - canvasSize.width / CGFloat(Self.travelMS) * CGFloat(elapsed)
                 let y = areaTop + CGFloat(item.lane) * laneHeight + laneHeight / 2
                 let text = Text(item.text)
-                    .font(.system(size: fontSize))
-                context.draw(
-                    text.foregroundColor(Color.black.opacity(alpha * 0.8)),
-                    at: CGPoint(x: x + item.textWidth / 2 + 1, y: y + 1))
+                    .font(.system(size: fontSize, weight: .semibold))
+                // 四向细描边代替单向偏移影：边缘利落不糊（旧版只偏右下 1pt）
+                let cx = x + item.textWidth / 2
+                for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                    context.draw(
+                        text.foregroundColor(Color.black.opacity(max(alpha, 0.92))),
+                        at: CGPoint(x: cx + CGFloat(dx), y: y + CGFloat(dy)))
+                }
                 context.draw(
                     text.foregroundColor(Color.white.opacity(alpha)),
-                    at: CGPoint(x: x + item.textWidth / 2, y: y))
+                    at: CGPoint(x: cx, y: y))
             }
         }
         .frame(width: size.width, height: size.height)
