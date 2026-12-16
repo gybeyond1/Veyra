@@ -919,7 +919,7 @@ html[data-binge-boot] #scroll{visibility:hidden}
 }
 /* 弹幕层 + 评论抽屉 */
 .dm-stage{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:2}
-.dm-item{position:absolute;left:100%;white-space:nowrap;color:#fff;font-size:17px;font-weight:600;text-shadow:0 1px 4px rgba(0,0,0,.85);will-change:transform}
+.dm-item{position:absolute;left:100%;white-space:nowrap;color:#fff;font-size:17px;font-weight:600;-webkit-text-stroke:.5px rgba(0,0,0,.55);text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 2px rgba(0,0,0,.9);will-change:transform}
 .comments-drawer{position:absolute;top:0;right:0;bottom:0;width:min(420px,92vw);z-index:5;background:rgba(16,21,28,.97);border-left:1px solid var(--line-strong);display:flex;flex-direction:column}
 .comments-head{display:flex;align-items:center;justify-content:space-between;padding:16px 18px;border-bottom:1px solid var(--line)}
 .comments-head h3{margin:0;font-size:17px}
@@ -3252,6 +3252,7 @@ async function startDanmaku(epNumber) {
   if (!playerState || source !== 'hongguo') return;
   playerState.dmItems = [];
   playerState.dmShown = new Set();
+  playerState.dmLanes = [0, 0, 0, 0, 0, 0];
   if (!playerState.dmOn) return;
   const ep = detail.eps.find(e => e.number === epNumber) || {};
   try {
@@ -3275,18 +3276,29 @@ function tickDanmaku(video) {
   const stage = $('#dm-stage');
   if (!stage) return;
   const nowMs = video.currentTime * 1000;
+  // 碰撞分配（CommentCoreLibrary #77）：恒速（舞台宽/9s）不追尾，
+  // 同轨等上一条尾巴进屏+36px；全轨忙或同屏超 18 条就丢弃，不随机硬塞重叠。
+  if (!playerState.dmLanes) playerState.dmLanes = [0, 0, 0, 0, 0, 0];
+  const speed = Math.max(1, stage.clientWidth) / 9000; // px/ms
   playerState.dmItems.forEach(dm => {
     if (dm.timeMS <= nowMs && dm.timeMS > nowMs - 1200 && !playerState.dmShown.has(dm.id)) {
       playerState.dmShown.add(dm.id);
+      if (stage.childElementCount >= 18) return;
       const el = document.createElement('span');
       el.className = 'dm-item';
       el.textContent = dm.text;
-      el.style.top = (4 + Math.floor(Math.random() * 6) * 9) + '%';
+      el.style.visibility = 'hidden';
       stage.appendChild(el);
-      const width = stage.clientWidth + el.offsetWidth + 40;
+      const textWidth = el.offsetWidth;
+      const lane = playerState.dmLanes.findIndex(freeAt => freeAt <= nowMs);
+      if (lane < 0) { el.remove(); return; }
+      playerState.dmLanes[lane] = nowMs + (textWidth + 36) / speed;
+      el.style.top = (4 + lane * 9) + '%';
+      el.style.visibility = '';
+      const width = stage.clientWidth + textWidth + 40;
       el.animate(
         [{ transform: 'translateX(0)' }, { transform: 'translateX(-' + width + 'px)' }],
-        { duration: 9000, easing: 'linear' }
+        { duration: width / speed, easing: 'linear' }
       ).onfinish = () => el.remove();
     }
   });
