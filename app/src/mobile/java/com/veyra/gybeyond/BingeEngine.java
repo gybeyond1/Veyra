@@ -94,7 +94,12 @@ public class BingeEngine {
     private boolean destroyed;
     private boolean animating;
     private boolean videoLandscape;   // 当前视频本身是横屏（只描述视频，不含屏幕方向）
-    private boolean frameReady;       // 首帧已经画出来：完整海报到此为止，不许再冒出来盖视频
+    private boolean frameReady;
+    private float rawAspect = 9f / 16f;
+    private float[] cropRect;
+    private float[] cropCandidate;
+    private int cropStableSamples;
+    private int cropScheduledToken = -1;       // 首帧已经画出来：完整海报到此为止，不许再冒出来盖视频
     private boolean active;
     // 刷剧形态被「挂起」（切到别的 tab / 进详情 / 看全集）。挂起期间不恢复播放、不抢沉浸态，
     // 播放器与进度原样保留，resume() 回来就能接着播 —— 不用重新 loadShow，也就不会闪传统首页。
@@ -401,6 +406,8 @@ public class BingeEngine {
         episodeCount = 0;
         videoLandscape = false;
         frameReady = false;
+        cropRect = null; cropCandidate = null; cropStableSamples = 0;
+        BlackBarCrop.layout(playerView, videoLayer.getWidth(), videoLayer.getHeight(), rawAspect, null);
         detail = null;
         currentSource = null;
         message.setVisibility(View.GONE);
@@ -498,6 +505,7 @@ public class BingeEngine {
                 @Override public void onRenderedFirstFrame() {
                     if (destroyed || !active) return;
                     frameReady = true;
+                    scheduleBlackBarDetect();
                     // TextureView 拿到首帧后不保证自己排一次重绘，表现就是「声音有了、画面还是黑的，
                     // 手指一动才刷出来」。这里显式催一次。
                     forceRepaint();
@@ -588,6 +596,15 @@ public class BingeEngine {
      */
     private void applyVideoFit() {
         if (playerView == null) return;
+        if (cropRect != null) {
+            // 自带黑边裁掉、真实画面左右贴边；上下剩余由模糊海报背景填充，只留画面无黑边
+            BlackBarCrop.layout(playerView, videoLayer.getWidth(), videoLayer.getHeight(), rawAspect, cropRect);
+            Bitmap bmp;
+            synchronized (posterCache) { bmp = posterCache.get(currentCover); }
+            if (bmp != null) applyPosterMode(bmp, true, false);
+            return;
+        }
+        BlackBarCrop.layout(playerView, videoLayer.getWidth(), videoLayer.getHeight(), rawAspect, null);
         boolean fill = fillScreen(videoLandscape, screenLandscape());
         playerView.setResizeMode(fill
                 ? AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -597,6 +614,36 @@ public class BingeEngine {
         Bitmap bmp;
         synchronized (posterCache) { bmp = posterCache.get(currentCover); }
         if (bmp != null) applyPosterMode(bmp, true, false);
+    }
+
+
+    /** 首帧后多帧采样识别自带黑边，两帧一致才裁（防暗场误判）。 */
+    private void scheduleBlackBarDetect() {
+        if (cropRect != null || cropScheduledToken == loadToken) return;
+        cropScheduledToken = loadToken;
+        final int token = loadToken;
+        for (long delay : new long[]{250, 1050, 2100, 3600}) {
+            handler.postDelayed(() -> {
+                if (token != loadToken || destroyed || !active || cropRect != null || texture == null) return;
+                int w = 192;
+                int h = Math.max(32, Math.round(w / Math.max(0.2f, rawAspect)));
+                if (h > 320) { h = 320; w = Math.max(32, Math.round(h * rawAspect)); }
+                Bitmap frame = null;
+                try { frame = texture.getBitmap(Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)); }
+                catch (Exception ignored) { }
+                float[] rect = BlackBarCrop.detect(frame);
+                if (frame != null) frame.recycle();
+                if (rect == null) { cropCandidate = null; cropStableSamples = 0; return; }
+                if (BlackBarCrop.close(rect, cropCandidate)) cropStableSamples++;
+                else { cropCandidate = rect; cropStableSamples = 1; }
+                if (cropStableSamples >= 2) {
+                    cropRect = cropCandidate;
+                    videoLandscape = BlackBarCrop.effectiveAspect(rawAspect, cropRect) >= 1f;
+                    applyVideoFit();
+                    forceRepaint();
+                }
+            }, delay);
+        }
     }
 
     private void onEpisodeEnded() {

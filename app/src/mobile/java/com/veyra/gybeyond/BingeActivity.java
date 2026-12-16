@@ -17,6 +17,7 @@ import android.os.Looper;
 import android.util.Base64;
 import android.view.Gravity;
 import android.view.MotionEvent;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
@@ -89,6 +90,11 @@ public class BingeActivity extends Activity {
     private boolean animating;
     private float downY;
     private boolean swiping;
+    private float rawAspect = 9f / 16f;
+    private float[] cropRect;
+    private float[] cropCandidate;
+    private int cropStableSamples;
+    private int cropScheduledToken = -1;
     private final Map<String, Bitmap> posterCache = new HashMap<>();
     // 预缓存：详情与第 1 集播放地址提前解析好，滑到即播（不再等转圈）
     private final Map<String, JSONObject> detailCache = new java.util.concurrent.ConcurrentHashMap<>();
@@ -536,6 +542,8 @@ public class BingeActivity extends Activity {
         episodeCount = 0;
         detail = null;
         currentSource = null;
+        cropRect = null; cropCandidate = null; cropStableSamples = 0;
+        if (playerView != null) BlackBarCrop.layout(playerView, root.getWidth(), root.getHeight(), rawAspect, null);
         populatePage(page, entry);
         // 视频层从旧页搬到当前页（换剧时页已交换）
         if (playerLayer.getParent() instanceof ViewGroup) ((ViewGroup) playerLayer.getParent()).removeView(playerLayer);
@@ -627,6 +635,7 @@ public class BingeActivity extends Activity {
                 // 海报 → 视频 无缝衔接：首帧真正渲染出来才淡入，全程无转圈、无黑屏
                 if (destroyed || isFinishing()) return;
                 playerLayer.animate().alpha(1f).setDuration(200).start();
+                scheduleBlackBarDetect();
                 ImageView fit = (ImageView) page.getTag(R.id.binge_poster_fit);
                 if (fit != null) fit.setVisibility(View.GONE);
             }
@@ -669,6 +678,44 @@ public class BingeActivity extends Activity {
             try { releasePlayer(); } catch (Exception ignored) { }
             message.setText("播放启动失败: " + error.getMessage() + "\n上滑换一部");
             message.setVisibility(View.VISIBLE);
+        }
+    }
+
+
+    /** 自带黑边裁掉、真实画面左右贴边；上下剩余由模糊海报背景填充。 */
+    private void applyCropFit() {
+        BlackBarCrop.layout(playerView, root.getWidth(), root.getHeight(), rawAspect, cropRect);
+        Bitmap bmp;
+        synchronized (posterCache) { bmp = posterCache.get(currentCover); }
+        if (bmp != null) applyPosterMode(page, bmp, true, false);
+    }
+
+    private void scheduleBlackBarDetect() {
+        if (cropRect != null || cropScheduledToken == loadToken) return;
+        cropScheduledToken = loadToken;
+        final int token = loadToken;
+        for (long delay : new long[]{250, 1050, 2100, 3600}) {
+            handler.postDelayed(() -> {
+                if (token != loadToken || destroyed || isFinishing() || cropRect != null) return;
+                if (!(playerView.getVideoSurfaceView() instanceof TextureView)) return;
+                int w = 192;
+                int h = Math.max(32, Math.round(w / Math.max(0.2f, rawAspect)));
+                if (h > 320) { h = 320; w = Math.max(32, Math.round(h * rawAspect)); }
+                Bitmap frame = null;
+                try {
+                    frame = ((TextureView) playerView.getVideoSurfaceView())
+                            .getBitmap(Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888));
+                } catch (Exception ignored) { }
+                float[] rect = BlackBarCrop.detect(frame);
+                if (frame != null) frame.recycle();
+                if (rect == null) { cropCandidate = null; cropStableSamples = 0; return; }
+                if (BlackBarCrop.close(rect, cropCandidate)) cropStableSamples++;
+                else { cropCandidate = rect; cropStableSamples = 1; }
+                if (cropStableSamples >= 2) {
+                    cropRect = cropCandidate;
+                    applyCropFit();
+                }
+            }, delay);
         }
     }
 

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Typeface;
 import android.text.TextPaint;
 import android.view.View;
 
@@ -28,7 +29,8 @@ final class DanmakuView extends View {
         final String text;
         final long timeMS;
         int lane;
-        long laneFreeAt;
+        float textWidth;
+        long durationMS;
 
         Item(String text, long timeMS) {
             /* 弹幕里的 [爽] [赞] [笑哭] 等标记换成 Emoji，未识别的原样保留。 */
@@ -40,6 +42,7 @@ final class DanmakuView extends View {
     /** 一条弹幕从右侧进到左侧出所需的毫秒数。 */
     private static final long TRAVEL_MS = 9000L;
 
+    private final List<Item> rawItems = new ArrayList<>();
     private final List<Item> items = new ArrayList<>();
     private final TextPaint fill = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint stroke = new TextPaint(Paint.ANTI_ALIAS_FLAG);
@@ -63,14 +66,17 @@ final class DanmakuView extends View {
     private float laneHeight = 0f;
     private float areaTop = 0f;
     private float areaBottom = 0f;
+    private long maxDurationMS = TRAVEL_MS;
 
     DanmakuView(Context context) {
         super(context);
         density = context.getResources().getDisplayMetrics().density;
         fill.setColor(Color.WHITE);
-        stroke.setColor(0xCC000000);
+        stroke.setColor(Color.BLACK);
         stroke.setStyle(Paint.Style.STROKE);
-        stroke.setStrokeWidth(Math.max(2f, 3.2f * density));
+        stroke.setStrokeJoin(Paint.Join.ROUND);
+        fill.setTypeface(Typeface.DEFAULT_BOLD);
+        stroke.setTypeface(Typeface.DEFAULT_BOLD);
         applyStyle();
         setWillNotDraw(false);
     }
@@ -132,15 +138,18 @@ final class DanmakuView extends View {
         fill.setTextSize(fontSize * density);
         stroke.setTextSize(fontSize * density);
         fill.setAlpha(Math.round(255 * alphaPercent / 100f));
-        stroke.setAlpha(Math.round(255 * alphaPercent / 100f));
+        /* 描边别跟填充一起淡：旧版 3.2dp 粗描边+85% 透明度，字糊成一团。
+           改细描边（约字号 7.5%）+ 描边保底 92% 不透明，白字边缘才利落。 */
+        stroke.setStrokeWidth(Math.max(1.2f * density, fontSize * density * 0.075f));
+        stroke.setAlpha(Math.round(255 * Math.max(alphaPercent, 92) / 100f));
         fill.getFontMetrics(metrics);
     }
 
     /** 整段替换（同一集换集时用）。 */
     void setItems(List<Item> values) {
-        items.clear();
-        if (values != null) items.addAll(values);
-        items.sort(Comparator.comparingLong(item -> item.timeMS));
+        rawItems.clear();
+        if (values != null) rawItems.addAll(values);
+        rawItems.sort(Comparator.comparingLong(item -> item.timeMS));
         relayout();
         invalidate();
     }
@@ -148,13 +157,14 @@ final class DanmakuView extends View {
     /** 追加下一段（30 秒一批）。 */
     void appendItems(List<Item> values) {
         if (values == null || values.isEmpty()) return;
-        items.addAll(values);
-        items.sort(Comparator.comparingLong(item -> item.timeMS));
+        rawItems.addAll(values);
+        rawItems.sort(Comparator.comparingLong(item -> item.timeMS));
         relayout();
         invalidate();
     }
 
     void clear() {
+        rawItems.clear();
         items.clear();
         positionMS = 0L;
         baseAt = android.os.SystemClock.elapsedRealtime();
@@ -222,42 +232,53 @@ final class DanmakuView extends View {
         int fit = Math.max(1, (int) ((areaBottom - areaTop) / laneHeight));
         laneCount = fixedLanes > 0 ? Math.min(fixedLanes, fit) : Math.min(fit, 8);
 
-        /* 每条弹幕占一条车道，直到这条车道上一条已经走完。 */
-        List<Long> freeAt = new ArrayList<>();
-        for (int i = 0; i < laneCount; i++) freeAt.add(0L);
+        /* 碰撞分配（参考 CommentCoreLibrary #77）：全轨忙就丢弃，绝不硬塞重叠；
+           恒定像素速度（屏宽/9s），长弹幕只是走得久、不追尾短弹幕。
+           同轨下一条必须等上一条尾巴完全进屏再留 28dp 间隔；同屏再设上限。 */
+        float speedPxPerMs = Math.max(1f, getWidth()) / (float) TRAVEL_MS;
+        float gapPx = 28f * density;
+        int maxOnScreen = Math.max(12, laneCount * 3);
+        List<Item> laneLast = new ArrayList<>();
+        for (int i = 0; i < laneCount; i++) laneLast.add(null);
+        List<Long> activeExitAt = new ArrayList<>();
         Map<String, Integer> merged = new HashMap<>();
-        List<Item> source = new ArrayList<>(items);
         items.clear();
-        for (Item item : source) {
-            Item target = item;
+        maxDurationMS = TRAVEL_MS;
+        for (Item raw : rawItems) {
+            Item target = raw;
             if (merge) {
-                Integer seen = merged.get(item.text);
+                Integer seen = merged.get(raw.text);
                 if (seen != null) {
-                    /* 相同内容合并成一条并标注次数，避免整屏重复。 */
-                    String label = item.text + " ×" + (seen + 1);
                     boolean exists = false;
                     for (int i = items.size() - 1; i >= 0 && i >= items.size() - 40; i--) {
-                        if (items.get(i).text.startsWith(item.text)) { exists = true; break; }
+                        if (items.get(i).text.startsWith(raw.text)) { exists = true; break; }
                     }
-                    if (exists) { merged.put(item.text, seen + 1); continue; }
-                    target = new Item(label, item.timeMS);
+                    merged.put(raw.text, seen + 1);
+                    if (exists) continue;
+                    target = new Item(raw.text + " ×" + (seen + 1), raw.timeMS);
+                } else {
+                    merged.put(raw.text, 1);
                 }
-                merged.put(item.text, 1);
             }
+            target.textWidth = fill.measureText(target.text);
+            target.durationMS = Math.round((getWidth() + target.textWidth) / speedPxPerMs);
+            final long itemTime = target.timeMS;
+            activeExitAt.removeIf(exitAt -> exitAt <= itemTime);
+            if (activeExitAt.size() >= maxOnScreen) continue;
             int lane = -1;
             for (int i = 0; i < laneCount; i++) {
-                if (freeAt.get(i) <= target.timeMS) { lane = i; break; }
-            }
-            if (lane < 0) {
-                /* 全满就放到最早空出来的那条，宁可稀疏一点也不叠。 */
-                lane = 0;
-                long earliest = Long.MAX_VALUE;
-                for (int i = 0; i < laneCount; i++) {
-                    if (freeAt.get(i) < earliest) { earliest = freeAt.get(i); lane = i; }
+                Item prev = laneLast.get(i);
+                if (prev == null || target.timeMS >= prev.timeMS
+                        + Math.round((prev.textWidth + gapPx) / speedPxPerMs)) {
+                    lane = i;
+                    break;
                 }
             }
+            if (lane < 0) continue; // 全轨忙：丢弃，不叠字
             target.lane = lane;
-            freeAt.set(lane, target.timeMS + TRAVEL_MS);
+            laneLast.set(lane, target);
+            activeExitAt.add(target.timeMS + target.durationMS);
+            maxDurationMS = Math.max(maxDurationMS, target.durationMS);
             items.add(target);
         }
         items.sort(Comparator.comparingLong(item -> item.timeMS));
@@ -274,22 +295,20 @@ final class DanmakuView extends View {
     protected void onDraw(Canvas canvas) {
         super.onDraw(canvas);
         if (!enabled || getWidth() == 0) return;
-        int alpha = Math.round(255 * alphaPercent / 100f);
-        fill.setAlpha(alpha);
-        stroke.setAlpha(alpha);
+        fill.setAlpha(Math.round(255 * alphaPercent / 100f));
+        stroke.setAlpha(Math.round(255 * Math.max(alphaPercent, 92) / 100f));
         long now = playhead();
         if (!items.isEmpty()) {
-            long from = now - TRAVEL_MS;
+            long from = now - maxDurationMS;
+            float speedPxPerMs = Math.max(1f, getWidth()) / (float) TRAVEL_MS;
             int start = lowerBound(from);
             float width = getWidth();
             for (int i = start; i < items.size(); i++) {
                 Item item = items.get(i);
                 long elapsed = now - item.timeMS;
                 if (elapsed < 0) break;
-                if (elapsed > TRAVEL_MS) continue;
-                float textWidth = fill.measureText(item.text);
-                float travel = width + textWidth;
-                float x = width - travel * (elapsed / (float) TRAVEL_MS);
+                if (elapsed > item.durationMS) continue;
+                float x = width - speedPxPerMs * elapsed;
                 float baseline = areaTop + item.lane * laneHeight
                         - metrics.ascent + (laneHeight - (metrics.descent - metrics.ascent)) / 2f;
                 canvas.drawText(item.text, x, baseline, stroke);
