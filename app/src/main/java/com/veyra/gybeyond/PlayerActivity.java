@@ -818,7 +818,20 @@ public final class PlayerActivity extends Activity {
         backdrop.setScaleType(ImageView.ScaleType.CENTER_CROP);
         backdrop.setScaleX(1.14f);
         backdrop.setScaleY(1.14f);
+        /* 详情页 .detail-blur-bg 底色 #171210 + ::after 暗色遮罩
+           linear-gradient(180deg, rgba(14,11,10,.34) 0, .36 22%, .42 55%, .60 100%)。
+           246 只抄了 filter 没抄遮罩，橙色封面直接过曝成一片橙。 */
+        if (!padMode) root.setBackgroundColor(0xFF171210);
         root.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
+        View backdropScrim = new View(this);
+        GradientDrawable scrim = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x570E0B0A, 0x5C0E0B0A, 0x6B0E0B0A, 0x990E0B0A});
+        if (Build.VERSION.SDK_INT >= 29) {
+            scrim.setColors(new int[]{0x570E0B0A, 0x5C0E0B0A, 0x6B0E0B0A, 0x990E0B0A},
+                    new float[]{0f, 0.22f, 0.55f, 1f});
+        }
+        backdropScrim.setBackground(scrim);
+        root.addView(backdropScrim, new FrameLayout.LayoutParams(-1, -1));
         mediaLayer = new FrameLayout(this);
         activeView = (PlayerView) getLayoutInflater().inflate(R.layout.episode_player, mediaLayer, false);
         standbyView = (PlayerView) getLayoutInflater().inflate(R.layout.episode_player, mediaLayer, false);
@@ -919,8 +932,9 @@ public final class PlayerActivity extends Activity {
         controls.setOrientation(LinearLayout.VERTICAL);
         controls.setGravity(Gravity.CENTER_HORIZONTAL);
         controls.setPadding(dp(15), dp(38), dp(15), dp(16));
-        controls.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
-                new int[]{0x73000000, 0x33000000, 0x00000000}));
+        /* 不给控件条整幅渐变底：点出控件时下方一整条背景变色、还有硬边，
+           Gy 明确去掉。胶囊自带半透明底，进度/时间靠阴影保可读。 */
+        controls.setBackgroundColor(Color.TRANSPARENT);
         episodeText = label("", 13, 0xFFFFD45B);
         episodeText.setVisibility(View.GONE);
         LinearLayout timeline = new LinearLayout(this);
@@ -937,6 +951,7 @@ public final class PlayerActivity extends Activity {
             }
         });
         timeText = label("0:00 / 0:00", 11, Color.WHITE);
+        timeText.setShadowLayer(dp(2), 0, dp(1), 0xCC000000);
         timeline.addView(seekBar, new LinearLayout.LayoutParams(0, dp(34), 1f));
         /* 时间文本放进度条右边，不占控件行 */
         LinearLayout.LayoutParams timeParams = new LinearLayout.LayoutParams(dp(78), dp(34));
@@ -2626,10 +2641,14 @@ public final class PlayerActivity extends Activity {
     private void setBackdrop(Bitmap source) {
         if (backdrop == null || source == null) return;
         try {
-            int w = Math.max(24, Math.min(96, source.getWidth() / 4));
-            int h = Math.max(24, Math.round(w * source.getHeight() / (float) source.getWidth()));
+            /* 别降采样过头：246 缩到 96 宽再半径6 三轮，等于把封面糊成
+               一片纯色（橙封面=满屏橙）。详情页是原图 blur(16px)，
+               这里缩到约 300 宽、半径4 两轮，等效模糊量接近 16px，
+               还留得住封面的明暗层次。 */
+            int w = Math.max(120, Math.min(320, source.getWidth() / 2));
+            int h = Math.max(120, Math.round(w * source.getHeight() / (float) source.getWidth()));
             Bitmap small = Bitmap.createScaledBitmap(source, w, h, true);
-            Bitmap blurred = boxBlur(small, 6);
+            Bitmap blurred = boxBlur(small, 4, 2);
             if (blurred != small) small.recycle();
             ColorMatrix sat = new ColorMatrix();
             sat.setSaturation(1.4f);
@@ -2644,12 +2663,12 @@ public final class PlayerActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
-    private static Bitmap boxBlur(Bitmap src, int radius) {
+    private static Bitmap boxBlur(Bitmap src, int radius, int passes) {
         int w = src.getWidth(), h = src.getHeight();
         int[] pixels = new int[w * h];
         src.getPixels(pixels, 0, w, 0, 0, w, h);
         int[] tmp = new int[w * h];
-        for (int pass = 0; pass < 3; pass++) {
+        for (int pass = 0; pass < passes; pass++) {
             for (int y = 0; y < h; y++) {
                 int row = y * w;
                 long r = 0, g = 0, b = 0;
@@ -2693,7 +2712,7 @@ public final class PlayerActivity extends Activity {
         if (tvMode || cropRect != null || cropScheduledToken == cropToken) return;
         cropScheduledToken = cropToken;
         final int token = cropToken;
-        for (long delay : new long[]{250, 1050, 2100, 3600}) {
+        for (long delay : new long[]{250, 800, 1500, 2500, 4000, 6000, 9000, 13000}) {
             handler.postDelayed(() -> {
                 if (token != cropToken || destroyed || isFinishing() || cropRect != null) return;
                 if (!(activeView.getVideoSurfaceView() instanceof TextureView)) return;
@@ -2707,9 +2726,13 @@ public final class PlayerActivity extends Activity {
                 } catch (Exception ignored) { }
                 float[] rect = BlackBarCrop.detect(frame);
                 if (frame != null) frame.recycle();
-                if (rect == null) { cropCandidate = null; cropStableSamples = 0; return; }
+                /* 暗场/黑帧/片头淡入采到 null 不作数，也别清掉已采到的候选，
+                   否则四次采样里混一帧暗的就永远凑不齐两帧一致。 */
+                if (rect == null) return;
                 if (BlackBarCrop.close(rect, cropCandidate)) cropStableSamples++;
                 else { cropCandidate = rect; cropStableSamples = 1; }
+                Log.d("HuangGuoPlayback", "blackbar sample rect=" + java.util.Arrays.toString(rect)
+                        + " stable=" + cropStableSamples);
                 if (cropStableSamples >= 2) {
                     cropRect = cropCandidate;
                     fusionAspect = BlackBarCrop.effectiveAspect(rawAspect, cropRect);
@@ -2733,9 +2756,10 @@ public final class PlayerActivity extends Activity {
     }
 
     /**
-     * 控件条不跨画面/黑边边界：按视频 FIT 实际矩形定位——
-     * 下方黑边够放整条（胶囊+进度）就整条落黑边贴画面下方，
-     * 不够就整条进画面贴画面底边。TV 用 tvBar，不走这里。
+     * 控件条不跨画面/背景边界：按裁黑边后的真实画面矩形定位——
+     * 画面下方有足够空间（横屏视频竖屏状态）就整条靠屏幕底部摆，
+     * 不贴画面下沿悬在中间；空间不够就整条进画面贴画面底边。
+     * TV 用 tvBar，不走这里。
      */
     private void layoutControls() {
         if (controls == null || root == null || tvMode) return;
@@ -2749,14 +2773,13 @@ public final class PlayerActivity extends Activity {
             visualHeight += dp(37);
         }
         boolean inBlack = rootH - videoBottom >= visualHeight + dp(16) + navigationInsetBottom + dp(8);
-        /* 渐变底也别跨界：黑边模式收顶部渐变，画面内模式收底部留白 */
-        int topPad = dp(inBlack ? 8 : 38), bottomPad = dp(inBlack ? 16 : 8);
+        int topPad = dp(8), bottomPad = dp(inBlack ? 16 : 8);
         if (controls.getPaddingTop() != topPad || controls.getPaddingBottom() != bottomPad) {
             controls.setPadding(dp(15), topPad, dp(15), bottomPad);
         }
         float visualBottom = inBlack
-                ? videoBottom + dp(8) + visualHeight   // 整条在黑边
-                : videoBottom - dp(8);                 // 整条在画面内
+                ? rootH - navigationInsetBottom - dp(16)  // 整条靠屏幕底部
+                : videoBottom - dp(8);                    // 整条在画面内
         int margin = Math.max(navigationInsetBottom,
                 Math.round(rootH - bottomPad - visualBottom));
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) controls.getLayoutParams();

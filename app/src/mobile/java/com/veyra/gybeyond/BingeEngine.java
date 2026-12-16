@@ -622,7 +622,7 @@ public class BingeEngine {
         if (cropRect != null || cropScheduledToken == loadToken) return;
         cropScheduledToken = loadToken;
         final int token = loadToken;
-        for (long delay : new long[]{250, 1050, 2100, 3600}) {
+        for (long delay : new long[]{250, 800, 1500, 2500, 4000, 6000, 9000, 13000}) {
             handler.postDelayed(() -> {
                 if (token != loadToken || destroyed || !active || cropRect != null || texture == null) return;
                 int w = 192;
@@ -633,7 +633,7 @@ public class BingeEngine {
                 catch (Exception ignored) { }
                 float[] rect = BlackBarCrop.detect(frame);
                 if (frame != null) frame.recycle();
-                if (rect == null) { cropCandidate = null; cropStableSamples = 0; return; }
+                if (rect == null) return; // 暗场/黑帧不作数，也别清掉已采到的候选
                 if (BlackBarCrop.close(rect, cropCandidate)) cropStableSamples++;
                 else { cropCandidate = rect; cropStableSamples = 1; }
                 if (cropStableSamples >= 2) {
