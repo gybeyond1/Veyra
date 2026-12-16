@@ -17,8 +17,10 @@ export const PIN_HOLD_SEC = 2.6;   // 置顶弹幕停留秒数
 
 /** 一条弹幕占用轨道的秒数：文字越多占屏越宽，占用越久（上限略小于飞屏时长） */
 export function occupySec(text: string): number {
+  // 按估算文字宽算尾巴进屏时长（恒速近似：屏宽/9s，字宽约 22px/字、
+  // 参考屏宽 1280）：长弹幕占轨更久，后车不追尾（CommentCoreLibrary #77）。
   const chars = Math.max(1, Array.from(text).length);
-  return Math.min(FLY_SEC * 0.92, 1.1 + chars * 0.17);
+  return Math.min(FLY_SEC * 0.92, ((chars * 22 + 36) / 1280) * FLY_SEC);
 }
 
 export interface LanePlan {
@@ -30,6 +32,8 @@ export interface LanePlan {
 export function planLanes(items: DanmakuItem[]): LanePlan {
   const sorted = [...items].sort((a, b) => a.timeMS - b.timeMS);
   const freeAt = new Array<number>(LANE_COUNT).fill(-Infinity);
+  const activeExitAt: number[] = [];
+  const MAX_ON_SCREEN = LANE_COUNT * 3; // 同屏上限，超了丢弃不叠
   const lane = new Map<string, number>();
   const dropped = new Set<string>();
   for (const d of sorted) {
@@ -39,7 +43,10 @@ export function planLanes(items: DanmakuItem[]): LanePlan {
     for (let i = 0; i < LANE_COUNT; i++) {
       if (freeAt[i] <= a) { pick = i; break; }
     }
-    if (pick < 0) { dropped.add(d.id); continue; } // 全忙：丢弃，不硬塞
+    while (activeExitAt.length && activeExitAt[0] <= a) activeExitAt.shift();
+    if (pick < 0 || activeExitAt.length >= MAX_ON_SCREEN) { dropped.add(d.id); continue; } // 全忙/超上限：丢弃，不硬塞
+    activeExitAt.push(a + FLY_SEC);
+    activeExitAt.sort((x, y) => x - y);
     freeAt[pick] = a + occupySec(d.text || '');
     lane.set(d.id, pick);
   }
