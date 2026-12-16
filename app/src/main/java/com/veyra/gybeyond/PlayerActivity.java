@@ -745,6 +745,10 @@ public final class PlayerActivity extends Activity {
     private ImageButton icon(int resource, String description) {
         ImageButton button = new ImageButton(this);
         button.setImageResource(resource);
+        /* ImageButton 默认 ScaleType.CENTER 不缩放：位图图标(192px nodpi)会按
+           原尺寸居中画、爆出槽位与邻居重叠，矢量图有 24dp 固有尺寸看着正常。
+           必须 FIT_CENTER 把所有图标收进槽位内边距后的盒子（真机 242 实测）。 */
+        button.setScaleType(ImageView.ScaleType.FIT_CENTER);
         button.setColorFilter(Color.WHITE);
         button.setContentDescription(description);
         button.setBackground(background(0x7A000000, 18));
@@ -928,7 +932,7 @@ public final class PlayerActivity extends Activity {
            否则方盒里字会被压得比邻居小一截。包内没有的档位
            （0.75/1.25/3）用同式白字兜底，功能不删。 */
         FrameLayout.LayoutParams speedIconParams = new FrameLayout.LayoutParams(
-                dp(padMode ? 57 : 54), dp(padMode ? 34 : 32), Gravity.CENTER);
+                dp(padMode ? 57 : 48), dp(padMode ? 34 : 32), Gravity.CENTER);
         speedTrigger.addView(speedIcon, speedIconParams);
         speedValue = label("1×", 15, Color.WHITE);
         speedValue.setTypeface(null, Typeface.BOLD);
@@ -990,7 +994,7 @@ public final class PlayerActivity extends Activity {
             params.leftMargin = 0;
             child.setLayoutParams(params);
             if (child instanceof ImageButton) {
-                int pad = padMode ? 10 : 5;
+                int pad = padMode ? 10 : 3;
                 child.setPadding(dp(pad), dp(pad), dp(pad), dp(pad));
             }
         }

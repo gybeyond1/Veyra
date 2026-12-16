@@ -315,6 +315,7 @@ public final class LocalPlayerActivity extends Activity {
     private ImageButton icon(int res, View.OnClickListener l) {
         ImageButton b = new ImageButton(this);
         b.setImageResource(res);
+        b.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER); /* ImageButton 默认 CENTER 不缩放,位图会爆框 */
         b.setBackground(null);
         b.setPadding(dp(6), dp(6), dp(6), dp(6));
         b.setOnClickListener(l);
