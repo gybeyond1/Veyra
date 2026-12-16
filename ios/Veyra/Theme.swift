@@ -145,7 +145,7 @@ struct SegmentedTabs: View {
         .background(T.surface(dark))
         .clipShape(RoundedRectangle(cornerRadius: 19))
         .overlay(RoundedRectangle(cornerRadius: 19)
-            .stroke(auth ? T.hex(0xDFE3EA) : T.line(dark), lineWidth: 1))
+            .stroke(T.line(dark), lineWidth: 1))
     }
 }
 
@@ -214,7 +214,7 @@ struct AndroidToast: View {
             .foregroundColor(T.text(dark))
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8)
-                .stroke(auth ? T.hex(0xDFE3EA) : T.line(dark), lineWidth: 1))
+                .stroke(T.line(dark), lineWidth: 1))
             .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 5)
     }
 }
