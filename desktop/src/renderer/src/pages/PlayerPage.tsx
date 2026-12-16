@@ -1041,14 +1041,6 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     const video = videoRef.current;
     if (video) video.currentTime = t;
   };
-  const changeVolume = (value: number) => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.volume = value;
-    video.muted = value === 0;
-    setVolume(value);
-    setMuted(value === 0);
-  };
   const toggleMute = () => {
     if (mpvModeRef.current) { void call('player.mpvControl', 'mute').catch(() => undefined); setMuted((v) => !v); return; }
     const video = videoRef.current;
@@ -1062,6 +1054,27 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     setRate(value);
     setRateOpen(false);
   };
+  /* 键盘左右键调进度 ±10 秒（与电视遥控同一步长）；输入框里不抢键 */
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      const delta = e.key === 'ArrowRight' ? 10 : -10;
+      if (mpvModeRef.current) {
+        const target = Math.max(0, curTime + delta);
+        void call('player.mpvControl', 'seekTo', target).catch(() => undefined);
+        setCurTime(target);
+        return;
+      }
+      const video = videoRef.current;
+      if (!video || !Number.isFinite(video.duration) || video.duration <= 0) return;
+      video.currentTime = Math.max(0, Math.min(video.duration - 0.1, video.currentTime + delta));
+      setCurTime(video.currentTime);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [curTime]);
   const toggleFullscreen = () => {
     const stage = stageRef.current;
     if (!stage) return;
@@ -1325,19 +1338,6 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
             )}
             {/* ---- 自定义控制条：播放/进度/倍速/画中画/弹幕/评论/上下集/静音/全屏 全在这一条 ---- */}
             <div className="player-controls">
-              <input
-                className="pc-progress"
-                type="range"
-                min={0}
-                max={totalTime > 0 ? totalTime : 100}
-                step={0.1}
-                value={totalTime > 0 ? Math.min(curTime, totalTime) : 0}
-                onChange={onSeekChange}
-                style={{
-                  background: `linear-gradient(to right, var(--gold,#f3c669) 0% ${totalTime > 0 ? (curTime / totalTime) * 100 : 0}%, rgba(255,255,255,.3) ${totalTime > 0 ? (curTime / totalTime) * 100 : 0}% ${totalTime > 0 ? (buffered / totalTime) * 100 : 0}%, rgba(255,255,255,.15) ${totalTime > 0 ? (buffered / totalTime) * 100 : 0}% 100%)`,
-                }}
-                aria-label="播放进度"
-              />
               <div className="pc-row">
                 <button type="button" className="pc-btn" onClick={togglePlay} title={playing ? '暂停' : '播放'}>
                   {playing ? (
@@ -1394,16 +1394,6 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
                       </svg>
                     )}
                   </button>
-                  <input
-                    className="pc-vol-range"
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={muted ? 0 : volume}
-                    onChange={(e) => changeVolume(Number(e.target.value))}
-                    aria-label="音量"
-                  />
                 </div>
                 <button type="button" className="pc-btn" onClick={toggleFullscreen} title={isFullscreen ? '退出全屏' : '全屏'}>
                   {isFullscreen ? (
@@ -1417,6 +1407,19 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
                   )}
                 </button>
               </div>
+              <input
+                className="pc-progress"
+                type="range"
+                min={0}
+                max={totalTime > 0 ? totalTime : 100}
+                step={0.1}
+                value={totalTime > 0 ? Math.min(curTime, totalTime) : 0}
+                onChange={onSeekChange}
+                style={{
+                  background: `linear-gradient(to right, var(--gold,#f3c669) 0% ${totalTime > 0 ? (curTime / totalTime) * 100 : 0}%, rgba(255,255,255,.3) ${totalTime > 0 ? (curTime / totalTime) * 100 : 0}% ${totalTime > 0 ? (buffered / totalTime) * 100 : 0}%, rgba(255,255,255,.15) ${totalTime > 0 ? (buffered / totalTime) * 100 : 0}% 100%)`,
+                }}
+                aria-label="播放进度"
+              />
             </div>
             {danmakuError && danmakuOn && <div className="social-error">{danmakuError}</div>}
             {/* 首帧没出来前，播放器窗口内铺一张「清晰、裁剪填满」的海报（不模糊）；

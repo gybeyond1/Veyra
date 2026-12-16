@@ -3077,6 +3077,15 @@ $('#binge-full-btn').onclick = () => {
     playBingeAt(bingeState.index + (e.deltaY > 0 ? 1 : -1));
   }, { passive: true });
   document.addEventListener('keydown', e => {
+    /* 播放页左右键调进度 ±10 秒（原生控件音量滑杆在浏览器菜单里，页面不自绘） */
+    if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !bingeState) {
+      const v = document.querySelector('#fusion-video');
+      const t = e.target;
+      if (v && !(t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable))) {
+        try { v.currentTime = Math.max(0, Math.min((v.duration || 0) - 0.1, v.currentTime + (e.key === 'ArrowRight' ? 10 : -10))); } catch (err) { }
+      }
+      return;
+    }
     if (!bingeState) return;
     if (e.key === 'ArrowDown') playBingeAt(bingeState.index + 1);
     else if (e.key === 'ArrowUp') playBingeAt(bingeState.index - 1);

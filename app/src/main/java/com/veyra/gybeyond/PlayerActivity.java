@@ -158,8 +158,6 @@ public final class PlayerActivity extends Activity {
     private ImageButton playButton;
     private ImageButton centerToggle;
     private SeekBar seekBar;
-    private SeekBar landscapeSeek;
-    private SeekBar volumeSeek;
     private LinearLayout previewBubble;
     private PlayerView previewView;
     private ProgressBar previewLoading;
@@ -167,7 +165,6 @@ public final class PlayerActivity extends Activity {
     private TextView previewHint;
     private ImageButton volumeButton;
     private ImageButton fullscreenButton;
-    private ImageButton bookmarkButton;
     private ImageButton castButton;
     /* Pad 控件重做（bug7）：下一集按钮要能按 PAD 门控隐藏（改上下滑切集），
        画中画按钮只在 Pad 创建；上下滑切集的集数提示牌也只在 Pad 用。 */
@@ -375,7 +372,6 @@ public final class PlayerActivity extends Activity {
                 long position = player.getCurrentPosition();
                 long duration = player.getDuration();
                 if (!seeking) seekBar.setProgress((int) Math.min(1000, position * 1000 / duration));
-                if (!seeking && landscapeSeek != null) landscapeSeek.setProgress((int) Math.min(1000, position * 1000 / duration));
                 updateMiniProgress(position, duration);
                 timeText.setText(clock(position) + " / " + clock(duration));
                 if (danmakuView != null) {
@@ -903,7 +899,6 @@ public final class PlayerActivity extends Activity {
         });
         timeline.addView(seekBar, new LinearLayout.LayoutParams(-1, dp(34)));
         timeText = label("0:00 / 0:00", 11, Color.WHITE);
-        controls.addView(timeline, new LinearLayout.LayoutParams(-1, dp(37)));
         LinearLayout buttons = new LinearLayout(this);
         buttons.setGravity(Gravity.CENTER_VERTICAL);
         buttons.setPadding(dp(5), 0, dp(5), 0);
@@ -926,43 +921,15 @@ public final class PlayerActivity extends Activity {
         timeText.setTextSize(10);
         timeText.setGravity(Gravity.CENTER);
         buttons.addView(timeText, timeParams);
-        landscapeSeek = new SeekBar(this);
-        landscapeSeek.setMax(1000);
-        landscapeSeek.setProgressTintList(android.content.res.ColorStateList.valueOf(YELLOW));
-        landscapeSeek.setThumbTintList(android.content.res.ColorStateList.valueOf(YELLOW));
-        landscapeSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onStartTrackingTouch(SeekBar bar) { startSeekPreview(bar); }
-            @Override public void onStopTrackingTouch(SeekBar bar) { finishSeekPreview(bar); }
-            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                if (fromUser && seeking) updateSeekPreview(bar, progress);
-            }
-        });
-        buttons.addView(landscapeSeek, new LinearLayout.LayoutParams(dp(90), dp(38)));
         volumeButton = icon(R.drawable.player_volume, "静音");
         volumeButton.setBackgroundColor(Color.TRANSPARENT);
         volumeButton.setOnClickListener(v -> {
             if (player == null) return;
             boolean mute = player.getVolume() > 0;
-            player.setVolume(mute ? 0 : Math.max(.2f, volumeSeek.getProgress() / 100f));
+            player.setVolume(mute ? 0 : 1f);
             volumeButton.setImageResource(mute ? R.drawable.player_mute : R.drawable.player_volume);
         });
         buttons.addView(volumeButton, new LinearLayout.LayoutParams(dp(34), dp(38)));
-        volumeSeek = new SeekBar(this);
-        volumeSeek.setMax(100);
-        volumeSeek.setProgress(100);
-        volumeSeek.setProgressTintList(android.content.res.ColorStateList.valueOf(YELLOW));
-        volumeSeek.setThumbTintList(android.content.res.ColorStateList.valueOf(YELLOW));
-        volumeSeek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                if (fromUser && player != null) {
-                    player.setVolume(progress / 100f);
-                    volumeButton.setImageResource(progress == 0 ? R.drawable.player_mute : R.drawable.player_volume);
-                }
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar) { revealControls(); }
-            @Override public void onStopTrackingTouch(SeekBar bar) { revealControls(); }
-        });
-        buttons.addView(volumeSeek, new LinearLayout.LayoutParams(dp(68), dp(38)));
         /* 竖屏也只排一排：选集 / 倍速 / 收藏 / 弹幕 / 评论 紧跟时间，投屏和全屏收在右端。
            以前拆两排是因为 360dp 宽按死尺寸加起来 430dp 放不下；现在图标按钮改成
            弹性宽度（weight=1），窄屏自动均分收窄，不会再被挤出屏幕，也不用第二排。 */
@@ -977,23 +944,6 @@ public final class PlayerActivity extends Activity {
         speedTrigger.setContentDescription("播放倍速");
         speedTrigger.setOnClickListener(v -> showSpeedPanel());
         buttons.addView(speedTrigger, new LinearLayout.LayoutParams(dp(34), dp(38)));
-        bookmarkButton = icon(R.drawable.player_bookmark, "收藏作品");
-        bookmarkButton.setBackgroundColor(Color.TRANSPARENT);
-        bookmarkButton.setOnClickListener(v -> {
-            if (currentItem == null) return;
-            try {
-                boolean saved = store.toggleBookmark(currentItem);
-                updateBookmarkButton();
-                toast(saved ? "已加入收藏" : "已取消收藏");
-                AccountService cloud = new AccountService(getApplicationContext(), store);
-                if (cloud.isLoggedIn()) worker.execute(() -> {
-                    try { cloud.sync(); }
-                    catch (Exception error) { Log.w("HongGuo", "收藏稍后同步", error); }
-                });
-            } catch (Exception error) { toast("收藏未保存，请重试"); }
-            revealControls();
-        });
-        buttons.addView(bookmarkButton, flexLp());
         if (!tvMode) {
             danmakuButton = icon(R.drawable.player_danmaku, "弹幕设置");
             danmakuButton.setBackgroundColor(Color.TRANSPARENT);
@@ -1045,6 +995,9 @@ public final class PlayerActivity extends Activity {
         } else {
             controls.addView(buttons, new LinearLayout.LayoutParams(-1, dp(52)));
         }
+        /* 播放进度条放最底部（按钮行下面）：横竖屏同一条通栏进度，
+           按钮行不再塞横屏小进度+音量滑杆，整条收短；调进度靠左右滑屏。 */
+        controls.addView(timeline, new LinearLayout.LayoutParams(-1, dp(37)));
         root.addView(controls, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         // 电视端整条控件栏都不要：遥控器上左右是拖进度、确定是暂停，没有用鼠标去点按钮的场景
         if (tvMode) controls.setVisibility(View.GONE);
@@ -1983,7 +1936,6 @@ public final class PlayerActivity extends Activity {
         if (!seamless) {
             player.pause();
             seekBar.setProgress(0);
-            landscapeSeek.setProgress(0);
             updateMiniProgress(0, 1);
             timeText.setText("0:00 / 0:00");
             skeleton.setVisibility(View.VISIBLE);
@@ -2392,10 +2344,8 @@ public final class PlayerActivity extends Activity {
                     gestureSeekTarget = Math.max(0, Math.min(duration,
                             gestureSeekStart + Math.round(dx * range / Math.max(1, root.getWidth()))));
                     int progress = (int) Math.min(1000, gestureSeekTarget * 1000 / duration);
-                    SeekBar bar = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE
-                            ? landscapeSeek : seekBar;
+                    SeekBar bar = seekBar;
                     seekBar.setProgress(progress);
-                    landscapeSeek.setProgress(progress);
                     updateSeekPreview(bar, progress);
                     return true;
                 }
@@ -2572,12 +2522,9 @@ public final class PlayerActivity extends Activity {
                没有右栏了，选集/评论/弹幕必须在舞台上能找到。 */
             boolean expanded = fullscreenMode || fusionFallback;
             if (seekBar != null) ((View) seekBar.getParent()).setVisibility(View.GONE);
-            if (landscapeSeek != null) landscapeSeek.setVisibility(View.GONE);
             if (volumeButton != null) volumeButton.setVisibility(View.GONE);
-            if (volumeSeek != null) volumeSeek.setVisibility(View.GONE);
             if (nextButton != null) nextButton.setVisibility(View.GONE);
             if (speedTrigger != null) speedTrigger.setVisibility(View.GONE);
-            if (bookmarkButton != null) bookmarkButton.setVisibility(View.GONE);
             if (timeText != null) timeText.setVisibility(View.GONE);
             if (episodeTrigger != null) episodeTrigger.setVisibility(expanded ? View.VISIBLE : View.GONE);
             if (danmakuButton != null) danmakuButton.setVisibility(expanded ? View.VISIBLE : View.GONE);
@@ -2586,10 +2533,8 @@ public final class PlayerActivity extends Activity {
             return;
         }
         boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
-        if (landscapeSeek != null) landscapeSeek.setVisibility(landscape ? View.VISIBLE : View.GONE);
         if (volumeButton != null) volumeButton.setVisibility(landscape ? View.VISIBLE : View.GONE);
-        if (volumeSeek != null) volumeSeek.setVisibility(landscape ? View.VISIBLE : View.GONE);
-        if (seekBar != null) ((View) seekBar.getParent()).setVisibility(landscape ? View.GONE : View.VISIBLE);
+        if (seekBar != null) ((View) seekBar.getParent()).setVisibility(View.VISIBLE);
         if (timeText != null) {
             LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) timeText.getLayoutParams();
             params.width = dp(landscape ? 77 : 56);
@@ -2599,12 +2544,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private void updateBookmarkButton() {
-        if (bookmarkButton == null) return;
-        boolean saved = currentId != null && store.hasBookmark(currentId);
-        bookmarkButton.setImageResource(saved ? R.drawable.player_bookmark_selected : R.drawable.player_bookmark);
-        bookmarkButton.setColorFilter(saved ? YELLOW : Color.WHITE);
-        bookmarkButton.setSelected(saved);
-        bookmarkButton.setContentDescription(saved ? "取消收藏" : "收藏作品");
+        /* 播放控件收藏钮已删（收藏在详情页点）；只保留融合页状态推送。 */
         if (padMode) pushFusionPlayback();
     }
 
@@ -2834,8 +2774,7 @@ public final class PlayerActivity extends Activity {
     }
 
     private SeekBar visibleSeekBar() {
-        return getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE
-                ? landscapeSeek : seekBar;
+        return seekBar;
     }
 
     /**
@@ -3196,7 +3135,7 @@ public final class PlayerActivity extends Activity {
        一旦暂停，方向键改为在控件条里走，确定键执行。 */
 
     private static final String[] TV_BAR_LABELS = {
-            "播放/暂停", "上一集", "下一集", "选集", "倍速", "收藏", "弹幕", "评论"
+            "播放/暂停", "上一集", "下一集", "选集", "倍速", "弹幕", "评论"
     };
 
     private void buildTvBar() {
@@ -3238,11 +3177,7 @@ public final class PlayerActivity extends Activity {
             item.setScaleY(on ? 1.05f : 1f);
         }
         if (tvBarItems.size() > 4) tvBarItems.get(4).setText("倍速 " + speedLabel(manualSpeed));
-        if (tvBarItems.size() > 5) {
-            boolean saved = currentId != null && store.hasBookmark(currentId);
-            tvBarItems.get(5).setText(saved ? "已收藏" : "收藏");
-        }
-        if (tvBarItems.size() > 6) tvBarItems.get(6).setText(danmakuOn ? "弹幕" : "弹幕 关");
+        if (tvBarItems.size() > 5) tvBarItems.get(5).setText(danmakuOn ? "弹幕" : "弹幕 关");
     }
 
     private void showTvBar() {
@@ -3325,15 +3260,11 @@ public final class PlayerActivity extends Activity {
                 break;
             }
             case 5:
-                if (bookmarkButton != null) bookmarkButton.performClick();
-                paintTvBar();
-                break;
-            case 6:
                 /* 面板开在控件条上面会打架：先收条，再弹板 */
                 hideTvBar();
                 showDanmakuPanel();
                 break;
-            case 7:
+            case 6:
                 hideTvBar();
                 toggleComments();
                 break;

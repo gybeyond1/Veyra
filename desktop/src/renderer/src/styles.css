@@ -793,7 +793,7 @@ input::placeholder {
 /* 制作方单独一行、独占，不再和评分/集数挤在一起 */
 .detail-producer-chip.watch-producer {
   display: inline-flex;
-  margin: 0 0 8px;
+  margin: 8px 0 0;
 }
 .detail-producer-chip {
   color: var(--gold, #d9a441);
@@ -2696,9 +2696,6 @@ input::placeholder {
 .player-stage.is-portrait .pc-time {
   font-size: 11px;
 }
-.player-stage.is-portrait .pc-vol-range {
-  display: none;
-}
 /* 统一规格：所有控件同一高度 32px、同一圆角 8px、同一字号体系。
    图标按钮与文字按钮只是内容不同，尺寸/圆角/间距完全一致，视觉成一条整齐的控制条。 */
 .pc-btn,
@@ -2764,25 +2761,6 @@ input::placeholder {
 .pc-rate-menu button:hover { background: rgba(255, 255, 255, 0.12); }
 .pc-rate-menu button.on { color: var(--teal); background: rgba(18, 184, 166, 0.12); }
 .pc-vol { display: flex; align-items: center; gap: 2px; }
-.pc-vol-range {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 64px;
-  height: 4px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.28);
-  outline: none;
-  cursor: pointer;
-}
-.pc-vol-range::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  background: #eef2f8;
-  cursor: pointer;
-}
 .player-stage:fullscreen {
   width: 100vw;
   height: 100vh;

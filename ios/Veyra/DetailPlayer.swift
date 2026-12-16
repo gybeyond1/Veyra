@@ -734,6 +734,21 @@ struct PlayerView: View {
 
     private var bottomBar: some View {
         VStack(spacing: 2) {
+            HStack(spacing: 0) {
+                barButton(controller.playing ? "pause.fill" : "play.fill") {
+                    controller.togglePlay()
+                }
+                barButton("forward.end.fill") { step(1) }
+                barText("选集") { panel = panel == .episodes ? nil : .episodes }
+                barText(rateText) { panel = panel == .speed ? nil : .speed }
+                if isPublic {
+                    barText("弹幕") { panel = panel == .danmaku ? nil : .danmaku }
+                    barButton("text.bubble") { panel = panel == .comments ? nil : .comments }
+                    barButton("airplayvideo") { panel = panel == .cast ? nil : .cast }
+                }
+                barButton("arrow.up.left.and.arrow.down.right") { rotate() }
+            }
+            .frame(height: 52)
             HStack(spacing: 10) {
                 Text(timeText(scrubbing ?? controller.position))
                     .font(.system(size: 11)).foregroundColor(.white)
@@ -755,27 +770,6 @@ struct PlayerView: View {
                     .frame(width: 44, alignment: .leading)
             }
             .frame(height: 37)
-            HStack(spacing: 0) {
-                barButton(controller.playing ? "pause.fill" : "play.fill") {
-                    controller.togglePlay()
-                }
-                barButton("forward.end.fill") { step(1) }
-                barText("选集") { panel = panel == .episodes ? nil : .episodes }
-                barText(rateText) { panel = panel == .speed ? nil : .speed }
-                barButton(bookmarked ? "star.fill" : "star") {
-                    Task {
-                        bookmarked = await app.toggleBookmark(item)
-                        app.showToast(bookmarked ? "已加入收藏（多端同步）" : "已取消收藏")
-                    }
-                }
-                if isPublic {
-                    barText("弹幕") { panel = panel == .danmaku ? nil : .danmaku }
-                    barButton("text.bubble") { panel = panel == .comments ? nil : .comments }
-                    barButton("airplayvideo") { panel = panel == .cast ? nil : .cast }
-                }
-                barButton("arrow.up.left.and.arrow.down.right") { rotate() }
-            }
-            .frame(height: 52)
         }
         .padding(.horizontal, 10).padding(.bottom, 14)
         .shadow(color: .black.opacity(0.8), radius: 3, y: 1)
