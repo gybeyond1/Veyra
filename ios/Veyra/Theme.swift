@@ -145,7 +145,7 @@ struct SegmentedTabs: View {
         .background(T.surface(dark))
         .clipShape(RoundedRectangle(cornerRadius: 19))
         .overlay(RoundedRectangle(cornerRadius: 19)
-            .stroke(T.line(dark), lineWidth: 1))
+            .stroke(auth ? T.hex(0xDFE3EA) : T.line(dark), lineWidth: 1))
     }
 }
 
@@ -214,7 +214,7 @@ struct AndroidToast: View {
             .foregroundColor(T.text(dark))
             .clipShape(RoundedRectangle(cornerRadius: 8))
             .overlay(RoundedRectangle(cornerRadius: 8)
-                .stroke(T.line(dark), lineWidth: 1))
+                .stroke(auth ? T.hex(0xDFE3EA) : T.line(dark), lineWidth: 1))
             .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 5)
     }
 }
@@ -226,6 +226,7 @@ struct AndroidField: View {
     @Binding var text: String
     var secure: Bool = false
     var keyboard: UIKeyboardType = .default
+    var auth: Bool = false // 登录卡字段：白底 #fff / 边框 #dfe3ea / 高 42（安卓 auth-panel input）
     var body: some View {
         Group {
             if secure {
@@ -234,16 +235,16 @@ struct AndroidField: View {
                 TextField(placeholder, text: $text)
             }
         }
-        .font(.system(size: 13))
+        .font(.system(size: auth ? 14 : 13))
         .autocapitalization(.none)
         .disableAutocorrection(true)
         .keyboardType(keyboard)
         .padding(.horizontal, 12)
-        .frame(height: 43)
-        .background(T.bg(dark))
+        .frame(height: auth ? 42 : 43)
+        .background(auth ? Color.white : T.bg(dark))
         .foregroundColor(T.text(dark))
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10)
-            .stroke(T.line(dark), lineWidth: 1))
+            .stroke(auth ? T.hex(0xDFE3EA) : T.line(dark), lineWidth: 1))
     }
 }

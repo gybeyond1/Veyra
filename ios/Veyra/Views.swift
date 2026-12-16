@@ -19,9 +19,7 @@ struct RootView: View {
                         .foregroundColor(T.accent2)
                     ProgressView().tint(T.muted(appearance.value.dark))
                 }
-            case .needBackend:
-                BackendSetupView()
-            case .needLogin:
+            case .needBackend, .needLogin:
                 LoginView()
             case .ready:
                 ShellView()
@@ -56,43 +54,6 @@ struct RootView: View {
     }
 }
 
-struct BackendSetupView: View {
-    @EnvironmentObject var app: AppState
-    @State private var text = Store.backend
-    @State private var busy = false
-    @State private var error: String? = nil
-
-    var body: some View {
-        AuthBackdrop {
-            VStack(spacing: 12) {
-                Text("连接后端").font(.system(size: 20, weight: .semibold))
-                    .foregroundColor(T.hex(0x1A1E26))
-                Text("填写自建后端地址，登录后每七天校验一次连通性")
-                    .font(.system(size: 13)).foregroundColor(T.hex(0x737373))
-                    .multilineTextAlignment(.center)
-                AndroidField(dark: false, placeholder: "http://192.168.1.10:8888",
-                             text: $text, keyboard: .URL)
-                if let error {
-                    Text(error).font(.system(size: 12)).foregroundColor(T.hex(0xBB3C2D))
-                }
-                Button(busy ? "连接中…" : "连接") {
-                    busy = true; error = nil
-                    Task {
-                        do { try await app.setBackend(text) }
-                        catch let e { error = e.localizedDescription }
-                        busy = false
-                    }
-                }
-                .disabled(busy || text.trimmingCharacters(in: .whitespaces).isEmpty)
-                .frame(maxWidth: .infinity).frame(height: 42)
-                .background(T.accent2).foregroundColor(.white)
-                .font(.system(size: 14, weight: .bold))
-                .clipShape(RoundedRectangle(cornerRadius: 11))
-            }
-        }
-    }
-}
-
 // 登录背景：斜放海报墙压暗 + 品牌 + 扇形海报 + 卖点（安卓 auth-* 参数）
 struct AuthBackdrop<Content: View>: View {
     @EnvironmentObject var app: AppState
@@ -105,7 +66,7 @@ struct AuthBackdrop<Content: View>: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8),
                                          count: 6), spacing: 8) {
                     ForEach(0..<30, id: \.self) { i in
-                        poster(i % 7)
+                        poster(i % 7, dim: true)
                             .frame(height: geo.size.height / 4.2)
                             .clipShape(RoundedRectangle(cornerRadius: 9))
                     }
@@ -124,51 +85,43 @@ struct AuthBackdrop<Content: View>: View {
                 .ignoresSafeArea()
             ScrollView {
                 VStack(spacing: 0) {
-                    Spacer(minLength: 36)
-                    Text("veyra 短剧聚合平台")
-                        .font(.system(size: 22, weight: .semibold))
-                        .foregroundColor(.white)
+                    Spacer(minLength: 44)
+                    HStack(spacing: 10) {
+                        Image("veyra-logo").resizable().scaledToFill()
+                            .frame(width: 32, height: 32)
+                            .clipShape(RoundedRectangle(cornerRadius: 8))
+                            .shadow(color: .black.opacity(0.4), radius: 6, x: 0, y: 6)
+                        Text("veyra 短剧聚合平台")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundColor(.white)
+                    }
                     Text("短剧与漫剧，一处聚合")
                         .font(.system(size: 12.5)).foregroundColor(T.hex(0x9AA5BB))
                         .padding(.top, 6).padding(.bottom, 12)
                     fanPosters
                     HStack(spacing: 18) {
-                        feat("海量短剧", "film.stack")
-                        feat("智能聚合", "sparkles")
+                        feat("海量短剧", "film")
+                        feat("智能聚合", "list.bullet")
                         feat("极速播放", "bolt.fill")
                     }
                     .padding(.bottom, 16)
                     content
-                        .padding(.horizontal, 20).padding(.vertical, 18)
+                        .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 14)
                         .frame(maxWidth: 440)
                         .background(T.hex(0xF7F8FA))
                         .clipShape(RoundedRectangle(cornerRadius: 18))
                         .shadow(color: .black.opacity(0.4), radius: 20, x: 0, y: 16)
                         .padding(.horizontal, 16)
-                    Text("veyra").font(.system(size: 11)).tracking(1)
-                        .foregroundColor(T.hex(0xC0C6D3))
-                        .padding(.top, 12)
                     Spacer(minLength: 30)
                 }
             }
         }
     }
 
-    private func poster(_ n: Int) -> some View {
-        Group {
-            if !app.backend.isEmpty,
-               let url = URL(string: "\(app.backend)/login-poster-\(n).jpg") {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else { Color(white: 0.13) }
-                }
-            } else {
-                Color(white: 0.13)
-            }
-        }
-        .clipped()
-        .brightness(-0.35).saturation(0.8)
+    private func poster(_ n: Int, dim: Bool = false) -> some View {
+        Image("login-poster-\(n)").resizable().scaledToFill()
+            .clipped()
+            .brightness(dim ? -0.58 : 0).saturation(dim ? 0.8 : 1)
     }
 
     private var fanPosters: some View {
@@ -182,6 +135,7 @@ struct AuthBackdrop<Content: View>: View {
                     .overlay(RoundedRectangle(cornerRadius: 9)
                         .stroke(i == 3 ? T.hex(0x12E3C8) : Color.clear, lineWidth: 2))
                     .shadow(color: .black.opacity(0.6), radius: 12, x: 0, y: 10)
+                    .opacity([0.72, 0.84, 0.94, 1, 0.94, 0.85, 0.7][i])
                     .scaleEffect(scales[i])
                     .rotationEffect(.degrees(angles[i]), anchor: .bottom)
                     .offset(x: CGFloat(i - 3) * 37, y: i == 3 ? -2 : 0)
@@ -204,6 +158,7 @@ struct AuthBackdrop<Content: View>: View {
 
 struct LoginView: View {
     @EnvironmentObject var app: AppState
+    @State private var server = Store.backend
     @State private var username = ""
     @State private var password = ""
     @State private var code = ""
@@ -225,53 +180,61 @@ struct LoginView: View {
             } else if stage == .qr {
                 qrCard
             } else {
-            VStack(spacing: 11) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text(mode == .login ? "登录 Veyra" : "注册 Veyra")
                     .font(.system(size: 20, weight: .semibold))
                     .foregroundColor(T.hex(0x1A1E26))
+                    .frame(maxWidth: .infinity).padding(.bottom, 4)
+                Text(mode == .login ? "输入服务器地址、账号与密码登录"
+                                     : "创建账号后即可在手机、电视与电脑登录")
+                    .font(.system(size: 13)).foregroundColor(T.hex(0x737373))
+                    .frame(maxWidth: .infinity).padding(.bottom, 12)
                 if let kick = app.kickMessage, !kick.isEmpty {
                     Text(kick).font(.system(size: 12)).foregroundColor(T.hex(0xBB3C2D))
+                        .frame(maxWidth: .infinity).padding(.bottom, 8)
                 }
-                AndroidField(dark: false, placeholder: "账号", text: $username)
-                AndroidField(dark: false, placeholder: "密码", text: $password,
-                             secure: true)
+                fieldLabel("服务器地址")
+                AndroidField(dark: false, placeholder: "https://你的后端地址:端口",
+                             text: $server, keyboard: .URL, auth: true).padding(.bottom, 11)
+                fieldLabel("账号")
+                AndroidField(dark: false, placeholder: "字母、数字或下划线",
+                             text: $username, auth: true).padding(.bottom, 11)
+                fieldLabel("密码")
+                AndroidField(dark: false, placeholder: "不限长度", text: $password,
+                             secure: true, auth: true).padding(.bottom, 11)
                 if mode == .register {
-                    AndroidField(dark: false, placeholder: "管理员动态码", text: $code,
-                                 keyboard: .numberPad)
+                    fieldLabel("动态码")
+                    AndroidField(dark: false, placeholder: "6 位动态码", text: $code,
+                                 keyboard: .numberPad, auth: true).padding(.bottom, 11)
                 }
                 if let error {
                     Text(error).font(.system(size: 12)).foregroundColor(T.hex(0xBB3C2D))
+                        .padding(.bottom, 12)
                 }
                 Button(busy ? "处理中…" : (mode == .login ? "登录" : "注册")) { submit() }
-                    .disabled(busy || username.isEmpty || password.isEmpty)
+                    .disabled(busy || server.trimmingCharacters(in: .whitespaces).isEmpty
+                              || username.isEmpty || password.isEmpty)
                     .frame(maxWidth: .infinity).frame(height: 42)
-                    .background(T.accent2).foregroundColor(.white)
+                    .background(T.hex(0x12B8A6)).foregroundColor(.white)
                     .font(.system(size: 14, weight: .bold))
                     .clipShape(RoundedRectangle(cornerRadius: 11))
                     .opacity(busy || username.isEmpty || password.isEmpty ? 0.55 : 1)
-                Button(mode == .login ? "还没有账号？注册" : "已有账号？登录") {
-                    mode = mode == .login ? .register : .login
-                    error = nil
+                if mode == .login {
+                    Button { mode = .register; error = nil } label: {
+                        Text("还没有账号？注册").underline()
+                    }
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(T.hex(0x5C6472))
+                        .frame(maxWidth: .infinity).padding(.top, 10)
                 }
-                .font(.system(size: 12.5, weight: .medium))
-                .foregroundColor(T.hex(0x5C6472))
-                Button { showScanner = true } label: {
-                    Label("扫码登录电视 / 网页版", systemImage: "qrcode.viewfinder")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(T.hex(0x00BFA8))
-                }
-                Divider().padding(.top, 4)
-                HStack(spacing: 4) {
-                    Text("遇到问题？").font(.system(size: 12))
-                        .foregroundColor(T.hex(0x9AA1B2))
-                    Button("更换后端地址") { app.bootState = .needBackend }
-                        .font(.system(size: 12)).foregroundColor(T.hex(0x00BFA8))
-                }
-                Button("返回") { stage = .landing }
-                    .font(.system(size: 12)).foregroundColor(T.hex(0x9AA1B2))
-                Text("忘记密码请联系管理员重置 · 问题反馈 GitHub gybeyond1/Veyra")
-                    .font(.system(size: 11)).foregroundColor(T.hex(0x9AA1B2))
-                    .multilineTextAlignment(.center)
+                Button("← 返回") { stage = .landing; error = nil }
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(T.hex(0x5C6472))
+                    .frame(maxWidth: .infinity).padding(.top, 9)
+                Text("忘记密码请联系管理员重置。")
+                    .font(.system(size: 11)).foregroundColor(T.hex(0x8B93A3))
+                    .padding(.top, 14)
+                authFooter
             }
             }
         }
@@ -285,50 +248,63 @@ struct LoginView: View {
 
 
     private var landingCard: some View {
-        VStack(spacing: 12) {
-            Text("veyra 短剧聚合平台").font(.system(size: 18, weight: .semibold))
-                .foregroundColor(T.hex(0x1A1E26))
+        VStack(spacing: 0) {
+            Text("登录 Veyra").font(.system(size: 20, weight: .semibold))
+                .foregroundColor(T.hex(0x1A1E26)).padding(.bottom, 4)
             if let kick = app.kickMessage, !kick.isEmpty {
                 Text(kick).font(.system(size: 12)).foregroundColor(T.hex(0xBB3C2D))
+                    .padding(.bottom, 8)
             }
-            Button { startQrLogin() } label: {
-                Label("显示登录二维码", systemImage: "qrcode")
-                    .frame(maxWidth: .infinity).frame(height: 46)
-                    .background(T.hex(0x1A1E26)).foregroundColor(.white)
-                    .font(.system(size: 14, weight: .bold))
-                    .clipShape(RoundedRectangle(cornerRadius: 11))
+            if let error {
+                Text(error).font(.system(size: 12)).foregroundColor(T.hex(0xBB3C2D))
+                    .padding(.bottom, 8)
             }
-            HStack(spacing: 10) {
-                Button("登录") { mode = .login; stage = .form }
-                    .frame(maxWidth: .infinity).frame(height: 46)
-                    .background(T.accent).foregroundColor(T.accentInk)
-                    .font(.system(size: 14, weight: .bold))
-                    .clipShape(RoundedRectangle(cornerRadius: 11))
-                Button("注册") { mode = .register; stage = .form }
-                    .frame(maxWidth: .infinity).frame(height: 46)
-                    .background(T.accent2).foregroundColor(.white)
-                    .font(.system(size: 14, weight: .bold))
-                    .clipShape(RoundedRectangle(cornerRadius: 11))
+            VStack(spacing: 10) {
+                authButton("显示登录二维码") { startQrLogin() }
+                authButton("登录") { mode = .login; stage = .form; error = nil }
+                authButton("注册") { mode = .register; stage = .form; error = nil }
+            }.padding(.top, 12)
+            authFooter
+        }
+    }
+    private func authButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(title, action: action)
+            .frame(maxWidth: .infinity).frame(height: 42)
+            .background(T.hex(0x12B8A6)).foregroundColor(.white)
+            .font(.system(size: 14, weight: .bold))
+            .clipShape(RoundedRectangle(cornerRadius: 11))
+    }
+    private func fieldLabel(_ title: String) -> some View {
+        Text(title).font(.system(size: 12, weight: .bold))
+            .foregroundColor(T.hex(0x3A4050)).padding(.bottom, 6)
+    }
+    // 安卓 auth-contact + auth-ver：联系开发者 + 版本号
+    private var authFooter: some View {
+        VStack(spacing: 0) {
+            Divider().background(T.hex(0xE7E9F1)).padding(.top, 18).padding(.bottom, 14)
+            HStack(spacing: 4) {
+                Text("遇到问题？").font(.system(size: 12))
+                    .foregroundColor(T.hex(0x9AA1B2))
+                Link("联系开发者",
+                     destination: URL(string: "https://github.com/gybeyond1/Veyra/issues")!)
+                    .font(.system(size: 12)).foregroundColor(T.hex(0x00BFA8))
             }
-            Button { showScanner = true } label: {
-                Label("扫码登录电视 / 网页版", systemImage: "qrcode.viewfinder")
-                    .font(.system(size: 12.5)).foregroundColor(T.hex(0x00BFA8))
-            }
-            Button("更换后端地址") { app.bootState = .needBackend }
-                .font(.system(size: 12)).foregroundColor(T.hex(0x9AA1B2))
+            Text("veyra \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")")
+                .font(.system(size: 11)).tracking(1)
+                .foregroundColor(T.hex(0xC0C6D3)).padding(.top, 10)
         }
     }
     private var qrCard: some View {
         VStack(spacing: 12) {
-            Text("用已登录的 Veyra 扫码登录").font(.system(size: 16, weight: .semibold))
+            Text("登录 Veyra").font(.system(size: 20, weight: .semibold))
                 .foregroundColor(T.hex(0x1A1E26))
             if let qrImage {
                 Image(uiImage: qrImage).interpolation(.none).resizable()
-                    .frame(width: 220, height: 220)
+                    .frame(width: 150, height: 150)
                     .background(Color.white)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
             } else {
-                ProgressView().frame(width: 220, height: 220)
+                ProgressView().frame(width: 150, height: 150)
             }
             if !qrCode.isEmpty {
                 Text("校验码 \(qrCode)").font(.system(size: 13, weight: .bold))
@@ -336,11 +312,19 @@ struct LoginView: View {
             }
             Button("刷新二维码") { startQrLogin() }
                 .font(.system(size: 13)).foregroundColor(T.hex(0x00BFA8))
-            Button("返回") { qrTask?.cancel(); stage = .landing }
-                .font(.system(size: 12)).foregroundColor(T.hex(0x9AA1B2))
+            Button("← 返回") { qrTask?.cancel(); stage = .landing }
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundColor(T.hex(0x5C6472))
+            authFooter
         }
     }
     private func startQrLogin() {
+        // 安卓二维码靠后端出码；未填服务器地址先去登录表单填（与安卓同流程）
+        if app.backend.isEmpty {
+            mode = .login; stage = .form
+            error = "先填写服务器地址，再显示登录二维码"
+            return
+        }
         stage = .qr; qrImage = nil; qrCode = ""
         qrTask?.cancel()
         qrTask = Task {
@@ -372,6 +356,9 @@ struct LoginView: View {
         busy = true; error = nil
         Task {
             do {
+                if normalizedBackend(server) != app.backend {
+                    try await app.setBackend(server)
+                }
                 if mode == .login {
                     try await app.login(
                         username: username.trimmingCharacters(in: .whitespaces),
