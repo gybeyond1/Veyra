@@ -337,6 +337,8 @@ async function downloadWhole(url, partFile, proxy, round) {
 function createAppUpdater(options) {
   const dataDir = options.dataDir;
   const getProxy = options.getProxy || (() => '');
+  // 管理员下载开关：关掉的渠道不拉包、不分发（默认全开）
+  const isChannelEnabled = options.isChannelEnabled || (() => true);
   const log = options.log || (() => { });
   // 单测用：wake 只记账、不真的联网
   const autoPoll = options.autoPoll !== false;
@@ -605,6 +607,7 @@ function createAppUpdater(options) {
   }
 
   async function runPoll() {
+    if (!CHANNELS.some(ch => isChannelEnabled(ch))) return; // 全关：连版本查询都不发，省流量
     try {
       const info = await discover(wakeHint);
       const previous = manifest && manifest.version;
@@ -625,6 +628,7 @@ function createAppUpdater(options) {
           ? [focusChannel].concat(CHANNELS.filter(c => c !== focusChannel))
           : CHANNELS;
         for (const channel of order) {
+          if (!isChannelEnabled(channel)) continue; // 管理员关掉的渠道不拉包
           // 已经在盘上（含手动投递）就不重复下
           const local = localVersions(channel)[0];
           if (local && compareVersion(local.version, info.version) === 0) {
@@ -658,7 +662,7 @@ function createAppUpdater(options) {
     } finally {
       // 有渠道还没落地：短间隔重试。以前全失败要干等 10 分钟，
       // 而 .part 已经下了一大半，早一轮就早一点补完。
-      const ready = REQUIRED_CHANNELS.every(channel => {
+      const ready = REQUIRED_CHANNELS.filter(ch => isChannelEnabled(ch)).every(channel => {
         const entry = manifest && manifest.channels && manifest.channels[channel];
         return entry && entry.file && fs.existsSync(path.join(channelDir(channel), entry.file));
       });
@@ -733,6 +737,7 @@ function createAppUpdater(options) {
   }
 
   function status(channel, currentVersion) {
+    if (!isChannelEnabled(channel)) return { status: 'disabled', version: versionOf(currentVersion) };
     const dir = channelDir(channel);
     // 优先内存里的清单；进程刚起重启时从文件读
     const data = manifest || loadManifest();
@@ -790,7 +795,7 @@ function createAppUpdater(options) {
 
   /** 下载路由用：只允许清单里登记过的文件，挡住路径穿越。 */
   function fileOf(channel, name) {
-    if (CHANNELS.indexOf(channel) < 0) return null;
+    if (CHANNELS.indexOf(channel) < 0 || !isChannelEnabled(channel)) return null;
     if (!/^Veyra(?:-TV(?:-Legacy)?|-Desktop|-Pad|-Linux|-iOS)?-\d+\.\d+\.\d+(?:-arm64)?\.(?:apk|exe|AppImage|ipa)$/.test(name)) return null;
     const file = path.join(channelDir(channel), name);
     if (!file.startsWith(channelDir(channel) + path.sep)) return null;
@@ -806,6 +811,7 @@ function createAppUpdater(options) {
    */
   function checkNow(channel) {
     const focus = CHANNELS.indexOf(channel) >= 0 ? channel : null;
+    if (focus && !isChannelEnabled(focus)) return { started: false, disabled: true, focus, snapshot: snapshot() };
     focusChannel = focus;
     if (polling) return { started: false, running: true, focus, snapshot: snapshot() };
     log(`[update] 手动检查${focus ? `（优先 ${focus}）` : ''}`);
@@ -824,7 +830,8 @@ function createAppUpdater(options) {
         try { ready = fs.statSync(path.join(channelDir(channel), entry.file)).size > 0; } catch { ready = false; }
       }
       channels[channel] = {
-        ready,
+        enabled: isChannelEnabled(channel),
+        ready: isChannelEnabled(channel) && ready,
         file: entry && entry.file ? entry.file : '',
         version: ready && data ? data.version : '',
         size: entry && entry.size ? entry.size : 0,

@@ -58,9 +58,15 @@ const deviceHub = createDeviceHub({ dataDir: DATA_DIR });
 const storages = createStorages({ dataDir: DATA_DIR, log: (message) => console.log(message) });
 // 更新包缓存：后端在后台把本仓库的 APK 拉一份到本地，客户端从本机下载（国内直连 GitHub 不稳）。
 // 定时任务在 app.listen 之后启动，避免启动阶段和迁移/首屏抢带宽。
+// 客户端下载开关：管理员在后台按渠道开关（手机部署后端流量遭不住时关大包渠道）。
+// 默认全开兼容存量；关掉的渠道后端不拉包、不分发，改 GitHub 直链。
+const DOWNLOAD_CHANNELS = ['mobile', 'pad', 'tv', 'tvlegacy', 'desktop', 'linux', 'linux-arm64', 'ios'];
+let downloadChannels = Object.fromEntries(DOWNLOAD_CHANNELS.map(ch => [ch, true]));
+const channelEnabled = (ch) => downloadChannels[ch] !== false;
 const appUpdater = createAppUpdater({
   dataDir: DATA_DIR,
   getProxy: () => backendProxy,
+  isChannelEnabled: channelEnabled,
   log: (message) => console.log(message),
 });
 const TOKEN_TTL_MS = 90 * 24 * 3600 * 1000; // 90 天
@@ -76,11 +82,16 @@ try {
   const savedSettings = JSON.parse(fs.readFileSync(path.join(DATA_DIR, 'settings.json'), 'utf8'));
   if (typeof savedSettings.registerOpen === 'boolean') registerOpen = savedSettings.registerOpen;
   if (typeof savedSettings.backendProxy === 'string') backendProxy = savedSettings.backendProxy;
+  if (savedSettings.downloadChannels && typeof savedSettings.downloadChannels === 'object') {
+    for (const ch of DOWNLOAD_CHANNELS) {
+      if (typeof savedSettings.downloadChannels[ch] === 'boolean') downloadChannels[ch] = savedSettings.downloadChannels[ch];
+    }
+  }
 } catch { /* 首次运行，用环境变量默认值 */ }
 function saveSettings() {
   const settingsFile = path.join(DATA_DIR, 'settings.json');
   const tmp = settingsFile + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify({ registerOpen, backendProxy }, null, 2));
+  fs.writeFileSync(tmp, JSON.stringify({ registerOpen, backendProxy, downloadChannels }, null, 2));
   fs.renameSync(tmp, settingsFile);
 }
 // WebUI 管理员密码（环境变量 ADMIN_PASSWORD 配置，未配置则管理功能不可用）
@@ -1220,7 +1231,7 @@ app.get('/api/stats', requireAdmin, (_req, res) => {
 
 // 管理台设置：开放注册开关 + 后端代理（实时生效，持久化到 settings.json，无需重启）
 app.get('/api/admin/settings', requireAdmin, (_req, res) => {
-  res.json({ registerOpen, backendProxy });
+  res.json({ registerOpen, backendProxy, downloadChannels });
 });
 app.put('/api/admin/settings', requireAdmin, (req, res) => {
   const body = req.body || {};
@@ -1238,8 +1249,17 @@ app.put('/api/admin/settings', requireAdmin, (req, res) => {
     }
     backendProxy = proxy;
   }
+  if (body.downloadChannels !== undefined) {
+    if (!body.downloadChannels || typeof body.downloadChannels !== 'object' || Array.isArray(body.downloadChannels))
+      return res.status(400).json({ error: 'downloadChannels 格式无效' });
+    for (const [ch, value] of Object.entries(body.downloadChannels)) {
+      if (!DOWNLOAD_CHANNELS.includes(ch)) return res.status(400).json({ error: '未知客户端渠道：' + ch });
+      if (typeof value !== 'boolean') return res.status(400).json({ error: '渠道开关必须是布尔值：' + ch });
+    }
+    Object.assign(downloadChannels, body.downloadChannels);
+  }
   saveSettings();
-  res.json({ ok: true, registerOpen, backendProxy });
+  res.json({ ok: true, registerOpen, backendProxy, downloadChannels });
 });
 // 测试后端代理连通性：按给定代理（未给则用已保存配置）抓黄果主页
 app.post('/api/admin/proxy-test', requireAdmin, (req, res) => {
@@ -1949,8 +1969,31 @@ setInterval(async () => {
 // ---- 客户端更新（后端缓存优先）----
 // 客户端先问这里：有新版直接给本机下载地址，比让它去连 GitHub 稳得多。
 // 后端还没拉到包时回 preparing，客户端据此回退 GitHub，不会卡住。
+// 关掉的渠道不走后端分发，改 GitHub Release 直链（省后端流量，用户仍能下）。
+// 只解析资产直链（5 分钟缓存的小 JSON），包本体由用户浏览器直连 GitHub。
+function githubAssetUrl(channel, cb) {
+  latestReleaseForClient((err, rel) => {
+    if (err || !rel) return cb(null, 'https://github.com/gybeyond1/Veyra/releases/latest');
+    const asset = (rel.assets || []).find(a => a && typeof a.name === 'string' && clientMatchesChannel(channel, a.name));
+    cb(null, (asset && asset.browser_download_url) || 'https://github.com/gybeyond1/Veyra/releases/latest');
+  });
+}
+// 登录页下载入口保留全部：开=后端分发，关=GitHub 直链（公开只读）
+app.get('/api/app/download-channels', (_req, res) => {
+  const disabled = DOWNLOAD_CHANNELS.filter(ch => !channelEnabled(ch));
+  if (!disabled.length) return res.json({ channels: downloadChannels, github: {} });
+  latestReleaseForClient((err, rel) => {
+    const github = {};
+    for (const ch of disabled) {
+      const asset = !err && rel && (rel.assets || []).find(a => a && typeof a.name === 'string' && clientMatchesChannel(ch, a.name));
+      github[ch] = (asset && asset.browser_download_url) || 'https://github.com/gybeyond1/Veyra/releases/latest';
+    }
+    res.json({ channels: downloadChannels, github });
+  });
+});
 app.get('/api/app-update', (req, res) => {
   const channel = req.query.channel === 'tv' ? 'tv' : 'mobile';
+  if (!channelEnabled(channel)) return res.json({ status: 'disabled', version: String(req.query.current || '') });
   const current = String(req.query.current || '').trim();
   try { res.json(appUpdater.status(channel, current)); }
   catch (e) { res.status(500).json({ status: 'none', error: e.message }); }
@@ -1960,6 +2003,7 @@ app.get('/api/app-update', (req, res) => {
 app.get('/api/app/latest', (req, res) => {
   const platform = ['desktop', 'linux', 'linux-arm64', 'ios', 'tv'].includes(req.query.platform) ? req.query.platform : 'mobile';
   const current = String(req.query.current || '').trim();
+  if (!channelEnabled(platform)) return res.json({ version: current, url: '', size: 0, notes: '', ready: true, disabled: true });
   try {
     const status = appUpdater.status(platform, current);
     if (status.status === 'available') {
@@ -1990,7 +2034,9 @@ app.get('/api/app/latest', (req, res) => {
 // 立即返回，进度看 /api/update/progress；不要在这里等下载完（一次 10MB+ 会顶到超时）。
 app.post('/api/update/check', (req, res) => {
   const raw = String((req.query && req.query.channel) || '').toLowerCase();
-  const channel = ['tv', 'desktop', 'linux', 'linux-arm64', 'ios'].includes(raw) ? raw : raw === 'mobile' ? 'mobile' : 'all';
+  const channel = ['tv', 'desktop', 'linux', 'linux-arm64', 'ios', 'pad', 'tvlegacy'].includes(raw) ? raw : raw === 'mobile' ? 'mobile' : 'all';
+  if (channel !== 'all' && !channelEnabled(channel))
+    return res.json({ ok: true, channel, started: false, disabled: true });
   try { res.json(Object.assign({ ok: true, channel }, appUpdater.checkNow(channel))); }
   catch (e) { res.status(500).json({ ok: false, channel, error: e && e.message ? e.message : '检查失败' }); }
 });
@@ -2009,6 +2055,8 @@ mountReleaseHook(app, { updater: appUpdater, log: (m) => console.log(m) });
 
 // 更新包下载：只发清单里登记过的文件（fileOf 做白名单 + 路径校验），支持 Range 续传。
 app.get('/api/app-download/:channel/:file', (req, res) => {
+  if (!channelEnabled(req.params.channel))
+    return githubAssetUrl(req.params.channel, (_e, url) => res.redirect(302, url));
   const file = appUpdater.fileOf(req.params.channel, req.params.file);
   if (!file) return res.status(404).json({ error: '更新包不存在或还没准备好' });
   res.setHeader('Content-Type', /\.exe$/i.test(file)
@@ -2561,6 +2609,8 @@ function latestReleaseForClient(cb) {
 app.get('/api/client-download/:channel', (req, res) => {
   const channel = String(req.params.channel || '');
   if (CLIENT_CHANNELS.indexOf(channel) < 0) return res.status(404).json({ error: '客户端不存在' });
+  if (!channelEnabled(channel))
+    return githubAssetUrl(channel, (_e, url) => res.redirect(302, url));
   const ct = channel === 'desktop'
     ? 'application/vnd.microsoft.portable-executable'
     : channel === 'linux' || channel === 'linux-arm64'

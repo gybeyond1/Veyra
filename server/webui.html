@@ -979,6 +979,30 @@ html[data-binge-boot] #scroll{visibility:hidden}
 .diag-out{white-space:pre-wrap;word-break:break-all;font-size:12.5px;line-height:1.75;color:var(--text-2);background:rgba(0,0,0,.25);border-radius:12px;padding:14px;max-height:52dvh;overflow-y:auto}
 .dl-group-h{display:flex;align-items:center;gap:10px;margin:16px 0 10px;font-weight:600}
 .dl-group-h .role{color:var(--gold);font-size:12px;border:1px solid rgba(217,164,65,.45);border-radius:999px;padding:1px 9px}
+
+/* 纯管理页亮色主题（对照登录卡 #f7f7f5/#1f1f1e/#0f9d8f，只换配色不动布局） */
+#admin-app{--bg:#f2f3f1;--panel:#f7f7f5;--panel-2:#eceeec;--text:#1f1f1e;--text-2:#3f3f3e;--muted:#6f7268;--line:#e2e4df;--line-strong:#d4d4d1;--teal:#0f9d8f;--teal-ink:#fff;--gold:#b07d1e;background:#f2f3f1;color:#1f1f1e;color-scheme:light}
+#admin-app .admin-top{background:rgba(247,247,245,.92);border-bottom:1px solid #e2e4df}
+#admin-app .admin-card{background:#f7f7f5;border:1px solid #e2e4df;box-shadow:0 6px 20px rgba(20,24,40,.06)}
+#admin-app .admin-nav button{color:#3f3f3e;background:transparent;border:1px solid transparent}
+#admin-app .admin-nav button.active{background:rgba(15,157,143,.12);color:#0b877b;border-color:rgba(15,157,143,.35)}
+#admin-app .admin-input,#admin-app .admin-table select{background:#fff;border:1px solid #d4d4d1;color:#1f1f1e}
+#admin-app .stat-cell{background:#fff;border:1px solid #e2e4df}
+#admin-app .diag-out{background:#eceee9;color:#3f3f3e}
+#admin-app .btn-primary{background:#0f9d8f;color:#fff}
+#admin-app .btn-secondary{background:#fff;color:#3f3f3e;border:1px solid #d4d4d1}
+#admin-app .btn-danger{background:rgba(224,59,59,.08);color:#c62f2f;border:1px solid rgba(224,59,59,.35)}
+#admin-app .dl-btn{background:#fff;color:#3f3f3e;border:1px solid #d4d4d1}
+#admin-app .dl-btn.primary{background:#0f9d8f;color:#fff;border-color:transparent}
+#admin-app .switch{background:#d8dbd4}
+#admin-app .switch[aria-checked="true"]{background:#0f9d8f}
+#admin-app .task-card{background:#fff;border:1px solid #e2e4df}
+#admin-app .task-bar{background:rgba(31,31,30,.1)}
+@media (max-width:820px){
+  #admin-app .admin-nav button{background:#f7f7f5;border:1px solid #e2e4df}
+  #admin-app .admin-nav button.active{background:rgba(15,157,143,.12);border-color:rgba(15,157,143,.45)}
+  #admin-app .admin-table tr{background:#fff;border:1px solid #e2e4df}
+}
 /* 纯管理页移动适配（按宽度断点，不嗅探 UA）：桌面布局原样，只在窄屏收纳。
    顶栏两行（标题/徽章一行、刷新/退出一行右对齐）、8 板块导航横滑胶囊、
    概览统计双列、用户/设备表格转卡片（data-label 作行标签）、表单按钮可点。 */
@@ -1069,6 +1093,28 @@ html[data-binge-boot] #scroll{visibility:hidden}
 }
 /* ===== WebUI 登录页：恢复复刻 Pad 之前的原始布局（v0.31.228 webui.html v2 登录页 CSS 原样移植，
    仅 #login-gate→#auth-overlay、--mut→--muted；Pad 登录页在 pad.css 不受影响） ===== */
+/* 登录页 z70 高于 pad.css 弹窗 z60：下载客户端等弹窗须抬到登录层之上，否则点了没反应（开在后面） */
+#pop-host .pop-scrim{z-index:80}
+/* 下载客户端弹窗：v0.31.228 原设计原样恢复（modal + cli-dl 图标行），渠道补齐 8 端 */
+#pop-host .pop-scrim.cli-dl-scrim{background:rgba(0,0,0,.66);align-items:flex-start;overflow-y:auto;padding:20px}
+.cli-dl-modal{background:#19191b;border:1px solid rgba(237,237,237,.14);border-radius:14px;max-width:520px;width:100%;padding:24px;margin:auto;box-shadow:0 24px 64px rgba(0,0,0,.5);color:#ededed}
+.cli-dl-modal .modal-close{float:right;background:transparent;border:none;color:#a1a1a6;font-size:22px;cursor:pointer;line-height:1}
+.cli-dl-modal .modal-close:hover{color:#ededed}
+.cli-dl-modal h3{color:#ededed;margin:0 0 4px;font-size:18px}
+.cli-dl-sub{font-size:12px;color:#a1a1a6;margin:0 0 18px}
+.cli-dl{display:flex;flex-direction:column;gap:12px}
+.cli-dl-item{display:flex;align-items:center;gap:14px;padding:14px 16px;background:rgba(255,255,255,.04);border:1px solid rgba(237,237,237,.08);border-radius:10px;text-decoration:none;color:#ededed;transition:border-color .14s cubic-bezier(.22,1,.36,1),background .14s cubic-bezier(.22,1,.36,1)}
+.cli-dl-item:hover{border-color:#12b8a6;background:rgba(18,184,166,.06)}
+.cli-dl-ico{width:42px;height:42px;flex:none;display:grid;place-items:center;border-radius:10px;background:rgba(243,198,105,.14);color:#12b8a6;font-size:22px}
+.cli-dl-ico-legacy{position:relative}
+.cli-dl-legacy-tag{position:absolute;right:3px;top:3px;font-style:normal;font-size:9px;font-weight:600;line-height:13px;background:#12b8a6;color:#062621;border-radius:4px;padding:0 3px}
+.cli-dl-meta{flex:1;min-width:0}
+.cli-dl-meta b{display:block;font-size:14px;margin-bottom:2px}
+.cli-dl-meta small{display:block;color:#a1a1a6;font-size:12px}
+.cli-dl-arrow{color:#12b8a6;font-size:18px;flex:none}
+.cli-dl-note{font-size:12px;color:#a1a1a6;text-align:center;margin-top:14px}
+.cli-dl-note a{color:#12b8a6}
+
 #auth-overlay{position:fixed;inset:0;z-index:70;background:#0b0e16;display:flex;align-items:center;justify-content:center;padding:20px;overflow-y:auto;overscroll-behavior:contain}
 .login-bg{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:0}
 .login-bg .hg-wall{position:absolute;left:-30%;top:-30%;width:160%;height:160%;display:grid;grid-template-columns:repeat(6,1fr);grid-template-rows:repeat(5,1fr);gap:8px;transform:rotate(-13deg);transform-origin:center center;opacity:.9}
@@ -1741,14 +1787,58 @@ $('#auth-form').addEventListener('submit', async e => {
   } catch (err) { authError(err.message); }
   btn.disabled = false;
 });
-function openClientDownload() {
-  openPop('client-dl', '<div class="pop-head"><div><h2>下载 Veyra 客户端</h2><p>选择适合你设备的版本</p></div>'
-    + '<button type="button" class="pop-close" data-pop-close="1" aria-label="关闭">✕</button></div>'
-    + '<div class="settings-list">'
-    + [['mobile', '手机端 · Android', '最新版本 · 安装在手机'], ['desktop', '电脑端 · Windows', '最新版本 · 桌面客户端'],
-       ['tv', '电视端 · TV 版', '最新版本 · 智能电视 / 电视盒子'], ['tvlegacy', '电视端 · Legacy 版', '最新版本 · 旧版电视 / 低版本系统'], ['pad', '平板端 · Pad 版', '最新版本 · Android 平板'], ['linux', '电脑端 · Linux x64', '最新版本 · AppImage，chmod +x 后运行'], ['linux-arm64', '电脑端 · Linux arm64', '最新版本 · AppImage，chmod +x 后运行'], ['ios', '手机端 · iOS', '最新版本 · 未签名 IPA，AltStore/SideStore 自签安装']]
-      .map(([ch, t, s]) => '<a class="settings-entry" href="/api/client-download/' + ch + '" style="text-decoration:none"><span class="settings-entry-main"><strong>' + t + '</strong><small>' + s + '</small></span><span class="settings-chevron">↓</span></a>').join('')
-    + '</div><p class="pop-note">若浏览器拦截下载，请到 GitHub Releases 页面手动下载。</p>', true);
+const CLIENT_DOWNLOAD_LIST = [['mobile', '手机端 · Android', '最新版本 · 安装在手机'], ['desktop', '电脑端 · Windows', '最新版本 · 桌面客户端'],
+  ['tv', '电视端 · TV 版', '最新版本 · 智能电视 / 电视盒子'], ['tvlegacy', '电视端 · Legacy 版', '最新版本 · 旧版电视 / 低版本系统'], ['pad', '平板端 · Pad 版', '最新版本 · Android 平板'], ['linux', '电脑端 · Linux x64', '最新版本 · AppImage，chmod +x 后运行'], ['linux-arm64', '电脑端 · Linux arm64', '最新版本 · AppImage，chmod +x 后运行'], ['ios', '手机端 · iOS', '最新版本 · 未签名 IPA，AltStore/SideStore 自签安装']];
+const CHANNEL_NAMES = { mobile: '手机端', pad: '平板端', tv: '电视端', tvlegacy: '电视 Legacy', desktop: '电脑端 Windows', linux: 'Linux x64 端', 'linux-arm64': 'Linux arm64 端', ios: 'iOS 端' };
+function downloadSwitchRows(channels) {
+  return Object.keys(CHANNEL_NAMES).map(ch =>
+    '<div class="admin-row"><div><strong>' + CHANNEL_NAMES[ch] + '</strong><small>' + (channels && channels[ch] === false ? '已关闭：不走后端，改 GitHub 直链' : '开启：后端缓存并分发安装包') + '</small></div>'
+    + '<button type="button" class="switch" data-dl-channel="' + ch + '" role="switch" aria-checked="' + !(channels && channels[ch] === false) + '" aria-label="' + CHANNEL_NAMES[ch] + '下载开关"><i></i></button></div>').join('');
+}
+function bindDownloadSwitches(main, onChange) {
+  main.querySelectorAll('[data-dl-channel]').forEach(btn => {
+    btn.onclick = async () => {
+      const ch = btn.getAttribute('data-dl-channel');
+      const next = btn.getAttribute('aria-checked') !== 'true';
+      try {
+        const r = await api('/api/admin/settings', { method: 'PUT', body: { downloadChannels: { [ch]: next } }, admin: true });
+        btn.setAttribute('aria-checked', String(!!(r.downloadChannels && r.downloadChannels[ch])));
+        toast(CHANNEL_NAMES[ch] + '下载已' + (next ? '开启' : '关闭'));
+        if (onChange) onChange();
+      } catch (err) { toast(err.message, true); }
+    };
+  });
+}
+async function openClientDownload() {
+  // 下载客户端只在登录页提供：登录后不弹，登录前点击的待弹状态也不带进系统
+  if ($('#auth-overlay').hidden) return;
+  let enabled = null, github = {};
+  try { const d = await api('/api/app/download-channels', { token: '' }); enabled = d.channels; github = d.github || {}; } catch { /* 读不到就全走后端，后端会跳转直链 */ }
+  if ($('#auth-overlay').hidden) return; // 等接口期间已登录：放弃弹出
+  const list = CLIENT_DOWNLOAD_LIST; // 入口保留全部：开=后端分发，关=GitHub 直链
+  const CLI_DL_ICONS = {
+    'mobile': '<rect x="2.5" y="6" width="12" height="13" rx="2"/><line x1="6" y1="16.5" x2="11" y2="16.5"/><rect x="14.5" y="3" width="7" height="12" rx="1.8"/><line x1="16.5" y1="12.8" x2="19.5" y2="12.8"/>',
+    'desktop': '<rect x="3" y="4.5" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/><line x1="9" y1="16.5" x2="15" y2="16.5"/>',
+    'tv': '<rect x="2.5" y="5" width="19" height="12.5" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17.5" x2="12" y2="21"/><line x1="6" y1="9" x2="10" y2="9"/>',
+    'pad': '<rect x="4" y="2.5" width="16" height="19" rx="2"/><line x1="10" y1="18.5" x2="14" y2="18.5"/>',
+    'linux': '<rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 10.5 12 7 15"/><line x1="13" y1="15.5" x2="17" y2="15.5"/>',
+    'ios': '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><line x1="10.5" y1="18.5" x2="13.5" y2="18.5"/>',
+    'tvlegacy': '<rect x="2.5" y="5" width="19" height="12.5" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17.5" x2="12" y2="21"/><line x1="6" y1="9" x2="10" y2="9"/>',
+    'linux-arm64': '<rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 10.5 12 7 15"/><line x1="13" y1="15.5" x2="17" y2="15.5"/>' };
+  const scrim = openPop('client-dl', '<button type="button" class="modal-close" data-pop-close="1" aria-label="关闭">✕</button>'
+    + '<h3>下载 Veyra 客户端</h3><p class="cli-dl-sub">选择适合你设备的版本，下载安装后即可使用</p>'
+    + '<div class="cli-dl">'
+    + list.map(([ch, t, s]) => {
+        const off = enabled && enabled[ch] === false;
+        const href = off ? (github[ch] || 'https://github.com/gybeyond1/Veyra/releases/latest') : '/api/client-download/' + ch;
+        const legacy = ch === 'tvlegacy';
+        return '<a class="cli-dl-item" href="' + esc(href) + '" target="_blank" rel="noopener">'
+          + '<span class="cli-dl-ico' + (legacy ? ' cli-dl-ico-legacy' : '') + '"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + (CLI_DL_ICONS[ch] || CLI_DL_ICONS.mobile) + '</svg>' + (legacy ? '<i class="cli-dl-legacy-tag">L</i>' : '') + '</span>'
+          + '<span class="cli-dl-meta"><b>' + t + '</b><small>' + s + (off ? ' · GitHub 直链' : '') + '</small></span><span class="cli-dl-arrow">↓</span></a>';
+      }).join('')
+    + '</div><p class="cli-dl-note">若浏览器拦截下载，请到 <a href="https://github.com/gybeyond1/Veyra/releases" target="_blank" rel="noopener">Releases 页面</a> 手动下载</p>', true);
+  scrim.classList.add('cli-dl-scrim');
+  scrim.querySelector('.pop-panel').className = 'cli-dl-modal';
 }
 function openPop(id, html, wide) {
   closePop(id);
@@ -1763,6 +1853,7 @@ function openPop(id, html, wide) {
 }
 function closePop(id) { const el = document.getElementById('pop-' + id); if (el) el.remove(); }
 async function enterWatch(token, user) {
+  closePop('client-dl');
   saveUserSession(token, user);
   mode = 'watch';
   $('#auth-overlay').hidden = true; $('#admin-app').hidden = true; $('#app').hidden = false;
@@ -1773,6 +1864,7 @@ async function enterWatch(token, user) {
   checkReservations();
 }
 function enterAdmin(user) {
+  closePop('client-dl');
   mode = 'admin';
   $('#auth-overlay').hidden = true; $('#app').hidden = true;
   stopPlayer(); stopBinge();
@@ -3218,7 +3310,6 @@ function openSettings() {
     + '</div><div class="pop-buttons"><button type="button" class="btn-danger" id="set-logout">退出登录</button></div>';
   const aboutBody = '<div class="settings-list">'
     + '<div class="settings-entry static"><span class="settings-entry-main"><strong>版本</strong><small id="about-version">读取中…</small></span></div>'
-    + '<button type="button" class="settings-entry" id="about-download"><span class="settings-entry-main"><strong>下载客户端</strong><small>手机 / 电脑 / 电视</small></span><span class="settings-chevron">›</span></button>'
     + '<a class="settings-entry" href="https://github.com/gybeyond1/Veyra" target="_blank" rel="noopener" style="text-decoration:none"><span class="settings-entry-main"><strong>项目地址</strong><small>github.com/gybeyond1/Veyra</small></span><span class="settings-chevron">›</span></a>'
     + '</div><p class="pop-note">Veyra 以 GPL-3.0 发布。WebUI 与手机 / 平板 / 电视 / 桌面共用后端与账号，片单、历史、下载任务云端同步。</p>';
   const scrim = openPop('settings',
@@ -3227,7 +3318,7 @@ function openSettings() {
     + settingsSection('account', '账号管理', '切源在首页顶栏源标签，不用进设置', accountBody)
     + settingsSection('devices', '设备管理', '同账号设备：改名或移除', '<div id="settings-devices"><p class="pop-note">加载中…</p></div>')
     + settingsSection('remotes', '远程存储', 'WebDAV / SMB / FTP，下载目标可选', '<div id="settings-remotes"><p class="pop-note">加载中…</p></div>')
-    + settingsSection('about', '关于 Veyra', '版本与客户端', aboutBody), true);
+    + settingsSection('about', '关于 Veyra', '版本信息', aboutBody), true);
   scrim.querySelector('.pop-panel').classList.add('pop-settings-long');
   bindSettings(scrim);
   loadSettingsDevices(scrim);
@@ -3289,7 +3380,6 @@ function bindSettings(scrim) {
     };
     input.click();
   };
-  $('#about-download', scrim).onclick = openClientDownload;
 }
 async function loadSettingsDevices(scrim) {
   const box = $('#settings-devices', scrim);
@@ -3596,7 +3686,11 @@ async function adminSettings(main) {
       + '<input id="admin-backend-proxy" class="admin-input" placeholder="http://ip:port 或 socks5://ip:port" value="' + esc(s.backendProxy || '') + '">'
       + '<div class="admin-btns"><button type="button" class="btn-primary" id="admin-proxy-save">保存</button>'
       + '<button type="button" class="btn-secondary" id="admin-proxy-test">测试连通性</button></div>'
-      + '<p class="muted-note" id="admin-proxy-status" style="margin-top:10px"></p></div>');
+      + '<p class="muted-note" id="admin-proxy-status" style="margin-top:10px"></p></div>'
+      + '<div style="margin-top:22px"><label class="field-label">客户端下载开关</label>'
+      + '<p class="sub">关掉的客户端不走后端分发、改 GitHub 直链，登录页入口保留（手机部署后端省流量）。Linux x64 / arm64 分开控制。</p>'
+      + downloadSwitchRows(s.downloadChannels) + '</div>');
+    bindDownloadSwitches(main);
     $('#admin-reg-open', main).onclick = async e => {
       const btn = e.currentTarget;
       const next = btn.getAttribute('aria-checked') !== 'true';
@@ -3712,17 +3806,22 @@ async function adminUpdate(main) {
   const paint = async () => {
     try {
       const d = await api('/api/update/progress', { token: '' });
+      const settings = await api('/api/admin/settings', { admin: true }).catch(() => ({}));
+      const dlChannels = settings.downloadChannels || {};
       const channels = d.channels || {};
-      const names = { mobile: '手机端', desktop: '电脑端', tv: '电视端', tvlegacy: '电视 Legacy', pad: '平板端', linux: 'Linux 端', 'linux-arm64': 'Linux arm64 端', ios: 'iOS 端' };
+      const names = CHANNEL_NAMES;
       main.innerHTML = adminCard('更新包', '后端在后台把各端安装包拉到本地缓存，客户端从本机下载（国内直连 GitHub 不稳时靠它）',
         '<div class="stat-grid">'
         + '<div class="stat-cell"><b>' + esc(d.version ? 'v' + d.version : '-') + '</b><span>最新版本</span></div>'
         + '<div class="stat-cell"><b>' + (d.polling ? '检查中' : d.progress ? '下载中 ' + (d.progress.percent || 0) + '%' : '空闲') + '</b><span>后台状态</span></div>'
-        + Object.keys(names).map(ch => '<div class="stat-cell"><b>' + (channels[ch] && channels[ch].ready ? '已就绪' : '未就绪') + '</b><span>' + names[ch] + '</span></div>').join('')
+        + Object.keys(names).map(ch => '<div class="stat-cell"><b>' + (dlChannels[ch] === false ? '已关闭' : channels[ch] && channels[ch].ready ? '已就绪' : '未就绪') + '</b><span>' + names[ch] + '</span></div>').join('')
         + '</div>'
+        + '<div style="margin-top:18px"><label class="field-label">客户端下载开关</label>'
+        + '<p class="sub">关掉的客户端不走后端分发、改 GitHub 直链，登录页入口保留（手机部署后端省流量）。</p>'
+        + downloadSwitchRows(dlChannels) + '</div>'
         + '<div class="admin-btns"><button type="button" class="btn-primary" id="admin-check-update">立即检查更新</button>'
-        + Object.keys(names).map(ch => '<a class="btn-secondary" style="display:inline-flex;align-items:center;padding:0 22px;text-decoration:none" href="/api/client-download/' + ch + '">下载' + names[ch] + '</a>').join('')
         + '</div><p class="muted-note" id="admin-update-status" style="margin-top:10px"></p>');
+      bindDownloadSwitches(main, paint);
       $('#admin-check-update', main).onclick = async () => {
         const el = $('#admin-update-status', main);
         el.textContent = '检查中…';
