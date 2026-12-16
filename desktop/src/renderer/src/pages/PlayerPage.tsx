@@ -8,6 +8,20 @@ import { convertEmoji } from '../emojiText';
 import Cover from '../components/Cover';
 import CommentAvatar from '../components/CommentAvatar';
 import { rememberCover } from '../titleCover';
+import iconPlay from '../assets/player-icons/player_play.png';
+import iconPause from '../assets/player-icons/player_pause.png';
+import iconDanmakuOn from '../assets/player-icons/player_danmaku_on.png';
+import iconDanmakuOff from '../assets/player-icons/player_danmaku_off.png';
+import iconComment from '../assets/player-icons/player_comment.png';
+import iconPip from '../assets/player-icons/player_pip.png';
+import iconFullscreen from '../assets/player-icons/player_fullscreen.png';
+import iconShrink from '../assets/player-icons/player_shrink.png';
+import iconSpeed05 from '../assets/player-icons/player_speed_0_5.png';
+import iconSpeed1 from '../assets/player-icons/player_speed_1.png';
+import iconSpeed15 from '../assets/player-icons/player_speed_1_5.png';
+import iconSpeed2 from '../assets/player-icons/player_speed_2.png';
+/* 控件图标与手机/电视同一套（Gy 图标包）：状态分图，包内无档位文字兜底 */
+const SPEED_ICONS: Record<number, string> = { 0.5: iconSpeed05, 1: iconSpeed1, 1.5: iconSpeed15, 2: iconSpeed2 };
 
 /** 卡片标题：超出宽度时渐隐、悬停跑马灯（照抄详情页制作方作品卡） */
 function MarqueeTitle({ text }: { text: string }) {
@@ -217,8 +231,6 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   const [curTime, setCurTime] = useState(0);
   const [totalTime, setTotalTime] = useState(0);
   const [buffered, setBuffered] = useState(0);
-  const [muted, setMuted] = useState(false);
-  const [volume, setVolume] = useState(1);
   const [rate, setRate] = useState(1);
   const [rateOpen, setRateOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -517,8 +529,6 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
     setPlaying(!video.paused);
-    setMuted(video.muted);
-    setVolume(video.volume);
     setRate(video.playbackRate || 1);
 
     // 播放本集时后台预缓存下一集，点「下一集」就是完整文件秒开
@@ -1041,13 +1051,6 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     const video = videoRef.current;
     if (video) video.currentTime = t;
   };
-  const toggleMute = () => {
-    if (mpvModeRef.current) { void call('player.mpvControl', 'mute').catch(() => undefined); setMuted((v) => !v); return; }
-    const video = videoRef.current;
-    if (!video) return;
-    video.muted = !video.muted;
-    setMuted(video.muted);
-  };
   const changeRate = (value: number) => {
     const video = videoRef.current;
     if (video) video.playbackRate = value;
@@ -1331,35 +1334,21 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
                 ))}
               </div>
             )}
-            {/* ---- 自定义控制条：播放/进度/倍速/画中画/弹幕/评论/上下集/静音/全屏 全在这一条 ---- */}
+            {/* ---- 自定义控制条：与手机/电视同一套图标，播放/弹幕/评论/倍速/画中画/全屏（无上下集/音量钮，滚轮切集、键盘左右键调进度） ---- */}
             <div className="player-controls">
               <div className="pc-row">
                 <button type="button" className="pc-btn" onClick={togglePlay} title={playing ? '暂停' : '播放'}>
-                  {playing ? (
-                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z" /></svg>
-                  ) : (
-                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 4.5v15l12-7.5z" /></svg>
-                  )}
+                  <img className="pc-icon" src={playing ? iconPause : iconPlay} alt="" />
                 </button>
-                {!localTaskId && !remoteUrl && (
-                  <>
-                    <button type="button" className="pc-btn" disabled={!prev} onClick={() => prev && onEpisode(prev)} title="上一集">
-                      <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M6 5h2v14H6zM19 5v14l-11-7z" /></svg>
-                    </button>
-                    <button type="button" className="pc-btn" disabled={!next} onClick={() => next && onEpisode(next)} title="下一集">
-                      <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor" aria-hidden="true"><path d="M16 5h2v14h-2zM5 5v14l11-7z" /></svg>
-                    </button>
-                  </>
-                )}
                 {/* 时间文本在进度条右边；无 spacer，底栏随按钮收短居中 */}
                 {canSocial && (
                   <>
-                    <button type="button" className={`pc-text${danmakuOn ? ' on' : ''}`} onClick={() => setDanmakuOn((v) => !v)} title="弹幕开关">弹幕</button>
-                    <button type="button" className={`pc-text${commentsOpen ? ' on' : ''}`} onClick={() => setCommentsOpen((v) => !v)} title="评论">评论</button>
+                    <button type="button" className="pc-btn" onClick={() => setDanmakuOn((v) => !v)} title="弹幕开关"><img className="pc-icon" src={danmakuOn ? iconDanmakuOn : iconDanmakuOff} alt="" /></button>
+                    <button type="button" className="pc-btn" onClick={() => setCommentsOpen((v) => !v)} title="评论"><img className="pc-icon" src={iconComment} alt="" /></button>
                   </>
                 )}
                 <div className="pc-rate-wrap">
-                  <button type="button" className="pc-text" onClick={() => setRateOpen((v) => !v)} title="播放速度">{rate}x</button>
+                  <button type="button" className="pc-btn pc-rate-btn" onClick={() => setRateOpen((v) => !v)} title="播放速度">{SPEED_ICONS[rate] ? <img className="pc-icon pc-icon-wide" src={SPEED_ICONS[rate]} alt="" /> : `${rate}x`}</button>
                   {rateOpen && (
                     <div className="pc-rate-menu">
                       {[0.75, 1, 1.25, 1.5, 2].map((r) => (
@@ -1370,36 +1359,8 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
                     </div>
                   )}
                 </div>
-                <button type="button" className={`pc-btn${isPip ? ' on' : ''}`} onClick={() => void togglePip()} title="画中画">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-                    <rect x="2.5" y="4.5" width="19" height="15" rx="2" />
-                    <rect x="11.5" y="11.5" width="8" height="6" rx="1" fill="currentColor" stroke="none" />
-                  </svg>
-                </button>
-                <div className="pc-vol">
-                  <button type="button" className="pc-btn" onClick={toggleMute} title={muted ? '取消静音' : '静音'}>
-                    {muted || volume === 0 ? (
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" stroke="none" /><path d="M17 9l4 6M21 9l-4 6" />
-                      </svg>
-                    ) : (
-                      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                        <path d="M4 9v6h4l5 4V5L8 9H4z" fill="currentColor" stroke="none" /><path d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12" />
-                      </svg>
-                    )}
-                  </button>
-                </div>
-                <button type="button" className="pc-btn" onClick={toggleFullscreen} title={isFullscreen ? '退出全屏' : '全屏'}>
-                  {isFullscreen ? (
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M9 3v3.5H5.5M15 3v3.5h3.5M9 21v-3.5H5.5M15 21v-3.5h3.5" />
-                    </svg>
-                  ) : (
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M3.5 9V5.5H7M20.5 9V5.5H17M3.5 15v3.5H7M20.5 15v3.5H17" />
-                    </svg>
-                  )}
-                </button>
+                <button type="button" className={`pc-btn${isPip ? ' on' : ''}`} onClick={() => void togglePip()} title="画中画"><img className="pc-icon" src={iconPip} alt="" /></button>
+                <button type="button" className="pc-btn" onClick={toggleFullscreen} title={isFullscreen ? '退出全屏' : '全屏'}><img className="pc-icon" src={isFullscreen ? iconShrink : iconFullscreen} alt="" /></button>
               </div>
               <div className="pc-progress-row">
               <input

@@ -2725,6 +2725,10 @@ input::placeholder {
   transition: background 0.15s, color 0.15s, border-color 0.15s;
 }
 .pc-btn svg { width: 18px; height: 18px; display: block; }
+/* 与手机/电视同一套控件图标（Gy 图标包 PNG）：统一 22px 高，倍速宽图同高 */
+.pc-icon { width: 22px; height: 22px; display: block; object-fit: contain; }
+.pc-icon-wide { width: 37px; }
+.pc-rate-btn { min-width: 48px; }
 .pc-btn:hover:not(:disabled),
 .pc-text:hover:not(:disabled) { background: rgba(255, 255, 255, 0.18); }
 .pc-btn:disabled,
@@ -2759,7 +2763,6 @@ input::placeholder {
 }
 .pc-rate-menu button:hover { background: rgba(255, 255, 255, 0.12); }
 .pc-rate-menu button.on { color: var(--teal); background: rgba(18, 184, 166, 0.12); }
-.pc-vol { display: flex; align-items: center; gap: 2px; }
 .player-stage:fullscreen {
   width: 100vw;
   height: 100vh;
