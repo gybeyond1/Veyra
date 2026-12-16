@@ -2615,28 +2615,42 @@ input::placeholder {
 /* ---- 自定义播放控制条：替代原生 controls，三点菜单消失，倍速/画中画/弹幕评论/上下集/静音/全屏全在这一条 ---- */
 .player-controls {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: 50%;
   bottom: 0;
+  width: max-content;
+  max-width: calc(100% - 24px);
   z-index: 6;
   padding: 18px 14px 8px;
+  border-radius: 14px 14px 0 0;
   background: linear-gradient(to top, rgba(0, 0, 0, 0.45) 0%, rgba(0, 0, 0, 0.22) 55%, transparent 100%);
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
   opacity: 0;
-  transform: translateY(6px);
+  transform: translate(-50%, 6px);
   transition: opacity 0.2s, transform 0.2s;
   pointer-events: none;
 }
 .player-stage:hover .player-controls,
 .player-controls:focus-within {
   opacity: 1;
-  transform: none;
+  transform: translate(-50%, 0);
   pointer-events: auto;
+}
+.pc-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.pc-time {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: #eef2f8;
 }
 .pc-progress {
   -webkit-appearance: none;
   appearance: none;
-  width: 100%;
+  flex: 1;
+  min-width: 120px;
   height: 5px;
   border-radius: 999px;
   outline: none;
@@ -2683,18 +2697,12 @@ input::placeholder {
   row-gap: 5px;
   column-gap: 5px;
 }
-.player-stage.is-portrait .pc-spacer {
-  display: none;
-}
 .player-stage.is-portrait .pc-btn,
 .player-stage.is-portrait .pc-text {
   height: 28px;
   min-width: 28px;
   padding: 0 6px;
   font-size: 12px;
-}
-.player-stage.is-portrait .pc-time {
-  font-size: 11px;
 }
 /* 统一规格：所有控件同一高度 32px、同一圆角 8px、同一字号体系。
    图标按钮与文字按钮只是内容不同，尺寸/圆角/间距完全一致，视觉成一条整齐的控制条。 */
@@ -2724,15 +2732,6 @@ input::placeholder {
 .pc-btn.on,
 .pc-text.on { color: var(--teal); border-color: rgba(18, 184, 166, 0.5); background: rgba(18, 184, 166, 0.12); }
 .pc-text { font-variant-numeric: tabular-nums; }
-.pc-time {
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  color: #eef2f8;
-  padding: 0 2px;
-}
-.pc-time i { color: rgba(255, 255, 255, 0.5); font-style: normal; margin: 0 2px; }
-.pc-spacer { flex: 1; }
 .pc-rate-wrap { position: relative; }
 .pc-rate-menu {
   position: absolute;

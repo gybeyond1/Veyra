@@ -750,9 +750,6 @@ struct PlayerView: View {
             }
             .frame(height: 52)
             HStack(spacing: 10) {
-                Text(timeText(scrubbing ?? controller.position))
-                    .font(.system(size: 11)).foregroundColor(.white)
-                    .frame(width: 44, alignment: .trailing)
                 Slider(value: Binding(
                     get: { scrubbing ?? controller.position },
                     set: { scrubbing = $0 }),
@@ -765,9 +762,10 @@ struct PlayerView: View {
                            }
                        })
                     .accentColor(T.hex(0xFFD45B))
-                Text(timeText(controller.duration))
-                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.75))
-                    .frame(width: 44, alignment: .leading)
+                    .frame(width: 240)
+                Text("\(timeText(scrubbing ?? controller.position)) / \(timeText(controller.duration))")
+                    .font(.system(size: 11)).foregroundColor(.white)
+                    .frame(width: 92, alignment: .trailing)
             }
             .frame(height: 37)
         }
@@ -775,6 +773,7 @@ struct PlayerView: View {
         .shadow(color: .black.opacity(0.8), radius: 3, y: 1)
         .background(LinearGradient(colors: [.clear, .black.opacity(0.20), .black.opacity(0.42)],
                                    startPoint: .top, endPoint: .bottom))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
     }
 
     private func barButton(_ icon: String, action: @escaping () -> Void) -> some View {
@@ -784,7 +783,7 @@ struct PlayerView: View {
             Image(systemName: icon)
                 .font(.system(size: 19))
                 .foregroundColor(icon == "star.fill" ? T.hex(0xFFD45B) : .white)
-                .frame(maxWidth: .infinity).frame(height: 52)
+                .frame(width: 44, height: 52)
         }
     }
     private func barText(_ text: String, action: @escaping () -> Void) -> some View {
@@ -793,7 +792,7 @@ struct PlayerView: View {
         } label: {
             Text(text).font(.system(size: 12, weight: .bold))
                 .foregroundColor(T.hex(0xFFD45B))
-                .frame(maxWidth: .infinity).frame(height: 52)
+                .frame(width: 44, height: 52)
         }
     }
 

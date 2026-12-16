@@ -897,8 +897,13 @@ public final class PlayerActivity extends Activity {
                 if (fromUser && seeking) updateSeekPreview(bar, progress);
             }
         });
-        timeline.addView(seekBar, new LinearLayout.LayoutParams(-1, dp(34)));
         timeText = label("0:00 / 0:00", 11, Color.WHITE);
+        timeline.addView(seekBar, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        /* 时间文本放进度条右边，不占控件行 */
+        LinearLayout.LayoutParams timeParams = new LinearLayout.LayoutParams(dp(78), dp(34));
+        timeText.setTextSize(11);
+        timeText.setGravity(Gravity.CENTER_VERTICAL | Gravity.RIGHT);
+        timeline.addView(timeText, timeParams);
         LinearLayout buttons = new LinearLayout(this);
         buttons.setGravity(Gravity.CENTER_VERTICAL);
         buttons.setPadding(dp(5), 0, dp(5), 0);
@@ -916,11 +921,6 @@ public final class PlayerActivity extends Activity {
         LinearLayout.LayoutParams nextParams = flexLp();
         nextParams.leftMargin = dp(1);
         buttons.addView(nextButton, nextParams);
-        LinearLayout.LayoutParams timeParams = new LinearLayout.LayoutParams(dp(54), dp(38));
-        timeParams.leftMargin = dp(2);
-        timeText.setTextSize(10);
-        timeText.setGravity(Gravity.CENTER);
-        buttons.addView(timeText, timeParams);
         volumeButton = icon(R.drawable.player_volume, "静音");
         volumeButton.setBackgroundColor(Color.TRANSPARENT);
         volumeButton.setOnClickListener(v -> {
@@ -977,24 +977,23 @@ public final class PlayerActivity extends Activity {
             View child = buttons.getChildAt(i);
             if (child instanceof ImageButton) child.setPadding(dp(2), dp(2), dp(2), dp(2));
         }
-        if (padMode) {
-            /* Pad 只剩 3~6 颗：弹性均分会把按钮摊满整个舞台宽、间距大得离谱。
-               改固定 52dp 槽位 + 整条居中收成一颗胶囊，半屏窄舞台也放得下。 */
-            buttons.setGravity(Gravity.CENTER);
-            buttons.setPadding(dp(10), 0, dp(10), 0);
-            for (int i = 0; i < buttons.getChildCount(); i++) {
-                View child = buttons.getChildAt(i);
-                LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) child.getLayoutParams();
-                params.width = dp(52);
-                params.weight = 0;
-                params.leftMargin = 0;
-                child.setLayoutParams(params);
-                if (child instanceof ImageButton) child.setPadding(dp(11), dp(11), dp(11), dp(11));
+        /* 按钮少了底栏就跟着收短：固定槽位 + 整条居中收成胶囊，
+           不再弹性均分摊满通栏超出画面（Pad 52dp、手机 42dp，竖屏也放得下）。 */
+        buttons.setGravity(Gravity.CENTER);
+        buttons.setPadding(dp(8), 0, dp(8), 0);
+        for (int i = 0; i < buttons.getChildCount(); i++) {
+            View child = buttons.getChildAt(i);
+            LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) child.getLayoutParams();
+            if (params.weight > 0) params.width = dp(padMode ? 52 : 42);
+            params.weight = 0;
+            params.leftMargin = 0;
+            child.setLayoutParams(params);
+            if (child instanceof ImageButton) {
+                int pad = padMode ? 11 : 8;
+                child.setPadding(dp(pad), dp(pad), dp(pad), dp(pad));
             }
-            controls.addView(buttons, new LinearLayout.LayoutParams(-2, dp(56)));
-        } else {
-            controls.addView(buttons, new LinearLayout.LayoutParams(-1, dp(52)));
         }
+        controls.addView(buttons, new LinearLayout.LayoutParams(-2, dp(padMode ? 56 : 52)));
         /* 播放进度条放最底部（按钮行下面）：横竖屏同一条通栏进度，
            按钮行不再塞横屏小进度+音量滑杆，整条收短；调进度靠左右滑屏。 */
         controls.addView(timeline, new LinearLayout.LayoutParams(-1, dp(37)));
@@ -2535,11 +2534,7 @@ public final class PlayerActivity extends Activity {
         boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         if (volumeButton != null) volumeButton.setVisibility(landscape ? View.VISIBLE : View.GONE);
         if (seekBar != null) ((View) seekBar.getParent()).setVisibility(View.VISIBLE);
-        if (timeText != null) {
-            LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) timeText.getLayoutParams();
-            params.width = dp(landscape ? 77 : 56);
-            timeText.setLayoutParams(params);
-        }
+        if (timeText != null) timeText.setVisibility(View.VISIBLE);
         updateTitleVisibility();
     }
 
@@ -3143,7 +3138,7 @@ public final class PlayerActivity extends Activity {
         tvBar = new LinearLayout(this);
         tvBar.setOrientation(LinearLayout.HORIZONTAL);
         tvBar.setGravity(Gravity.CENTER);
-        tvBar.setPadding(dp(44), dp(16), dp(44), dp(12));
+        tvBar.setPadding(dp(20), dp(16), dp(20), dp(12));
         /* 贴底一条渐隐黑带，六个控件一字排开、均分宽度。
            以前是一块浮在画面下部的圆角卡片，两行八颗按钮，既挡画面又像设置面板。 */
         tvBar.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP,
@@ -3155,12 +3150,12 @@ public final class PlayerActivity extends Activity {
             item.setTypeface(null, Typeface.BOLD);
             item.setClickable(true);
             item.setOnClickListener(v -> tvBarAction(index));
-            LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(0, dp(50), 1f);
+            LinearLayout.LayoutParams itemParams = new LinearLayout.LayoutParams(dp(104), dp(50));
             itemParams.setMargins(dp(6), 0, dp(6), 0);
             tvBar.addView(item, itemParams);
             tvBarItems.add(item);
         }
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         params.bottomMargin = navigationInsetBottom + dp(22);
         root.addView(tvBar, params);
         tvBar.setVisibility(View.GONE);

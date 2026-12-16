@@ -1162,17 +1162,6 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     });
     return off;
   }, []);
-  const fmtTime = (seconds: number) => {
-    if (!Number.isFinite(seconds) || seconds < 0) return '00:00';
-    const s = Math.floor(seconds);
-    const m = Math.floor(s / 60);
-    const h = Math.floor(m / 60);
-    const mm = m % 60;
-    const ss = s % 60;
-    return h > 0
-      ? `${h}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`
-      : `${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
-  };
 
   // 全屏状态同步（用户按 Esc 退出时也要更新按钮）
   useEffect(() => {
@@ -1188,6 +1177,12 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
       void call('app.restore').catch(() => undefined);
     }
   }, []);
+
+  const fmtTime = (seconds: number) => {
+    if (!Number.isFinite(seconds) || seconds < 0) return '--:--';
+    const s = Math.floor(seconds);
+    return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  };
 
   // 选集区块：竖屏留在右详情卡内，横屏移到播放器下方单独成卡铺两行（见下方渲染处）
   const episodesSection = (
@@ -1356,8 +1351,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
                     </button>
                   </>
                 )}
-                <span className="pc-time">{fmtTime(curTime)} <i>/</i> {totalTime > 0 ? fmtTime(totalTime) : '--:--'}</span>
-                <span className="pc-spacer" />
+                {/* 时间文本在进度条右边；无 spacer，底栏随按钮收短居中 */}
                 {canSocial && (
                   <>
                     <button type="button" className={`pc-text${danmakuOn ? ' on' : ''}`} onClick={() => setDanmakuOn((v) => !v)} title="弹幕开关">弹幕</button>
@@ -1407,6 +1401,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
                   )}
                 </button>
               </div>
+              <div className="pc-progress-row">
               <input
                 className="pc-progress"
                 type="range"
@@ -1420,6 +1415,8 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
                 }}
                 aria-label="播放进度"
               />
+              <span className="pc-time">{fmtTime(curTime)} / {totalTime > 0 ? fmtTime(totalTime) : '--:--'}</span>
+              </div>
             </div>
             {danmakuError && danmakuOn && <div className="social-error">{danmakuError}</div>}
             {/* 首帧没出来前，播放器窗口内铺一张「清晰、裁剪填满」的海报（不模糊）；
