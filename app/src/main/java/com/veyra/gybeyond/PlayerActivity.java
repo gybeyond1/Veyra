@@ -179,6 +179,12 @@ public final class PlayerActivity extends Activity {
     private ImageButton pipButton;
     private TextView padEpisodeHint;
     private boolean pipActive;
+    /* PiP 叉掉判定：叉小窗与点小窗回应用都会走 onPictureInPictureModeChanged(false)，
+       区别在后续——回应用走 onResume，叉掉走 onStop（两回调先后顺序各 OEM 不一，
+       两个顺序都覆盖）。pipExitPending=已退 PiP 等 onResume/onStop 定性；
+       stoppedInPip=还在 PiP 时先收到 onStop，等 modeChanged(false) 确认叉掉。 */
+    private boolean pipExitPending;
+    private boolean stoppedInPip;
     /* Pad 融合页出品方作品抽屉（原生，挂 fusionOuter 右侧，同评论抽屉几何） */
     private FrameLayout studioHost;
     /* ---- 弹幕 / 分集评论 ---- */
@@ -3322,8 +3328,49 @@ public final class PlayerActivity extends Activity {
         super.onPause();
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        /* 重新可见（点小窗回应用/熄屏亮屏）：叉掉判定作废 */
+        stoppedInPip = false;
+    }
+
+    @Override protected void onStop() {
+        super.onStop();
+        foreground = false;
+        if (danmakuView != null) danmakuView.setAnimating(false);
+        if (player != null) { saveProgress(false); player.pause(); }
+        if (tvMode) return;
+        if (pipActive) {
+            /* 还在 PiP 就被 stop：多半是叉了小窗（modeChanged(false) 随后到），
+               先暂停止声，确认后 finish。熄屏等情形 onStart 会清掉标记。 */
+            stoppedInPip = true;
+        } else if (pipExitPending) {
+            /* 已退 PiP 又没等到 onResume 却等到 onStop：是叉掉不是回应用，
+               直接停播放并 finish，别留后台声音。 */
+            pipExitPending = false;
+            killPlaybackAndFinish();
+        }
+    }
+
+    /* PiP 叉掉：存进度、停主播放器（stop 后 onDestroy 不寄存、直接 release），
+       standby/preview 一并停，finish 掉播放页。 */
+    private void killPlaybackAndFinish() {
+        if (player != null) {
+            saveProgress(false);
+            try { player.pause(); player.stop(); } catch (Throwable ignored) { }
+        }
+        if (standbyPlayer != null) {
+            try { standbyPlayer.pause(); standbyPlayer.stop(); } catch (Throwable ignored) { }
+        }
+        stopSeekPreview();
+        finish();
+    }
+
     @Override protected void onResume() {
         super.onResume();
+        /* 点小窗回应用：退 PiP 是回前台继续播，不是叉掉 */
+        pipExitPending = false;
+        stoppedInPip = false;
         foreground = true;
         if (padMode && fusionWeb != null) fusionWeb.onResume();
         updateSystemBars();
@@ -3377,8 +3424,11 @@ public final class PlayerActivity extends Activity {
     @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration configuration) {
         super.onPictureInPictureModeChanged(inPip, configuration);
         if (tvMode) return;
+        boolean wasPip = pipActive;
         pipActive = inPip;
         if (inPip) {
+            pipExitPending = false;
+            stoppedInPip = false;
             /* 小窗只留画面：控件/标题/中心钮全收，舞台撑满（applyFusionLayout） */
             handler.removeCallbacks(hideControls);
             controlsShown = false;
@@ -3389,8 +3439,16 @@ public final class PlayerActivity extends Activity {
             if (miniProgress != null) miniProgress.setVisibility(View.GONE);
         }
         if (fusionOuter != null) fusionOuter.post(this::applyFusionLayout);
-        if (!inPip) {
-            /* 回前台：融合几何/控件排布按进 PiP 前的半屏或全屏状态复原，播放不断 */
+        if (!inPip && wasPip) {
+            if (stoppedInPip) {
+                /* onStop 先到、modeChanged 后到：确认是叉掉小窗，杀播放退出 */
+                stoppedInPip = false;
+                killPlaybackAndFinish();
+                return;
+            }
+            /* 还分不清回应用还是叉掉：等 onResume（回应用）或 onStop（叉掉）定性。
+               先按回前台复原控件；若是叉掉，onStop 随即 finish，不留声音。 */
+            pipExitPending = true;
             updateControlLayout();
             revealControls();
         }
