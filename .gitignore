@@ -44,3 +44,7 @@ AGENTS.md
 *.p12
 .env
 .env.*
+
+# Go 后端本地编译产物（Docker/CI 内编译，不进版本库）
+server/go/backend
+server/go/veyra-backend

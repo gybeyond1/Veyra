@@ -1,30 +1,20 @@
-# Veyra 后端镜像（内置播放签名服务）
+# Veyra 后端镜像（Go 实现 + 内置播放签名/取流服务）
 #
-# 2026-11-23 起站方只接受 App 自带 libmetasec_ml.so 产出的 x-medusa 签名，
-# 仓库里移植版的内置签名一律回 200 + 空正文。签名服务（unidbg 模拟执行 so）
-# 从官方镜像整段拷进来，容器启动时自动拉起，用户不需要额外维护一个容器。
-# 钉版（deferred）：signer 仍用 :latest、node 仍用 22 大版本——本地无法核实
-# signer 当前 latest 的 digest 与 node 最新补丁号，不编造。核实后这样钉：
-#   signer: docker buildx imagetools inspect beilunyang/openhongguo-signer:latest
-#           取 index 的 digest，改成 FROM beilunyang/openhongguo-signer@sha256:<digest> AS signer
-#   node:   查 Docker Hub node 镜像 tag，改成 node:22.<x>.<y>-bookworm-slim
-#           （下面 app-src 与最终阶段两处 FROM 保持一致）
-# 钉住后 NAS 增量更新少拉大层；代价是上游修复要手动跟进更新 digest/补丁号。
+# 后端主体已从 Node.js 迁到 Go（server/go）。仍保留两个外部服务，因为它们的实现
+# 依赖 App 自带 so / 官方签名库，Go 侧通过 HTTP 调用：
+#   - signer：beilunyang/openhongguo-signer（unidbg 跑 libmetasec_ml.so），监听 19830
+#   - fetch ：fetch/hongguo-fetch-linux-{amd64,arm64}，监听 18098，负责签名取流
+# 签名原语（V5 medusa/gorgon/helios、SM3、CENC 密钥）已移植进 Go 后端本体。
+#
+# 多平台：Go 在 BUILDPLATFORM 上交叉编译（快），不靠 QEMU 跑 go build；
+# 只有 apt 装 ffmpeg 这类 RUN 需要 QEMU（见 CI setup-qemu）。
+
+# ---------- 阶段 1：播放签名服务（Java so 签名） ----------
 FROM beilunyang/openhongguo-signer:latest AS signer
+# 提供 /opt/java/openjdk 与 /app（含 libmetasec_ml.so、bin/openhongguo-signer）
 
-# Java 运行时：signer 镜像自带的是 JRE（无 jlink，2026-12-14 CI 实测），
-# 无法在该阶段做 jlink 裁剪，整目录拷入最终镜像（见下方 COPY）。
-# 后续若要裁剪，需另起与 signer 同大版本的 JDK 阶段生成 jlink 运行时，
-# 并实测签名全链路后再替换，不要直接改这里。
-
-# 源码预处理阶段：只保留目标架构的取流二进制。
-# 直接在最终镜像里 COPY 后再 rm 另一架构没用——两个二进制已经进了 COPY 层，
-# rm 只加一层删除标记，离线包体积不变。所以先在这一阶段删好，最终阶段整目录拷过来。
-# TARGETARCH 由 buildx 按 --platform 注入；为空（老 Docker 无 BuildKit / 手工构建
-# 没传参）直接报错退出，绝不默认 amd64——issue #13 就是静默落回 amd64，
-# arm64 镜像里指向 x86 二进制、启动 Exec format error。本地构建请用
-# docker buildx build（会自动注入 TARGETARCH）或显式 --build-arg TARGETARCH=amd64。
-FROM node:22-bookworm-slim AS app-src
+# ---------- 阶段 2：源码预处理，只留目标架构取流二进制 ----------
+FROM alpine:3.20 AS app-src
 ARG TARGETARCH
 WORKDIR /src
 COPY . ./
@@ -34,22 +24,23 @@ RUN case "$TARGETARCH" in \
       *) echo "[veyra] TARGETARCH 为空或不支持: '${TARGETARCH}'，请用 docker buildx build 或传 --build-arg TARGETARCH=amd64|arm64" >&2; exit 1 ;; \
     esac \
     && chmod +x fetch/hongguo-fetch-linux-* docker-entrypoint.sh
-# 注：两个 fetch 二进制出厂已 stripped（file 可验），镜像里也没有 binutils，
-# 不再单独 strip；只留目标架构一份约省 5.6MB。
 
-FROM node:22-bookworm-slim
+# ---------- 阶段 3：Go 后端交叉编译 ----------
+FROM --platform=$BUILDPLATFORM golang:1.21-bookworm AS go-build
+ARG TARGETOS
+ARG TARGETARCH
+WORKDIR /build
+COPY go/go.mod go/go.sum ./
+RUN go mod download
+COPY go/ ./
+RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
+    go build -trimpath -ldflags="-s -w" -o /veyra-backend .
 
-# 下载/合并依赖：ffmpeg（concat 合并 + ffprobe 编码探测）；
-# curl：proxy-fetch.js 抓取底层 + 入口脚本探测签名服务是否就绪。
-#
-# 2026-12-04：分集合并的 HEVC 转码优先走 VAAPI 核显（N100 实测 ~90fps，
-# 比 libx265 veryfast 的 5-6fps 快一个数量级；QSV 因 legacy libmfx 在 i915+iHD 上
-# 建不了 MFX session 不可用，故走 VAAPI）。驱动 intel-media-va-driver-non-free
-# 在 Debian 的 non-free 区，必须先把源从 main 扩到含 non-free/non-free-firmware，
-# 否则 apt 装不到驱动、重建镜像后 VAAPI 静默失效退回软编。
-# Intel iHD 驱动只有 amd64 包，arm64 源里没有；双架构构建时 arm64 会
-# E: Unable to locate package。用 apt-cache 判断包存在才装：amd64 装上 VAAPI
-# 可用，arm64 跳过走软编回退。不依赖 TARGETARCH（本地构建该变量为空）。
+# ---------- 阶段 4：运行时 ----------
+FROM debian:bookworm-slim
+
+# ffmpeg（下载合并/转封装）、curl（抓取 + 入口探测）、ca-certificates。
+# VAAPI 核显转码：amd64 装 intel-media-va-driver-non-free，arm64 源里没有则跳过回退软编。
 RUN sed -i '/^Components:/s/main$/main contrib non-free non-free-firmware/' \
       /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
@@ -61,39 +52,21 @@ RUN sed -i '/^Components:/s/main$/main contrib non-free non-free-firmware/' \
     && rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/* /usr/share/info/* \
     && { [ ! -d /usr/share/locale ] || find /usr/share/locale -mindepth 1 -maxdepth 1 \
          ! -name 'zh*' ! -name 'en*' ! -name 'locale.alias' -exec rm -rf {} +; }
-# 上面清掉 apt 层里的 doc/man/info 与非 zh/en locale（约省 10~23MiB，运行期用不到）；
-# vainfo 已从安装列表移除：全仓代码无引用（VAAPI 探测走 ffmpeg -init_hw_device），
-# 它只是当初手工诊断核显驱动的工具，需要时在宿主机上跑即可。
 
-# 固定用 iHD 驱动（避免误加载老的 i965）；容器有 /dev/dri 直通时才生效，
-# 无核显/无该驱动环境 VAAPI 探测会失败并自动回退 libx265，不影响其它部署。
 ENV LIBVA_DRIVER_NAME=iHD
 
-# 播放签名服务：Java 运行时 + 应用目录（含 libmetasec_ml.so），整段从 signer 镜像拷入。
+# 签名服务运行时（Java + so）
 COPY --from=signer /opt/java/openjdk /opt/java/openjdk
 COPY --from=signer /app /opt/signer
 ENV JAVA_HOME=/opt/java/openjdk
 ENV PATH=/opt/java/openjdk/bin:$PATH
 
 WORKDIR /app
-COPY package.json package-lock.json ./
-RUN npm ci --omit=dev --no-audit --no-fund --prefer-offline
-
-# 业务代码整目录复制，靠 .dockerignore 排除 node_modules/test/data。
-# 以前是逐个文件列举，0.28.9 新增 server/sources/ 时漏写了一行，
-# 镜像里 index.js require('./sources') 直接 MODULE_NOT_FOUND 起不来 —— 不再列举。
-# hongguo-sign.js：红果签名链 JS 内嵌实现（hongguo-app.js require 依赖，缺失会导致取流失败）
-# 从 app-src 拷预处理好的源码（fetch/ 只剩目标架构一份，见 app-src 阶段）。
+# Go 后端二进制
+COPY --from=go-build /veyra-backend /app/veyra-backend
+# 静态资源（webui.html/logo/hls/intro 等）+ 取流二进制（只剩目标架构一份）
 COPY --from=app-src /src ./
 
-# 本地取流服务：红果签名（Gorgon/Argus/Ladon/Medusa）与 CENC 密钥派生都由这个 Go 二进制负责。
-#
-# 2026-11-27 的教训（issue #13）：TARGETARCH 为空时静默默认 amd64，arm64 镜像里
-# 指向 x86 二进制，启动 Exec format error。现在 app-src 阶段 TARGETARCH 为空
-# 直接构建报错、不给默认值；入口脚本仍按 uname -m 选文件名（命名不变，
-# 只是镜像里只剩匹配本架构的那一份），两边配套。
-
-# 后端版本由 CI 构建时注入（发版 tag / app/build.gradle versionName），登录页脚与 /api/health 动态显示
 ARG VEYRA_BACKEND_VERSION=""
 ENV VEYRA_BACKEND_VERSION=$VEYRA_BACKEND_VERSION
 ENV PORT=8080
@@ -101,10 +74,7 @@ ENV HG_PROFILE=/data/hongguo-profile.json
 EXPOSE 8080
 VOLUME /data
 
-# 健康检查跟随 PORT：之前写死 8080，用户把 PORT 改成别的（绿联默认 8888）后
-# 容器一直显示 unhealthy，但服务其实是好的。
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:${PORT:-8080}/api/health" || exit 1
 
-# 入口脚本：拉起内置签名服务 → 等就绪 → 起取流服务与 node
 CMD ["/app/docker-entrypoint.sh"]

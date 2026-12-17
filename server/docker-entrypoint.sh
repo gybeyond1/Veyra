@@ -31,12 +31,13 @@ else
 fi
 
 # 2) 后端先监听：手机端「连不上」在这一步就消失，健康检查也能立刻过
-echo "[start] 后端开始监听（PORT=${PORT:-8080}）"
+#    后端本体是 Go 二进制（server/go），Node 实现已废弃。
+echo "[start] 后端开始监听（PORT=${PORT:-8080}，Go）"
 mark backend up
-node index.js &
+/app/veyra-backend &
 NODE_PID=$!
-# 容器 stop 的 SIGTERM 只发给 PID 1（本脚本）：转发给 node，让它把防抖待写
-# （片单/预约/会话活跃时间）落盘再退，否则 node 随后被 SIGKILL、最近 1 秒变更丢失。
+# 容器 stop 的 SIGTERM 只发给 PID 1（本脚本）：转发给后端，让它把防抖待写
+# （片单/预约/会话活跃时间）落盘再退，否则随后被 SIGKILL、最近 1 秒变更丢失。
 trap 'kill -TERM "$NODE_PID" 2>/dev/null; wait "$NODE_PID" 2>/dev/null; exit 0' TERM INT
 
 # 3) 确定签名服务地址：外部优先，连不上退回内置（免得一个写错的地址把播放全打死）
