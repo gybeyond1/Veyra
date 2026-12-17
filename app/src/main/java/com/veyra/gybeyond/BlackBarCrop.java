@@ -106,9 +106,14 @@ final class BlackBarCrop {
         view.setResizeMode(AspectRatioFrameLayout.RESIZE_MODE_FIT);
         float contentW = Math.max(0.05f, rect[2] - rect[0]);
         float contentH = Math.max(0.05f, rect[3] - rect[1]);
-        int viewW = Math.round(parentW / contentW);
+        /* 真实画面 fit-inside：优先左右贴满容器宽度（Gy 定版），但竖屏视频
+           在横屏容器（Pad 全屏/手机横拿）里按宽贴满会让真实画面高度超屏、
+           上下被切——那种情况改按高度贴满、左右居中，画面完整不丢。 */
+        float effAspect = effectiveAspect(videoAspect, rect);
+        float dispW = Math.min(parentW, parentH * effAspect);
+        int viewW = Math.round(dispW / contentW);
         int viewH = Math.round(viewW / videoAspect);
-        int left = -Math.round(rect[0] * viewW);
+        int left = Math.round((parentW - dispW) / 2f - rect[0] * viewW);
         int top = Math.round((parentH - contentH * viewH) / 2f - rect[1] * viewH);
         if (lp.width != viewW || lp.height != viewH || lp.leftMargin != left || lp.topMargin != top
                 || lp.gravity != (Gravity.TOP | Gravity.LEFT)) {
