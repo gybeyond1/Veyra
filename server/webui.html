@@ -922,8 +922,35 @@ html[data-binge-boot] #scroll{visibility:hidden}
 .mast-brand{background:none}
 #search-scan{display:none}
 /* 刷剧舞台（Web 版：全屏视频 + 信息卡，滚轮/方向键/上下滑切剧） */
-#binge{position:fixed;inset:0;z-index:55;background:#000}
+#binge{position:fixed;inset:0;z-index:55;background:#000;overflow:hidden;touch-action:none}
 #binge video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+/* 刷剧跟手滑动（Gy 2026-12-18）：当前页与预览页整页上下跟手，
+   预览页预载相邻剧静音播，拖动时能看到下一部画面，不再切完才取流 */
+#binge-page,#binge-preview{position:absolute;inset:0;will-change:transform;background:#000}
+#binge-preview{transform:translateY(100%);visibility:hidden}
+#binge-preview img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.92}
+#binge-preview video{z-index:1}
+.binge-preview-card{position:absolute;left:24px;right:24px;bottom:28px;z-index:2;color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.9);pointer-events:none}
+.binge-preview-card .binge-title{margin-bottom:4px}
+#binge.binge-anim #binge-page,#binge.binge-anim #binge-preview{transition:transform .32s cubic-bezier(.22,.9,.3,1)}
+/* 融合/全屏上下滑切集提示（Gy 2026-12-18） */
+#fc-swipe-hint{position:absolute;left:50%;top:44%;transform:translate(-50%,-50%);z-index:5;
+  background:rgba(10,13,17,.78);color:#fff;padding:12px 20px;border-radius:12px;font-size:15px;
+  pointer-events:none;white-space:nowrap}
+/* 融合/全屏切集跟手预览（Gy 2026-12-18）：当前集整页 1:1 跟手指，
+   相邻集预载层从另一侧同步露出来（封面先出、视频静音预载），松手整页滑入 */
+#fusion-video{position:relative;z-index:1;will-change:transform}
+#fc-preview{position:absolute;inset:0;z-index:1;background:#000;visibility:hidden;
+  will-change:transform;overflow:hidden;pointer-events:none}
+#fc-preview img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:.92}
+#fc-preview video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:transparent}
+#fc-preview-label{position:absolute;left:14px;bottom:14px;z-index:2;color:#fff;font-size:14px;
+  font-weight:600;background:rgba(10,13,17,.72);padding:7px 14px;border-radius:999px;
+  text-shadow:0 1px 4px rgba(0,0,0,.8)}
+.fusion-stage.fc-anim #fusion-video,.fusion-stage.fc-anim #fc-preview{
+  transition:transform .32s cubic-bezier(.22,.9,.3,1)}
+.fusion-stage{touch-action:pan-x}
+.fusion-controls{touch-action:none}
 #binge-exit{position:absolute;top:20px;left:24px;z-index:3;height:44px;padding:0 18px;border-radius:999px;background:var(--glass);border:1px solid var(--glass-edge);color:var(--text);font-size:14px}
 #binge-pos{position:absolute;top:28px;right:24px;z-index:3;color:#fff;font-size:13px;text-shadow:0 1px 6px #000}
 .binge-card{position:absolute;left:24px;bottom:28px;z-index:3;width:min(560px,calc(100vw - 48px));max-width:calc(100vw - 48px);transform:none;box-sizing:border-box;color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.9)}
@@ -1402,9 +1429,7 @@ html[data-binge-boot] #scroll{visibility:hidden}
     <div id="search-suggest" hidden></div>
     <main id="scroll"><div id="content"></div></main>
     <div id="binge" hidden>
-      <video id="binge-video" playsinline></video>
-      <button id="binge-exit" type="button">✕ 退出刷剧</button>
-      <span id="binge-pos" hidden></span>
+      <div id="binge-page"><video id="binge-video" playsinline></video>
       <div class="binge-card">
         <h2 class="binge-title" id="binge-title"></h2>
         <p class="binge-desc" id="binge-desc"></p>
@@ -1413,6 +1438,17 @@ html[data-binge-boot] #scroll{visibility:hidden}
           <button class="binge-full" id="binge-full-btn" type="button">观看全集</button>
         </div>
       </div>
+      </div>
+      <div id="binge-preview" aria-hidden="true">
+        <img id="binge-preview-cover" alt="">
+        <video id="binge-preview-video" playsinline muted preload="auto"></video>
+        <div class="binge-preview-card">
+          <h2 class="binge-title" id="binge-preview-title"></h2>
+          <p class="binge-desc" id="binge-preview-desc"></p>
+        </div>
+      </div>
+      <button id="binge-exit" type="button">✕ 退出刷剧</button>
+      <span id="binge-pos" hidden></span>
       <div class="binge-msg" id="binge-msg" hidden></div>
     </div>
   </div>
@@ -3047,6 +3083,7 @@ function stopPlayer() {
     recordProgress(detail.item, playerState.episode, (video.currentTime || 0) * 1000, (video.duration || 0) * 1000);
   }
   if (playerState.hls) { try { playerState.hls.destroy(); } catch (e) { } }
+  if (playerState.previewHls) { try { playerState.previewHls.destroy(); } catch (e) { } }
   clearInterval(playerState.dmTimer);
   playerState = null;
 }
@@ -3072,7 +3109,7 @@ function attachVideo(video, url, onFatal) {
   }
   video.play().catch(() => { });
 }
-async function episodeStreamUrl(epNumber) {
+async function episodeStreamUrl(epNumber, quiet) {
   const item = detail.item;
   if (source === 'hongguo') {
     const ep = detail.eps.find(e => e.number === epNumber) || {};
@@ -3087,18 +3124,109 @@ async function episodeStreamUrl(epNumber) {
   const netQ = '&net=3'; /* 固定后端转发 */
   const d = await api('/api/sources/' + encodeURIComponent(source) + '/episode?id=' + encodeURIComponent(item.id) + '&episode=' + epNumber + netQ);
   if (!d.source) throw new Error('后端没有返回播放地址');
-  if (d.notice) toast(d.notice);
+  if (d.notice && !quiet) toast(d.notice);
   return { url: d.source, direct: !!d.direct, requiresCredentials: !!d.requiresCredentials };
 }
-async function playFusionEpisode(epNumber, resumeSec) {
+/* 切集跟手预览层：相邻集封面立刻出、视频静音预载，拖动时露真实画面（Gy 2026-12-18） */
+function attachPreviewStream(pv, url) {
+  if (playerState.previewHls) { try { playerState.previewHls.destroy(); } catch (e) { } playerState.previewHls = null; }
+  const isHls = /\.m3u8(\?|$)/i.test(url) || url.indexOf('/api/huangguo-proxy?') >= 0
+    || url.indexOf('/api/sources/stream') >= 0 || url.indexOf('/api/sources/play') >= 0;
+  if (isHls && window.Hls && Hls.isSupported()) {
+    const hls = new Hls({ maxBufferLength: 10 });
+    playerState.previewHls = hls;
+    hls.loadSource(url);
+    hls.attachMedia(pv);
+    hls.on(Hls.Events.ERROR, (e, data) => {
+      if (data && data.fatal) {
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
+        else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
+      }
+    });
+  } else pv.src = url;
+}
+function neighborEpNumber(epNumber, dir) {
+  if (!detail) return null;
+  const idx = detail.eps.findIndex(e => e.number === epNumber);
+  const ep = detail.eps[idx + dir];
+  return ep ? ep.number : null;
+}
+async function setFusionPreview(epNumber) {
+  if (!playerState || !detail || epNumber == null) return;
+  if (playerState.previewEp === epNumber) return;
+  playerState.previewEp = epNumber;
+  const img = $('#fc-preview-cover'), label = $('#fc-preview-label'), pv = $('#fc-preview-video');
+  if (!pv) return;
+  const cover = coverUrl(detail.item);
+  if (img) { if (cover) { img.src = cover; img.hidden = false; } else img.hidden = true; }
+  if (label) label.textContent = '第 ' + epNumber + ' 集';
+  pv.pause(); pv.muted = true;
+  try {
+    const got = await episodeStreamUrl(epNumber, true);
+    if (!playerState || playerState.previewEp !== epNumber) return;
+    if (got.direct && got.requiresCredentials) return; /* 预览拿不到就只露封面，接播走原链路 */
+    attachPreviewStream(pv, got.url);
+  } catch (e) { /* 预览失败不打扰，拖动时露封面+集号 */ }
+}
+/* 预览层先盖住舞台，等主播放器真播起来再撤，不闪旧画面/黑屏；撤了才预载下一集 */
+function armPreviewDrop(video, epNumber) {
+  let done = false;
+  const drop = () => {
+    if (done) return; done = true;
+    video.removeEventListener('playing', drop);
+    if (!playerState || playerState.episode !== epNumber) return;
+    playerState.previewEp = null;
+    hideFusionPreview();
+    setFusionPreview(neighborEpNumber(epNumber, 1));
+  };
+  video.addEventListener('playing', drop);
+  setTimeout(drop, 4000);
+}
+function hideFusionPreview() {
+  const layer = $('#fc-preview');
+  if (layer) { layer.style.visibility = 'hidden'; layer.style.transform = ''; }
+  const pv = $('#fc-preview-video');
+  if (pv) pv.pause();
+  const dm = $('#dm-stage');
+  if (dm) dm.style.opacity = '';
+}
+async function playFusionEpisode(epNumber, resumeSec, opts) {
   const video = $('#fusion-video');
   if (!video || !detail) return;
+  const fromSwipe = !!(opts && opts.fromSwipe);
   playerState.episode = epNumber;
   playerState.commentsCursor = '';
   /* 播放集落到当前组外（自动下一集跨组等）时组别跟随；手动浏览分组不被相关墙刷新打断 */
   const epIdx = detail.eps.findIndex(e => e.number === epNumber);
   if (epIdx >= 0 && Math.floor(epIdx / 24) !== playerState.epGroup) playerState.epGroup = Math.floor(epIdx / 24);
   renderFusionSide(); renderFusionEpisodes();
+  const pv = $('#fc-preview-video');
+  const canTransfer = fromSwipe && pv && playerState.previewEp === epNumber && pv.readyState >= 2;
+  if (canTransfer) {
+    /* 预览已预载好：把流直接转到主播放器接播，不重取流、不闪黑屏 */
+    video.onerror = null;
+    if (playerState.previewHls) {
+      if (playerState.hls) { try { playerState.hls.destroy(); } catch (e) { } }
+      const hls = playerState.previewHls;
+      playerState.previewHls = null; playerState.hls = hls;
+      try { hls.detachMedia(); } catch (e) { }
+      hls.attachMedia(video);
+    } else if (pv.currentSrc) {
+      if (playerState.hls) { try { playerState.hls.destroy(); } catch (e) { } playerState.hls = null; }
+      video.src = pv.currentSrc;
+    }
+    try { video.currentTime = pv.currentTime || 0; } catch (e) { }
+    video.muted = false;
+    video.playbackRate = playerState.rate || 1;
+    video.play().catch(() => { });
+    pv.pause(); pv.removeAttribute('src'); try { pv.load(); } catch (e) { }
+    playerState.previewEp = null;
+    hideFusionPreview();
+    startDanmaku(epNumber);
+    setFusionPreview(neighborEpNumber(epNumber, 1)); /* 预载下一集，下次上滑直接露画面 */
+    return;
+  }
+  if (!fromSwipe) hideFusionPreview();
   toast('正在取流 第 ' + epNumber + ' 集…');
   try {
     const got = await episodeStreamUrl(epNumber);
@@ -3107,6 +3235,7 @@ async function playFusionEpisode(epNumber, resumeSec) {
       : () => toast('播放失败：取流服务不可用或网络异常，请稍后重试', true));
   } catch (e) {
     if (e.message === '__fallback__' || (source !== 'hongguo' && netMode !== 3)) { fallbackBackend(epNumber, resumeSec); return; }
+    hideFusionPreview();
     toast('播放失败：' + e.message, true);
     return;
   }
@@ -3115,6 +3244,12 @@ async function playFusionEpisode(epNumber, resumeSec) {
     video.addEventListener('loadedmetadata', seek);
   }
   startDanmaku(epNumber);
+  if (fromSwipe) {
+    armPreviewDrop(video, epNumber);
+  } else {
+    playerState.previewEp = null;
+    setFusionPreview(neighborEpNumber(epNumber, 1));
+  }
 }
 async function fallbackBackend(epNumber, resumeSec) {
   const video = $('#fusion-video');
@@ -3124,11 +3259,13 @@ async function fallbackBackend(epNumber, resumeSec) {
     const d = await api('/api/sources/' + encodeURIComponent(source) + '/episode?id=' + encodeURIComponent(detail.item.id) + '&episode=' + epNumber + '&net=3');
     if (!d.source) throw new Error('后端没有返回播放地址');
     attachVideo(video, d.source, null);
+    const layer = $('#fc-preview');
+    if (layer && layer.style.visibility === 'visible') armPreviewDrop(video, epNumber);
     if (resumeSec > 0) {
       const seek = () => { try { video.currentTime = resumeSec; } catch (e) { } video.removeEventListener('loadedmetadata', seek); };
       video.addEventListener('loadedmetadata', seek);
     }
-  } catch (e) { toast('播放失败：' + e.message, true); }
+  } catch (e) { hideFusionPreview(); toast('播放失败：' + e.message, true); }
 }
 /* 评论抽屉：屏幕右侧滑入/滑出，遮罩点按关闭；全屏时挪进舞台才能显示 */
 let commentsCloseTimer = 0;
@@ -3157,6 +3294,10 @@ function openPlayer(epNumber, resumeSec) {
     + '<div class="fusion-backdrop" ' + (cover ? 'style="background-image:url(&quot;' + esc(cover) + '&quot;)"' : '') + '></div>'
     + '<div class="fusion-layout">'
     + '<div class="fusion-stage" id="fusion-stage"><video id="fusion-video" autoplay playsinline></video>'
+    + '<div id="fc-preview" aria-hidden="true"><img id="fc-preview-cover" alt="">'
+    + '<video id="fc-preview-video" playsinline muted preload="auto"></video>'
+    + '<div id="fc-preview-label"></div></div>'
+    + '<div id="fc-swipe-hint" hidden></div>'
     + '<div class="dm-stage" id="dm-stage"></div>'
     /* 自绘控件条与手机/电视/桌面同一套图标：原生 controls 全屏后是浏览器图标，
        换不掉，所以弃用原生、全屏前后同一条（播放/选集/弹幕/评论/倍速/画中画/全屏，
@@ -3242,11 +3383,127 @@ function bindFusionControls(video) {
   video.addEventListener('timeupdate', syncProgress);
   video.addEventListener('loadedmetadata', () => { video.playbackRate = playerState.rate || 1; syncProgress(); });
   /* 点画面只显隐控件，不暂停/播放（Gy 2026-12-17）；暂停走控件条播放钮 */
+  let swipeSuppressClickUntil = 0;
   stage.addEventListener('click', e => {
+    if (Date.now() < swipeSuppressClickUntil) return;
     if (e.target.closest('.fusion-controls,.comments-drawer')) return;
     if (bar.classList.contains('fc-hidden')) show();
     else { clearTimeout(hideTimer); bar.classList.add('fc-hidden'); }
   });
+  /* 融合页/全屏上下滑切集跟手预览（Gy 2026-12-18）：当前集整页 1:1 跟手指，
+     相邻集预载层从另一侧同步露出来；松手过舞台高 18% 或快速甩动整页滑入接播，
+     没过阈值弹回。控件条/抽屉上不触发，点按显隐控件不受影响 */
+  (function bindStageSwipe() {
+    const hint = $('#fc-swipe-hint'), preview = $('#fc-preview'), label = $('#fc-preview-label');
+    let drag = null, animating = false;
+    const stageH = () => stage.clientHeight || 1;
+    const neighborEp = dir => neighborEpNumber(playerState && playerState.episode, dir);
+    const setDrag = (dy, dir) => {
+      const ep = neighborEp(dir), h = stageH();
+      if (ep == null) {
+        /* 到头：阻尼跟手 + 提示，不露预览 */
+        video.style.transform = 'translateY(' + (dy * 0.35) + 'px)';
+        if (preview) preview.style.visibility = 'hidden';
+        if (hint) { hint.hidden = false; hint.textContent = dir > 0 ? '已经是最后一集' : '已经是第一集'; }
+        return;
+      }
+      if (hint) hint.hidden = true;
+      setFusionPreview(ep);
+      const pv = $('#fc-preview-video');
+      if (pv) { pv.muted = true; pv.play().catch(() => { }); }
+      if (label) label.textContent = (Math.abs(dy) > h * 0.18 ? '松开切到第 ' : '第 ') + ep + ' 集';
+      video.style.transform = 'translateY(' + dy + 'px)';
+      if (preview) {
+        preview.style.visibility = 'visible';
+        preview.style.transform = 'translateY(' + ((dir > 0 ? h : -h) + dy) + 'px)';
+      }
+    };
+    const restoreChrome = () => {
+      const dm = $('#dm-stage');
+      if (dm) dm.style.opacity = '';
+      show();
+    };
+    const cancelDrag = dir => {
+      animating = true;
+      stage.classList.add('fc-anim');
+      video.style.transform = 'translateY(0px)';
+      if (preview) preview.style.transform = 'translateY(' + (dir > 0 ? stageH() : -stageH()) + 'px)';
+      if (hint) hint.hidden = true;
+      setTimeout(() => {
+        stage.classList.remove('fc-anim');
+        video.style.transform = '';
+        hideFusionPreview();
+        /* 弹回后恢复预载下一集，下次上滑直接露画面 */
+        if (playerState) { playerState.previewEp = null; setFusionPreview(neighborEp(1)); }
+        restoreChrome();
+        animating = false;
+      }, 340);
+    };
+    const commitDrag = (dir, ep) => {
+      animating = true;
+      const h = stageH();
+      if (detail && playerState) {
+        recordProgress(detail.item, playerState.episode, (video.currentTime || 0) * 1000, (video.duration || 0) * 1000);
+      }
+      if (label) label.textContent = '第 ' + ep + ' 集';
+      stage.classList.add('fc-anim');
+      requestAnimationFrame(() => {
+        video.style.transform = 'translateY(' + (dir > 0 ? -h : h) + 'px)';
+        if (preview) { preview.style.visibility = 'visible'; preview.style.transform = 'translateY(0px)'; }
+      });
+      setTimeout(() => {
+        stage.classList.remove('fc-anim');
+        video.style.transform = '';
+        if (preview) preview.style.transform = '';
+        if (hint) hint.hidden = true;
+        /* 预览层留着盖舞台，playFusionEpisode 接播/撤层后恢复弹幕与控件 */
+        playFusionEpisode(ep, 0, { fromSwipe: true });
+        restoreChrome();
+        animating = false;
+      }, 340);
+    };
+    stage.addEventListener('pointerdown', e => {
+      if (animating) return;
+      if (e.target.closest('.fusion-controls,.comments-drawer,button,input,a')) return;
+      drag = { id: e.pointerId, startY: e.clientY, startX: e.clientX, t: Date.now(), dy: 0, dir: 0, active: false, dead: false };
+      try { stage.setPointerCapture(e.pointerId); } catch (err) { }
+    });
+    stage.addEventListener('pointermove', e => {
+      if (!drag || e.pointerId !== drag.id || drag.dead) return;
+      const dy = e.clientY - drag.startY, dx = e.clientX - drag.startX;
+      if (!drag.active) {
+        if (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.2) { drag.dead = true; return; }
+        if (Math.abs(dy) < 8) return;
+        drag.active = true;
+        bar.classList.add('fc-hidden');
+        const dm = $('#dm-stage');
+        if (dm) dm.style.opacity = '0';
+      }
+      drag.dy = dy;
+      drag.dir = dy < 0 ? 1 : -1;
+      e.preventDefault();
+      setDrag(dy, drag.dir);
+    });
+    const end = e => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const dy = drag.dy, dir = drag.dir, active = drag.active;
+      const dt = Math.max(1, Date.now() - drag.t);
+      drag = null;
+      if (!active || !dir) return;
+      swipeSuppressClickUntil = Date.now() + 350;
+      const ep = neighborEp(dir);
+      const fast = Math.abs(dy) > 50 && Math.abs(dy) / dt > 0.45;
+      if (ep != null && (Math.abs(dy) > stageH() * 0.18 || fast)) commitDrag(dir, ep);
+      else cancelDrag(dir);
+    };
+    stage.addEventListener('pointerup', end);
+    stage.addEventListener('pointercancel', () => {
+      if (!drag) return;
+      const dir = drag.dir, active = drag.active;
+      drag = null;
+      if (active && dir) cancelDrag(dir);
+    });
+  })();
   bar.addEventListener('click', show);
   prog.addEventListener('input', () => { scrubbing = true; if (video.duration > 0) timeEl.textContent = fmtClock(prog.value / 1000 * video.duration) + ' / ' + fmtClock(video.duration); });
   prog.addEventListener('change', () => { if (video.duration > 0) { try { video.currentTime = prog.value / 1000 * video.duration; } catch (e) { } } scrubbing = false; show(); });
@@ -3466,12 +3723,23 @@ function tickDanmaku(video) {
 }
 /* ---------- 刷剧（Web 版全屏竖刷） ---------- */
 let bingeState = null;
+const bingeUrlCache = new Map(); /* 相邻剧第一集地址预取缓存，拖动预览不用现取流 */
+function resetBingeDrag() {
+  const el = $('#binge'), page = $('#binge-page'), prev = $('#binge-preview');
+  if (el) el.classList.remove('binge-anim');
+  if (page) page.style.transform = '';
+  if (prev) { prev.style.transform = 'translateY(100%)'; prev.style.visibility = 'hidden'; }
+}
 function stopBinge() {
   if (!bingeState) return;
-  const video = $('#binge-video');
-  if (video) { video.pause(); video.removeAttribute('src'); video.load(); }
+  ['#binge-video', '#binge-preview-video'].forEach(sel => {
+    const v = $(sel);
+    if (v) { v.pause(); v.removeAttribute('src'); v.load(); }
+  });
   if (bingeState.hls) { try { bingeState.hls.destroy(); } catch (e) { } }
+  if (bingeState.previewHls) { try { bingeState.previewHls.destroy(); } catch (e) { } }
   bingeState = null;
+  resetBingeDrag();
   $('#binge').hidden = true;
   document.body.classList.remove('binge');
 }
@@ -3591,55 +3859,165 @@ async function startBinge() {
     markBingeSeen(items);
   }
   if (!items.length) { toast('先等首页加载出内容再刷剧', true); return; }
-  bingeState = { items, index: 0, hls: null, busy: false };
+  bingeState = { items, index: 0, hls: null, previewHls: null, previewItem: null, animating: false };
+  resetBingeDrag();
   $('#binge').hidden = false;
   document.body.classList.add('binge');
   playBingeAt(0);
 }
-async function playBingeAt(index) {
-  if (!bingeState) return;
-  bingeState.index = Math.max(0, Math.min(index, bingeState.items.length - 1));
+async function resolveBingeUrl(item) {
+  const key = source + ':' + item.id;
+  if (bingeUrlCache.has(key)) return bingeUrlCache.get(key);
+  const job = (async () => {
+    if (source === 'hongguo') {
+      const data = await api('/api/web/hongguo/detail?id=' + encodeURIComponent(item.id), { token: '', timeout: 45000 });
+      const vids = asArray(data.vids);
+      if (!vids.length) throw new Error('这一部暂时没有可播放的剧集');
+      return '/api/web/hongguo/stream?vid=' + encodeURIComponent(vids[0])
+        + '&series=' + encodeURIComponent(item.id) + '&episode=1'
+        + (item.title ? '&title=' + encodeURIComponent(item.title) : '')
+        + (data.album ? '&album=1' : '');
+    }
+    const d = await api('/api/sources/' + encodeURIComponent(source) + '/episode?id=' + encodeURIComponent(item.id) + '&episode=1&net=3');
+    if (!d.source) throw new Error('后端没有返回播放地址');
+    return d.source;
+  })();
+  bingeUrlCache.set(key, job);
+  job.catch(() => bingeUrlCache.delete(key));
+  return job;
+}
+function attachBingeStream(video, epUrl, isPreview) {
+  const isHls = /\.m3u8(\?|$)/i.test(epUrl) || epUrl.indexOf('/api/sources/stream') >= 0 || epUrl.indexOf('/api/sources/play') >= 0;
+  if (isPreview) {
+    if (bingeState.previewHls) { try { bingeState.previewHls.destroy(); } catch (e) { } bingeState.previewHls = null; }
+  } else if (bingeState.hls) { try { bingeState.hls.destroy(); } catch (e) { } bingeState.hls = null; }
+  if (isHls && window.Hls && Hls.isSupported()) {
+    const hls = new Hls({ maxBufferLength: 30 });
+    if (isPreview) bingeState.previewHls = hls; else bingeState.hls = hls;
+    hls.loadSource(epUrl);
+    hls.attachMedia(video);
+  } else video.src = epUrl;
+}
+/* 预览页内容：封面立刻出，视频预载静音；拖动时看到的是下一部真实画面 */
+function setBingePreview(index) {
+  if (!bingeState || index < 0 || index >= bingeState.items.length) return;
+  const item = bingeState.items[index];
+  if (bingeState.previewItem === item) return;
+  bingeState.previewItem = item;
+  const cover = coverUrl(item);
+  const img = $('#binge-preview-cover');
+  if (cover) { img.src = cover; img.hidden = false; } else img.hidden = true;
+  $('#binge-preview-title').textContent = item.title || '';
+  $('#binge-preview-desc').textContent = item.description || '';
+  const pv = $('#binge-preview-video');
+  pv.pause(); pv.muted = true;
+  resolveBingeUrl(item).then(epUrl => {
+    if (!bingeState || bingeState.previewItem !== item) return;
+    attachBingeStream(pv, epUrl, true);
+  }).catch(() => { });
+}
+function syncBingeCard() {
   const item = bingeState.items[bingeState.index];
   $('#binge-title').textContent = item.title || '';
   $('#binge-desc').textContent = item.description || '';
   const pos = $('#binge-pos');
   pos.hidden = false; pos.textContent = (bingeState.index + 1) + ' / ' + bingeState.items.length;
+}
+async function playBingeAt(index) {
+  if (!bingeState) return;
+  bingeState.index = Math.max(0, Math.min(index, bingeState.items.length - 1));
+  const item = bingeState.items[bingeState.index];
+  syncBingeCard();
   refillBingePool(); /* 快刷到池尾时静默续一批随机剧 */
   const msg = $('#binge-msg');
   msg.hidden = false; msg.textContent = '正在取流…';
   const video = $('#binge-video');
-  /* 借详情链路拿第一集地址：临时切 detail 上下文，退出刷剧不影响原详情 */
-  const prevDetail = detail, prevSource = source;
+  video.muted = false;
   try {
-    let epUrl;
-    if (source === 'hongguo') {
-      const data = await api('/api/web/hongguo/detail?id=' + encodeURIComponent(item.id), { token: '', timeout: 45000 });
-      const vids = asArray(data.vids);
-      if (!vids.length) throw new Error('这一部暂时没有可播放的剧集');
-      epUrl = '/api/web/hongguo/stream?vid=' + encodeURIComponent(vids[0])
-        + '&series=' + encodeURIComponent(item.id) + '&episode=1'
-        + (item.title ? '&title=' + encodeURIComponent(item.title) : '')
-        + (data.album ? '&album=1' : '');
-    } else {
-      const d = await api('/api/sources/' + encodeURIComponent(source) + '/episode?id=' + encodeURIComponent(item.id) + '&episode=1&net=3');
-      if (!d.source) throw new Error('后端没有返回播放地址');
-      epUrl = d.source;
-    }
+    const epUrl = await resolveBingeUrl(item);
     if (!bingeState || bingeState.items[bingeState.index] !== item) return;
-    if (bingeState.hls) { try { bingeState.hls.destroy(); } catch (e) { } bingeState.hls = null; }
-    const isHls = /\.m3u8(\?|$)/i.test(epUrl) || epUrl.indexOf('/api/sources/stream') >= 0 || epUrl.indexOf('/api/sources/play') >= 0;
-    if (isHls && window.Hls && Hls.isSupported()) {
-      bingeState.hls = new Hls({ maxBufferLength: 30 });
-      bingeState.hls.loadSource(epUrl);
-      bingeState.hls.attachMedia(video);
-    } else video.src = epUrl;
-    msg.hidden = true;
+    attachBingeStream(video, epUrl, false);
+    video.addEventListener('playing', () => { msg.hidden = true; }, { once: true });
     video.play().catch(() => { });
+    setBingePreview(bingeState.index + 1); /* 预载下一部，滑动预览/接播 */
   } catch (e) {
     if (bingeState) { msg.hidden = false; msg.textContent = '播放失败：' + e.message + '（上下滑换一部）'; }
-  } finally {
-    detail = prevDetail; source = prevSource;
   }
+}
+/* 跟手拖动：当前页与预览页整页位移；松手过阈值整页滑入，
+   预览视频已预载就直接换位接播（不重取流、不闪「正在取流」） */
+function setBingeDrag(dy, dir) {
+  const page = $('#binge-page'), prev = $('#binge-preview');
+  const h = window.innerHeight || 1;
+  const target = bingeState.index + dir;
+  const hasNeighbor = target >= 0 && target < bingeState.items.length;
+  if (!hasNeighbor) {
+    page.style.transform = 'translateY(' + (dy * 0.35) + 'px)';
+    prev.style.visibility = 'hidden';
+    return;
+  }
+  setBingePreview(target);
+  prev.style.visibility = 'visible';
+  page.style.transform = 'translateY(' + dy + 'px)';
+  prev.style.transform = 'translateY(' + ((dir > 0 ? h : -h) + dy) + 'px)';
+}
+function finishBingeCommit(dir, target) {
+  const item = bingeState.items[target];
+  const page = $('#binge-page'), prev = $('#binge-preview');
+  const mainVideo = $('#binge-video'), pv = $('#binge-preview-video');
+  const previewReady = bingeState.previewItem === item && pv.readyState >= 2;
+  bingeState.index = target;
+  syncBingeCard();
+  refillBingePool();
+  $('#binge-msg').hidden = true;
+  if (previewReady) {
+    /* 两支视频换位：预览支变主播（已在播，取消静音续播），旧主播变预览支 */
+    const oldItem = bingeState.items[target - dir];
+    page.appendChild(pv); prev.appendChild(mainVideo);
+    pv.id = 'binge-video'; mainVideo.id = 'binge-preview-video';
+    const h = bingeState.hls; bingeState.hls = bingeState.previewHls; bingeState.previewHls = h;
+    pv.muted = false; pv.play().catch(() => { });
+    mainVideo.pause(); mainVideo.muted = true;
+    bingeState.previewItem = oldItem || null;
+    resetBingeDrag();
+    setBingePreview(target + 1);
+  } else {
+    resetBingeDrag();
+    playBingeAt(target);
+  }
+  bingeState.animating = false;
+}
+function commitBinge(dir) {
+  if (!bingeState || bingeState.animating) return;
+  const target = bingeState.index + dir;
+  if (target < 0 || target >= bingeState.items.length) { cancelBingeDrag(); return; }
+  bingeState.animating = true;
+  setBingePreview(target);
+  const pv = $('#binge-preview-video');
+  pv.muted = true; pv.play().catch(() => { });
+  const el = $('#binge'), h = window.innerHeight || 1;
+  $('#binge-preview').style.visibility = 'visible';
+  el.classList.add('binge-anim');
+  requestAnimationFrame(() => {
+    $('#binge-page').style.transform = 'translateY(' + (dir > 0 ? -h : h) + 'px)';
+    $('#binge-preview').style.transform = 'translateY(0px)';
+  });
+  setTimeout(() => { if (bingeState) finishBingeCommit(dir, target); }, 340);
+}
+function cancelBingeDrag() {
+  if (!bingeState || bingeState.animating) return;
+  const el = $('#binge');
+  el.classList.add('binge-anim');
+  $('#binge-page').style.transform = 'translateY(0px)';
+  const prev = $('#binge-preview');
+  const back = prev.style.transform.indexOf('-') >= 0 && bingeState.previewItem === bingeState.items[bingeState.index - 1];
+  prev.style.transform = 'translateY(' + (back ? -100 : 100) + '%)';
+  setTimeout(() => {
+    if (!bingeState) return;
+    resetBingeDrag();
+    const pv = $('#binge-preview-video');
+    if (pv) pv.pause();
+  }, 340);
 }
 $('#binge-btn').onclick = startBinge;
 $('#binge-exit').onclick = stopBinge;
@@ -3657,21 +4035,45 @@ $('#binge-full-btn').onclick = () => {
 };
 (function bindBingeGestures() {
   const el = $('#binge');
-  let startY = null, wheelLock = 0;
-  el.addEventListener('touchstart', e => { startY = e.touches[0].clientY; }, { passive: true });
-  el.addEventListener('touchend', e => {
-    if (startY == null || !bingeState) return;
-    const dy = e.changedTouches[0].clientY - startY;
-    startY = null;
-    if (dy < -60) playBingeAt(bingeState.index + 1);
-    else if (dy > 60) playBingeAt(bingeState.index - 1);
-  }, { passive: true });
+  let drag = null, wheelLock = 0;
+  el.addEventListener('pointerdown', e => {
+    if (!bingeState || bingeState.animating) return;
+    if (e.target.closest('button,a,input')) return;
+    drag = { id: e.pointerId, startY: e.clientY, startX: e.clientX, t: Date.now(), dy: 0, dir: 0 };
+    try { el.setPointerCapture(e.pointerId); } catch (err) { }
+  });
+  el.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id || !bingeState) return;
+    const dy = e.clientY - drag.startY, dx = e.clientX - drag.startX;
+    if (Math.abs(dy) < 6 && Math.abs(dx) > Math.abs(dy)) return;
+    drag.dy = dy;
+    const dir = dy < 0 ? 1 : -1;
+    if (dir !== drag.dir) {
+      drag.dir = dir;
+      const pv = $('#binge-preview-video');
+      if (pv) { pv.muted = true; pv.play().catch(() => { }); }
+    }
+    setBingeDrag(dy, dir);
+  });
+  const endDrag = e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const dy = drag.dy, dir = drag.dir;
+    const dt = Math.max(1, Date.now() - drag.t);
+    drag = null;
+    if (!bingeState || !dir) return;
+    const h = window.innerHeight || 1;
+    const fast = Math.abs(dy) > 50 && Math.abs(dy) / dt > 0.45;
+    if (Math.abs(dy) > h * 0.18 || fast) commitBinge(dir);
+    else cancelBingeDrag();
+  };
+  el.addEventListener('pointerup', endDrag);
+  el.addEventListener('pointercancel', () => { drag = null; cancelBingeDrag(); });
   el.addEventListener('wheel', e => {
     if (!bingeState) return;
     const now = Date.now();
     if (now - wheelLock < 700) return;
     wheelLock = now;
-    playBingeAt(bingeState.index + (e.deltaY > 0 ? 1 : -1));
+    commitBinge(e.deltaY > 0 ? 1 : -1);
   }, { passive: true });
   document.addEventListener('keydown', e => {
     /* 播放页左右键调进度 ±10 秒（原生控件音量滑杆在浏览器菜单里，页面不自绘） */
@@ -3684,8 +4086,8 @@ $('#binge-full-btn').onclick = () => {
       return;
     }
     if (!bingeState) return;
-    if (e.key === 'ArrowDown') playBingeAt(bingeState.index + 1);
-    else if (e.key === 'ArrowUp') playBingeAt(bingeState.index - 1);
+    if (e.key === 'ArrowDown') commitBinge(1);
+    else if (e.key === 'ArrowUp') commitBinge(-1);
     else if (e.key === 'Escape') stopBinge();
   });
 })();
