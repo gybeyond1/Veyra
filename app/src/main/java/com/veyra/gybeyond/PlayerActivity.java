@@ -158,6 +158,7 @@ public final class PlayerActivity extends Activity {
     private ShimmerView skeleton;
     private ImageView poster;
     private ImageView backdrop;
+    private View backdropScrim;
     private ImageView incoming;
     private ProgressBar loading;
     private TextView title;
@@ -649,6 +650,7 @@ public final class PlayerActivity extends Activity {
             rawAspect = (float) (size.width * size.pixelWidthHeightRatio / size.height);
             videoLandscape = BlackBarCrop.effectiveAspect(rawAspect, cropRect) >= 1f;
             videoSizeKnown = true;
+            updateBackdropVisibility();
             if (fullscreenMode) applyFullscreenOrientation();
             if (!tvMode) {
                 float aspect = BlackBarCrop.effectiveAspect(rawAspect, cropRect);
@@ -727,6 +729,7 @@ public final class PlayerActivity extends Activity {
             updateControlLayout();
             layoutTitleBar();
         }
+        updateBackdropVisibility();
         revealControls();
     }
 
@@ -823,7 +826,7 @@ public final class PlayerActivity extends Activity {
            246 只抄了 filter 没抄遮罩，橙色封面直接过曝成一片橙。 */
         if (!padMode) root.setBackgroundColor(0xFF171210);
         root.addView(backdrop, new FrameLayout.LayoutParams(-1, -1));
-        View backdropScrim = new View(this);
+        backdropScrim = new View(this);
         GradientDrawable scrim = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 new int[]{0x570E0B0A, 0x5C0E0B0A, 0x6B0E0B0A, 0x990E0B0A});
         if (Build.VERSION.SDK_INT >= 29) {
@@ -1110,6 +1113,7 @@ public final class PlayerActivity extends Activity {
             });
         }
         updateSystemBars();
+        updateBackdropVisibility();
         updateControlLayout();
         layoutTitleBar();
         if (tvMode) {
@@ -2636,6 +2640,18 @@ public final class PlayerActivity extends Activity {
     }
 
 
+    /** 手机端背景：竖屏视频、横屏视频全屏时纯黑，不用模糊背景；
+     *  只有横屏视频竖屏状态（未全屏）保留详情页模糊背景垫上下空白。
+     *  Pad/TV 维持原样（模糊背景常显）。按视频本身横竖判，不按屏幕方向。 */
+    private void updateBackdropVisibility() {
+        if (backdrop == null) return;
+        boolean phone = !padMode && !tvMode;
+        boolean blur = !phone || (videoLandscape && !fullscreenMode);
+        backdrop.setVisibility(blur ? View.VISIBLE : View.GONE);
+        if (backdropScrim != null) backdropScrim.setVisibility(blur ? View.VISIBLE : View.GONE);
+        if (phone && root != null) root.setBackgroundColor(blur ? 0xFF171210 : Color.BLACK);
+    }
+
     /** 详情页同参模糊背景：降采样后多轮盒式模糊近似 blur(16px)，
      *  色彩矩阵 saturate(1.4)+brightness(1.05)，与详情页 CSS 一致。 */
     private void setBackdrop(Bitmap source) {
@@ -2737,6 +2753,7 @@ public final class PlayerActivity extends Activity {
                     cropRect = cropCandidate;
                     fusionAspect = BlackBarCrop.effectiveAspect(rawAspect, cropRect);
                     videoLandscape = fusionAspect >= 1f;
+                    updateBackdropVisibility();
                     if (fullscreenMode) applyFullscreenOrientation();
                     if (padMode) applyFusionLayout();
                     updateControlLayout();
