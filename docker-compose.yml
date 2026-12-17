@@ -9,14 +9,25 @@ services:
     image: gybeyond/veyra-backend:latest
     container_name: veyra
     restart: unless-stopped
-    ports:
-      - "8888:8888"
+    # 与 Node 版一致用 host 网络：部分 NAS（绿联 UGOS 实测）bridge 网络
+    # 容器出网不通，红果/私密源全超时。host 模式下 PORT 直接是宿主机端口，
+    # 与旧后端并存旁路验证时把 PORT 改成别的（如 1818），并给签名/取流
+    # 换端口避开旧容器的 19830/18098（见下面三行注释示例）。
+    network_mode: host
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "105"
     environment:
       - PORT=8888
       - DATA_DIR=/data
       - ADMIN_PASSWORD=change-me   # WebUI 管理台密码（务必改为强密码；勿把真实密码提交进仓库）
       # 留空 = 用镜像内置的签名服务；只有自己另跑签名容器时才填。
       # - HG_SIGNER=http://hongguo-signer:19830
+      # 与旧后端同机并存时取消注释换端口：
+      # - SIGNER_PORT=19831
+      # - HG_LISTEN=127.0.0.1:18099
+      # - HG_FETCH_URL=http://127.0.0.1:18099
     # 日志轮转：后端日志量不小（代理请求逐条打），不限制会把 NAS 系统盘慢慢涨满。
     logging:
       driver: json-file

@@ -15,6 +15,7 @@
 set -u
 
 SIGNER_PORT="${SIGNER_PORT:-19830}"
+export SIGNER_PORT
 SIGNER_LOG=/tmp/openhongguo-signer.log
 STATE_DIR=/tmp/veyra-state
 mkdir -p "$STATE_DIR"
@@ -24,19 +25,21 @@ mark() { printf '%s' "$2" >"$STATE_DIR/$1" 2>/dev/null || true; }
 # 1) 播放签名服务（unidbg 跑 App 自带 so）
 mark signer starting
 if [ -x /opt/signer/bin/openhongguo-signer ]; then
-  /opt/signer/bin/openhongguo-signer >"$SIGNER_LOG" 2>&1 &
+  # signer JVM 堆上限：容器内存大头多半是它，不设上限会吃到几百 MB。
+  JAVA_TOOL_OPTIONS="${JAVA_TOOL_OPTIONS:--Xms32m -Xmx256m}" /opt/signer/bin/openhongguo-signer >"$SIGNER_LOG" 2>&1 &
 else
   mark signer missing
   echo "[start] !! 镜像里没有 /opt/signer/bin/openhongguo-signer，取流会失败"
 fi
 
 # 2) 后端先监听：手机端「连不上」在这一步就消失，健康检查也能立刻过
-echo "[start] 后端开始监听（PORT=${PORT:-8080}）"
+#    后端本体是 Go 二进制（server/go），Node 实现已废弃。
+echo "[start] 后端开始监听（PORT=${PORT:-8080}，Go）"
 mark backend up
-node index.js &
+/app/veyra-backend &
 NODE_PID=$!
-# 容器 stop 的 SIGTERM 只发给 PID 1（本脚本）：转发给 node，让它把防抖待写
-# （片单/预约/会话活跃时间）落盘再退，否则 node 随后被 SIGKILL、最近 1 秒变更丢失。
+# 容器 stop 的 SIGTERM 只发给 PID 1（本脚本）：转发给后端，让它把防抖待写
+# （片单/预约/会话活跃时间）落盘再退，否则随后被 SIGKILL、最近 1 秒变更丢失。
 trap 'kill -TERM "$NODE_PID" 2>/dev/null; wait "$NODE_PID" 2>/dev/null; exit 0' TERM INT
 
 # 3) 确定签名服务地址：外部优先，连不上退回内置（免得一个写错的地址把播放全打死）

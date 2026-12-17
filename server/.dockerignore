@@ -1,10 +1,7 @@
-node_modules
-data
-test
+data/
+app-update/
 *.log
-hongguo-signer
-# Go 签名器的构建产物（运行时用 hongguo-signer/ 里的二进制）
-hongguo_sign
-start.sh
-.dockerignore
-Dockerfile
+go/veyra-backend
+go/backend
+veyra-backend
+backend

@@ -157,10 +157,9 @@ jobs:
           docker pull --platform linux/amd64 "$IMG"
           docker tag "$IMG" "$REPO:offline-amd64"
           docker image inspect --format 'amd64 离线包: {{.Os}}/{{.Architecture}}' "$REPO:offline-amd64"
-          # 镜像自检：0.28.9 的 Dockerfile 逐个文件 COPY，新增 server/sources/ 时漏了一行，
-          # 线上容器直接 MODULE_NOT_FOUND。这里在发版前把常驻模块 require 一遍，
+          # 镜像自检：后端已迁 Go（server/go），发版前确认二进制与 WebUI 在镜像里，
           # 少文件当场红，而不是等用户 docker compose up 才发现。
-          docker run --rm --entrypoint node "$REPO:offline-amd64" -e "require('./sources'); require('./device-hub'); require('./app-updater'); console.log('镜像自检通过：模块齐全')"
+          docker run --rm --entrypoint sh "$REPO:offline-amd64" -c "test -x /app/veyra-backend && test -f /app/webui.html && echo '镜像自检通过：Go 后端二进制与 WebUI 齐全'"
           docker save --platform linux/amd64 "$REPO:offline-amd64" | gzip -6 > "veyra-backend-${VER}-amd64.tar.gz"
 
           docker pull --platform linux/arm64 "$IMG"

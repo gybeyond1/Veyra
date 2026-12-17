@@ -1,6 +1,6 @@
 # Veyra
 
-自建短剧播放系统：**Android 手机 + Android Pad（平板）+ Android TV + 老 TV + Windows/Linux 桌面端 + iOS（自签）+ Node.js 后端 + WebUI**。
+自建短剧播放系统：**Android 手机 + Android Pad（平板）+ Android TV + 老 TV + Windows/Linux 桌面端 + iOS（自签）+ Go 后端 + WebUI**。
 
 不是套壳聚合——片源接入、播放解密、下载合并、账号权限、多端界面、设备互通、热更新，都在这一个仓库里。后端部署在自己的 NAS / 服务器上，账号、片单、下载任务和产物都归自己管。
 
@@ -58,7 +58,7 @@ TV 端是**独立的一套前端**（`app/src/tv/assets/tv.html` / `tv.js` / `tv
 不是把 WebUI 套进窗口：界面用 React 重写，解析、下载、合并全部在本机完成，只有账号和片单同步走后端。详见 [desktop/README.md](desktop/README.md)。
 
 - 登录：服务器地址 + 账号密码，或手机 App 扫二维码直接授权
-- 浏览：首页 / 分类 / 搜索 / 详情 / 选集 / 演职员，直接复用 `server/` 的解析模块
+- 浏览：首页 / 分类 / 搜索 / 详情 / 选集 / 演职员，走 `server/` 后端接口
 - **私密模式**：侧边栏点「私密模式」输入 6 位动态码；可切换内容源（剧果 / 禁果短剧 / 黄果旧版 / 黄果 AI / 帝果）；每次启动后首次进入都要验证
 - **播放**：详情页点集数直接播。在线内容由本机媒体服务代取（私密源补 Referer，红果 CENC 流 ffmpeg 边下边解），支持弹幕、画中画、HEVC 转码兜底，也可调用自带 mpv 原片直放；下载完成的任务可直接播合并成品
 - 下载：本机多集并发、失败集自动重试、任务持久化，整剧落到自己选的目录；也可分发到 NAS / 手机 / 远程存储
@@ -78,7 +78,7 @@ TV 端是**独立的一套前端**（`app/src/tv/assets/tv.html` / `tv.js` / `tv
 - 功能：SwiftUI 原生界面 + AVPlayer 原生播放（选集/续播/倍速/画中画/后台播放），登录/首页/搜索/详情/演员出品方/历史收藏同步走后端接口，取流固定后端转发；七天强校验与其它端一致
 - 没有的：原生下载合并、投屏发送、画中画、后台播放（下载任务可在 WebUI 里下到后端/NAS）
 
-### 后端（`server/`，Node.js + Express，单镜像）
+### 后端（`server/`，Go 实现，单镜像 `gybeyond/veyra-backend`）
 
 详见 [server/README.md](server/README.md)。
 
@@ -104,7 +104,7 @@ app/                         Android 客户端（单模块 :app，四个 flavor�
   src/tv/assets/             电视前端 tv.*
   src/tvlegacy/assets/       老电视覆盖文件（polyfill / 降级 CSS）
 server/                      后端 API + 下载器 + 私密源网关 + 管理台 WebUI
-desktop/                     Windows/Linux 桌面端（Electron + React，复用 server 解析与下载）
+desktop/                     Windows/Linux 桌面端（Electron + React）
 ios/                         iOS 原生自签端（SwiftUI + AVPlayer，未签名 IPA）
 third_party/hongguo/         红果内容接入层（Kotlin，构建时编译成 jar）
 scripts/                     红果核心编译、热更新签名等脚本

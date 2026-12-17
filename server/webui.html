@@ -167,11 +167,10 @@ html[data-motion="off"] .wallpaper-cur.wallpaper-in{animation:none}
 /* 源下拉 / 搜索联想（深色锚定浮层） */
 #source-pop{position:absolute;z-index:45;
   top:calc(var(--masthead-h) + var(--status-bar-height) + 6px);
-  left:calc(var(--pad-margin) + 470px);width:min(400px,92vw);max-height:72vh;overflow:auto;
+  left:var(--pad-margin);width:min(280px,92vw);max-height:72vh;overflow:auto;
   border-radius:16px;padding:10px;background:rgba(20,26,34,.96);
   border:1px solid var(--line-strong);box-shadow:0 24px 60px rgba(0,0,0,.55);
   animation:pop-in .14s ease}
-@media (max-width:1100px){#source-pop{left:auto;right:var(--pad-margin)}}
 @keyframes pop-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
 html[data-motion="off"] #source-pop{animation:none}
 .source-group h3,.cat-group h3{font-size:11px;letter-spacing:.08em;color:var(--muted);
@@ -527,6 +526,59 @@ html[data-motion="off"] .spinner{animation:none}
   place-items:center;background:rgba(255,255,255,.05);border:1px solid var(--line);
   color:var(--text-2);font-size:15px}
 .pop-note{color:var(--muted);font-size:13.5px;line-height:1.6;margin:0 0 14px}
+
+/* 投屏卡片（Gy 2026-12-17 重做搭风格）：深色面板+青色点缀，
+   电脑居中卡、手机底部抽屉；设备行带电视图标与在线状态点 */
+#pop-host .pop-scrim.cast-to-scrim{background:rgba(4,6,9,.66)}
+.pop-panel.cast-to-panel{width:min(520px,94vw);border-radius:20px;padding:22px;
+  background:linear-gradient(180deg,#1b232f,#141a22 58%);
+  border:1px solid var(--line-strong);
+  box-shadow:0 32px 80px rgba(0,0,0,.6),inset 0 1px 0 rgba(255,255,255,.05);
+  animation:cast-to-in .24s var(--ease) both}
+@keyframes cast-to-in{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
+html[data-motion="off"] .pop-panel.cast-to-panel{animation:none}
+.cast-to-head{display:flex;align-items:center;gap:14px;margin-bottom:18px}
+.cast-to-ico{width:48px;height:48px;flex:none;display:grid;place-items:center;
+  border-radius:14px;background:rgba(18,184,166,.14);
+  border:1px solid rgba(18,184,166,.35)}
+.cast-to-ico img{width:27px;height:27px}
+.cast-to-head h2{margin:0;font-size:19px;line-height:1.3}
+.cast-to-head p{margin:3px 0 0;color:var(--muted);font-size:13px}
+.cast-to-head .pop-close{margin-left:auto}
+.cast-to-list{display:flex;flex-direction:column;gap:10px}
+.cast-dev{display:flex;align-items:center;gap:14px;width:100%;text-align:left;
+  min-height:68px;padding:12px 14px;border-radius:14px;color:var(--text);
+  background:rgba(255,255,255,.04);border:1px solid var(--line);
+  transition:border-color .15s ease,background .15s ease,transform .15s ease}
+.cast-dev:not(:disabled):hover{border-color:rgba(18,184,166,.55);
+  background:rgba(18,184,166,.08)}
+.cast-dev:not(:disabled):active{transform:scale(.99)}
+.cast-dev:disabled{opacity:.45;cursor:default}
+.cast-dev-ico{width:44px;height:44px;flex:none;display:grid;place-items:center;
+  border-radius:12px;background:var(--panel-2);border:1px solid var(--line);
+  color:var(--muted)}
+.cast-dev.is-online .cast-dev-ico{color:var(--teal);
+  border-color:rgba(18,184,166,.35);background:rgba(18,184,166,.1)}
+.cast-dev-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.cast-dev-main strong{font-size:15.5px;font-weight:600;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+.cast-dev-main small{display:flex;align-items:center;gap:6px;color:var(--muted);
+  font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.cast-dev-dot{width:8px;height:8px;border-radius:50%;flex:none;
+  background:rgba(255,255,255,.25)}
+.cast-dev.is-online .cast-dev-dot{background:var(--green);
+  box-shadow:0 0 0 3px rgba(61,214,140,.16)}
+.cast-dev .settings-chevron{color:var(--muted)}
+.cast-to-note{color:var(--muted);font-size:13.5px;line-height:1.65;text-align:center;
+  margin:0;padding:26px 18px;border:1px dashed var(--line-strong);border-radius:14px}
+@media (max-width:719px){
+  #pop-host .pop-scrim.cast-to-scrim{padding:0;place-items:end stretch}
+  .pop-panel.cast-to-panel{width:100%;max-height:82dvh;
+    border-radius:22px 22px 0 0;border-bottom:0;
+    padding:20px 18px calc(20px + var(--safe-bottom));
+    animation:cast-to-up .28s var(--ease) both}
+  @keyframes cast-to-up{from{opacity:.4;transform:translateY(36px)}to{opacity:1;transform:none}}
+}
 .pop-buttons{display:flex;gap:12px;margin-top:18px}
 .pop-buttons>*{flex:1}
 .field-label{display:block;font-size:13.5px;font-weight:600;margin:14px 0 7px}
@@ -874,7 +926,7 @@ html[data-binge-boot] #scroll{visibility:hidden}
 #binge video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
 #binge-exit{position:absolute;top:20px;left:24px;z-index:3;height:44px;padding:0 18px;border-radius:999px;background:var(--glass);border:1px solid var(--glass-edge);color:var(--text);font-size:14px}
 #binge-pos{position:absolute;top:28px;right:24px;z-index:3;color:#fff;font-size:13px;text-shadow:0 1px 6px #000}
-.binge-card{position:absolute;left:24px;bottom:28px;z-index:3;max-width:min(560px,86vw);color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.9)}
+.binge-card{position:absolute;left:24px;bottom:28px;z-index:3;width:min(560px,calc(100vw - 48px));max-width:calc(100vw - 48px);transform:none;box-sizing:border-box;color:#fff;text-shadow:0 1px 8px rgba(0,0,0,.9)}
 .binge-title{font-size:26px;margin:0 0 8px}
 .binge-desc{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;color:#d7dde7;margin:0 0 14px;font-size:14px}
 .binge-actions{display:flex;gap:12px}
@@ -917,10 +969,66 @@ html[data-binge-boot] #scroll{visibility:hidden}
 @media (max-width:959px){
   .fusion-layout{grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,46dvh) minmax(0,1fr) minmax(0,1fr);grid-template-areas:"stage" "side" "below";padding:12px 14px}
 }
+/* 手机窄屏（Gy 2026-12-17）：顶栏一排收进屏内；融合页播放器吸顶固定，
+   详情/选集/相关一列瀑布流往下铺、整页一处滚动，下滑不影响播放器，不再分卡片各自滚。 */
+@media (max-width:719px){
+  #masthead{gap:8px;justify-content:space-between}
+  .mast-brand{display:none}
+  #search-toggle,#my-btn,#binge-btn{width:44px;height:44px}
+  /* 切源胶囊贴合源名宽度，不再 flex 撑满（Gy 2026-12-17） */
+  #source-capsule{height:44px;flex:none;width:auto;min-width:0;max-width:32vw;padding:0 12px;font-size:13px}
+  .cat-bar{flex:none;min-width:0}
+  .cat-trigger{height:44px;padding:0 10px;max-width:24vw;font-size:13px}
+  .fusion-layout{display:block;overflow-y:auto;overflow-x:hidden;padding:0;
+    -webkit-overflow-scrolling:touch;overscroll-behavior:contain;scrollbar-width:none}
+  .fusion-layout::-webkit-scrollbar{display:none}
+  .fusion-stage{position:sticky;top:0;z-index:6;height:46dvh;border-radius:0}
+  .fusion-stage:fullscreen{height:100dvh}
+  .fusion-side,.fusion-below{overflow:visible;min-height:0}
+  .fusion .card{background:transparent;border:0;border-radius:0;padding:16px 16px 6px}
+  .fusion-side .card{height:auto;overflow:visible}
+  .fusion-below .card{padding-top:10px;padding-bottom:calc(28px + var(--safe-bottom))}
+  .fusion .detail-head{flex-direction:row;gap:14px}
+  .fusion .detail-poster{width:96px}
+  .fusion .detail-title{font-size:20px}
+  .fusion-controls{max-width:calc(100% - 8px);padding:14px 8px 6px}
+  .fc-row{gap:4px}
+  .fc-btn{height:34px;min-width:34px;padding:0 5px}
+  .fc-btn img{width:21px;height:21px}
+  /* 倍速钮收窄给投屏钮留位（Gy 2026-12-17） */
+  .fc-btn img.fc-icon-wide{width:36px}
+  .fc-rate{min-width:44px;padding:0 4px}
+  .fc-progress{min-width:90px}
+  /* 刷剧手机窄屏：舞台/视频/信息卡全部收进屏内（Gy 2026-12-17）。
+     信息卡此前残留 Pad 居中 transform:translateX(-50%)，left 改 24px 后整卡左移半宽出屏。 */
+  #binge{width:100dvw;height:100dvh;max-width:100dvw;overflow:hidden}
+  #binge video{width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain}
+  #binge-exit{top:12px;left:12px}
+  #binge-pos{top:12px;right:12px;height:44px;padding:0 14px;display:inline-flex;align-items:center;background:rgba(8,11,16,.55);border:1px solid rgba(255,255,255,.22);border-radius:999px}
+  .binge-card{left:12px;right:12px;bottom:calc(12px + var(--safe-bottom));width:auto;max-width:none;transform:none;padding:16px}
+  .binge-title{font-size:21px;overflow-wrap:anywhere}
+  .binge-desc{overflow-wrap:anywhere}
+  .binge-actions button{flex:1 1 0;min-width:0;padding:0 10px}
+  /* 详情页立即/继续播放+下载+收藏一排均匀分布，不再折行（Gy 2026-12-17） */
+  .detail-actions{flex-wrap:nowrap;gap:10px}
+  .detail-play{flex:1.5 1 0;min-width:0;padding:0 8px;font-size:14.5px;white-space:nowrap}
+  .detail-action-btn{flex:1 1 0;min-width:0;padding:0 8px;font-size:14px;white-space:nowrap}
+}
 /* 弹幕层 + 评论抽屉 */
 .dm-stage{position:absolute;inset:0;overflow:hidden;pointer-events:none;z-index:2}
 .dm-item{position:absolute;left:100%;white-space:nowrap;color:#fff;font-size:17px;font-weight:600;-webkit-text-stroke:.5px rgba(0,0,0,.55);text-shadow:0 1px 2px rgba(0,0,0,.95),0 0 2px rgba(0,0,0,.9);will-change:transform}
 .comments-drawer{position:absolute;top:0;right:0;bottom:0;width:min(420px,92vw);z-index:5;background:rgba(16,21,28,.97);border-left:1px solid var(--line-strong);display:flex;flex-direction:column}
+/* 评论抽屉从屏幕右侧滑出（Gy 2026-12-17，手机/电脑 UA 一致）：fixed 贴视口右缘、
+   全高，不再挂在播放器里只占播放器那一块；选集抽屉仍在播放器内。
+   全屏时 JS 把抽屉+遮罩挪进全屏舞台，退出再挪回，fixed 定位不变。 */
+#comments-scrim{position:fixed;inset:0;z-index:88;background:rgba(0,0,0,.45);opacity:0;transition:opacity .28s}
+#comments-scrim.open{opacity:1}
+#comments-drawer{position:fixed;top:0;right:0;bottom:0;height:100dvh;width:min(420px,92vw);z-index:89;
+  background:#10151c;border-left:1px solid var(--line-strong);box-shadow:-18px 0 48px rgba(0,0,0,.5);
+  transform:translateX(105%);transition:transform .28s cubic-bezier(.22,1,.36,1);will-change:transform}
+#comments-drawer.open{transform:translateX(0)}
+#comments-drawer .comments-head{padding-top:calc(16px + var(--status-bar-height,0px))}
+#comments-drawer .comments-more{margin-bottom:calc(16px + var(--safe-bottom,0px))}
 .comments-head{display:flex;align-items:center;justify-content:space-between;padding:16px 18px;border-bottom:1px solid var(--line)}
 .comments-head h3{margin:0;font-size:17px}
 .comments-list{flex:1;overflow-y:auto;padding:14px 18px;display:flex;flex-direction:column;gap:16px}
@@ -1226,8 +1334,9 @@ html[data-binge-boot] #scroll{visibility:hidden}
 .fc-btn{height:36px;min-width:38px;padding:0 7px;display:inline-flex;align-items:center;justify-content:center;border:1px solid transparent;border-radius:9px;background:rgba(255,255,255,.06);color:#fff;font-size:14px;font-weight:700;cursor:pointer}
 .fc-btn:hover{background:rgba(255,255,255,.18)}
 .fc-btn img{width:23px;height:23px;display:block;object-fit:contain}
-.fc-btn img.fc-icon-wide{width:61px}
-.fc-rate{min-width:69px}
+/* 倍速钮收窄给投屏钮留位（Gy 2026-12-17） */
+.fc-btn img.fc-icon-wide{width:44px}
+.fc-rate{min-width:52px;padding:0 4px}
 .fc-progress-row{display:flex;align-items:center;gap:10px;margin-top:2px}
 .fc-progress{-webkit-appearance:none;appearance:none;flex:1;min-width:150px;height:5px;border-radius:999px;outline:none;cursor:pointer;background:rgba(255,255,255,.25)}
 .fc-progress::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:13px;height:13px;border-radius:50%;background:#f3c669;border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.6);cursor:pointer}
@@ -1262,7 +1371,7 @@ html[data-binge-boot] #scroll{visibility:hidden}
       </button>
       <button id="source-capsule" type="button" aria-label="切换内容源" aria-haspopup="true" aria-expanded="false">
         <span id="source-dot" aria-hidden="true"></span>
-        <span id="source-capsule-text">公开 · 红果</span>
+        <span id="source-capsule-text">红果</span>
         <span class="source-arrow" aria-hidden="true">▾</span>
       </button>
       <button id="my-btn" type="button" aria-label="我的（历史、收藏与下载）" title="我的">
@@ -1454,7 +1563,8 @@ try { currentUser = JSON.parse(localStorage.getItem('veyraUserInfo') || 'null');
 let mode = 'watch';
 let source = localStorage.getItem('veyraSource') || 'hongguo';
 let privateSites = [];
-let privateUnlocked = sessionStorage.getItem('veyraPrivateUnlocked') === '1';
+let privateUnlocked = sessionStorage.getItem('veyraPrivateUnlocked') === '1'
+  || !!(currentUser && (currentUser.role === 'admin' || currentUser.role === 'vip' || currentUser.huangguoUnlocked));
 if (source !== 'hongguo' && !privateUnlocked) source = 'hongguo';
 let route = 'home';
 let wall = null;
@@ -1688,7 +1798,8 @@ function bindHScroll(el) {
     e.preventDefault(); e.stopPropagation();
   }, true);
 }
-/* 分集分组（详情 40/组、融合页 24/组，Pad 现行口径）：共用渲染，返回分组下拉 + 本组网格。 */
+/* 分集分组（Gy 2026-12-17：手机窄屏 20 集/组、电脑 60 集/组）：共用渲染，返回分组下拉 + 本组网格。 */
+function epPageSize() { return window.matchMedia('(max-width:719px)').matches ? 20 : 60; }
 function groupOfEp(eps, pageSize, epNumber) {
   const idx = eps.findIndex(e => e.number === epNumber);
   return idx < 0 ? 0 : Math.floor(idx / pageSize);
@@ -1810,8 +1921,9 @@ function applyIdentity() {
   updateSourceCapsule();
 }
 function updateSourceCapsule() {
-  const label = source === 'hongguo' ? '公开 · 红果' : '私密 · ' + ((privateSites.find(s => s.id === source) || {}).name || source);
-  $('#source-capsule-text').textContent = label;
+  const name = source === 'hongguo' ? '红果' : ((privateSites.find(s => s.id === source) || {}).name || source);
+  /* 切源按钮只显示当前源名，不带公开/私密前缀，手机桌面一致（Gy 2026-12-18） */
+  $('#source-capsule-text').textContent = name;
   appEl.dataset.mode = source === 'hongguo' ? 'public' : 'private';
 }
 function saveUserSession(token, user) {
@@ -1864,8 +1976,8 @@ function setAuthView(view) {
   $('#auth-landing').hidden = !landing;
   $('#auth-form-wrap').hidden = landing;
   $('#auth-error').hidden = true;
-  // 原始登录页：卡片标题恒为「登录 Veyra」，表单态左上角出返回按钮
-  $('#auth-title').textContent = '登录 Veyra';
+  // 卡片标题随表单态切换，表单态左上角出返回按钮
+  $('#auth-title').textContent = view === 'register' ? '注册 Veyra' : '登录 Veyra';
   $('#auth-back').hidden = landing;
   $('#login-main').classList.toggle('flex-form', !landing);
   $('#auth-code-row').hidden = view !== 'register';
@@ -1959,7 +2071,7 @@ async function openClientDownload() {
   // 下载客户端只在登录页提供：登录后不弹，登录前点击的待弹状态也不带进系统
   if ($('#auth-overlay').hidden) return;
   let enabled = null, github = {};
-  try { const d = await api('/api/app/download-channels', { token: '' }); enabled = d.channels; github = d.github || {}; } catch { /* 读不到就全走后端，后端会跳转直链 */ }
+  try { const d = await api('/api/app/download-channels', { token: '', timeout: 3000 }); enabled = d.channels; github = d.github || {}; } catch { /* 读不到就全走后端，后端会跳转直链 */ }
   if ($('#auth-overlay').hidden) return; // 等接口期间已登录：放弃弹出
   const CLI_DL_ICONS = {
     'phone': '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><line x1="10.5" y1="18.5" x2="13.5" y2="18.5"/>',
@@ -2283,29 +2395,38 @@ async function loadPrivateSites() {
   updateSourceCapsule();
 }
 function sourcePopHtml() {
-  const pub = source === 'hongguo';
-  let html = '<div class="source-group"><h3>公开</h3>'
-    + '<button type="button" class="source-item' + (pub ? ' selected' : '') + '" data-source="hongguo"><span class="source-item-main"><strong>红果</strong><small>公开内容，不用动态码</small></span>' + (pub ? '<span class="cat-check">✓</span>' : '') + '</button></div>';
-  html += '<div class="source-group"><h3>私密源</h3>'
-    + (privateSites.length ? privateSites.map(s =>
-      '<button type="button" class="source-item' + (source === s.id ? ' selected' : '') + '" data-source="' + esc(s.id) + '"><span class="source-item-main"><strong>' + esc(s.name) + '</strong>'
-      + (s.description ? '<small>' + esc(s.description) + '</small>' : '') + '</span>' + (source === s.id ? '<span class="cat-check">✓</span>' : '') + '</button>').join('')
+  /* 只列源名，不分公开/私密、不带介绍（Gy 2026-12-18） */
+  const item = (id, name) => '<button type="button" class="source-item' + (source === id ? ' selected' : '')
+    + '" data-source="' + esc(id) + '"><span class="source-item-main"><strong>' + esc(name) + '</strong></span>'
+    + (source === id ? '<span class="cat-check">✓</span>' : '') + '</button>';
+  return '<div class="source-group">' + item('hongguo', '红果')
+    + (privateSites.length ? privateSites.map(s2 => item(s2.id, s2.name)).join('')
       : '<p class="source-note">私密源清单加载中…</p>')
-    + '</div><p class="source-note">切源后立即生效，列表与选集由后端统一解析。进入私密源需要动态码验证（管理员 / 特权组免码）。</p>';
-  return html;
+    + '</div>';
 }
 function bindSourcePop() {
   $$('#source-pop [data-source]').forEach(b => b.onclick = () => pickSource(b.dataset.source));
 }
+/* 下拉面板左缘对齐切源按钮左缘（旧版写死 470px 与按钮错位，Gy 2026-12-18）；
+   窄屏钳进视口内不溢出 */
+function positionSourcePop() {
+  const pop = $('#source-pop'), cap = $('#source-capsule');
+  if (pop.hidden) return;
+  const appR = appEl.getBoundingClientRect(), capR = cap.getBoundingClientRect();
+  const maxLeft = Math.max(12, appR.width - pop.offsetWidth - 12);
+  pop.style.left = Math.min(Math.max(capR.left - appR.left, 12), maxLeft) + 'px';
+  pop.style.top = (capR.bottom - appR.top + 8) + 'px';
+}
+window.addEventListener('resize', positionSourcePop);
 $('#source-capsule').onclick = e => {
   e.stopPropagation();
   const pop = $('#source-pop');
   const open = pop.hidden;
   closePops();
   if (open) {
-    pop.innerHTML = sourcePopHtml(); pop.hidden = false; bindSourcePop();
+    pop.innerHTML = sourcePopHtml(); pop.hidden = false; bindSourcePop(); positionSourcePop();
     $('#source-capsule').setAttribute('aria-expanded', 'true');
-    if (!privateSites.length) loadPrivateSites().then(() => { if (!pop.hidden) { pop.innerHTML = sourcePopHtml(); bindSourcePop(); } });
+    if (!privateSites.length) loadPrivateSites().then(() => { if (!pop.hidden) { pop.innerHTML = sourcePopHtml(); bindSourcePop(); positionSourcePop(); } });
   }
 };
 let sourceSwitching = false;
@@ -2335,6 +2456,15 @@ async function pickSource(next) {
   }
 }
 function askUnlock() {
+  /* 管理员/特权组/已解锁：静默免码，绝不先弹框聚焦再判断——
+     旧逻辑先 show 弹窗并 focus 动态码输入框，Bitwarden 会被触发弹码（Gy 2026-12-18） */
+  if (currentUser && (currentUser.role === 'admin' || currentUser.role === 'vip' || currentUser.huangguoUnlocked)) {
+    privateUnlocked = true; sessionStorage.setItem('veyraPrivateUnlocked', '1');
+    /* 管理员/特权组顺手让后端落解锁标记，不等结果、不挡切源 */
+    if (currentUser.role === 'admin' || currentUser.role === 'vip')
+      api('/api/otp/verify', { body: { code: '000000' } }).catch(() => { });
+    return Promise.resolve(true);
+  }
   return new Promise(resolve => {
     const ov = $('#unlock-overlay');
     ov.hidden = false;
@@ -2355,12 +2485,6 @@ function askUnlock() {
         const el = $('#unlock-error'); el.textContent = err.message; el.hidden = false;
       }
     };
-    if (currentUser && (currentUser.role === 'admin' || currentUser.role === 'vip' || currentUser.huangguoUnlocked)) {
-      api('/api/otp/verify', { body: { code: '000000' } }).then(() => {
-        privateUnlocked = true; sessionStorage.setItem('veyraPrivateUnlocked', '1');
-        done(true);
-      }).catch(() => { });
-    }
   });
 }
 document.addEventListener('click', e => {
@@ -2707,7 +2831,6 @@ function renderDetail() {
     + '<button class="detail-play" type="button" id="detail-play-btn">▶ ' + esc(playLabel()) + '</button>'
     + '<button class="detail-action-btn" type="button" id="detail-dl-btn">⬇ 下载</button>'
     + '<button class="detail-action-btn' + (detail.bookmarked ? ' is-on' : '') + '" type="button" id="detail-fav-btn">' + (detail.bookmarked ? '★ 已收藏' : '☆ 收藏') + '</button>'
-    + '<button class="detail-action-btn" type="button" id="detail-cast-btn" title="投到电视">投屏</button>'
     + '</div></div></div>'
     + (source === 'hongguo' ? '<section class="detail-section" id="detail-cast" hidden><h2>演员</h2><div class="cast-strip"></div></section>' : '')
     + '<section class="detail-section" id="detail-episodes"></section>'
@@ -2728,7 +2851,6 @@ function renderDetail() {
     try { detail.bookmarked = await toggleBookmark(detail.item); renderDetailActions(); }
     catch (e) { toast('收藏失败：' + e.message, true); }
   };
-  $('#detail-cast-btn').onclick = () => openCastSheet(detail.item);
   $$('[data-tag-query]', contentEl).forEach(b => b.onclick = () => { $('#search-input').value = b.dataset.tagQuery; doSearch(b.dataset.tagQuery); });
   const toggle = $('[data-desc-toggle]', contentEl);
   if (toggle) toggle.onclick = () => {
@@ -2737,16 +2859,16 @@ function renderDetail() {
     toggle.textContent = clamped ? '展开简介' : '收起简介';
   };
 }
-/* 详情选集区独立渲染：40 集/组，默认定位续播集所在组；切组只重渲染本区 */
+/* 详情选集区独立渲染：手机 20/电脑 60 集/组，默认定位续播集所在组；切组只重渲染本区 */
 function renderDetailEpisodes() {
   const sec = $('#detail-episodes', contentEl);
   if (!sec || !detail || route !== 'detail') return;
   const p = progressOf(detail.item.id);
   const resumeEp = p && !p.completed && p.episode > 1 ? p.episode : 1;
-  if (detail.epGroup == null && detail.eps.length) detail.epGroup = groupOfEp(detail.eps, 40, resumeEp);
+  if (detail.epGroup == null && detail.eps.length) detail.epGroup = groupOfEp(detail.eps, epPageSize(), resumeEp);
   const watchedThrough = p ? (p.completed ? (p.episode || 0) : Math.max(0, (p.episode || 0) - 1)) : 0;
   const ep = detail.eps.length
-    ? episodeSectionHtml(detail.eps, { pageSize: 40, group: detail.epGroup || 0, current: resumeEp, watchedThrough })
+    ? episodeSectionHtml(detail.eps, { pageSize: epPageSize(), group: detail.epGroup || 0, current: resumeEp, watchedThrough })
     : null;
   if (ep) detail.epGroup = ep.group;
   sec.innerHTML = '<div class="sec-head"><h2>选集</h2>' + (ep ? ep.picker : '') + '<span class="sec-count">'
@@ -2889,16 +3011,23 @@ async function openActor(actor) {
 $('#cast-close').onclick = () => { $('#cast-overlay').hidden = true; };
 $('#cast-overlay').addEventListener('click', e => { if (e.target === e.currentTarget) e.currentTarget.hidden = true; });
 async function openCastSheet(item) {
-  const scrim = openPop('cast-to', '<div class="pop-head"><div><h2>投到电视</h2><p>同账号在线的电视 / 电视盒子</p></div>'
-    + '<button type="button" class="pop-close" data-pop-close="1" aria-label="关闭">✕</button></div><div id="cast-to-list"><p class="pop-note">加载中…</p></div>');
+  const scrim = openPop('cast-to', '<div class="cast-to-head"><span class="cast-to-ico"><img src="' + PLAYER_ICONS.player_cast + '" alt=""></span>'
+    + '<div><h2>投到电视</h2><p>同账号在线的电视 / 电视盒子</p></div>'
+    + '<button type="button" class="pop-close" data-pop-close="1" aria-label="关闭">✕</button></div>'
+    + '<div id="cast-to-list"><p class="cast-to-note">加载中…</p></div>');
+  scrim.classList.add('cast-to-scrim');
+  scrim.querySelector('.pop-panel').classList.add('cast-to-panel');
+  const tvIco = '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="12" rx="2"/><path d="M9 21h6"/></svg>';
   try {
     const d = await api('/api/devices');
     const tvs = asArray(d.devices).filter(v => v.platform === 'tv');
     const list = $('#cast-to-list', scrim);
-    if (!tvs.length) { list.innerHTML = '<p class="pop-note">还没有电视设备。在电视上登录同一账号后会出现在这里。</p>'; return; }
-    list.innerHTML = '<div class="settings-list">' + tvs.map(v =>
-      '<button type="button" class="settings-entry" data-cast-dev="' + esc(v.id) + '" ' + (v.online ? '' : 'disabled') + '>'
-      + '<span class="settings-entry-main"><strong>' + esc(v.name || '电视') + '</strong><small>' + (v.online ? '在线' : '离线') + (v.model ? ' · ' + esc(v.model) : '') + '</small></span>'
+    if (!tvs.length) { list.innerHTML = '<p class="cast-to-note">还没有电视设备。在电视上登录同一账号后会出现在这里。</p>'; return; }
+    list.innerHTML = '<div class="cast-to-list">' + tvs.map(v =>
+      '<button type="button" class="cast-dev' + (v.online ? ' is-online' : '') + '" data-cast-dev="' + esc(v.id) + '" ' + (v.online ? '' : 'disabled') + '>'
+      + '<span class="cast-dev-ico">' + tvIco + '</span>'
+      + '<span class="cast-dev-main"><strong>' + esc(v.name || '电视') + '</strong>'
+      + '<small><i class="cast-dev-dot"></i>' + (v.online ? '在线' : '离线') + (v.model ? ' · ' + esc(v.model) : '') + '</small></span>'
       + '<span class="settings-chevron">›</span></button>').join('') + '</div>';
     $$('[data-cast-dev]', list).forEach(b => b.onclick = async () => {
       try {
@@ -2907,7 +3036,7 @@ async function openCastSheet(item) {
         toast('已投到电视'); closePop('cast-to');
       } catch (e) { toast(e.message, true); }
     });
-  } catch (e) { $('#cast-to-list', scrim).innerHTML = '<p class="pop-note">设备加载失败：' + esc(e.message) + '</p>'; }
+  } catch (e) { $('#cast-to-list', scrim).innerHTML = '<p class="cast-to-note">设备加载失败：' + esc(e.message) + '</p>'; }
 }
 /* ---------- 播放融合页（左视频右详情 + 下方选集，评论/弹幕） ---------- */
 let playerState = null; // {episode, hls, dmOn, dmItems, dmTimer, commentsCursor}
@@ -3001,10 +3130,27 @@ async function fallbackBackend(epNumber, resumeSec) {
     }
   } catch (e) { toast('播放失败：' + e.message, true); }
 }
+/* 评论抽屉：屏幕右侧滑入/滑出，遮罩点按关闭；全屏时挪进舞台才能显示 */
+let commentsCloseTimer = 0;
+function openCommentsDrawer() {
+  const drawer = $('#comments-drawer'), scrim = $('#comments-scrim');
+  if (!drawer || !scrim) return;
+  clearTimeout(commentsCloseTimer);
+  drawer.hidden = false; scrim.hidden = false;
+  requestAnimationFrame(() => requestAnimationFrame(() => { drawer.classList.add('open'); scrim.classList.add('open'); }));
+  loadComments(false);
+}
+function closeCommentsDrawer() {
+  const drawer = $('#comments-drawer'), scrim = $('#comments-scrim');
+  if (!drawer || !scrim || drawer.hidden) return;
+  drawer.classList.remove('open'); scrim.classList.remove('open');
+  clearTimeout(commentsCloseTimer);
+  commentsCloseTimer = setTimeout(() => { drawer.hidden = true; scrim.hidden = true; }, 300);
+}
 function openPlayer(epNumber, resumeSec) {
   if (!detail) return;
   setRoute('player', route !== 'player'); pushHistory();
-  playerState = { episode: epNumber, hls: null, rate: 1, dmOn: localStorage.getItem('veyraDanmaku') === '1', dmItems: [], dmTimer: 0, commentsCursor: '', epGroup: groupOfEp(detail.eps, 24, epNumber) };
+  playerState = { episode: epNumber, hls: null, rate: 1, dmOn: localStorage.getItem('veyraDanmaku') === '1', dmItems: [], dmTimer: 0, commentsCursor: '', epGroup: groupOfEp(detail.eps, epPageSize(), epNumber) };
   const item = detail.item;
   const cover = coverUrl(item);
   contentEl.innerHTML = '<div class="fusion">'
@@ -3021,8 +3167,10 @@ function openPlayer(epNumber, resumeSec) {
     + (source === 'hongguo'
       ? '<button type="button" class="fc-btn" id="fc-dm" title="弹幕开关" aria-label="弹幕开关"><img src="' + (playerState.dmOn ? PLAYER_ICONS.player_danmaku_on : PLAYER_ICONS.player_danmaku_off) + '" alt=""></button>'
         + '<button type="button" class="fc-btn" id="fc-comments" title="评论" aria-label="评论"><img src="' + PLAYER_ICONS.player_comment + '" alt=""></button>'
-      : '<button type="button" class="fc-btn" id="fc-cast" title="投屏" aria-label="投屏"><img src="' + PLAYER_ICONS.player_cast + '" alt=""></button>')
+      : '')
     + '<button type="button" class="fc-btn fc-rate" id="fc-rate" title="播放倍速" aria-label="播放倍速"><img class="fc-icon-wide" src="' + PLAYER_ICONS.player_speed_1 + '" alt=""></button>'
+    /* 投屏钮各源都有，倍速收窄后放它旁边（Gy 2026-12-17） */
+    + '<button type="button" class="fc-btn" id="fc-cast" title="投屏" aria-label="投屏"><img src="' + PLAYER_ICONS.player_cast + '" alt=""></button>'
     + '<button type="button" class="fc-btn" id="fc-pip" title="画中画" aria-label="画中画"><img src="' + PLAYER_ICONS.player_pip + '" alt=""></button>'
     + '<button type="button" class="fc-btn" id="fc-full" title="全屏" aria-label="全屏"><img src="' + PLAYER_ICONS.player_fullscreen + '" alt=""></button>'
     + '</div><div class="fc-progress-row"><input class="fc-progress" id="fc-progress" type="range" min="0" max="1000" step="1" value="0" aria-label="播放进度">'
@@ -3030,13 +3178,16 @@ function openPlayer(epNumber, resumeSec) {
     + '<div class="comments-drawer" id="eps-drawer" hidden>'
     + '<div class="comments-head"><h3>选集</h3><button type="button" class="pop-close" id="eps-close" aria-label="关闭选集">✕</button></div>'
     + '<div class="comments-list" id="eps-list"></div></div>'
+    + '</div>'
+    + '<main class="fusion-side" id="fusion-side"></main>'
+    + '<section class="fusion-below" id="fusion-below"></section>'
+    + '</div>'
+    /* 评论抽屉挂融合页根层、fixed 贴屏幕右侧滑出，不进播放器（Gy 2026-12-17） */
+    + '<div id="comments-scrim" hidden></div>'
     + '<div class="comments-drawer" id="comments-drawer" hidden>'
     + '<div class="comments-head"><h3>评论</h3><button type="button" class="pop-close" id="comments-close" aria-label="关闭评论">✕</button></div>'
     + '<div class="comments-list" id="comments-list"></div>'
     + '<button type="button" class="btn-secondary comments-more" id="comments-more" hidden>加载更多</button>'
-    + '</div></div>'
-    + '<main class="fusion-side" id="fusion-side"></main>'
-    + '<section class="fusion-below" id="fusion-below"></section>'
     + '</div></div>';
   renderFusionSide(); renderFusionBelow();
   const d = detail;
@@ -3056,7 +3207,8 @@ function openPlayer(epNumber, resumeSec) {
     const next = playerState.episode + 1;
     if (detail.eps.some(e => e.number === next)) playFusionEpisode(next, 0);
   });
-  $('#comments-close').onclick = () => { $('#comments-drawer').hidden = true; };
+  $('#comments-close').onclick = closeCommentsDrawer;
+  $('#comments-scrim').onclick = closeCommentsDrawer;
   bindFusionControls(video);
   $('#comments-more').onclick = () => loadComments(true);
   playFusionEpisode(epNumber, resumeSec || 0);
@@ -3089,13 +3241,19 @@ function bindFusionControls(video) {
   video.addEventListener('pause', syncPlay);
   video.addEventListener('timeupdate', syncProgress);
   video.addEventListener('loadedmetadata', () => { video.playbackRate = playerState.rate || 1; syncProgress(); });
-  video.addEventListener('click', () => { if (video.paused) video.play().catch(() => { }); else video.pause(); });
+  /* 点画面只显隐控件，不暂停/播放（Gy 2026-12-17）；暂停走控件条播放钮 */
+  stage.addEventListener('click', e => {
+    if (e.target.closest('.fusion-controls,.comments-drawer')) return;
+    if (bar.classList.contains('fc-hidden')) show();
+    else { clearTimeout(hideTimer); bar.classList.add('fc-hidden'); }
+  });
+  bar.addEventListener('click', show);
   prog.addEventListener('input', () => { scrubbing = true; if (video.duration > 0) timeEl.textContent = fmtClock(prog.value / 1000 * video.duration) + ' / ' + fmtClock(video.duration); });
   prog.addEventListener('change', () => { if (video.duration > 0) { try { video.currentTime = prog.value / 1000 * video.duration; } catch (e) { } } scrubbing = false; show(); });
   const epsBtn = $('#fc-eps');
   if (epsBtn) epsBtn.onclick = () => {
     const drawer = $('#eps-drawer'), list = $('#eps-list');
-    const ep = episodeSectionHtml(detail.eps, { pageSize: 24, group: playerState.epGroup || 0, current: playerState.episode });
+    const ep = episodeSectionHtml(detail.eps, { pageSize: epPageSize(), group: playerState.epGroup || 0, current: playerState.episode });
     list.innerHTML = ep.picker + ep.grid;
     $$('[data-ep]', list).forEach(b => b.onclick = () => { drawer.hidden = true; playFusionEpisode(Number(b.dataset.ep), 0); });
     const sel = $('[data-ep-group]', list);
@@ -3111,10 +3269,9 @@ function bindFusionControls(video) {
     if (!playerState.dmOn) { const st = $('#dm-stage'); if (st) st.innerHTML = ''; }
     else startDanmaku(playerState.episode);
     dmBtn.querySelector('img').src = playerState.dmOn ? PLAYER_ICONS.player_danmaku_on : PLAYER_ICONS.player_danmaku_off;
-    renderFusionSide();
   };
   const commentsBtn = $('#fc-comments');
-  if (commentsBtn) commentsBtn.onclick = () => { $('#comments-drawer').hidden = false; loadComments(false); };
+  if (commentsBtn) commentsBtn.onclick = openCommentsDrawer;
   const castBtn = $('#fc-cast');
   if (castBtn) castBtn.onclick = () => openCastSheet(detail.item);
   const rateBtn = $('#fc-rate');
@@ -3143,10 +3300,16 @@ function bindFusionControls(video) {
   document.addEventListener('fullscreenchange', () => {
     const img = fullBtn && fullBtn.querySelector('img');
     if (img) img.src = document.fullscreenElement ? PLAYER_ICONS.player_shrink : PLAYER_ICONS.player_fullscreen;
+    /* 评论抽屉 fixed 在屏幕右侧；全屏只渲染舞台子树，进全屏挪进去、退出挪回融合页根层 */
+    const drawer = $('#comments-drawer'), scrim = $('#comments-scrim'), fusion = $('.fusion');
+    if (drawer && scrim && fusion) {
+      const host = document.fullscreenElement === stage ? stage : fusion;
+      host.appendChild(scrim); host.appendChild(drawer);
+    }
     show();
   });
-  stage.addEventListener('mousemove', show);
-  stage.addEventListener('touchstart', show, { passive: true });
+  /* 不再 mousemove/touchstart 自动亮控件，否则点画面显隐会被抢先 show 抵消；
+     控件可见时操作控件条由 bar click 续时，隐藏时点画面唤出。 */
   syncPlay(); syncProgress(); show();
 }
 function renderFusionSide() {
@@ -3168,10 +3331,7 @@ function renderFusionSide() {
     + '<div class="detail-actions">'
     + '<button type="button" class="action-btn' + (detail.bookmarked ? ' is-on' : '') + '" id="fusion-fav">' + (detail.bookmarked ? '★ 已收藏' : '☆ 收藏') + '</button>'
     + '<button type="button" class="action-btn" id="fusion-dl">⬇ 下载</button>'
-    + (source === 'hongguo'
-      ? '<button type="button" class="action-btn action-icon-btn" id="fusion-comments" title="评论" aria-label="评论"><img src="' + PLAYER_ICONS.player_comment + '" alt=""></button>'
-        + '<button type="button" class="action-btn action-icon-btn" id="fusion-dm" title="弹幕' + (playerState.dmOn ? '开' : '关') + '" aria-label="弹幕开关"><img src="' + (playerState.dmOn ? PLAYER_ICONS.player_danmaku_on : PLAYER_ICONS.player_danmaku_off) + '" alt=""></button>'
-      : '<button type="button" class="action-btn action-icon-btn" id="fusion-cast" title="投屏" aria-label="投屏"><img src="' + PLAYER_ICONS.player_cast + '" alt=""></button>')
+    /* 详情下不再放评论/弹幕/投屏钮，播放控件里已有（Gy 2026-12-17，手机/电脑一致） */
     + '</div>'
     + (source === 'hongguo' && detail.cast.filter(a => a.duty !== '出品方').length
       ? '<section class="detail-section"><h2>演员</h2><div class="cast-strip" id="fusion-cast-strip"></div></section>' : '')
@@ -3183,18 +3343,6 @@ function renderFusionSide() {
     catch (e) { toast('收藏失败：' + e.message, true); }
   };
   $('#fusion-dl', side).onclick = () => openDownloadSheet(detail.item, detail.eps);
-  const commentsBtn = $('#fusion-comments', side);
-  if (commentsBtn) commentsBtn.onclick = () => { $('#comments-drawer').hidden = false; loadComments(false); };
-  const dmBtn = $('#fusion-dm', side);
-  if (dmBtn) dmBtn.onclick = () => {
-    playerState.dmOn = !playerState.dmOn;
-    localStorage.setItem('veyraDanmaku', playerState.dmOn ? '1' : '0');
-    if (!playerState.dmOn) { const st = $('#dm-stage'); if (st) st.innerHTML = ''; }
-    else startDanmaku(playerState.episode);
-    renderFusionSide();
-  };
-  const castBtn = $('#fusion-cast', side);
-  if (castBtn) castBtn.onclick = () => openCastSheet(detail.item);
   const strip = $('#fusion-cast-strip', side);
   if (strip) {
     const actors = detail.cast.filter(a => a.duty !== '出品方');
@@ -3209,11 +3357,11 @@ function renderFusionBelow() {
   renderFusionEpisodes();
   renderFusionRelated();
 }
-/* 融合页选集区独立渲染：24 集/组，默认定位当前播放集所在组；切组只重渲染本区 */
+/* 融合页选集区独立渲染：手机 20/电脑 60 集/组，默认定位当前播放集所在组；切组只重渲染本区 */
 function renderFusionEpisodes() {
   const host = $('#fusion-episodes');
   if (!host || !detail || !playerState) return;
-  const ep = episodeSectionHtml(detail.eps, { pageSize: 24, group: playerState.epGroup || 0, current: playerState.episode });
+  const ep = episodeSectionHtml(detail.eps, { pageSize: epPageSize(), group: playerState.epGroup || 0, current: playerState.episode });
   playerState.epGroup = ep.group;
   host.innerHTML = '<div class="sec-head"><h2>选集</h2>' + ep.picker
     + '<span class="sec-count">共 ' + detail.eps.length + ' 集</span></div>' + ep.grid;
@@ -3327,8 +3475,121 @@ function stopBinge() {
   $('#binge').hidden = true;
   document.body.classList.remove('binge');
 }
+/* 刷剧随机池（对齐手机/Pad HongguoRandomFeed）：首页墙是榜单排序，
+   拿它顺序播永远是那几部、每次从第一部开始。红果改从分类页取样：
+   短剧/漫剧各随机挑 3 个题材，每题材取第 1 页 + 2 个随机页，
+   去重、滤掉刷过的、整池洗牌，每次进入都是一批不同的剧。
+   分类接口不给总页数，随机页超界返回空，缩小范围重试一次。 */
+const BINGE_SEEN_KEY = 'veyra.binge.seen.v1';
+function shuffleBinge(list) {
+  const out = list.slice();
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const t = out[i]; out[i] = out[j]; out[j] = t;
+  }
+  return out;
+}
+function readBingeSeen() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(BINGE_SEEN_KEY) || '[]');
+    return new Set(asArray(raw).map(String));
+  } catch (e) { return new Set(); }
+}
+function markBingeSeen(items) {
+  try {
+    const seen = readBingeSeen();
+    asArray(items).forEach(it => { if (it && it.id != null) seen.add(String(it.id)); });
+    let list = Array.from(seen);
+    if (list.length > 800) list = list.slice(list.length - 800);
+    localStorage.setItem(BINGE_SEEN_KEY, JSON.stringify(list));
+  } catch (e) { }
+}
+async function fetchBingeCategoryPage(slug, page) {
+  try {
+    const d = await api('/api/web/hongguo/category?slug=' + encodeURIComponent(slug) + '&page=' + page, { token: '', timeout: 12000 });
+    return asArray(d.items).filter(it => it && it.id != null && it.cover);
+  } catch (e) { return []; }
+}
+async function fetchBingeRandomPool() {
+  if (!genreList) await ensureGenres();
+  const tags = genreList || [];
+  const picked = shuffleBinge(tags.filter(t => t.group === 'short')).slice(0, 3)
+    .concat(shuffleBinge(tags.filter(t => t.group === 'comic')).slice(0, 3));
+  if (!picked.length) return [];
+  const seen = readBingeSeen();
+  const knownIds = new Set(), merged = [], fresh = [];
+  let settled = 0, resolved = false;
+  /* 渐进开播：上游单页约数秒，18 页全等太久。先凑够 40 部没刷过的就
+     返回开播，剩下的页回来后静默续进当前池子尾部。 */
+  return new Promise(resolve => {
+    const finish = () => {
+      if (resolved) return;
+      resolved = true;
+      const pool = shuffleBinge(fresh.length >= 30 ? fresh : merged);
+      markBingeSeen(pool);
+      resolve(pool);
+    };
+    const collect = items => {
+      settled++;
+      const chunk = [];
+      asArray(items).forEach(it => {
+        const id = String(it.id);
+        if (knownIds.has(id)) return;
+        knownIds.add(id); merged.push(it);
+        if (!seen.has(id)) { fresh.push(it); chunk.push(it); }
+      });
+      if (resolved && chunk.length && bingeState && source === 'hongguo') {
+        const inPool = new Set(bingeState.items.map(it => String(it.id)));
+        const added = shuffleBinge(chunk.filter(it => !inPool.has(String(it.id))));
+        if (added.length) { bingeState.items = bingeState.items.concat(added); markBingeSeen(added); }
+      }
+      if (fresh.length >= 40 || settled >= picked.length * 3) finish();
+    };
+    picked.forEach(t => {
+      fetchBingeCategoryPage(t.slug, 1).then(collect, () => collect([]));
+      for (let k = 0; k < 2; k++) {
+        const page = 2 + Math.floor(Math.random() * 79); /* 2..80 随机跳页 */
+        fetchBingeCategoryPage(t.slug, page).then(items => {
+          if (items.length) return items;
+          /* 超界/空页：缩小范围再抽一次，别白丢这个题材 */
+          return fetchBingeCategoryPage(t.slug, 2 + Math.floor(Math.random() * Math.max(1, Math.floor(page / 2))));
+        }).then(collect, () => collect([]));
+      }
+    });
+  });
+}
+let bingeEntering = false, bingeRefillAt = 0;
+async function refillBingePool() {
+  if (!bingeState || source !== 'hongguo') return;
+  if (bingeState.items.length - bingeState.index > 30) return;
+  if (Date.now() - bingeRefillAt < 60000) return;
+  bingeRefillAt = Date.now();
+  try {
+    const more = await fetchBingeRandomPool();
+    if (!bingeState || !more.length) return;
+    const known = new Set(bingeState.items.map(it => String(it.id)));
+    const added = more.filter(it => !known.has(String(it.id)));
+    if (added.length) bingeState.items = bingeState.items.concat(added);
+  } catch (e) { }
+}
 async function startBinge() {
-  const items = (wall && wall.items.length ? wall.items : []).slice();
+  if (bingeEntering) return;
+  const fallback = (wall && wall.items.length ? wall.items : []).slice();
+  bingeEntering = true;
+  const hint = setTimeout(() => toast('正在挑选剧集…', true), 350);
+  let items = [];
+  try {
+    if (source === 'hongguo') items = await fetchBingeRandomPool();
+  } catch (e) { items = []; }
+  clearTimeout(hint);
+  bingeEntering = false;
+  if (!items.length) {
+    /* 随机池拿不到（离线/私密源）退回首页墙，但也要洗牌+滤刷过的 */
+    const seen = readBingeSeen();
+    const fresh = fallback.filter(it => it && it.id != null && !seen.has(String(it.id)));
+    items = shuffleBinge(fresh.length >= 10 ? fresh : fallback);
+    markBingeSeen(items);
+  }
   if (!items.length) { toast('先等首页加载出内容再刷剧', true); return; }
   bingeState = { items, index: 0, hls: null, busy: false };
   $('#binge').hidden = false;
@@ -3343,6 +3604,7 @@ async function playBingeAt(index) {
   $('#binge-desc').textContent = item.description || '';
   const pos = $('#binge-pos');
   pos.hidden = false; pos.textContent = (bingeState.index + 1) + ' / ' + bingeState.items.length;
+  refillBingePool(); /* 快刷到池尾时静默续一批随机剧 */
   const msg = $('#binge-msg');
   msg.hidden = false; msg.textContent = '正在取流…';
   const video = $('#binge-video');

@@ -20,7 +20,8 @@ qa/
 __pycache__/
 .local-docs/
 Android Version/
-server/node_modules/
+server/go/veyra-backend
+server/veyra-backend
 server/data/
 chengzi-data/
 app/libs/

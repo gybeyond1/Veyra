@@ -10,12 +10,29 @@ on:
   workflow_dispatch:
 
 jobs:
+  go:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+      - name: go vet / test / build (amd64+arm64)
+        working-directory: server/go
+        run: |
+          go vet ./...
+          go test ./...
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/veyra-backend-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o /tmp/veyra-backend-arm64 .
+
   build:
+    needs: go
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      # arm64 镜像要在 amd64 的 runner 上靠 QEMU 跑 RUN 指令（apk add / npm ci）。
+      # arm64 镜像要在 amd64 的 runner 上靠 QEMU 跑 RUN 指令（apt 装 ffmpeg 等）；
+      # Go 后端在 BUILDPLATFORM 交叉编译，不靠 QEMU。
       # 这里是真的编译，不是只下载，所以必须装。
       # 先登录再装 QEMU/Buildx：setup-buildx 要拉 moby/buildkit 镜像，
       # Docker Hub 匿名拉取会被拒（authentication required），认证后拉才稳。
