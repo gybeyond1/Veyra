@@ -93,6 +93,9 @@ COPY --from=app-src /src ./
 # 直接构建报错、不给默认值；入口脚本仍按 uname -m 选文件名（命名不变，
 # 只是镜像里只剩匹配本架构的那一份），两边配套。
 
+# 后端版本由 CI 构建时注入（发版 tag / app/build.gradle versionName），登录页脚与 /api/health 动态显示
+ARG VEYRA_BACKEND_VERSION=""
+ENV VEYRA_BACKEND_VERSION=$VEYRA_BACKEND_VERSION
 ENV PORT=8080
 ENV HG_PROFILE=/data/hongguo-profile.json
 EXPOSE 8080

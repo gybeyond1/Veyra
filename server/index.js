@@ -41,6 +41,18 @@ const { createAppUpdater } = require('./app-updater');
 const { mountReleaseHook } = require('./release-hook');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
+// 当前后端版本：Docker 构建时由 CI 以 build-arg 注入 VEYRA_BACKEND_VERSION（与发版 tag 一致）；
+// 本地裸跑仓库代码时回退读 app/build.gradle 的 versionName；都没有就留空，前端只显示 veyra。
+const BACKEND_VERSION = (() => {
+  const env = String(process.env.VEYRA_BACKEND_VERSION || '').trim().replace(/^v/, '');
+  if (/^\d+\.\d+\.\d+/.test(env)) return env;
+  try {
+    const gradle = fs.readFileSync(path.join(__dirname, '..', 'app', 'build.gradle'), 'utf8');
+    const m = gradle.match(/versionName\s+"([^"]+)"/);
+    if (m) return m[1];
+  } catch { /* 镜像内没有仓库文件，走空 */ }
+  return '';
+})();
 // 数据目录：环境变量指定，默认 /data（docker-compose volume 挂载）。
 // 裸跑/本地运行根目录不可写时自动回退到可写目录，避免服务因 EACCES 直接崩溃。
 let DATA_DIR = process.env.DATA_DIR || '/data';
@@ -2091,7 +2103,7 @@ app.get('/api/health', (_req, res) => {
     catch { return 'unknown'; }
   };
   res.json({
-    code: 200, service: 'veyra-backend', status: 'ok', time: Date.now(),
+    code: 200, service: 'veyra-backend', status: 'ok', time: Date.now(), version: BACKEND_VERSION || null,
     chain: { backend: 'up', signer: readState('signer'), fetch: readState('fetch') },
     download: downloader.status(),
     update: update ? { version: update.version, channels: Object.keys(update.channels || {}) } : null,

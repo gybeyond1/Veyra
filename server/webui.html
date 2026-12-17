@@ -1368,7 +1368,7 @@ html[data-binge-boot] #scroll{visibility:hidden}
         <div id="auth-error" class="lc-err" role="alert" hidden></div>
         <button type="button" class="login-dl-btn" id="act-download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0l-4-4m4 4l4-4M4 17v3h16v-3"/></svg>下载客户端</button>
         <div class="login-foot">遇到问题？<a href="https://github.com/gybeyond1/Veyra/issues" target="_blank" rel="noopener">联系开发者</a></div>
-        <div class="login-ver">veyra</div>
+        <div class="login-ver" id="login-ver">veyra</div>
       </section>
     </div>
   </div>
@@ -1827,8 +1827,20 @@ function clearUserSession() {
 /* ---------- 登录（双入口） ---------- */
 let authView = 'landing';
 let qrTimer = 0, qrSession = null;
+let backendVersionLoaded = false;
+function loadBackendVersion() {
+  if (backendVersionLoaded) return;
+  backendVersionLoaded = true;
+  // 登录页脚 veyra 后带当前后端版本：动态读 /api/health，取不到就只显示 veyra，不写死版本号
+  api('/api/health', { token: '', timeout: 5000 }).then(d => {
+    const v = d && d.version ? String(d.version).replace(/^v/, '') : '';
+    const el = $('#login-ver');
+    if (el && v) el.textContent = 'veyra v' + v;
+  }).catch(() => {});
+}
 function showAuth(view) {
   mode = 'watch';
+  loadBackendVersion();
   $('#app').hidden = true; $('#admin-app').hidden = true;
   $('#auth-overlay').hidden = false;
   setAuthView(view || 'landing');

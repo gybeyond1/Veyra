@@ -38,6 +38,12 @@ jobs:
       # provenance: false 是必须的：buildx 0.11 之后默认给每个平台追加 attestation
       # manifest，NAS 上那些 Docker 20.10 的老客户端解析不了 manifest list，
       # 会报 "unknown manifest" 直接 pull 失败。
+      # 后端版本与 app/build.gradle 的 versionName 对齐，注入镜像供登录页脚显示
+      - name: Resolve backend version
+        run: |
+          VER=$(grep -m1 'versionName' app/build.gradle | sed 's/.*"\(.*\)".*/\1/' | tr -d ' ')
+          echo "BACKEND_VERSION=$VER" >> $GITHUB_ENV
+
       - name: Build and push (linux/amd64, linux/arm64)
         uses: docker/build-push-action@v6
         with:
@@ -49,3 +55,5 @@ jobs:
           cache-from: type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/veyra-backend:cache
           cache-to: type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/veyra-backend:cache,mode=max
           provenance: false
+          build-args: |
+            VEYRA_BACKEND_VERSION=${{ env.BACKEND_VERSION }}

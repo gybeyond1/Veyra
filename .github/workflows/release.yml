@@ -142,6 +142,7 @@ jobs:
             --tag "$IMG" \
             --push \
             --provenance=false \
+            --build-arg "VEYRA_BACKEND_VERSION=$VER" \
             --cache-from "type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/veyra-backend:cache" \
             --cache-to "type=registry,ref=${{ secrets.DOCKERHUB_USERNAME }}/veyra-backend:cache,mode=max" \
             ./server
