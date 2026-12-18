@@ -227,7 +227,9 @@ func handleDetail(c *Ctx) {
 			"series_id": id, "series_name": title, "series_cover": cover, "series_intro": "",
 		}}}
 	}
-	if len(vids) == 0 || (episodeCnt > 0 && len(vids) < episodeCnt) {
+	// 网页 episode_list 也可能只是 3 集预览且不带 episode_cnt：集数少/对不上总集数
+	// 都必须问 App video_detail 拿全集，防 3 集回归。
+	if len(vids) <= 3 || (episodeCnt > 0 && len(vids) < episodeCnt) {
 		// 网页版只收录部分片源：用 App 详情接口兜底拿分集（原版 seriesInfo）。
 		epEntries, meta, e := episodeVids(id)
 		if e != nil {

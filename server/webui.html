@@ -2860,7 +2860,7 @@ function playLabel() {
   const p = progressOf(detail.item.id);
   if (p && p.episode > 1 && !p.completed) {
     const sec = Math.floor((p.position || 0) / 1000);
-    return '继续播放 第 ' + p.episode + ' 集' + (sec ? ' ' + String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0') : '');
+    return '继续播放 第 ' + p.episode + ' 集';
   }
   if (p && p.completed) return '再次播放';
   return '立即播放';
