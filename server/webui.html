@@ -974,8 +974,8 @@ html[data-binge-boot] #scroll{visibility:hidden}
 .fusion-layout{position:relative;height:100%;display:grid;gap:14px;padding:18px 24px;
   grid-template-columns:minmax(0,1.55fr) minmax(340px,1fr);grid-template-rows:minmax(0,1fr) minmax(0,.92fr);
   grid-template-areas:"stage side" "below below"}
-.fusion-stage{grid-area:stage;position:relative;background:#000;border-radius:14px;overflow:hidden;min-height:0}
-.fusion-stage video{width:100%;height:100%;object-fit:contain;background:#000;display:block}
+.fusion-stage{grid-area:stage;position:relative;background:transparent;border-radius:14px;overflow:hidden;min-height:0}
+.fusion-stage video{width:100%;height:100%;object-fit:contain;background:transparent;display:block}
 .fusion-side{grid-area:side;overflow-y:auto;min-height:0;scrollbar-width:none}
 .fusion-below{grid-area:below;overflow-y:auto;min-height:0;scrollbar-width:none}
 .fusion-side::-webkit-scrollbar,.fusion-below::-webkit-scrollbar{display:none}
@@ -1379,7 +1379,7 @@ html[data-binge-boot] #scroll{visibility:hidden}
 
 /* 融合页自绘控件条：与手机/电视/桌面同一套图标，全屏前后同一条；
    半透明渐变底不挡字幕，进度条最底部、时间在右边，3 秒无操作自动收 */
-.fusion-stage:fullscreen{border-radius:0}
+.fusion-stage:fullscreen{border-radius:0;background:#000}.fusion-stage:fullscreen video{background:#000}
 .fusion-controls{position:absolute;left:50%;bottom:0;transform:translateX(-50%);z-index:4;width:max-content;max-width:calc(100% - 16px);padding:16px 12px 7px;border-radius:14px 14px 0 0;background:linear-gradient(to top,rgba(0,0,0,.45),rgba(0,0,0,.22) 55%,transparent);text-shadow:0 1px 3px rgba(0,0,0,.8);transition:opacity .2s}
 .fusion-controls.fc-hidden{opacity:0;pointer-events:none}
 .fc-row{display:flex;align-items:center;justify-content:center;gap:6px}
@@ -2819,7 +2819,7 @@ async function openDetail(item, push) {
       const rawEps = (raw.detail_page && raw.detail_page.episode_list) || raw.episode_list || [];
       d.vids = asArray(data.vids).map(String);
       d.album = !!data.album;
-      d.eps = rawEps.length
+      d.eps = rawEps.length >= d.vids.length && rawEps.length
         ? rawEps.map((ep, j) => ({ number: Number(ep.number || ep.index || (j + 1)), vid: d.vids[j] || String(ep.vid || ep.id || '') }))
         : d.vids.map((v, j) => ({ number: j + 1, vid: v }));
       d.unavailable = !!data.unavailable && !d.eps.length;

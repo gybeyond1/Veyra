@@ -253,7 +253,7 @@ final class HongguoRepository {
                下面按「App 详情 → 后端详情」接着问。 */
             note.append("网页 404");
         }
-        if (detail == null || detail.getEpisodes().isEmpty()) {
+        if (detail == null || detail.getEpisodes().size() <= 3) {
             Detail local = detailFromApp(id);
             note.append(" · 本地 ").append(local == null ? "取不到" : local.getEpisodes().size() + " 集");
             /* 把「分集列表」这一层到底走的哪条签名链写进空态：以前只写「取不到」，
@@ -261,15 +261,15 @@ final class HongguoRepository {
             if (local == null || local.getEpisodes().isEmpty()) {
                 note.append("（").append(HongguoAppApi.lastMode).append("）");
             }
-            if (local != null && !local.getEpisodes().isEmpty()) detail = local;
+            if (local != null && (detail == null || local.getEpisodes().size() > detail.getEpisodes().size())) detail = local;
             else if (detail == null) detail = local;
         }
-        if (detail == null || detail.getEpisodes().isEmpty()) {
+        if (detail == null || detail.getEpisodes().size() <= 3) {
             /* 手机直连红果读接口被风控时（200 + 空正文），video_detail 和 album 都是空，
                但 NAS 后端走的是自己的出口，还能拿到分集：拿它兜住「详情打不开」。 */
             Detail remote = detailFromServer(id);
             note.append(" · 后端 ").append(remote == null ? "未启用/取不到" : remote.getEpisodes().size() + " 集");
-            if (remote != null && !remote.getEpisodes().isEmpty()) detail = remote;
+            if (remote != null && (detail == null || remote.getEpisodes().size() > detail.getEpisodes().size())) detail = remote;
             else if (detail == null) detail = pendingDetail(id);
         }
         detailNotes.put(id, note.toString());

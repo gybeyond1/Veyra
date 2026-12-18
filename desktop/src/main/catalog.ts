@@ -281,7 +281,7 @@ export async function detail(source: ContentSource, id: string): Promise<SeriesD
   const rawEpisodes: any[] = page.episode_list || loader.episode_list || [];
 
   let vids = rawEpisodes.map((ep) => String(ep?.vid || ep?.video_id || '')).filter(Boolean);
-  if (!vids.length) {
+  if (vids.length <= 3) {
     /* 网页版只收录部分片源，UGC 合集和待播剧在网页详情里是空壳。
        本地优先：用内置 v5 签名直连 App 的 video_detail 拿分集（关掉后端也能列出来）。
        失败再退回后端 /api/web/hongguo/detail。 */
@@ -323,7 +323,7 @@ export async function detail(source: ContentSource, id: string): Promise<SeriesD
     }
   }
 
-  const episodes: number[] = rawEpisodes.length
+  const episodes: number[] = rawEpisodes.length >= vids.length && rawEpisodes.length
     ? rawEpisodes.map((ep, index) => Number(ep?.number || ep?.index || index + 1))
     : vids.map((_, index) => index + 1);
 
