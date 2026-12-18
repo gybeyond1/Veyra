@@ -1,0 +1,40 @@
+name: Build Node Backend Image
+
+on:
+  push:
+    branches: [node-0.31.250]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Resolve backend version
+        run: |
+          VER=$(grep -m1 'versionName' app/build.gradle | sed 's/.*"\(.*\)".*/\1/' | tr -d ' ')
+          echo "BACKEND_VERSION=$VER" >> "$GITHUB_ENV"
+
+      - name: Build and push Node backend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./server
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: jahem/veyra-backend-node:node-0.31.250
+          provenance: false
+          build-args: |
+            VEYRA_BACKEND_VERSION=${{ env.BACKEND_VERSION }}
