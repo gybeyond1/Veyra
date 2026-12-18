@@ -548,6 +548,14 @@ final class PlayerController: ObservableObject {
     @Published var videoSize: CGSize = .zero
     private var timeObserver: Any? = nil
     private var endObserver: NSObjectProtocol? = nil
+    private var statusObservation: NSKeyValueObservation? = nil
+    private var timeControlObservation: NSKeyValueObservation? = nil
+    /// 每次换集/重播递增，旧 item 的就绪回调直接作废。
+    private var playGeneration = 0
+    /// 用户意图播放（缓冲等待中也算）；暂停/停播时清掉。
+    private var wantsPlay = false
+    /// 本集是否已真正出画播放过；之前进度条钉在续播点，不许时钟先跑。
+    private var hasStartedPlayback = false
     var onTick: ((Double, Double) -> Void)? = nil
     var onEnded: (() -> Void)? = nil
 
@@ -559,39 +567,118 @@ final class PlayerController: ObservableObject {
     }
 
     func play(url: URL, resumeSec: Double) {
+        playGeneration += 1
+        let generation = playGeneration
+        wantsPlay = true
+        hasStartedPlayback = false
         loading = true
+        playing = false
         error = nil
+        position = resumeSec > 3 ? resumeSec : 0
+        duration = 0
+        // 关键：开播前绝不直接给 player.rate 赋值。直接设 rate 会绕过
+        // automaticallyWaitsToMinimizeStalling 的缓冲等待，时钟先走、
+        // 画面后到（进度走一半才出画且从头播、进度错位就是这么来的）。
+        // 只用 play() 起播，倍速等真正 playing 后再套（见下方观察者）。
+        player.automaticallyWaitsToMinimizeStalling = true
         let asset = AVURLAsset(url: url)
         let playerItem = AVPlayerItem(asset: asset)
         player.replaceCurrentItem(with: playerItem)
-        player.rate = rate
-        if resumeSec > 3 {
-            player.seek(to: CMTime(seconds: resumeSec, preferredTimescale: 600))
-        }
-        player.play()
-        player.rate = rate
-        playing = true
-        loading = false
         installObservers()
+        observeItem(playerItem, generation: generation, resumeSec: resumeSec)
         Task { @MainActor in
             if let track = try? await asset.loadTracks(withMediaType: .video).first,
-               let size = try? await track.load(.naturalSize) {
+               let size = try? await track.load(.naturalSize),
+               generation == playGeneration {
                 videoSize = size
             }
         }
     }
 
+    /// 等 item readyToPlay 后再 seek 续播点并 play()：就绪前不起播，
+    /// 进度时钟不会在黑屏缓冲期空走。失败则报错停转圈。
+    private func observeItem(_ item: AVPlayerItem, generation: Int, resumeSec: Double) {
+        statusObservation?.invalidate()
+        timeControlObservation?.invalidate()
+        statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            Task { @MainActor in
+                guard let self, generation == self.playGeneration else { return }
+                switch item.status {
+                case .readyToPlay:
+                    self.duration = self.durationSec
+                    guard self.wantsPlay, !self.hasStartedPlayback else { return }
+                    if resumeSec > 3 {
+                        self.player.seek(
+                            to: CMTime(seconds: resumeSec, preferredTimescale: 600),
+                            toleranceBefore: .zero, toleranceAfter: .zero
+                        ) { [weak self] _ in
+                            Task { @MainActor in
+                                guard let self, generation == self.playGeneration,
+                                      self.wantsPlay else { return }
+                                self.player.play()
+                            }
+                        }
+                    } else {
+                        self.player.play()
+                    }
+                case .failed:
+                    self.loading = false
+                    self.playing = false
+                    self.wantsPlay = false
+                    self.error = "播放失败：\(item.error?.localizedDescription ?? "取流失败")"
+                default:
+                    break
+                }
+            }
+        }
+        // 真正 playing（已出画）后：停转圈、套用户倍速；等待缓冲时转圈。
+        timeControlObservation = player.observe(
+            \.timeControlStatus, options: [.new]
+        ) { [weak self] player, _ in
+            Task { @MainActor in
+                guard let self, generation == self.playGeneration else { return }
+                switch player.timeControlStatus {
+                case .playing:
+                    self.hasStartedPlayback = true
+                    self.loading = false
+                    self.playing = true
+                    if abs(player.rate - self.rate) > 0.01 {
+                        player.rate = self.rate
+                    }
+                case .waitingToPlayAtSpecifiedRate:
+                    if self.wantsPlay { self.loading = true }
+                    self.playing = false
+                case .paused:
+                    self.playing = false
+                    if !self.wantsPlay { self.loading = false }
+                @unknown default:
+                    break
+                }
+            }
+        }
+    }
+
     func pause() {
+        wantsPlay = false
         player.pause()
         playing = false
-        onTick?(positionSec, durationSec)
+        loading = false
+        // 未出画就暂停别把续播进度清成 0。
+        if hasStartedPlayback { onTick?(positionSec, durationSec) }
     }
     func togglePlay() {
-        if player.timeControlStatus == .playing {
-            player.pause(); playing = false
-            onTick?(positionSec, durationSec)
+        if wantsPlay {
+            pause()
         } else {
-            player.play(); player.rate = rate; playing = true
+            wantsPlay = true
+            // 只 play() 不设 rate：缓冲不足时等缓冲，不让时钟空走；
+            // 倍速由 timeControlStatus 观察者在真正 playing 后套上。
+            if player.currentItem?.status == .readyToPlay {
+                loading = true
+                player.play()
+            } else {
+                loading = true
+            }
         }
     }
     func seek(to sec: Double) {
@@ -623,8 +710,13 @@ final class PlayerController: ObservableObject {
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 2), queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            self.position = self.positionSec
-            self.duration = self.durationSec
+            // 出画前进度钉在续播点：缓冲期时钟即使有抖动也不许进度先跑。
+            if self.hasStartedPlayback {
+                self.position = self.positionSec
+            }
+            if self.durationSec > 0 {
+                self.duration = self.durationSec
+            }
             self.playing = self.player.timeControlStatus == .playing
             if Date().timeIntervalSince(lastSave) > 8, self.positionSec > 0 {
                 lastSave = Date()
@@ -643,8 +735,14 @@ final class PlayerController: ObservableObject {
     }
 
     func stop() {
-        onTick?(positionSec, durationSec)
+        playGeneration += 1
+        wantsPlay = false
+        if hasStartedPlayback { onTick?(positionSec, durationSec) }
         player.pause()
+        statusObservation?.invalidate()
+        statusObservation = nil
+        timeControlObservation?.invalidate()
+        timeControlObservation = nil
         if let timeObserver { player.removeTimeObserver(timeObserver) }
         timeObserver = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }

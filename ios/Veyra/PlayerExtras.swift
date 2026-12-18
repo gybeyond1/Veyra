@@ -1685,7 +1685,15 @@ final class BingePlayerBox: ObservableObject {
         return d.isFinite ? d : 0
     }
 
+    private var statusObservation: NSKeyValueObservation? = nil
+    private var playGeneration = 0
+
     func play(url: URL, resumeSec: Double) {
+        playGeneration += 1
+        let generation = playGeneration
+        // 与主播放器同口径：等 readyToPlay 再 seek+play()，就绪前不起播，
+        // 避免缓冲期时钟空走、画面后到与进度错位；绝不直接设 rate。
+        player.automaticallyWaitsToMinimizeStalling = true
         let item = AVPlayerItem(asset: AVURLAsset(url: url))
         player.replaceCurrentItem(with: item)
         if let endObserver {
@@ -1696,10 +1704,26 @@ final class BingePlayerBox: ObservableObject {
         ) { [weak self] _ in
             self?.onEnded?()
         }
-        if resumeSec > 3 {
-            player.seek(to: CMTime(seconds: resumeSec, preferredTimescale: 600))
+        statusObservation?.invalidate()
+        statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
+            Task { @MainActor in
+                guard let self, generation == self.playGeneration,
+                      item.status == .readyToPlay else { return }
+                if resumeSec > 3 {
+                    self.player.seek(
+                        to: CMTime(seconds: resumeSec, preferredTimescale: 600),
+                        toleranceBefore: .zero, toleranceAfter: .zero
+                    ) { [weak self] _ in
+                        Task { @MainActor in
+                            guard let self, generation == self.playGeneration else { return }
+                            self.player.play()
+                        }
+                    }
+                } else {
+                    self.player.play()
+                }
+            }
         }
-        player.play()
     }
 
     func stop() {
