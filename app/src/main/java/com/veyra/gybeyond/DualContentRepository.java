@@ -29,6 +29,7 @@ final class DualContentRepository {
     // 端侧实现：黄果旧版 / 黄果 AI / 帝果 / 剧果 能在手机上自己解析
     private final LocalSiteRepository local;
     private final HongguoRepository hongguo;
+    private final Context context;
 
     private interface Fetcher {
         JSONObject run() throws Exception;
@@ -39,6 +40,7 @@ final class DualContentRepository {
     }
 
     DualContentRepository(Context context, String source, SiteProfile profile) {
+        this.context = context.getApplicationContext();
         this.source = source;
         mode = ContentMode.get(context);
         String site = PrivateSite.get(context);
@@ -47,6 +49,10 @@ final class DualContentRepository {
         remote = new BackendSiteRepository(context, site);
         hongguo = new HongguoRepository();
         com.hongguotv.core.RelayPlayback.setProxyBaseUrl(ServerConfig.get(context));
+        // 仅代理模式端侧取数也要经代理；直连/转发恢复系统栈
+        com.veyra.gybeyond.localsrc.Net.setProxy(
+                ProxySettings.mode(context) == ProxySettings.MODE_PROXY
+                        ? ProxySettings.address(context) : "");
     }
 
     private boolean privateMode() {
@@ -65,8 +71,17 @@ final class DualContentRepository {
         return "dsd".equals(siteId);
     }
 
-    /** 列表类：手机直连优先，端侧失败再走后端。 */
+    /** 直连/代理模式：后端一个字节都不参与，失败即报错（后端关了也不许先撞它）。 */
+    private boolean localOnly() {
+        return ProxySettings.mode(context) != ProxySettings.MODE_BACKEND;
+    }
+
+    /** 列表类：手机直连优先，端侧失败再走后端（直连/代理模式只走端侧）。 */
     private JSONObject preferLocal(Fetcher localCall, Fetcher remoteCall) throws Exception {
+        if (localOnly()) {
+            if (local == null) throw new IllegalStateException("这个源还没有端侧直连实现");
+            return localCall.run();
+        }
         if (local != null) {
             try {
                 return localCall.run();
@@ -77,8 +92,12 @@ final class DualContentRepository {
         return remoteCall.run();
     }
 
-    /** 播放：后端网关优先（与 WebUI 同一条链路），后端不可达才退回端侧。 */
+    /** 播放：后端转发模式后端优先；直连/代理模式只走端侧取流+本机网关。 */
     private JSONObject preferBackend(Fetcher remoteCall, Fetcher localCall) throws Exception {
+        if (localOnly()) {
+            if (local == null) throw new IllegalStateException("这个源还没有端侧直连实现");
+            return localCall.run();
+        }
         try {
             return remoteCall.run();
         } catch (Exception error) {
@@ -132,6 +151,11 @@ final class DualContentRepository {
 
     String coverData(String url) throws Exception {
         if (!privateMode()) return hongguo.coverData(url);
+        /* 直连/代理模式封面只在本机取+解密，后端关了也不许先撞它等超时。 */
+        if (localOnly()) {
+            if (local == null) throw new IllegalStateException("封面下载失败");
+            return local.coverData(url);
+        }
         /* 帝果这类纯图源：手机直连优先，省掉「后端中转」那一整圈（详见 coverDirectFirst）。 */
         if (coverDirectFirst() && local != null) {
             try { return local.coverData(url, 5000); }

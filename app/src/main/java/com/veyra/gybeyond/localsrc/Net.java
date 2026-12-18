@@ -61,6 +61,31 @@ public final class Net {
 
     private static volatile OkHttpClient plain;
     private static volatile OkHttpClient relaxed;
+    private static volatile java.net.Proxy explicitProxy;
+
+    /** 仅代理模式：端侧取数经配置的代理出去；传空恢复系统栈（直连/后端转发）。 */
+    public static void setProxy(String address) {
+        java.net.Proxy parsed = null;
+        String value = address == null ? "" : address.trim();
+        if (!value.isEmpty()) {
+            try {
+                String hostPort = value.replaceFirst("(?i)^[a-z0-9]+://", "");
+                int slash = hostPort.indexOf('/');
+                if (slash >= 0) hostPort = hostPort.substring(0, slash);
+                int colon = hostPort.lastIndexOf(':');
+                String host = colon > 0 ? hostPort.substring(0, colon) : hostPort;
+                int port = colon > 0 ? Integer.parseInt(hostPort.substring(colon + 1)) : 80;
+                if (!host.isEmpty() && port > 0) {
+                    parsed = new java.net.Proxy(java.net.Proxy.Type.HTTP,
+                            new java.net.InetSocketAddress(host, port));
+                }
+            } catch (Exception ignored) { parsed = null; }
+        }
+        if (parsed == explicitProxy) return;
+        explicitProxy = parsed;
+        plain = null;
+        relaxed = null;
+    }
 
     private Net() { }
 
@@ -83,7 +108,9 @@ public final class Net {
      * 清单能过、子清单直接 403 AccessDenied。同样的 cookie 用 HTTP/1.1 发就正常。
      */
     private static OkHttpClient.Builder baseBuilder() {
-        return new OkHttpClient.Builder()
+        OkHttpClient.Builder builder = new OkHttpClient.Builder();
+        if (explicitProxy != null) builder.proxy(explicitProxy);
+        return builder
                 .protocols(java.util.Collections.singletonList(okhttp3.Protocol.HTTP_1_1))
                 .connectTimeout(12, java.util.concurrent.TimeUnit.SECONDS)
                 .readTimeout(20, java.util.concurrent.TimeUnit.SECONDS)

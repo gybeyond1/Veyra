@@ -140,7 +140,9 @@ final class LocalSiteRepository {
         LocalPlaybackGateway gateway = LocalPlaybackGateway.get(context);
         if (gateway != null) {
             try {
-                String local = key == null ? gateway.open(origin, headers) : gateway.open(origin, headers, key);
+                String proxy = ProxySettings.mode(context) == ProxySettings.MODE_PROXY
+                        ? ProxySettings.address(context) : "";
+                String local = gateway.open(origin, headers, key, proxy);
                 result.put("source", local).put("localGateway", true).put("origin", origin);
             } catch (Exception error) {
                 android.util.Log.w("VeyraLocalSite", "网关接管失败，回退直连: " + error.getMessage());
@@ -214,12 +216,16 @@ final class LocalSiteRepository {
                 long left = deadline - System.currentTimeMillis();
                 if (left < 800) break;
                 fetched = com.veyra.gybeyond.localsrc.Net.peek(candidate, null, (int) Math.min(left, 12000), 8L << 20, true);
+                // 黄果旧版/AI 封面是密文/乱码头：本机解密补头（与桌面 decryptHuangguoCover 同逻辑），
+                // 以前只认魔数、解不了就抛，关后端时封面全灰。
+                if (fetched != null) fetched = ImageBytes.decryptCover(fetched);
                 /*
                  * 黄果旧版的图床会把 JPEG 的头部几十上百字节换成乱码（服务端有专门的补头逻辑）。
                  * 端侧直连拿到这种字节时别再往上交：交给 <img> 只会是一块灰，
                  * 抛出去让上层改走服务端（那边会解/补），或者由前端显示占位。
                  */
                 if (fetched != null && fetched.length >= 64 && !ImageBytes.mimeOf(fetched).isEmpty()) break;
+                // 解密后仍不是图才试下一个域名
                 fetched = null;
             }
             if (fetched == null) throw new IllegalStateException("封面下载失败");

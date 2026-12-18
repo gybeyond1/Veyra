@@ -90,6 +90,19 @@ final class LocalPlaybackGateway {
     }
 
     /** 把设置里的代理地址（host:port 或 http://host:port）解析成 HTTP 代理；空/非法返回 null。 */
+    /** 系统代理（WiFi HTTP 代理等）；没有就直连。直连模式的取流必须跟列表同一出口。 */
+    private static Proxy systemProxy(URL url) {
+        try {
+            java.net.ProxySelector selector = java.net.ProxySelector.getDefault();
+            if (selector != null) {
+                for (Proxy proxy : selector.select(url.toURI())) {
+                    if (proxy != null && proxy.type() != Proxy.Type.DIRECT) return proxy;
+                }
+            }
+        } catch (Exception ignored) { }
+        return Proxy.NO_PROXY;
+    }
+
     private static Proxy parseProxy(String address) {
         if (address == null || address.trim().isEmpty()) return null;
         String value = address.trim();
@@ -314,11 +327,12 @@ final class LocalPlaybackGateway {
         HttpURLConnection conn = null;
         try {
             URL upstream = new URL(asset.address);
-            // 仅代理模式：清单/分片/密钥全部经本机显式指定的局域网代理出去；
-            // 仅直连模式：显式 NO_PROXY 直连。绝不传 null —— 那会继承系统 WiFi 代理，
-            // 把取流请求塞进用户的局域网代理导致超时（和播放器端同一个坑）。
+            // 仅代理模式：经显式指定的代理出去。仅直连模式：走系统网络栈 ——
+            // 系统 WiFi 代理 / VPN 就是用户翻墙的通道（ProxySettings 对直连的定义），
+            // 以前这里显式 NO_PROXY 把它绕开，列表（OkHttp 走系统代理）能加载、
+            // 剧果/帝果的境外 CDN 分片却被掐，表现为「有分集播不了」。
             conn = (HttpURLConnection) upstream.openConnection(
-                    session.proxy == null ? Proxy.NO_PROXY : session.proxy);
+                    session.proxy == null ? systemProxy(upstream) : session.proxy);
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(30000);
             conn.setInstanceFollowRedirects(true);

@@ -197,6 +197,7 @@ final class BackendSiteRepository {
                  */
                 bytes = account.getBytes("api/sources/" + site + "/cover?redirect=1&url=" + encoded);
             }
+            bytes = ImageBytes.decryptCover(bytes);
             String mime = ImageBytes.mimeOf(bytes);
             if (mime.isEmpty()) throw new IllegalStateException("封面不是可识别的图片");
             try (FileOutputStream output = new FileOutputStream(file)) {

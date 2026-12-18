@@ -29,6 +29,7 @@ public final class LocalSources {
             {"huangguoai", "黄果 AI", "AI 短剧 · 漫剧 · 热门榜", "AI 短剧"},
             {"dsd", "帝果", "帝果剧库 · 分类齐全", "短剧"},
             {"huangju", "剧果", "热门 · 最新 · 分类短剧", "短剧"},
+            {"jinguoduanju", "禁果短剧", "推荐 · 分类短剧 · 在线搜索", "短剧"},
     };
 
     public static boolean supports(String site) {
@@ -59,6 +60,7 @@ public final class LocalSources {
             case "huangguoai": return new HuangguoAi();
             case "dsd": return new Dsd();
             case "huangju": return new Huangju();
+            case "jinguoduanju": return new Jinguo();
             default: return null;
         }
     }
