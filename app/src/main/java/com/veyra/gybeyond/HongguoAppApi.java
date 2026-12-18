@@ -247,12 +247,6 @@ final class HongguoAppApi {
                 if (signed != null && !path.contains("video_detail")) return signed;
                 HongguoDirect.dropIdentity(); // 身份判死：换新身份重试，本地优先独立可用
             }
-            /* 两轮签名全空：落盘身份可能已被上游判死（还没到 7 天过期）。
-               网页详情现在只给 v1_ 预览令牌、本地分集全靠这条签名链，
-               这里不换身份重试，后端一关详情就只剩「立即预约」。换新身份再试一轮。 */
-            HongguoDirect.dropIdentityForRetry();
-            signed = postSigned(path, payload);
-            if (signed != null) return signed;
         } else {
             lastMode = "分集签名已关闭（链路检测里可开启）";
         }
