@@ -2745,11 +2745,11 @@ public final class PlayerActivity extends Activity {
 
     /** 手机端背景：竖屏视频、横屏视频全屏时纯黑，不用模糊背景；
      *  只有横屏视频竖屏状态（未全屏）保留详情页模糊背景垫上下空白。
-     *  Pad/TV 维持原样（模糊背景常显）。按视频本身横竖判，不按屏幕方向。 */
+     *  Pad 全屏横屏视频全黑、竖屏视频全屏保留模糊；TV 维持模糊常显。按视频本身横竖判，不按屏幕方向。 */
     private void updateBackdropVisibility() {
         if (backdrop == null) return;
         boolean phone = !padMode && !tvMode;
-        boolean blur = !phone || (videoLandscape && !fullscreenMode);
+        boolean blur = tvMode || (phone ? (videoLandscape && !fullscreenMode) : !(fullscreenMode && videoLandscape));
         backdrop.setVisibility(blur ? View.VISIBLE : View.GONE);
         if (backdropScrim != null) backdropScrim.setVisibility(blur ? View.VISIBLE : View.GONE);
         if (phone && root != null) root.setBackgroundColor(blur ? 0xFF171210 : Color.BLACK);
