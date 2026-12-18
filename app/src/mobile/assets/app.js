@@ -57,7 +57,9 @@ function coverSiteOf(cover) {
   return '';
 }
 function inCurrentSite(entry) {
-  if (!privateMode()) return true;
+  /* 公开模式只认没记私密 site 的记录：后端 library 是账号级全量返回，
+     以前公开一律 true，私密源的观看记录/收藏就串到公开我的页（反之靠 site 精确匹配已挡）。 */
+  if (!privateMode()) return !(entry && entry.site);
   const site = entry && entry.site;
   if (!site || site !== currentSiteId()) return false;
   const owner = coverSiteOf(entry.cover);
@@ -66,7 +68,7 @@ function inCurrentSite(entry) {
 /* 远端任务（NAS / 电脑 / 电视）：后端建任务时根本没记 site，一律不显示等于把整页清空。
    记了 site 的仍按当前源过滤；没记的只能照常显示（这些任务本来就不分源）。 */
 function inCurrentSiteRemote(entry) {
-  if (!privateMode()) return true;
+  if (!privateMode()) return !(entry && entry.site);
   const site = entry && entry.site;
   return !site || site === currentSiteId();
 }
@@ -4910,7 +4912,9 @@ async function goLibrary(tab = 'history', keepScroll = false, toTop = false) {
   if (!adopted) renderSkeleton();
   try {
     const library = await api('library'); if (token !== routeToken) return; state.library = library;
-    if (adopted) {
+    if (adopted && document.querySelectorAll('[data-library-tab]').length !== libraryTabs().length) {
+      renderLibrary();   // 缓存页分段数与当前源对不上（私密三格/公开四格）：整页重画，绝不将就
+    } else if (adopted) {
       // DOM 已落位，只补图片；但下载页的任务进度要实时，交给它自己刷列表
       try { hydrateImages(); } catch (ignore) { }
       if (state.libraryTab === 'downloads') renderLibraryDownloads();
@@ -5553,7 +5557,10 @@ const swipePageCache = new Map();
    真内容（标题/布局/列表都在），fresh 数据回来由各 go*() 覆盖——用户要的「最新数据持久化、
    新数据再覆盖」。图片 src 是 base64，绝不能落盘：存时去掉 src 只留 data-cover，落位后
    hydrateImages 走原生 cover 磁盘缓存补图。带 LRU + 单条体积上限，防 localStorage 超限。 */
-const SNAP_KEY = 'veyra.swipe.snap.v1';
+const SNAP_KEY = 'veyra.swipe.snap.v2';   // v2：key 带源命名空间，旧版无源快照整体作废（串台来源）
+/* 页面缓存/预取/快照一律按源隔离：切源虽 reload，localStorage 快照跨源存活，
+   key 不带源就会把私密源的「我的」页（四分段+私密数据）还原到公开源，反之亦然。 */
+const swipeNs = () => contentSource + ':' + (privateMode() ? currentSiteId() : '') + '|';
 const SNAP_MAX = 10;
 const SNAP_ITEM_MAX = 400000;
 let swipeSnapStore = null;
@@ -5611,6 +5618,7 @@ function swipeSnapNode(key) {
 function swipeSnapRestore() {
   const store = swipeSnapStoreGet();
   for (const key of Object.keys(store)) {
+    if (!key.startsWith(swipeNs())) continue;   // 只还原当前源的快照，别源的连缓存都不进
     if (swipePageCache.has(key)) continue;
     const node = swipeSnapNode(key);
     if (!node) continue;
@@ -5722,7 +5730,7 @@ async function swipePrefetchAll(force = false) {
     return;
   }
   prefetchDeferCount = 0;
-  const homeJob = ['home', async () => {
+  const homeJob = [swipeNs() + 'home', async () => {
     // 私密首页的数据是我们自己按「两个源站分类」拼的，本地快照就是它的缓存：
     // 不用再去问后端那个已经不再用于渲染的 /home（慢，而且形态对不上）
     if (privateMode()) {
@@ -5742,7 +5750,7 @@ async function swipePrefetchAll(force = false) {
   for (const tab of privateMode() ? [] : ['adult', 'ai']) {
     (categoryIds[tab] || []).forEach((id, index) => {
       categoryJobs.push([
-        'category:' + tab + ':' + index,
+        swipeNs() + 'category:' + tab + ':' + index,
         async () => {
           const cached = await api('cached', { key: `category:${id}:1` }).catch(() => null);
           const fresh = cached?.data || await withTimeout(api('category', { id, page: 1 }), 8000).catch(() => null);
@@ -5760,7 +5768,7 @@ async function swipePrefetchAll(force = false) {
   // “我的”三个子页都备一份：数据本来就在 state.library 里，纯本地渲染、不额外耗流量，
   // 这样左右切历史/收藏时落下就有真内容，不会再先闪一帧骨架。
   const libraryJobs = libraryTabs().map((tab, index) => [
-    'library:' + tab,
+    swipeNs() + 'library:' + tab,
     async () => {
       if (index === 0) return { library: await withTimeout(api('library'), 8000).catch(() => null) || state.library };
       if (index === 1) return { library: state.library };
@@ -5840,9 +5848,9 @@ function swipeSubTabs() {
 
 // 当前页缓存 key（提交时写入，滑动回来时命中）
 function swipeCacheKey() {
-  if (state.route === 'library') return 'library:' + state.libraryTab;
-  if (state.route === 'category') return 'category:' + state.tab + ':' + state.sub[state.tab];
-  return state.route;
+  if (state.route === 'library') return swipeNs() + 'library:' + state.libraryTab;
+  if (state.route === 'category') return swipeNs() + 'category:' + state.tab + ':' + state.sub[state.tab];
+  return swipeNs() + state.route;
 }
 
 function swipeSaveCurrent() {
@@ -5885,7 +5893,7 @@ function swipeBuildCached(key) {
 // key 形如 home / library:bookmarks / category:short:2
 function swipeBuildSkeleton(key) {
   const wrap = document.createElement('div');
-  if (String(key).indexOf('library:') === 0) {
+  if (String(key).indexOf('library:') >= 0) {
     const cards = Array.from({ length: 4 }, () => '<div class="skeleton sk-card"></div>').join('');
     wrap.innerHTML = '<div class="library-page swipe-skel" role="status" aria-label="正在加载内容"><div class="my-heading"><h1>我的</h1></div>'
       + '<div class="segmented library-tabs skeleton-tabs" role="tablist"><span class="skeleton skeleton-pill"></span><span class="skeleton skeleton-pill"></span><span class="skeleton skeleton-pill"></span><span class="skeleton skeleton-pill"></span></div>'
@@ -5930,7 +5938,7 @@ function swipeResolve(delta, targetPos = null) {
   const destPos = targetPos != null ? targetPos : pos + delta;
   if (sub.list.length > 1 && pos >= 0 && sub.list[destPos] !== undefined) {
     const next = sub.list[destPos];
-    const key = state.route === 'library' ? 'library:' + next : 'category:' + state.tab + ':' + next;
+    const key = swipeNs() + (state.route === 'library' ? 'library:' + next : 'category:' + state.tab + ':' + next);
     return {
       mode: 'inline',   // 页内子项：tab 栏与标题钉住，仅内容区平移
       key,              // 取消滑动时把预览节点（缓存本体）放回缓存用
@@ -5983,8 +5991,8 @@ function swipeResolve(delta, targetPos = null) {
     const tabs = libraryTabs();
     targetLib = delta < 0 ? tabs[tabs.length - 1] : tabs[0];
   }
-  const key = next === 'library' ? 'library:' + targetLib
-    : next === 'home' ? 'home' : 'category:' + next + ':' + targetSub;
+  const key = swipeNs() + (next === 'library' ? 'library:' + targetLib
+    : next === 'home' ? 'home' : 'category:' + next + ':' + targetSub);
   return {
     mode: 'page',       // 底栏页之间：整页平移
     key,
