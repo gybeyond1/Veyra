@@ -142,7 +142,6 @@ function refreshSettingsSections() {
   if (!document.getElementById('pop-settings')) return;
   var account = document.getElementById('set-account-body');
   if (account) account.innerHTML = accountBodyHtml();
-  initDevicesBody();
   initRemotesBody();
   initAboutBody();
 }
@@ -150,14 +149,12 @@ function refreshSettingsSummaries() { refreshSettingsSections(); }
 function openSettings() {
   openPop('settings', popHead('设置', '改动即时保存')
     + settingsSection('account', '账号管理', '切源在首页顶栏源标签，不用进设置', accountBodyHtml())
-    + settingsSection('devices', '设备管理', '同账号设备：改名或移除', devicesBodyHtml())
     + settingsSection('link', '取址方式', '播放地址从哪里来', linkBodyHtml())
     + settingsSection('content', '内容与网络', '只填代理地址；切源在首页顶栏', contentBodyHtml())
     + settingsSection('remotes', '远程服务器', 'SMB / WebDAV / FTP，下载成品可自动上传', remotesBodyHtml())
     + settingsSection('appearance', '外观', '主题、玻璃与动效', appearanceBodyHtml())
-    + settingsSection('about', '关于 Veyra', '版本、更新与日志', aboutBodyHtml()),
+    + settingsSection('about', '关于 Veyra', '版本与更新', aboutBodyHtml()),
     { wide: true, className: 'pop-settings-long' });
-  initDevicesBody();
   initLinkBody();
   initContentBody();
   initRemotesBody();
@@ -229,10 +226,7 @@ function linkBodyHtml() {
           + '" data-link-quality="' + o[0] + '" role="radio" aria-checked="' + (o[0] === 0) + '">' + o[1] + '</button>';
       }).join('')
     + '</div></div>'
-    + '<div class="settings-row"><div><strong>链路检测</strong>'
-    + '<small>逐段测试详情、本地取址、后端取址与流媒体连通性。</small></div>'
-    + '<button type="button" class="dl-btn" data-link-diag="1">开始检测</button></div>'
-    + '<div id="link-diag-result"></div>';
+    ;
 }
 function initLinkBody() {
   api('get-link-route').then(function (route) {
@@ -550,16 +544,13 @@ function aboutBodyHtml() {
     + '<div class="settings-entry static"><span class="settings-entry-main"><strong>版本</strong><small data-about-version>读取中…</small></span></div>'
     + '<button type="button" class="settings-entry" data-check-update="1"><span class="settings-entry-main"><strong>检查更新</strong><small>整包更新</small></span><span class="settings-chevron">›</span></button>'
     + '<button type="button" class="settings-entry" data-about-github="1"><span class="settings-entry-main"><strong>项目地址</strong><small>github.com/gybeyond1/Veyra</small></span><span class="settings-chevron">›</span></button>'
-    + '<button type="button" class="settings-entry" data-clear-cache="1"><span class="settings-entry-main"><strong>清理内容缓存</strong><small>封面与列表缓存</small></span><span class="settings-chevron">›</span></button>'
-    + '<button type="button" class="settings-entry" data-crash-log="1"><span class="settings-entry-main"><strong>崩溃日志</strong><small>查看并复制最近一次</small></span><span class="settings-chevron">›</span></button>'
-    + '<div class="settings-inline" id="set-crash-slot" hidden></div>'
     + '</div>'
     + '<p class="pop-note">Veyra 以 GPL-3.0 发布。Pad 版与手机版共用后端与账号，片单、历史、下载任务云端同步。</p>';
 }
 function initAboutBody() {
   api('app-version').then(function (info) {
     var el = document.querySelector('[data-about-version]');
-    if (el && info) el.textContent = 'v' + (info.version || '') + '（' + (info.code || '') + '）';
+    if (el && info) el.textContent = 'v' + (typeof info === 'string' ? info : (info.version || ''));
   }).catch(function () { });
 }
 function openCrashLogPop() {
