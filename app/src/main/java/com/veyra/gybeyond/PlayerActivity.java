@@ -731,14 +731,14 @@ public final class PlayerActivity extends Activity {
 
     /**
      * 上下滑切集时 incoming 的位移映射（切集判定/阈值不变，只改预览怎么走）：
-     * 起点紧贴当前集边缘——预览内容边缘与当前视频窗口边缘重合，刚开始滑就露头，
-     * 中间不留整屏偏移造成的背景间隔；跟手移动，但预览内容顶边（下一集）/
-     * 底边（上一集）升到 root 中点（手机即屏幕中点，Pad 为舞台中点）后钳制停住，
+     * 起点在屏幕外——下一集预览内容顶边贴 root 底边（手机即屏幕底部，Pad 为舞台底部），
+     * 刚开始滑就从底部露头上升，绝不与当前视频窗口拼接；上一集对称从顶部进入。
+     * 跟手移动，但预览内容顶边（下一集）/底边（上一集）升到 root 中点后钳制停住，
      * 手再往下滑预览也不再继续移。松手过原阈值照旧吸附切集动画到 0。
      */
     private float incomingDragTranslation(int direction, float drag) {
         float contentH = incomingContentHeight();
-        float rest = (videoWindowHeight() + contentH) / 2f;
+        float rest = (root.getHeight() + contentH) / 2f;
         float translation = (direction > 0 ? rest : -rest) + drag;
         float clamp = contentH / 2f;
         return direction > 0 ? Math.max(translation, clamp) : Math.min(translation, -clamp);
