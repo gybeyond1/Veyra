@@ -160,6 +160,9 @@ public final class PlayerActivity extends Activity {
     private ImageView backdrop;
     private View backdropScrim;
     private ImageView incoming;
+    /* 切集动画结束时 incoming 的首帧/海报转交 poster 占位：后台静默加载，
+       首帧到之前就显示这张图，不再闪骨架屏和黄色加载圈。 */
+    private boolean posterPlaceholder;
     private ProgressBar loading;
     private TextView title;
     private TextView episodeText;
@@ -502,7 +505,8 @@ public final class PlayerActivity extends Activity {
                 showActiveFrame();
             } else {
                 skeleton.setVisibility(View.VISIBLE);
-                loading.setVisibility(View.VISIBLE);
+                loadPoster(currentItem, poster);
+                showLoading();
             }
             // 上一集刚好播完就退出的话，回来从头开始，别停在 ENDED 不动
             if (player.getPlaybackState() == Player.STATE_ENDED) {
@@ -542,13 +546,13 @@ public final class PlayerActivity extends Activity {
                 if (engine != player || currentSource == null || destroyed) return;
                 if (state == Player.STATE_READY) {
                     if (seasonEnded) { seasonEnded=false; hideSequelEnd(); }
-                    if (activeFirstFrame) loading.setVisibility(View.GONE);
+                    if (hasVisibleFrame()) loading.setVisibility(View.GONE);
                     message.setVisibility(View.GONE);
                     maybePrepareNext();
                 } else if (state == Player.STATE_BUFFERING) {
                     /* 连播那一下会短暂 BUFFERING，此时弹加载圈等于每集闪一次 */
                     if (SystemClock.elapsedRealtime() > suppressLoadingUntil) {
-                        loading.setVisibility(View.VISIBLE);
+                        showLoading();
                     }
                     // 这里原来会 cancelPrefetch()：主播放器稍一卡顿，刚预取好的下一集就被丢掉，
                     // 切集时只能从头重新拉，表现就是「切下一集要等很久」。standby 自己有
@@ -611,7 +615,7 @@ public final class PlayerActivity extends Activity {
                    不用用户自己去按菜单键。 */
                 if (isCodecFailure(error) && PlaybackDecoders.mode(PlayerActivity.this) == PlaybackDecoders.MODE_AUTO) {
                     PlaybackDecoders.setMode(PlayerActivity.this, PlaybackDecoders.MODE_SOFT);
-                    loading.setVisibility(View.VISIBLE);
+                    showLoading();
                     message.setVisibility(View.GONE);
                     Toast.makeText(PlayerActivity.this, "解码失败，已切到兼容（软解）重试", Toast.LENGTH_SHORT).show();
                     try { saveProgress(false); } catch (Throwable ignored) { }
@@ -624,7 +628,7 @@ public final class PlayerActivity extends Activity {
                     int attempt = ++sourceRetryCount;
                     int token = loadToken;
                     long position = engine.getCurrentPosition();
-                    loading.setVisibility(View.VISIBLE);
+                    showLoading();
                     message.setVisibility(View.GONE);
                     handler.postDelayed(() -> {
                         if (token != loadToken || engine != player || destroyed || isFinishing()) return;
@@ -684,9 +688,60 @@ public final class PlayerActivity extends Activity {
     private void showActiveFrame() {
         scheduleBlackBarDetect();
         poster.setVisibility(View.GONE);
+        posterPlaceholder = false;
+        poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
         skeleton.setVisibility(View.GONE);
         loading.setVisibility(View.GONE);
         sourceRetryCount = 0;
+    }
+
+    /** 画面上已经有东西可看（首帧 / 海报 / 切集预览帧）时不许再弹黄色加载圈：
+        后台静默加载，好了直接播。什么都还没有（首次打开）才显示。 */
+    private boolean hasVisibleFrame() {
+        return activeFirstFrame
+                || (poster != null && poster.getVisibility() == View.VISIBLE
+                        && poster.getDrawable() != null)
+                || (incoming != null && incoming.getVisibility() == View.VISIBLE
+                        && incoming.getDrawable() != null);
+    }
+
+    private void showLoading() {
+        loading.setVisibility(hasVisibleFrame() ? View.GONE : View.VISIBLE);
+    }
+
+    /** 当前视频窗口的实际显示高度（FIT + 裁黑边后的真实画面，与 layoutControls 同公式）。
+        Pad 时 root 是融合舞台，取的也是舞台内的窗口高。 */
+    private float videoWindowHeight() {
+        if (root == null || root.getWidth() <= 0 || root.getHeight() <= 0) return 1f;
+        float aspect = Math.max(0.2f, Math.min(5f, fusionAspect));
+        return Math.max(1f, Math.min(root.getHeight(), root.getWidth() / aspect));
+    }
+
+    /** incoming 预览图内容在 root 内的实际显示高度：首帧图 FIT_CENTER 按图比例，
+        海报图 CENTER_CROP 铺满整高；图还没到时按当前视频窗口高估。 */
+    private float incomingContentHeight() {
+        if (root == null || root.getHeight() <= 0) return 1f;
+        android.graphics.drawable.Drawable drawable = incoming == null ? null : incoming.getDrawable();
+        if (drawable == null || drawable.getIntrinsicWidth() <= 0
+                || drawable.getIntrinsicHeight() <= 0) return videoWindowHeight();
+        if (incoming.getScaleType() == ImageView.ScaleType.CENTER_CROP) return root.getHeight();
+        float imageAspect = drawable.getIntrinsicWidth() / (float) drawable.getIntrinsicHeight();
+        return Math.max(1f, Math.min(root.getHeight(), root.getWidth() / Math.max(0.2f, imageAspect)));
+    }
+
+    /**
+     * 上下滑切集时 incoming 的位移映射（切集判定/阈值不变，只改预览怎么走）：
+     * 起点紧贴当前集边缘——预览内容边缘与当前视频窗口边缘重合，刚开始滑就露头，
+     * 中间不留整屏偏移造成的背景间隔；跟手移动，但预览内容顶边（下一集）/
+     * 底边（上一集）升到 root 中点（手机即屏幕中点，Pad 为舞台中点）后钳制停住，
+     * 手再往下滑预览也不再继续移。松手过原阈值照旧吸附切集动画到 0。
+     */
+    private float incomingDragTranslation(int direction, float drag) {
+        float contentH = incomingContentHeight();
+        float rest = (videoWindowHeight() + contentH) / 2f;
+        float translation = (direction > 0 ? rest : -rest) + drag;
+        float clamp = contentH / 2f;
+        return direction > 0 ? Math.max(translation, clamp) : Math.min(translation, -clamp);
     }
 
     private int dp(float value) { return (int) (value * getResources().getDisplayMetrics().density + 0.5f); }
@@ -1801,9 +1856,15 @@ public final class PlayerActivity extends Activity {
         Bitmap cached;
         synchronized (posterCache) { cached = posterCache.get(url); }
         if (cached != null) {
-            target.setImageBitmap(cached);
             if (target == poster) setBackdrop(cached);
-            if (target == poster && !activeFirstFrame) { target.setVisibility(View.VISIBLE); skeleton.setVisibility(View.GONE); }
+            if (target == poster && posterPlaceholder && !activeFirstFrame) {
+                /* 切集占位帧还在显示：封面只更新模糊背景，不顶掉首帧图 */
+                skeleton.setVisibility(View.GONE);
+                loading.setVisibility(View.GONE);
+                return;
+            }
+            target.setImageBitmap(cached);
+            if (target == poster && !activeFirstFrame) { target.setVisibility(View.VISIBLE); skeleton.setVisibility(View.GONE); loading.setVisibility(View.GONE); }
             return;
         }
         worker.execute(() -> {
@@ -1815,9 +1876,14 @@ public final class PlayerActivity extends Activity {
                 synchronized (posterCache) { posterCache.put(url, bitmap); }
                 runOnUiThread(() -> {
                     if (!destroyed && !isFinishing() && url.equals(target.getTag())) {
-                        target.setImageBitmap(bitmap);
                         if (target == poster) setBackdrop(bitmap);
-                        if (target == poster && !activeFirstFrame) { target.setVisibility(View.VISIBLE); skeleton.setVisibility(View.GONE); }
+                        if (target == poster && posterPlaceholder && !activeFirstFrame) {
+                            skeleton.setVisibility(View.GONE);
+                            loading.setVisibility(View.GONE);
+                            return;
+                        }
+                        target.setImageBitmap(bitmap);
+                        if (target == poster && !activeFirstFrame) { target.setVisibility(View.VISIBLE); skeleton.setVisibility(View.GONE); loading.setVisibility(View.GONE); }
                     }
                 });
             } catch (Exception ignored) { }
@@ -2042,15 +2108,26 @@ public final class PlayerActivity extends Activity {
            做不到无缝（standby 没就绪）就退回原来的加载表现。 */
         boolean seamless = seamlessNext && reuse;
         seamlessNext = false;
+        /* 切集动画转交的预览帧还占着 poster：保留它静默加载，不闪骨架/加载圈。
+           注意 activeFirstFrame 在下面才清零，这里判占位只看图本身。 */
+        boolean keepPlaceholder = posterPlaceholder && poster.getDrawable() != null
+                && poster.getVisibility() == View.VISIBLE;
         if (!seamless) {
             player.pause();
             seekBar.setProgress(0);
             updateMiniProgress(0, 1);
             timeText.setText("0:00 / 0:00");
-            skeleton.setVisibility(View.VISIBLE);
-            poster.setVisibility(View.INVISIBLE);
-            poster.setImageDrawable(null);
-            loading.setVisibility(View.VISIBLE);
+            if (keepPlaceholder) {
+                skeleton.setVisibility(View.GONE);
+                loading.setVisibility(View.GONE);
+            } else {
+                posterPlaceholder = false;
+                poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                skeleton.setVisibility(View.VISIBLE);
+                poster.setVisibility(View.INVISIBLE);
+                poster.setImageDrawable(null);
+                loading.setVisibility(View.VISIBLE);
+            }
             centerToggle.setVisibility(View.GONE);
             message.setVisibility(View.GONE);
         }
@@ -2141,7 +2218,7 @@ public final class PlayerActivity extends Activity {
                     if (token != loadToken || destroyed || isFinishing()) return;
                     if (flaky && sourceAutoRetry < 2) {
                         int attempt = ++sourceAutoRetry;
-                        loading.setVisibility(View.VISIBLE);
+                        showLoading();
                         message.setVisibility(View.GONE);
                         handler.postDelayed(() -> {
                             if (token != loadToken || destroyed || isFinishing()) return;
@@ -2380,6 +2457,18 @@ public final class PlayerActivity extends Activity {
         currentEpisode = selection.episode;
         mediaLayer.setTranslationY(0);
         incoming.setTranslationY(0);
+        if (incoming.getVisibility() == View.VISIBLE && incoming.getDrawable() != null) {
+            /* 预览帧原样转交 poster 占位（同缩放方式、同居中位置，画面不跳）：
+               下一集后台静默加载，首帧出来直接换上，全程不显加载圈/骨架。 */
+            poster.setScaleType(incoming.getScaleType());
+            poster.setImageDrawable(incoming.getDrawable());
+            poster.setVisibility(View.VISIBLE);
+            posterPlaceholder = true;
+            skeleton.setVisibility(View.GONE);
+            loading.setVisibility(View.GONE);
+        } else {
+            posterPlaceholder = false;
+        }
         incoming.setVisibility(View.GONE);
         incoming.setImageDrawable(null);
         loadSelection();
@@ -2391,7 +2480,7 @@ public final class PlayerActivity extends Activity {
         switching = true;
         int height = Math.max(1, root.getHeight());
         showIncoming(selection, direction);
-        incoming.setTranslationY(direction > 0 ? height : -height);
+        incoming.setTranslationY(incomingDragTranslation(direction, 0));
         player.pause();
         mediaLayer.animate().translationY(direction > 0 ? -height : height).setDuration(290).start();
         incoming.animate().translationY(0).setDuration(290).withEndAction(() -> switchTo(selection)).start();
@@ -2477,7 +2566,7 @@ public final class PlayerActivity extends Activity {
                 if (candidate != null) {
                     if (incoming.getVisibility() != View.VISIBLE || incomingDirection != direction)
                         showIncoming(candidate, direction);
-                    incoming.setTranslationY((direction > 0 ? root.getHeight() : -root.getHeight()) + dragY);
+                    incoming.setTranslationY(incomingDragTranslation(direction, dragY));
                 } else incoming.setVisibility(View.GONE);
                 return true;
             case MotionEvent.ACTION_UP:
@@ -2530,7 +2619,7 @@ public final class PlayerActivity extends Activity {
                     incoming.animate().translationY(0).setDuration(260).withEndAction(() -> switchTo(next)).start();
                 } else {
                     mediaLayer.animate().translationY(0).setDuration(220).start();
-                    incoming.animate().translationY(moveDirection > 0 ? root.getHeight() : -root.getHeight())
+                    incoming.animate().translationY(incomingDragTranslation(moveDirection, 0))
                             .setDuration(220).withEndAction(() -> incoming.setVisibility(View.GONE)).start();
                     if (!cancelled && Math.abs(dragY) > dp(76) && next == null)
                         toast(moveDirection > 0 ? "已经是最后一集" : "已经是第一集");
