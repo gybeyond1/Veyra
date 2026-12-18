@@ -240,8 +240,13 @@ final class HongguoAppApi {
     private JSONObject post(String path, JSONObject body) {
         byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
         if (detailSign == DETAIL_SIGN_ON) {
-            JSONObject signed = postSigned(path, payload);
-            if (signed != null) return signed;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                JSONObject signed = postSigned(path, payload);
+                if (signed != null && signed.optJSONObject("data") != null
+                        && signed.optJSONObject("data").optJSONObject("video_data") != null) return signed;
+                if (signed != null && !path.contains("video_detail")) return signed;
+                HongguoDirect.dropIdentity(); // 身份判死：换新身份重试，本地优先独立可用
+            }
             /* 两轮签名全空：落盘身份可能已被上游判死（还没到 7 天过期）。
                网页详情现在只给 v1_ 预览令牌、本地分集全靠这条签名链，
                这里不换身份重试，后端一关详情就只剩「立即预约」。换新身份再试一轮。 */

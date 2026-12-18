@@ -217,7 +217,7 @@ final class HongguoDirect {
     }
 
     /** 设备被明确拒绝时才调用：清掉持久身份，下一轮重新注册。 */
-    private static synchronized void dropIdentity() {
+    static synchronized void dropIdentity() {
         cached = null;
         cachedAt = 0L;
         if (appContext == null) return;
