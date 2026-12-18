@@ -193,7 +193,7 @@ var (
 
 var (
 	updTagRE       = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
-	updFileRE      = regexp.MustCompile(`^Veyra(?:-TV(?:-Legacy)?|-Desktop|-Pad|-Linux|-iOS)?-\d+\.\d+\.\d+(?:-arm64)?\.(?:apk|exe|AppImage|ipa)$`)
+	updFileRE      = regexp.MustCompile(`^Veyra(?:-TV(?:-Legacy)?|-Desktop|-Pad|-Linux|-iOS)?-\d+\.\d+\.\d+(?:-arm64)?\.(?:apk|exe|AppImage|deb|ipa)$`)
 	updLocalNameRE = regexp.MustCompile(`^Veyra(?:-TV(?:-Legacy)?|-Desktop|-Pad|-Linux|-iOS)?-(\d+\.\d+\.\d+)(?:-arm64)?\.(?:apk|exe|AppImage|ipa)$`)
 	updLegacyRE    = regexp.MustCompile(`(?i)tv[-_.]?legacy`)
 	updPadRE       = regexp.MustCompile(`(?i)(^|[-_.])pad([-_.]|$)`)
@@ -312,6 +312,16 @@ func updFileName(ch, v string) string {
 		return "Veyra-" + v + ".apk"
 	}
 }
+
+// updDebName Linux 渠道的 deb 附件名（与 AppImage 同目录同批拉取）。
+func updDebName(ch, v string) string {
+	if ch == "linux-arm64" {
+		return "Veyra-Linux-" + v + "-arm64.deb"
+	}
+	return "Veyra-Linux-" + v + ".deb"
+}
+
+func updIsLinux(ch string) bool { return ch == "linux" || ch == "linux-arm64" }
 
 // updMatchesChannel 资产名是否属于某渠道（tv/legacy/pad/arm64 双向隔离，与原版同规则）。
 func updMatchesChannel(ch, name string) bool {
@@ -941,13 +951,37 @@ func updProgressTicker(doneOf func() int64, roundOf func() int) chan struct{} {
 }
 
 // updFetchChannel 把某渠道的包拉到本地（原版 fetchChannel）。
+// Linux 渠道 AppImage 与 deb 都拉（同目录），清单条目仍记 AppImage。
 func updFetchChannel(ch, version, tag string, assets []updAsset, quick *updQuick) (updChannelEntry, error) {
+	entry, err := updFetchChannelFile(ch, version, tag, assets, quick, updFileName(ch, version))
+	if err != nil || !updIsLinux(ch) {
+		return entry, err
+	}
+	deb := updDebName(ch, version)
+	if len(assets) > 0 {
+		found := false
+		for _, a := range assets {
+			if a.Name == deb {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return entry, nil // 该版没发 deb，不拖垮渠道
+		}
+	}
+	if _, err := updFetchChannelFile(ch, version, tag, assets, quick, deb); err != nil {
+		return entry, fmt.Errorf("%s deb 拉取失败：%w", ch, err)
+	}
+	return entry, nil
+}
+
+func updFetchChannelFile(ch, version, tag string, assets []updAsset, quick *updQuick, name string) (updChannelEntry, error) {
 	empty := updChannelEntry{}
 	dir := updChannelDir(ch)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return empty, err
 	}
-	name := updFileName(ch, version)
 	apk := filepath.Join(dir, name)
 	if st, err := os.Stat(apk); err == nil && st.Size() > 0 {
 		return updChannelEntry{File: name, Size: st.Size(), Sha256: updFileSHA256(apk)}, nil
@@ -959,7 +993,17 @@ func updFetchChannel(ch, version, tag string, assets []updAsset, quick *updQuick
 	// 附件名以 API 为准（万一某次发布改了名）；API 没给就按约定拼。
 	assetName := name
 	expectSha := ""
-	if hit := updPickAsset(ch, version, assets); hit != nil {
+	hit := updPickAsset(ch, version, assets)
+	if name != updFileName(ch, version) {
+		hit = nil
+		for i := range assets {
+			if assets[i].Name == name {
+				hit = &assets[i]
+				break
+			}
+		}
+	}
+	if hit != nil {
 		assetName = hit.Name
 		expectSha = updDigest(hit.Digest)
 	}
@@ -1165,12 +1209,14 @@ func updFetchChannel(ch, version, tag string, assets []updAsset, quick *updQuick
 	}
 	// 文件头校验：APK/IPA 是 zip（PK），Windows 是 PE（MZ），Linux AppImage 是 ELF。
 	// 反代维护页 / 404 页都过不了这一关。
-	isLinux := ch == "linux" || ch == "linux-arm64"
+	isLinux := updIsLinux(ch)
 	magic := []byte{0x50, 0x4b}
 	kind := "APK"
 	switch {
 	case ch == "desktop":
 		magic, kind = []byte{0x4d, 0x5a}, "EXE"
+	case isLinux && strings.HasSuffix(name, ".deb"):
+		magic, kind = []byte("!<arch>\n"), "DEB"
 	case isLinux:
 		magic, kind = []byte{0x7f, 0x45, 0x4c, 0x46}, "AppImage(ELF)"
 	case ch == "ios":
@@ -1221,9 +1267,16 @@ func updPrune() {
 			}
 		}
 		sort.Slice(pkgs, func(i, j int) bool { return updCompare(pkgs[i].version, pkgs[j].version) > 0 })
-		if len(pkgs) > keep {
-			for _, stale := range pkgs[keep:] {
-				_ = os.Remove(filepath.Join(dir, stale.name))
+		// 按版本组保留（Linux 同版 AppImage+deb 是两个文件，不能按文件数清掉一个）。
+		seen := map[string]bool{}
+		kept := 0
+		for _, pkg := range pkgs {
+			if !seen[pkg.version] {
+				seen[pkg.version] = true
+				kept++
+			}
+			if kept > keep {
+				_ = os.Remove(filepath.Join(dir, pkg.name))
 			}
 		}
 	}
@@ -1392,7 +1445,11 @@ func updRunPoll() {
 				continue // 管理员关掉的渠道不拉包
 			}
 			// 已经在盘上（含手动投递）就不重复下。
-			if local := updFirstLocal(ch); local != nil && updCompare(local.Version, info.Version) == 0 {
+			if local := updFirstLocal(ch); local != nil && updCompare(local.Version, info.Version) == 0 &&
+				(!updIsLinux(ch) || func() bool {
+					st, err := os.Stat(filepath.Join(updChannelDir(ch), updDebName(ch, info.Version)))
+					return err == nil && st.Size() > 0
+				}()) {
 				manifest.Channels[ch] = updChannelEntry{
 					File: local.File, Size: local.Size,
 					Sha256: updFileSHA256(filepath.Join(updChannelDir(ch), local.File)),
@@ -1964,8 +2021,17 @@ func handleClientDownload(c *Ctx) {
 		return
 	}
 
-	// ① 优先：清单里该渠道的最新版本地包（deb 不在更新清单里，走资产缓存）。
-	if format != "deb" {
+	// ① 优先：清单里该渠道的最新版本地包（deb 与 AppImage 同目录同批拉取）。
+	if format == "deb" {
+		if v := updManifestCopy().Version; v != "" {
+			name := updDebName(ch, v)
+			local := filepath.Join(updChannelDir(ch), name)
+			if st, err := os.Stat(local); err == nil && st.Size() > 100000 {
+				updSendClientFile(c, ch, format, local, name)
+				return
+			}
+		}
+	} else {
 		entry := updManifestCopy().Channels[ch]
 		if entry.File != "" && filepath.Base(entry.File) == entry.File {
 			local := filepath.Join(updChannelDir(ch), entry.File)
