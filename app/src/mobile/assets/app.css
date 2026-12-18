@@ -627,7 +627,9 @@ html[data-theme=dark] .seg-blob b{
   /* drag-over 与 selected 用同一组笔值 —— 拖动到某格、松手变成选中，肉眼看是连续的 */
   color:var(--text);font-weight:700;
 }
-.segmented button.dim,.compact-tabs button.dim{opacity:.62}
+.segmented button.dim,.compact-tabs button.dim{opacity:1}/* 未选中色恒定，不变淡 */
+.segmented button.selected.seg-leaving,.compact-tabs button.selected.seg-leaving{color:var(--muted)}
+.library-page .segmented.library-tabs.cols-3{grid-template-columns:repeat(3,1fr)}
 .segmented button.holding,.compact-tabs button.holding{opacity:1}
 /* 按住/拖动期间不画 :active 反馈（老问题：相邻格先变灰蓝、落地又弹回深色） */
 .segmented button:active,.compact-tabs button:active,

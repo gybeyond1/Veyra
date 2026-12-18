@@ -1545,7 +1545,9 @@ function cancelReservation(id, source) {
 function libraryTabsHtml() {
   const active = state.libraryTab;
   const tab = (id, label) => `<button type="button" role="tab" data-library-tab="${id}" aria-selected="${active === id}" class="${active === id ? 'selected' : ''}">${label}</button>`;
-  return `<div class="segmented library-tabs" role="tablist" aria-label="我的片单分类">${tab('history', '观看历史')}${tab('bookmarks', '我的收藏')}${tab('reservations', '我的预约')}${tab('downloads', '我的下载')}</div>`;
+  /* 私密模式没有预约：分段只剩历史/收藏/下载（公开模式保留四格）。 */
+  const reserve = privateMode() ? '' : tab('reservations', '我的预约');
+  return `<div class="segmented library-tabs${privateMode() ? ' cols-3' : ''}" role="tablist" aria-label="我的片单分类">${tab('history', '观看历史')}${tab('bookmarks', '我的收藏')}${reserve}${tab('downloads', '我的下载')}</div>`;
 }
 
 function renderLibrary() {
@@ -4816,7 +4818,7 @@ async function goLibrary(tab = 'history', keepScroll = false, toTop = false) {
   const token = ++routeToken;
   const adopted = swipeAdopting; swipeAdopting = false;
   if (state.route === 'home') rememberScreen();
-  state.libraryTab = tab;
+  state.libraryTab = (privateMode() && tab === 'reservations') ? 'history' : tab;
   setRoute('library'); state.tab = 'library'; setNav('library', keepScroll && !toTop);
   if (!adopted) renderSkeleton();
   try {
@@ -5445,6 +5447,8 @@ const DOCK_ORDER = ['home', 'adult', 'ai', 'library'];
 const PRIVATE_DOCK_ORDER = ['home', 'library'];
 function dockOrder() { return privateMode() ? PRIVATE_DOCK_ORDER : DOCK_ORDER; }
 const LIBRARY_TABS = ['history', 'bookmarks', 'reservations', 'downloads'];
+/* 私密模式「我的」没有预约分段：滑动/点击/预取共用这一份当前顺序。 */
+function libraryTabs() { return privateMode() ? LIBRARY_TABS.filter(t => t !== 'reservations') : LIBRARY_TABS; }
 const SWIPE_MIN_PX = 40;        // 快速甩动的最短位移
 const SWIPE_MIN_RATIO = 0.22;   // 或拖过屏宽 22%
 const SWIPE_MAX_MS = 900;
@@ -5668,7 +5672,7 @@ async function swipePrefetchAll(force = false) {
   }
   // “我的”三个子页都备一份：数据本来就在 state.library 里，纯本地渲染、不额外耗流量，
   // 这样左右切历史/收藏时落下就有真内容，不会再先闪一帧骨架。
-  const libraryJobs = ['history', 'bookmarks', 'reservations', 'downloads'].map((tab, index) => [
+  const libraryJobs = libraryTabs().map((tab, index) => [
     'library:' + tab,
     async () => {
       if (index === 0) return { library: await withTimeout(api('library'), 8000).catch(() => null) || state.library };
@@ -5734,7 +5738,7 @@ function swipeScrollOwner(node, dx) {
 }
 
 function swipeSubTabs() {
-  if (state.route === 'library') return { list: LIBRARY_TABS, current: state.libraryTab };
+  if (state.route === 'library') return { list: libraryTabs(), current: state.libraryTab };
   /*
    * 私密分类页不横滑切分类：这一页是从「更多推荐」点进来的单分类瀑布流，
    * 左右划却会滑进另一个分类（用户原话：我要进另一个分类会自己点）。
@@ -5830,19 +5834,20 @@ function swipeTabNodes(node) {
 }
 
 // 解析本次滑动去哪：先页内子标签，切到头溢出到底栏页；边界返回 null（阻尼回弹）。
-function swipeResolve(delta) {
+function swipeResolve(delta, targetPos = null) {
   // 页内子项预览是按「当前滚动位置」对齐的（见 swipeOpenTrack 的 marginTop 补偿），
   // 落位时要把滚动位置一起还原，否则画面会先对齐、松手再弹回顶部。
   const keepTop = scroll.scrollTop;
   const sub = swipeSubTabs();
   const pos = sub.list.indexOf(sub.current);
-  if (sub.list.length > 1 && pos >= 0 && sub.list[pos + delta] !== undefined) {
-    const next = sub.list[pos + delta];
+  const destPos = targetPos != null ? targetPos : pos + delta;
+  if (sub.list.length > 1 && pos >= 0 && sub.list[destPos] !== undefined) {
+    const next = sub.list[destPos];
     const key = state.route === 'library' ? 'library:' + next : 'category:' + state.tab + ':' + next;
     return {
       mode: 'inline',   // 页内子项：tab 栏与标题钉住，仅内容区平移
       key,              // 取消滑动时把预览节点（缓存本体）放回缓存用
-      step: [pos, pos + delta],   // 高亮要跟着手从 pos 滑到 pos+delta
+      step: [pos, destPos],   // 高亮要跟着手从 pos 滑到目标格（点击可跨多格）
       // adopted：目标页 DOM 已由滑动的手放下（真内容），别再整体重渲染，否则会闪一下
       go: () => {
         const adopted = swipeAdopting; swipeSaveGuard = true;
@@ -5880,8 +5885,19 @@ function swipeResolve(delta) {
   if (index < 0) return null;
   const next = order[index + delta];
   if (!next) return null;
-  const key = next === 'library' ? 'library:' + state.libraryTab
-    : next === 'home' ? 'home' : 'category:' + next + ':' + (state.sub[next] || 0);
+  /* 跨底栏按滑动方向落相邻子页，不回目标页第一个子项：
+     漫剧榜右滑 → 剧场真人榜（最后一格），真人榜左滑 → 漫剧榜（第一格）。
+     以前落 state.sub[next] 的记忆值（多半是 0），看起来就是「每次都回第一个」。 */
+  let targetSub = null, targetLib = null;
+  if (next === 'adult' || next === 'ai') {
+    const count = Math.max(1, (categoryIds[next] || []).length || 2);
+    targetSub = delta < 0 ? count - 1 : 0;
+  } else if (next === 'library') {
+    const tabs = libraryTabs();
+    targetLib = delta < 0 ? tabs[tabs.length - 1] : tabs[0];
+  }
+  const key = next === 'library' ? 'library:' + targetLib
+    : next === 'home' ? 'home' : 'category:' + next + ':' + targetSub;
   return {
     mode: 'page',       // 底栏页之间：整页平移
     key,
@@ -5891,7 +5907,7 @@ function swipeResolve(delta) {
        私密 home→library 要传 [0,3]，两边都是可见按钮，位置和宽度才对。 */
     step: [DOCK_ORDER.indexOf(routeKey), DOCK_ORDER.indexOf(next)],
     // 跨页：新页必须落到自己的顶部（预览也是顶部），不能继承当前页的滚动量
-    go: () => navigateDock(next, true, true),
+    go: () => navigateDock(next, true, true, targetSub, targetLib),
     build: () => swipeBuildCached(key) || swipeBuildSkeleton(key),
   };
 }
@@ -5943,9 +5959,9 @@ function swipeDockProgress(t, ratio) {
 }
 
 // 建轨：底层面板装目标页，真实 scroll 保持可见等待平移。
-function swipeOpenTrack(delta, dx) {
+function swipeOpenTrack(delta, dx, targetPos = null) {
   if (swiping || swipeTrack) return false;
-  const resolve = swipeResolve(delta);
+  const resolve = swipeResolve(delta, targetPos);
   if (!resolve) return false;
   const node = resolve.build();
   if (!node) return false;
@@ -6126,7 +6142,7 @@ function swipeClearTabs(t) {
       buttons.forEach((button, index) => {
         if (selectedIndex < 0) return;
         button.classList.toggle('selected', index === selectedIndex);
-        button.classList.remove('drag-over', 'dim', 'holding');
+        button.classList.remove('drag-over', 'dim', 'holding', 'seg-leaving');
         if (index === selectedIndex) button.setAttribute('aria-selected', 'true');
         else button.removeAttribute('aria-selected');
       });
@@ -6136,6 +6152,9 @@ function swipeClearTabs(t) {
   }
   // 透镜现在建在真实页头栏上（不再有克隆壳）：撤掉跟手态并把透镜归位到当前选中格，
   // 否则取消滑动后 bar 会一直卡在 .dragging（transition:none），下次切换就是硬跳。
+  if (t.tabAnim && t.tabAnim.items) {
+    for (const el of t.tabAnim.items) el.classList.remove('drag-over', 'dim', 'holding', 'seg-leaving');
+  }
   if (t.tabAnim && t.tabAnim.seg) {
     try {
       const seg = t.tabAnim.seg;
@@ -6260,14 +6279,21 @@ function swipeSettleBack() {
  * 返回 true 表示已接管； false 表示条件不满足，调用方回退到普通渲染。
  */
 function clickSubSwitch(delta) {
-  if (Math.abs(delta) !== 1) return false;        // 只处理相邻格；跨多格回退普通渲染
-  if (swiping || swipeTrack || document.querySelector('.card-transition-stage')) return false;
-  if (!swipeOpenTrack(delta, 0)) return false;
+  if (!delta) return true;                        // 点的就是当前格：吞掉，别走整页 VT
+  /* 动画/轨道进行中连点：吞掉这次点击。以前返回 false 落入整页 VT，
+     与正在跑的轨道叠加串层（两组标题/tab 叠影就是它）。 */
+  if (swiping || swipeTrack || document.querySelector('.card-transition-stage')) return true;
+  const sub = swipeSubTabs();
+  const pos = sub.list.indexOf(sub.current);
+  const destPos = pos + delta;
+  if (pos < 0 || sub.list[destPos] === undefined) return false;
+  /* 跨多格也走同一条 inline 轨道（页头钉住、只滑内容），不再回退整页 VT。 */
+  if (!swipeOpenTrack(delta > 0 ? 1 : -1, 0, destPos)) return false;
   const t = swipeTrack;
   if (!t || t.mode !== 'inline') { swipeCloseTrack(false); return false; }
   /* 目标位移：左滑(前进,delta>0)到 -width，右滑(后退)到 +width。 */
   const target = -t.dirSign * t.width;
-  const DURATION = 300, t0 = performance.now();
+  const DURATION = 300 + Math.min(160, (Math.abs(delta) - 1) * 80), t0 = performance.now();
   const step = now => {
     if (swipeTrack !== t) return;                 // 被人手/其它逻辑接管，放弃
     const q = Math.min(1, (now - t0) / DURATION);
@@ -6341,19 +6367,20 @@ scroll.addEventListener('touchcancel', () => {
   else if (axis === 'x') swipeSettleBack();
 });
 
-function navigateDock(tab, keepScroll = false, toTop = false) {
+function navigateDock(tab, keepScroll = false, toTop = false, subOverride = null, libOverride = null) {
   try { swipeSaveCurrent(); } catch (ignore) { }   // 点底栏离开时也存一份，滑动回来能直接秒出
   if (state.route === 'detail') state.previous = null;
   const order = dockOrder();
   const dir = order.indexOf(tab) < order.indexOf(state.tab) ? -1 : 1;
   withViewTransition(() => {
     if (tab === 'home') goHome(keepScroll, toTop);
-    else if (tab === 'library') goLibrary('history', keepScroll, toTop);
-    else goCategory(tab, state.sub[tab], false, keepScroll, toTop);
+    else if (tab === 'library') goLibrary(libOverride || 'history', keepScroll, toTop);
+    else goCategory(tab, subOverride != null ? subOverride : state.sub[tab], false, keepScroll, toTop);
   }, dir);
 }
 
 function tapDock(button) {
+  if (swiping || swipeTrack) return;   // 横滑/转场中点底栏不叠加第二套转场
   const tab = button.dataset.nav;
   const now = performance.now();
   if (lastDockTap.tab === tab && now - lastDockTap.at < 320) {
@@ -6789,13 +6816,12 @@ function showMergeInProgress(id) {
   const libraryTab = event.target.closest('[data-library-tab]');
   if (libraryTab) {
     const nextTab = libraryTab.dataset.libraryTab;
-    const LIB_TAB_ORDER = ['history', 'bookmarks', 'reservations', 'downloads'];
-    const delta = LIB_TAB_ORDER.indexOf(nextTab) - LIB_TAB_ORDER.indexOf(state.libraryTab);
-    /* 相邻子项：走局部横滑轨道（页头钉住、气泡滑、只滑海报区）；否则回退普通渲染。 */
+    const order = libraryTabs();
+    const delta = order.indexOf(nextTab) - order.indexOf(state.libraryTab);
+    /* 统一走局部横滑轨道（页头钉住、气泡滑、只滑内容区），跨格同理；
+       轨道建不起来就直接换内容，绝不回退整页 VT（整页快照含标题+tab 栏，必叠影）。 */
     if (clickSubSwitch(delta)) return;
-    withViewTransition(() => {
-      state.libraryTab = nextTab; syncLibraryTabs(); paintLibraryBody(); scroll.scrollTop = 0;
-    }, delta < 0 ? -1 : 1);
+    state.libraryTab = nextTab; syncLibraryTabs(); paintLibraryBody(); scroll.scrollTop = 0;
     return;
   }
   if (event.target.closest('[data-all-history]')) { state.libraryQuery = ''; goLibrary('history'); return; }
@@ -6827,9 +6853,14 @@ function showMergeInProgress(id) {
   if (sub) {
     const nextSub = Number(sub.dataset.sub);
     const delta = nextSub - (state.sub[state.tab] || 0);
-    /* 相邻榜单：走局部横滑轨道（气泡滑、只滑海报区）；compact/跨多格回退普通渲染。 */
+    if (swiping || swipeTrack) return;   // 转场中连点吞掉，不叠第二套
+    /* 榜单统一走局部横滑轨道（气泡滑、只滑海报区），跨格同理；compact 保持原样。 */
     if (!sub.closest('#compact-category') && clickSubSwitch(delta)) return;
-    withViewTransition(() => goCategory(state.tab, nextSub, !!sub.closest('#compact-category')), delta < 0 ? -1 : 1);
+    if (sub.closest('#compact-category')) {
+      withViewTransition(() => goCategory(state.tab, nextSub, true), delta < 0 ? -1 : 1);
+    } else {
+      goCategory(state.tab, nextSub, false);
+    }
     return;
   }
   const relatedGroupCardEl = event.target.closest('[data-related-group]');

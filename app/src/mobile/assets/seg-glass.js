@@ -107,8 +107,11 @@
       h.blob.style.width = `${mix(A.w, B.w) - PAD * 2}px`;
       h.blob.style.transform = `translate3d(${mix(A.l, B.l) + PAD}px, 0px, 0)`;
       h.widthPx = mix(A.w, B.w) - PAD * 2;
-      items.forEach((el, i) => el.classList.toggle('dim', i !== to && i !== from));
+      /* 未选中态颜色恒定：非目标项不加 dim 变淡（Gy 明确要求）；
+         气泡滑过中点后目标变黑、出发格回到未选中色，避免两格同黑。 */
+      items.forEach(el => el.classList.remove('dim'));
       items[to].classList.toggle('drag-over', q > 0.5);
+      if (from !== to) items[from].classList.toggle('seg-leaving', q > 0.5);
     };
 
     h.setHover = el => {
@@ -121,7 +124,8 @@
       const cur = currentOf(bar);
       listOf(bar).forEach(b => {
         b.classList.toggle('drag-over', b === el && b !== cur);
-        b.classList.toggle('dim', !!el && b !== el);
+        b.classList.remove('dim');   // 未选中色恒定，不随拖动变淡
+        b.classList.toggle('seg-leaving', b === cur && el !== cur);
       });
       if (el) {
         const m = h.metrics(el);
@@ -132,7 +136,7 @@
 
     h.clearHover = () => {
       h.hovered = undefined;
-      listOf(bar).forEach(b => b.classList.remove('drag-over', 'dim', 'holding'));
+      listOf(bar).forEach(b => b.classList.remove('drag-over', 'dim', 'holding', 'seg-leaving'));
     };
 
     h.setDragging = on => {
