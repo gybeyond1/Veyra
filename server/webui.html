@@ -1202,11 +1202,6 @@ html[data-binge-boot] #scroll{visibility:hidden}
   .task-ops .dl-btn{flex:1 1 100px}
   .diag-out{padding:12px;font-size:12px}
 }
-@media (max-width:640px){
-  /* 手机竖屏：顶栏固定两行，第二行按钮靠右，标题/徽章/按钮永不逐字换行 */
-  .admin-top .spacer{flex:1 0 100%;height:0}
-  #admin-refresh{margin-left:auto}
-}
 
 /* ===== 管理页抽屉导航（桌面/窄屏同口径：顶栏汉堡开左侧抽屉，亮色不变） ===== */
 #admin-app .admin-shell{display:block;max-width:1180px}
@@ -1219,10 +1214,12 @@ html[data-binge-boot] #scroll{visibility:hidden}
 #admin-app.drawer-open .admin-nav{transform:translateX(0)}
 #admin-app .admin-drawer-head{display:flex;align-items:center;gap:10px;padding:2px 6px 14px;margin-bottom:8px;border-bottom:1px solid #e2e4df}
 #admin-app .admin-drawer-head img{height:28px;border-radius:8px}
-#admin-app .admin-drawer-head b{font-size:15px;flex:1}
+#admin-app .admin-drawer-head b{font-size:15px;flex:1;white-space:nowrap;min-width:0}
 #admin-app .admin-drawer-close{flex:none;width:40px;height:40px;border-radius:10px;background:#fff;border:1px solid #d4d4d1;color:#3f3f3e;font-size:16px;cursor:pointer}
 #admin-app .admin-nav button{flex:none;width:100%;min-height:48px;padding:0 16px;text-align:left;border-radius:11px;font-size:15px;white-space:normal;background:transparent;border:1px solid transparent}
 #admin-app .admin-nav button.active{background:rgba(15,157,143,.12);color:#0b877b;border-color:rgba(15,157,143,.35);font-weight:600}
+#admin-app .admin-nav button.admin-drawer-close{width:40px;flex:none;padding:0;text-align:center}
+#admin-app .admin-nav button.admin-logout{margin-top:auto;background:rgba(224,59,59,.08);color:#c62f2f;border:1px solid rgba(224,59,59,.35);font-weight:600}
 @media (max-width:820px){
   #admin-app .admin-shell{padding:16px 14px 48px}
   #admin-app .admin-nav{flex-direction:column;overflow-y:auto;overflow-x:hidden;position:fixed;gap:6px;padding:18px 14px calc(18px + env(safe-area-inset-bottom))}
@@ -4636,14 +4633,13 @@ function renderAdmin(user) {
     + '<img src="/logo.png" alt="Veyra"><h1>Veyra 后台管理</h1>'
     + '<span class="admin-current">' + esc(currentLabel) + '</span>'
     + '<span class="admin-who">' + esc(adminUser ? adminUser.username + ' · 管理员' : '管理员') + '</span>'
-    + '<span class="spacer"></span>'
-    + '<button type="button" class="dl-btn" id="admin-refresh">刷新</button>'
-    + '<button type="button" class="btn-danger" id="admin-logout" style="min-height:44px">退出管理</button></div>'
+    + '<span class="spacer"></span></div>'
     + '<div class="admin-drawer-scrim" id="admin-drawer-scrim"></div>'
     + '<div class="admin-shell"><nav class="admin-nav" aria-label="管理导航">'
     + '<div class="admin-drawer-head"><img src="/logo.png" alt="Veyra"><b>后台管理</b>'
     + '<button type="button" class="admin-drawer-close" id="admin-drawer-close" aria-label="关闭管理菜单">✕</button></div>'
     + sections.map(([k, label]) => '<button type="button" data-admin-section="' + k + '" class="' + (adminSection === k ? 'active' : '') + '">' + label + '</button>').join('')
+    + '<button type="button" class="admin-logout" id="admin-logout">退出管理</button>'
     + '</nav><main class="admin-main" id="admin-main"></main></div>';
   const setDrawer = open => {
     host.classList.toggle('drawer-open', open);
@@ -4655,7 +4651,6 @@ function renderAdmin(user) {
   host.onkeydown = e => { if (e.key === 'Escape') setDrawer(false); };
   $$('[data-admin-section]', host).forEach(b => b.onclick = () => { adminSection = b.dataset.adminSection; renderAdmin(); });
   $('#admin-logout', host).onclick = logoutAdmin;
-  $('#admin-refresh', host).onclick = () => renderAdmin();
   const main = $('#admin-main', host);
   ({ overview: adminOverview, users: adminUsers, devices: adminDevices, downloads: adminDownloads,
      settings: adminSettings, otp: adminOtp, diagnose: adminDiagnose, update: adminUpdate }[adminSection] || adminOverview)(main);
@@ -4681,17 +4676,9 @@ async function adminOverview(main) {
       + '<div class="stat-cell"><b>' + asArray(users.users).length + '</b><span>注册用户</span></div>'
       + '<div class="stat-cell"><b>' + online + ' / ' + asArray(devices.devices).length + '</b><span>在线设备 / 全部设备</span></div>'
       + '<div class="stat-cell"><b>' + (settings.registerOpen ? '开放' : '关闭') + '</b><span>开放注册</span></div>'
-      + '<div class="stat-cell"><b>' + esc((health.chain && health.chain.signer) || '-') + '</b><span>签名服务</span></div>'
-      + '<div class="stat-cell"><b>' + esc((health.chain && health.chain.fetch) || '-') + '</b><span>取流服务</span></div>'
       + '<div class="stat-cell"><b>' + esc((health.update && health.update.version) || '-') + '</b><span>更新包版本</span></div>'
       + '<div class="stat-cell"><b>' + esc(settings.backendProxy ? '已配置' : '未配置') + '</b><span>后端代理</span></div>'
-      + '</div>')
-      + adminCard('快捷入口', '', '<div class="admin-btns">'
-        + '<button type="button" class="btn-secondary" data-goto="users">用户管理</button>'
-        + '<button type="button" class="btn-secondary" data-goto="downloads">下载总览</button>'
-        + '<button type="button" class="btn-secondary" data-goto="diagnose">私密源诊断</button>'
-        + '<button type="button" class="btn-secondary" data-goto="update">检查更新包</button></div>');
-    $$('[data-goto]', main).forEach(b => b.onclick = () => { adminSection = b.dataset.goto; renderAdmin(); });
+      + '</div>');
   } catch (e) {
     main.innerHTML = adminCard('概览', '', '<p class="muted-note">加载失败：' + esc(e.message) + '（管理会话可能已过期，请重新登录）</p>');
   }
@@ -4827,11 +4814,7 @@ async function adminSettings(main) {
       + '<input id="admin-backend-proxy" class="admin-input" placeholder="http://ip:port 或 socks5://ip:port" value="' + esc(s.backendProxy || '') + '">'
       + '<div class="admin-btns"><button type="button" class="btn-primary" id="admin-proxy-save">保存</button>'
       + '<button type="button" class="btn-secondary" id="admin-proxy-test">测试连通性</button></div>'
-      + '<p class="muted-note" id="admin-proxy-status" style="margin-top:10px"></p></div>'
-      + '<div style="margin-top:22px"><label class="field-label">客户端下载开关</label>'
-      + '<p class="sub">关掉的客户端不走后端分发、改 GitHub 直链，登录页入口保留（手机部署后端省流量）。Linux x64 / arm64 分开控制。</p>'
-      + downloadSwitchRows(s.downloadChannels) + '</div>');
-    bindDownloadSwitches(main);
+      + '<p class="muted-note" id="admin-proxy-status" style="margin-top:10px"></p></div>');
     $('#admin-reg-open', main).onclick = async e => {
       const btn = e.currentTarget;
       const next = btn.getAttribute('aria-checked') !== 'true';
