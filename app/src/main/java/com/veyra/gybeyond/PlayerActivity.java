@@ -593,9 +593,8 @@ public final class PlayerActivity extends Activity {
                        loadSelection() 内部会 player.pause()，从这儿弹就是每集结束
                        闪一次控件条；用户按暂停键走 tvTogglePlay，那里已经显式弹了。 */
                     if (playing || player.getPlayWhenReady()) hideTvBar();
-                } else {
-                    revealControls();
                 }
+                /* 切集/自动下一集不自动显控件（融合/全屏同）：用户点画面才唤出。 */
             }
             @Override public void onVideoSizeChanged(androidx.media3.common.VideoSize size) {
                 if (engine == standbyPlayer) resizeVideo(standbyView, size);
