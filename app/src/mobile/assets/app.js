@@ -923,21 +923,6 @@ function section(title, items, kind = '') {
   if (kind) cells.push(moreCard(kind, items));
   return `<section class="film-section"><div class="section-heading"><h2>${esc(title)}</h2></div><div class="film-row">${cells.join('')}</div></section>`;
 }
-function homeTagBar() {
-  if (privateMode()) {
-    /*
-     * 私密源首页的分类条 = 当前源自己的分类（剧果「成人 / 都市」、禁果「最新 / 最热」…），
-     * 和 WebUI 私密模式的二级 tab 完全一致。以前这里用的是公开源那套「都市/校园/古风」，
-     * 在禁果、帝果上点进去多半是空列表。
-     */
-    const cats = asArray(state.privateCats);
-    return `<nav class="home-tags" aria-label="按类型浏览"><button type="button" class="all-tags-link" data-all-tags="1">全部类型 ${icon('arrow')}</button>
-      <div class="home-tag-scroll">${cats.map((cat, index) => `<button type="button" class="home-tag" data-private-cat="${index}">${esc(cat.name)}</button>`).join('')}</div></nav>`;
-  }
-  return `<nav class="home-tags" aria-label="按类型浏览"><button type="button" class="all-tags-link" data-all-tags="1">全部类型 ${icon('arrow')}</button>
-    <div class="home-tag-scroll">${publicPopularTags.map(([slug, name]) => `<button type="button" class="home-tag" data-tag-slug="${slug}" data-tag-name="${name}">${name}</button>`).join('')}</div></nav>`;
-}
-
 function homeSignature(data) {
   return JSON.stringify([asArray(data.featured), asArray(data.homepageRecommend), asArray(data.homepageNewest), asArray(data.recommend?.items), asArray(data.newest?.items)]
     .map(list => list.map(item => [item.id, item.title, item.episodeLabel, item.score])));
@@ -1338,7 +1323,6 @@ function renderHome() {
       + section('热门漫剧', asArray(data.homepageNewest).length ? asArray(data.homepageNewest) : asArray(data.newest?.items).slice(0, 12), 'newest');
   content.innerHTML = `<div class="home-page"><div class="hero" data-hero="1">${heroSlide(selected, index, slides.length)}</div>
       <div class="hero-dots">${slides.map((_, i) => `<i class="${i === index ? 'active' : ''}" data-slide="${i}"></i>`).join('')}</div>
-      ${homeTagBar()}
       <div class="home-continue">${continueWatchingMarkup()}</div>
       ${sections}</div>`;
   hydrateImages();
