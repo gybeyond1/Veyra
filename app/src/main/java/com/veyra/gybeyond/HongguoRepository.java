@@ -396,7 +396,7 @@ final class HongguoRepository {
 
     /** @param background 详情页预热：取址失败不占冷却、不重试，少给上游添无效请求。 */
     JSONObject episode(String id, int number, boolean background) throws Exception {
-        final String cacheKey = id + "#" + number;
+        final String cacheKey = id + "#" + number + "#q" + PlaybackRoute.quality(appContext);
         JSONObject cached = episodes.get(cacheKey);
         Long at = episodeAt.get(cacheKey);
         if (cached != null && at != null && System.currentTimeMillis() - at < EPISODE_TTL_MS) return cached;
@@ -438,7 +438,7 @@ final class HongguoRepository {
 
     void prewarm(String id, int number) {
         if (id == null || id.isEmpty() || number < 1) return;
-        final String key = id + "#" + number;
+        final String key = id + "#" + number + "#q" + PlaybackRoute.quality(appContext);
         if (!PREWARMING.add(key)) return;
         try {
             PREWARM_POOL.execute(() -> {

@@ -3129,6 +3129,20 @@ function playbackQuality() {
 function setPlaybackQuality(q) {
   try { localStorage.setItem('veyraQuality', q); } catch (e) { }
   bingeUrlCache.clear(); /* 刷剧预载地址带旧画质，清掉重取 */
+  /* 融合页相邻集预览、刷剧预览视频已载的是旧档流：失效标记并卸掉，
+     下次拖动/切集按新画质重新预载，不接播旧档 */
+  if (playerState) {
+    playerState.previewEp = null;
+    const pv = $('#fc-preview-video');
+    if (pv) { pv.pause(); pv.removeAttribute('src'); try { pv.load(); } catch (e) { } }
+    if (playerState.previewHls) { try { playerState.previewHls.destroy(); } catch (e) { } playerState.previewHls = null; }
+  }
+  if (typeof bingeState !== 'undefined' && bingeState) {
+    bingeState.previewItem = null;
+    const bpv = $('#binge-preview-video');
+    if (bpv) { bpv.pause(); bpv.removeAttribute('src'); try { bpv.load(); } catch (e) { } }
+    if (bingeState.previewHls) { try { bingeState.previewHls.destroy(); } catch (e) { } bingeState.previewHls = null; }
+  }
 }
 async function episodeStreamUrl(epNumber, quiet) {
   const item = detail.item;

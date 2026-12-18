@@ -1770,7 +1770,14 @@ public final class PlayerActivity extends Activity {
     }
 
     private boolean isAiQueue() { return "ai-huanlian".equals(group) || "ai-mogai".equals(group); }
-    private String cacheKey(String id, int episode) { return id + ":" + episode; }
+    /* 缓存键带画质（仅红果）：切档后旧档的 episodeCache/standby 预载/寄存播放器
+       全部对不上新键，切回已播集按当前画质重新取流；私密源不受画质限制，键不变。 */
+    private String cacheKey(String id, int episode) {
+        String key = id + ":" + episode;
+        if (!ContentMode.PRIVATE.equals(ContentMode.get(this).active()))
+            key += ":q" + PlaybackRoute.quality(this);
+        return key;
+    }
 
     private Selection adjacent(int direction) {
         if (isAiQueue()) {

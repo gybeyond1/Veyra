@@ -141,7 +141,9 @@ function playCacheDir(): string {
 
 function playCacheFile(source: string, seriesId: string, episode: number, h264: boolean): string {
   const safe = String(seriesId).replace(/[^0-9a-zA-Z_-]/g, '').slice(0, 24) || 'x';
-  return path.join(playCacheDir(), `${source}-${safe}-${episode}${h264 ? '-h264' : ''}.mp4`);
+  // 红果落盘文件按画质分开：切档后切回已播集不能命中旧档位文件；私密源不受画质限制
+  const quality = source === 'hongguo' ? `-q${readSettings().playbackQuality || 'auto'}` : '';
+  return path.join(playCacheDir(), `${source}-${safe}-${episode}${quality}${h264 ? '-h264' : ''}.mp4`);
 }
 
 /** 命中就把访问时间刷新一下：淘汰按「最久没用」先删 */
@@ -1520,7 +1522,7 @@ export function coverProxyUrl(site: string, url: string): string {
 const kindCache = new Map<string, { kind: 'hls' | 'file'; at: number }>();
 
 export async function resolveKind(source: 'hongguo' | 'huangguo', seriesId: string, episode: number): Promise<'hls' | 'file'> {
-  const cacheKey = `${source}:${seriesId}:${episode}`;
+  const cacheKey = `${source}:${seriesId}:${episode}` + (source === 'hongguo' ? `:${readSettings().playbackQuality || 'auto'}` : '');
   const hit = kindCache.get(cacheKey);
   if (hit && Date.now() - hit.at < 120000) return hit.kind;
 
