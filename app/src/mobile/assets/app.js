@@ -1456,7 +1456,8 @@ function updateCategoryFooter() {
   observeCategoryEnd();
 }
 
-function libraryBodyHtml() {
+function libraryBodyHtml(tab) {
+  tab = tab || state.libraryTab;
   const data = state.library || { progress: [], bookmarks: [] };
   const query = state.libraryQuery.trim().toLocaleLowerCase();
   const matches = item => String(item.title || '').toLocaleLowerCase().includes(query);
@@ -1468,13 +1469,13 @@ function libraryBodyHtml() {
       <h2>观看历史</h2>${progress.length ? `<div class="history-list">${progress.map(historyCard).join('')}</div>` : '<p class="library-no-match">没有匹配的观看记录</p>'}
       <h2>我的收藏</h2>${bookmarks.length ? `<div class="search-grid library-bookmark-grid">${bookmarks.map(itemCard).join('')}</div>` : '<p class="library-no-match">没有匹配的收藏</p>'}</div>`;
   }
-  if (state.libraryTab === 'downloads') {
+  if (tab === 'downloads') {
     return '<div id="library-downloads"><p class="page-loading">正在加载…</p></div>';
   }
-  if (state.libraryTab === 'reservations') {
+  if (tab === 'reservations') {
     return `<div id="library-reservations">${reservationsBodyHtml()}</div>`;
   }
-  const history = state.libraryTab === 'history';
+  const history = tab === 'history';
   return `<p class="library-count">${history ? `最近观看的 ${progress.length} 部作品` : `已收藏 ${bookmarks.length} 部作品`}</p>
     ${history
       ? (progress.length ? `<div class="history-list">${progress.map(historyCard).join('')}</div>` : '<div class="empty-state">还没有观看记录，播放作品后会出现在这里</div>')
@@ -1549,13 +1550,13 @@ function libraryTabsHtml() {
   const tab = (id, label) => `<button type="button" role="tab" data-library-tab="${id}" aria-selected="${active === id}" class="${active === id ? 'selected' : ''}">${label}</button>`;
   /* 私密模式没有预约：分段只剩历史/收藏/下载（公开模式保留四格）。 */
   const reserve = privateMode() ? '' : tab('reservations', '我的预约');
-  return `<div class="segmented library-tabs${privateMode() ? ' cols-3' : ''}" role="tablist" aria-label="我的片单分类">${tab('history', '观看历史')}${tab('bookmarks', '我的收藏')}${reserve}${tab('downloads', '我的下载')}</div>`;
+  return `<div class="segmented library-tabs${privateMode() ? ' cols-3' : ''}" data-seg-no-gesture="1" role="tablist" aria-label="我的片单分类">${tab('history', '观看历史')}${tab('bookmarks', '我的收藏')}${reserve}${tab('downloads', '我的下载')}</div>`;
 }
 
 function renderLibrary() {
   content.innerHTML = `<div class="library-page"><div class="my-heading"><h1>我的</h1></div>
     ${libraryTabsHtml()}
-    <div id="library-body">${libraryBodyHtml()}</div></div>`;
+    <div id="library-body" class="lib-viewport"><div class="lib-track"><div class="lib-pane" data-lib-pane="${state.libraryTab}">${libraryBodyHtml()}</div></div></div></div>`;
   hydrateImages();
   if (state.libraryTab === 'downloads' && !swipePrefetchBusy) renderLibraryDownloads();
   if (state.libraryTab === 'reservations' && !swipePrefetchBusy) renderLibraryReservations();
@@ -1564,99 +1565,126 @@ function renderLibrary() {
 /* 切子项只换下半身：tab 栏和它那枚玻璃透镜原地不动。
    整页重画会把 segmented 拆了重建，透镜跟着消失再出现 —— 就是那一下「闪屏」。 */
 function paintLibraryBody() {
-  const body = document.getElementById('library-body');
-  if (!body) { renderLibrary(); return; }
-  body.innerHTML = libraryBodyHtml();
+  const pane = document.querySelector('.lib-pane[data-lib-pane="' + state.libraryTab + '"]');
+  if (!pane) { renderLibrary(); return; }
+  pane.innerHTML = libraryBodyHtml();
   hydrateImages();
   if (state.libraryTab === 'downloads') renderLibraryDownloads();
   if (state.libraryTab === 'reservations') renderLibraryReservations();
 }
 
-/* 我的页分段切换（重写）：单层内容区，永不同屏两页。
-   旧轨道把目标整页 fixed 浮在旧页上、页头靠 visibility 摘除、几何靠手工补偿，
-   跨格/连点时旧新碎片拼在一起乱跳。几个子页不值得这套复杂度：
-   页头与分段栏原地不动，#library-body 整块滑出淡出 -> 同步换内容 -> 整块滑入。
-   任一时刻屏幕上只有一页内容，不存在拼接/串层。连点只记最后一个目标，动画完接着切。 */
+/* 我的页分段切换（真页面滑动）：裁剪容器内双页轨道整页横向平移。
+   当前页与目标页各占一整屏宽并排，轨道按进度 q 平移，容器 overflow:hidden 裁剪，
+   任一时刻只露相邻两页的对应部分，不渐隐、不拼接。气泡由同一 q 驱动
+   （seg.progress 线性插值、无弹簧过渡），与页面同速、单调移动不回弹。
+   分段栏本身禁用 seg 拖动手势（data-seg-no-gesture），点击与内容横滑是唯二入口，
+   杜绝按下吸附弹簧 + 落位再同步的二次回弹。连点只记最后一个目标。 */
 let libSwitchBusy = false;
 let libSwitchPending = null;
-function librarySegSync() {
+let libAnim = null;
+function librarySeg() {
   const bar = document.querySelector('.library-tabs');
-  if (bar && window.SegGlass) { const seg = window.SegGlass.handle(bar); seg.setDragging(false); seg.setFollow(false); seg.clearHover(); seg.sync(true); }
+  return (bar && window.SegGlass) ? window.SegGlass.handle(bar) : null;
 }
-function librarySwitchTo(next, dirSign) {
-  if (!next || next === state.libraryTab) return true;
-  if (libSwitchBusy) { libSwitchPending = { next, dirSign }; return true; }
-  const body = document.getElementById('library-body');
-  if (!body || state.route !== 'library') {
-    state.libraryTab = next; syncLibraryTabs(); paintLibraryBody(); librarySegSync(); return true;
-  }
-  libSwitchBusy = true;
-  const dir = dirSign < 0 ? -1 : 1;
-  body.style.willChange = 'transform,opacity';
-  body.style.transition = 'transform .11s ease-in,opacity .11s ease-in';
-  body.style.transform = `translateX(${-dir * 36}px)`;
-  body.style.opacity = '0';
-  setTimeout(() => {
-    if (state.route !== 'library' || !body.isConnected) { libSwitchBusy = false; libSwitchPending = null; return; }
-    state.libraryTab = next;
+function libSetup(next) {
+  const viewport = document.getElementById('library-body');
+  const track = viewport && viewport.querySelector('.lib-track');
+  const curPane = track && track.querySelector('.lib-pane');
+  if (!viewport || !track || !curPane) return null;
+  const tabs = libraryTabs();
+  const from = tabs.indexOf(state.libraryTab), to = tabs.indexOf(next);
+  if (from < 0 || to < 0 || from === to) return null;
+  const dir = to > from ? 1 : -1;
+  const toPane = document.createElement('div');
+  toPane.className = 'lib-pane'; toPane.dataset.libPane = next;
+  toPane.innerHTML = libraryBodyHtml(next);
+  if (dir > 0) track.appendChild(toPane); else track.insertBefore(toPane, curPane);
+  const width = viewport.clientWidth || scroll.clientWidth || 360;
+  const seg = librarySeg();
+  if (seg) seg.setDragging(true);   // 关弹簧过渡，气泡只认 progress 的 q
+  const a = { viewport, track, curPane, toPane, from, to, next, dir, width, seg, q: 0,
+              hFrom: curPane.offsetHeight, hTo: toPane.offsetHeight, raf: 0 };
+  viewport.style.height = a.hFrom + 'px';
+  libApply(a, 0);
+  hydrateImages();
+  return a;
+}
+function libApply(a, q) {
+  a.q = Math.max(0, Math.min(1, q));
+  const x = a.dir > 0 ? -a.q * a.width : -(1 - a.q) * a.width;
+  a.track.style.transform = `translateX(${x}px)`;
+  a.viewport.style.height = (a.hFrom + (a.hTo - a.hFrom) * a.q) + 'px';
+  if (a.seg) a.seg.progress(a.from, a.to, a.q);
+}
+function libTeardown(a, commit) {
+  if (a.raf) cancelAnimationFrame(a.raf);
+  if (commit) {
+    a.curPane.remove();
+    state.libraryTab = a.next;
     syncLibraryTabs();
-    paintLibraryBody();
-    librarySegSync();
-    body.style.transition = 'none';
-    body.style.transform = `translateX(${dir * 36}px)`;
-    body.style.opacity = '0';
-    void body.offsetWidth;
-    body.style.transition = 'transform .16s cubic-bezier(.22,.61,.36,1),opacity .16s ease-out';
-    body.style.transform = 'translateX(0)';
-    body.style.opacity = '1';
-    setTimeout(() => {
-      body.style.transition = ''; body.style.transform = ''; body.style.opacity = ''; body.style.willChange = '';
-      libSwitchBusy = false;
-      const pending = libSwitchPending; libSwitchPending = null;
-      if (pending && pending.next !== state.libraryTab) librarySwitchTo(pending.next, pending.dirSign);
-    }, 170);
-  }, 115);
+  } else {
+    a.toPane.remove();
+  }
+  a.track.style.transform = '';
+  a.viewport.style.height = '';
+  if (a.seg) { a.seg.clearHover(); a.seg.sync(false); a.seg.setDragging(false); }
+  libAnim = null; libSwitchBusy = false;
+  if (commit) {
+    if (state.libraryTab === 'downloads') renderLibraryDownloads();
+    if (state.libraryTab === 'reservations') renderLibraryReservations();
+  }
+  const pending = libSwitchPending; libSwitchPending = null;
+  if (pending && pending !== state.libraryTab) librarySwitchTo(pending);
+}
+function libAnimate(a, targetQ, done) {
+  const startQ = a.q, t0 = performance.now();
+  const dur = Math.max(90, 300 * Math.abs(targetQ - startQ));
+  const step = now => {
+    if (libAnim !== a) return;
+    const t = Math.min(1, (now - t0) / dur);
+    const e = 1 - Math.pow(1 - t, 3);   // easeOutCubic，无过冲不回弹
+    libApply(a, startQ + (targetQ - startQ) * e);
+    if (t < 1) a.raf = requestAnimationFrame(step);
+    else done();
+  };
+  a.raf = requestAnimationFrame(step);
+}
+function librarySwitchTo(next) {
+  if (!next || next === state.libraryTab) return true;
+  if (libSwitchBusy) { libSwitchPending = next; return true; }
+  if (state.route !== 'library') {
+    state.libraryTab = next; syncLibraryTabs(); paintLibraryBody(); return true;
+  }
+  const a = libSetup(next);
+  if (!a) { state.libraryTab = next; syncLibraryTabs(); paintLibraryBody(); return true; }
+  libAnim = a; libSwitchBusy = true;
+  libAnimate(a, 1, () => libTeardown(a, true));
   return true;
 }
-/* 我的页内容区横滑：只平移 #library-body 整块跟手，松手提交走上面的单层切换，
-   取消整块滑回。滑到头（历史右滑/下载左滑）不拦截，交回通用轨道跨底栏。 */
+/* 我的页内容区横滑跟手：建双页轨道，手指位移即 q，气泡同 q；
+   松手提交从当前 q 继续滑完（不重置、不回弹），取消滑回 q=0。
+   滑到头（历史右滑/下载左滑）不拦截，交回通用轨道跨底栏。 */
 let libSwipe = null;
 function librarySwipeStart(dx) {
   if (state.route !== 'library' || libSwitchBusy) return false;
   const tabs = libraryTabs();
   const pos = tabs.indexOf(state.libraryTab);
-  const delta = dx < 0 ? 1 : -1;
-  const dest = pos + delta;
+  const dest = pos + (dx < 0 ? 1 : -1);
   if (pos < 0 || tabs[dest] === undefined) return false;
-  const body = document.getElementById('library-body');
-  if (!body) return false;
-  const bar = document.querySelector('.library-tabs');
-  let seg = null;
-  if (bar && window.SegGlass && !window.__segGestureSwitch) { seg = window.SegGlass.handle(bar); seg.setDragging(true); }
-  libSwipe = { body, seg, from: pos, to: dest, next: tabs[dest], delta, width: scroll.clientWidth || 360 };
-  body.style.willChange = 'transform';
+  const a = libSetup(tabs[dest]);
+  if (!a) return false;
+  libAnim = a; libSwitchBusy = true; libSwipe = a;
   scroll.style.overflowY = 'hidden'; scroll.style.touchAction = 'none';
   return true;
 }
 function librarySwipeLay(dx) {
-  if (!libSwipe) return;
-  libSwipe.body.style.transform = `translateX(${dx}px)`;
-  if (libSwipe.seg) libSwipe.seg.progress(libSwipe.from, libSwipe.to, Math.abs(dx) / libSwipe.width);
+  if (libSwipe) libApply(libSwipe, Math.abs(dx) / libSwipe.width);
 }
 function librarySwipeEnd(commit) {
-  const t = libSwipe; libSwipe = null;
-  if (!t) return;
+  const a = libSwipe; libSwipe = null;
+  if (!a) return;
   scroll.style.overflowY = ''; scroll.style.touchAction = '';
-  if (t.seg) { t.seg.setDragging(false); t.seg.clearHover(); }
-  if (commit) {
-    t.body.style.transition = ''; t.body.style.transform = ''; t.body.style.willChange = '';
-    librarySwitchTo(t.next, t.delta);
-  } else {
-    t.body.style.transition = 'transform .18s cubic-bezier(.22,.61,.36,1)';
-    t.body.style.transform = 'translateX(0)';
-    if (t.seg) t.seg.sync(true);
-    setTimeout(() => { t.body.style.transition = ''; t.body.style.transform = ''; t.body.style.willChange = ''; }, 190);
-  }
+  libAnimate(a, commit ? 1 : 0, () => libTeardown(a, commit));
 }
 
 function syncLibraryTabs() {
@@ -4912,7 +4940,7 @@ async function goLibrary(tab = 'history', keepScroll = false, toTop = false) {
   if (!adopted) renderSkeleton();
   try {
     const library = await api('library'); if (token !== routeToken) return; state.library = library;
-    if (adopted && document.querySelectorAll('[data-library-tab]').length !== libraryTabs().length) {
+    if (adopted && (document.querySelectorAll('[data-library-tab]').length !== libraryTabs().length || !document.querySelector('.lib-track'))) {
       renderLibrary();   // 缓存页分段数与当前源对不上（私密三格/公开四格）：整页重画，绝不将就
     } else if (adopted) {
       // DOM 已落位，只补图片；但下载页的任务进度要实时，交给它自己刷列表
