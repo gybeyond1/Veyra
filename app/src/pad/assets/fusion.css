@@ -188,22 +188,24 @@ body[data-mode="stack"] .episode-grid {
 
 .related-title { margin: 20px 2px 12px; font-size: 19px; }
 .related-grid {
-  display: grid; gap: 14px;
+  display: grid; gap: 14px; align-items: start;
   grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
 }
 .related-card {
   appearance: none; cursor: pointer; text-align: left; padding: 0;
   border: 0; background: none; color: var(--text);
+  display: flex; flex-direction: column; min-width: 0; width: 100%;
 }
 .related-poster {
-  position: relative;
+  position: relative; width: 100%; flex: none;
   aspect-ratio: 3 / 4; border-radius: 12px; overflow: hidden;
   background: #1c232e; display: grid; place-items: center;
   color: var(--muted); font-size: 26px; margin-bottom: 8px;
 }
 .related-poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .related-name {
-  font-size: 13.5px; line-height: 1.4;
+  font-size: 13.5px; line-height: 1.4; min-height: 2.8em; max-height: 2.8em;
+  word-break: break-word;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .empty-note { color: var(--muted); padding: 8px 2px 4px; }

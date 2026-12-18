@@ -455,7 +455,7 @@ html[data-motion="off"] .spinner{animation:none}
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cast-card .dc-role{display:block;font-size:11.5px;color:var(--muted);margin-top:2px;
   max-width:84px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.related-wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:14px}
+.related-wall{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:14px;align-items:start}
 @media (max-width:959px){
   .detail-head{gap:22px}
   .detail-head .detail-poster{width:200px}
@@ -641,7 +641,7 @@ html[data-motion="off"] .switch,html[data-motion="off"] .switch i{transition:non
   white-space:pre-wrap}
 .cast-works-title{font-size:16px;margin:0 0 12px}
 .cast-works-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));
-  gap:16px 14px}
+  gap:16px 14px;align-items:start}
 .cast-none,.cast-loading{color:var(--muted);text-align:center;padding:28px 0}
 .series-back-row{display:flex;align-items:center;gap:12px;margin-bottom:16px;
   padding-right:52px}
