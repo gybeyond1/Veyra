@@ -1215,10 +1215,8 @@ html[data-binge-boot] #scroll{visibility:hidden}
 #admin-app .admin-drawer-head{display:flex;align-items:center;gap:10px;padding:2px 6px 14px;margin-bottom:8px;border-bottom:1px solid #e2e4df}
 #admin-app .admin-drawer-head img{height:28px;border-radius:8px}
 #admin-app .admin-drawer-head b{font-size:15px;flex:1;white-space:nowrap;min-width:0}
-#admin-app .admin-drawer-close{flex:none;width:40px;height:40px;border-radius:10px;background:#fff;border:1px solid #d4d4d1;color:#3f3f3e;font-size:16px;cursor:pointer}
 #admin-app .admin-nav button{flex:none;width:100%;min-height:48px;padding:0 16px;text-align:left;border-radius:11px;font-size:15px;white-space:normal;background:transparent;border:1px solid transparent}
 #admin-app .admin-nav button.active{background:rgba(15,157,143,.12);color:#0b877b;border-color:rgba(15,157,143,.35);font-weight:600}
-#admin-app .admin-nav button.admin-drawer-close{width:40px;flex:none;padding:0;text-align:center}
 #admin-app .admin-nav button.admin-logout{margin-top:auto;background:rgba(224,59,59,.08);color:#c62f2f;border:1px solid rgba(224,59,59,.35);font-weight:600}
 @media (max-width:820px){
   #admin-app .admin-shell{padding:16px 14px 48px}
@@ -4636,8 +4634,7 @@ function renderAdmin(user) {
     + '<span class="spacer"></span></div>'
     + '<div class="admin-drawer-scrim" id="admin-drawer-scrim"></div>'
     + '<div class="admin-shell"><nav class="admin-nav" aria-label="管理导航">'
-    + '<div class="admin-drawer-head"><img src="/logo.png" alt="Veyra"><b>后台管理</b>'
-    + '<button type="button" class="admin-drawer-close" id="admin-drawer-close" aria-label="关闭管理菜单">✕</button></div>'
+    + '<div class="admin-drawer-head"><img src="/logo.png" alt="Veyra"><b>后台管理</b></div>'
     + sections.map(([k, label]) => '<button type="button" data-admin-section="' + k + '" class="' + (adminSection === k ? 'active' : '') + '">' + label + '</button>').join('')
     + '<button type="button" class="admin-logout" id="admin-logout">退出管理</button>'
     + '</nav><main class="admin-main" id="admin-main"></main></div>';
@@ -4646,7 +4643,6 @@ function renderAdmin(user) {
     $('#admin-menu', host).setAttribute('aria-expanded', String(open));
   };
   $('#admin-menu', host).onclick = () => setDrawer(!host.classList.contains('drawer-open'));
-  $('#admin-drawer-close', host).onclick = () => setDrawer(false);
   $('#admin-drawer-scrim', host).onclick = () => setDrawer(false);
   host.onkeydown = e => { if (e.key === 'Escape') setDrawer(false); };
   $$('[data-admin-section]', host).forEach(b => b.onclick = () => { adminSection = b.dataset.adminSection; renderAdmin(); });
