@@ -862,7 +862,8 @@ public final class PlayerActivity extends Activity {
         root.addView(mediaLayer, new FrameLayout.LayoutParams(-1, -1));
         incoming = new ImageView(this);
         incoming.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        incoming.setBackgroundColor(0xFF242321);
+        // 预览层透明：画面外透出常驻背景（横屏模糊/竖屏黑底），只滑视频本身，不带灰团
+        incoming.setBackgroundColor(Color.TRANSPARENT);
         incoming.setVisibility(View.GONE);
         root.addView(incoming, new FrameLayout.LayoutParams(-1, -1));
 

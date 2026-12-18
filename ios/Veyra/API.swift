@@ -110,19 +110,27 @@ final class AppState: ObservableObject {
         return json
     }
 
-    func coverURL(_ item: Item) -> URL? {
-        coverURL(raw: item.cover, site: item.site.isEmpty
-                 ? (source == "hongguo" ? "" : source) : item.site)
+    func coverURL(_ item: Item) -> URL? { coverURLs(item).first }
+    // 封面候选链：红果归一化后直连 byteimg 图床优先（安卓同口径，快且不占后端），
+    // 直连失败再回退后端代理；私密源封面需后端鉴权/改写，只走代理。
+    func coverURLs(_ item: Item) -> [URL] {
+        coverURLs(raw: item.cover, site: item.site.isEmpty
+                  ? (source == "hongguo" ? "" : source) : item.site)
     }
-    func coverURL(raw: String, site: String = "") -> URL? {
+    func coverURLs(raw: String, site: String = "") -> [URL] {
         let cover = Self.normalizeCover(raw.trimmingCharacters(in: .whitespaces))
-        if cover.isEmpty { return nil }
-        if cover.hasPrefix("data:") { return nil }
+        if cover.isEmpty || cover.hasPrefix("data:") { return [] }
         let enc = cover.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? cover
         if !site.isEmpty {
-            return URL(string: "\(backend)/api/sources/\(site)/cover?url=\(enc)")
+            return [URL(string: "\(backend)/api/sources/\(site)/cover?url=\(enc)")].compactMap { $0 }
         }
-        return URL(string: "\(backend)/api/web/hongguo/cover?url=\(enc)")
+        var urls: [URL] = []
+        if cover.hasPrefix("https://") || cover.hasPrefix("http://"),
+           let direct = URL(string: cover) { urls.append(direct) }
+        if let proxy = URL(string: "\(backend)/api/web/hongguo/cover?url=\(enc)") {
+            urls.append(proxy)
+        }
+        return urls
     }
     // 带签名 HEIC 封面/头像换无签名 JPEG 模板（与 WebUI normalizeCoverUrl 同规则）
     static func normalizeCover(_ s: String) -> String {
@@ -357,7 +365,9 @@ final class AppState: ObservableObject {
             let vids = (d["vids"] as? [Any] ?? []).map { "\($0)" }
             var rawEps = raw.dict("detail_page").arr("episode_list")
             if rawEps.isEmpty { rawEps = raw.arr("episode_list") }
-            let eps: [Episode] = rawEps.isEmpty
+            // raw episode_list 只是网页前 3 集预览，vids 是后端补齐的全集：
+            // 取较长者，全集优先（旧逻辑优先 rawEps 把全集丢了，只剩 3 集）
+            let eps: [Episode] = vids.count >= rawEps.count
                 ? vids.enumerated().map { Episode(number: $0.offset + 1, vid: $0.element) }
                 : rawEps.enumerated().map { idx, ep in
                     Episode(number: ep.int("number") > 0 ? ep.int("number")

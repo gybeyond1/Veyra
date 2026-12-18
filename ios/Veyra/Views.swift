@@ -1086,11 +1086,12 @@ final class CoverCache {
 }
 
 struct CachedCoverImage: View {
-    let url: URL
+    let urls: [URL]
     @State private var image: UIImage?
-    init(url: URL) {
-        self.url = url
-        _image = State(initialValue: CoverCache.shared.cached(url))
+    init(url: URL) { self.init(urls: [url]) }
+    init(urls: [URL]) {
+        self.urls = urls
+        _image = State(initialValue: urls.lazy.compactMap { CoverCache.shared.cached($0) }.first)
     }
     var body: some View {
         Group {
@@ -1101,10 +1102,16 @@ struct CachedCoverImage: View {
                     .clipped()
             } else { Color.clear }
         }
-        .task(id: url) {
-            // url 变化（换头像/复用）先清旧图，避免串图
-            image = CoverCache.shared.cached(url)
-            if image == nil { image = await CoverCache.shared.load(url) }
+        .task(id: urls) {
+            // url 变化（换头像/复用）先清旧图，避免串图；候选链逐个试（直连→代理兜底）
+            image = urls.lazy.compactMap { CoverCache.shared.cached($0) }.first
+            if image == nil {
+                for u in urls {
+                    if Task.isCancelled { return }
+                    image = await CoverCache.shared.load(u)
+                    if image != nil { break }
+                }
+            }
         }
     }
 }
@@ -1123,9 +1130,8 @@ struct CoverImage: View {
                 .font(.system(size: square ? 15 : 27, weight: .bold))
                 .foregroundColor(T.muted(appearance.value.dark))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if let url = app.coverURL(item) {
-                CachedCoverImage(url: url)
-            }
+            let urls = app.coverURLs(item)
+            if !urls.isEmpty { CachedCoverImage(urls: urls) }
             if square {
                 EmptyView()
             } else if !item.score.isEmpty {
@@ -1337,8 +1343,9 @@ struct HomeView: View {
         NavigationLink(destination: DetailView(item: item)) {
             ZStack(alignment: .bottomLeading) {
                 T.hex(dark ? 0x49332F : 0xB5A08B)
-                if let url = app.coverURL(item) {
-                    CachedCoverImage(url: url)
+                let heroURLs = app.coverURLs(item)
+                if !heroURLs.isEmpty {
+                    CachedCoverImage(urls: heroURLs)
                         .mask(LinearGradient(
                             colors: [.clear, .black.opacity(0.35),
                                      .black.opacity(0.75), .black],

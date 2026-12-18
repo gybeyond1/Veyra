@@ -211,6 +211,11 @@ final class HongguoDirect {
         return fresh;
     }
 
+    /** 详情签名两轮全空时换一台新身份重试（旧身份可能已被上游判死，落盘的却还没过期）。 */
+    static void dropIdentityForRetry() {
+        dropIdentity();
+    }
+
     /** 设备被明确拒绝时才调用：清掉持久身份，下一轮重新注册。 */
     private static synchronized void dropIdentity() {
         cached = null;

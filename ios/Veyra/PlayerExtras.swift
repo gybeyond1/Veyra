@@ -1258,17 +1258,12 @@ struct BingeView: View {
     private func page(item: Item, isCurrent: Bool) -> some View {
         ZStack(alignment: .bottomLeading) {
             Color.black
-            if let url = app.coverURL(item) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                    } else {
-                        Color.black
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
-                .ignoresSafeArea()
+            let posterURLs = app.coverURLs(item)
+            if !posterURLs.isEmpty {
+                CachedCoverImage(urls: posterURLs)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .ignoresSafeArea()
             }
             if isCurrent {
                 PlayerLayerView(player: playerBox.player, gravity: gravity)
@@ -1903,7 +1898,7 @@ struct PlayerGestureLayerView: View {
                     seekBubble
                 }
                 if mode == .vertical, let hintText {
-                    hintPill(hintText)
+                    hintPill(hintText, topInset: geo.safeAreaInsets.top)
                 }
                 if mode == .hold {
                     VStack {
@@ -1913,13 +1908,15 @@ struct PlayerGestureLayerView: View {
                             .padding(.horizontal, 12).padding(.vertical, 6)
                             .background(Color.black.opacity(0.55))
                             .clipShape(Capsule())
-                            .padding(.top, 18)
+                            // 播放页忽略安全区：按刘海 inset 下移，别压进刘海
+                            .padding(.top, geo.safeAreaInsets.top + 18)
                         Spacer()
                     }
                 }
                 if mode == .edge {
                     hintPill((edgeIsBrightness ? "亮度 " : "音量 ")
-                             + "\(Int((edgeValue * 100).rounded()))%")
+                             + "\(Int((edgeValue * 100).rounded()))%",
+                             topInset: geo.safeAreaInsets.top)
                 }
             }
         }
@@ -1951,7 +1948,7 @@ struct PlayerGestureLayerView: View {
         .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
     }
 
-    private func hintPill(_ text: String) -> some View {
+    private func hintPill(_ text: String, topInset: CGFloat = 0) -> some View {
         VStack {
             Text(text)
                 .font(.system(size: 13, weight: .semibold))
@@ -1959,7 +1956,7 @@ struct PlayerGestureLayerView: View {
                 .padding(.horizontal, 14).padding(.vertical, 8)
                 .background(Color.black.opacity(0.6))
                 .clipShape(Capsule())
-                .padding(.top, 18)
+                .padding(.top, topInset + 18)
             Spacer()
         }
     }

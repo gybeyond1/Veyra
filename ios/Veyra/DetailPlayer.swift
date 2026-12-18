@@ -35,25 +35,24 @@ struct DetailView: View {
         ZStack(alignment: .top) {
             // 模糊背景固定视口（安卓 fixed inset:-80 blur16 sat1.4 bright1.05），滚动不动
             DetailDark.bg.ignoresSafeArea()
-            if let url = app.coverURL(current) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                            .scaleEffect(1.14, anchor: UnitPoint(x: 0.5, y: 0.3))
-                            .ignoresSafeArea()
-                            .blur(radius: 16)
-                            .saturation(1.4)
-                            .brightness(0.05)
-                            .overlay(LinearGradient(
-                                colors: [T.hex(0x0E0B0A).opacity(0.34),
-                                         T.hex(0x0E0B0A).opacity(0.36),
-                                         T.hex(0x0E0B0A).opacity(0.42),
-                                         T.hex(0x0E0B0A).opacity(0.60)],
-                                startPoint: .top, endPoint: .bottom)
-                                .ignoresSafeArea())
-                    }
-                }
-                .ignoresSafeArea()
+            // 背景与头部封面同走缓存组件+直连候选链（旧 AsyncImage 无缓存无重试，
+            // 代理一慢就只剩纯黑底）；参数对齐安卓 blur16/sat1.4/bright1.05+暗遮罩
+            let bgURLs = app.coverURLs(current)
+            if !bgURLs.isEmpty {
+                CachedCoverImage(urls: bgURLs)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .scaleEffect(1.14, anchor: UnitPoint(x: 0.5, y: 0.3))
+                    .blur(radius: 16)
+                    .saturation(1.4)
+                    .brightness(0.05)
+                    .overlay(LinearGradient(
+                        colors: [T.hex(0x0E0B0A).opacity(0.34),
+                                 T.hex(0x0E0B0A).opacity(0.36),
+                                 T.hex(0x0E0B0A).opacity(0.42),
+                                 T.hex(0x0E0B0A).opacity(0.60)],
+                        startPoint: .top, endPoint: .bottom)
+                        .ignoresSafeArea())
+                    .ignoresSafeArea()
             }
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
@@ -350,16 +349,8 @@ struct AvatarView: View {
             Circle().fill(DetailDark.chipBG)
             Text(String(actor.name.prefix(1)))
                 .foregroundColor(DetailDark.ink.opacity(0.7))
-            if let url = app.coverURL(raw: actor.avatar) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                            .frame(minWidth: 0, maxWidth: .infinity,
-                                   minHeight: 0, maxHeight: .infinity)
-                            .clipped()
-                    } else { Color.clear }
-                }
-            }
+            let avatarURLs = app.coverURLs(raw: actor.avatar)
+            if !avatarURLs.isEmpty { CachedCoverImage(urls: avatarURLs) }
         }
         .frame(width: size, height: size)
         .clipShape(Circle())

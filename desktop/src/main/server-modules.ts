@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { serverDir } from './paths';
+import { serverDir, userDataDir } from './paths';
 import { fetchText } from './http';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -24,6 +24,10 @@ export function serverModules() {
   // 本地 v5 取流（移植自 HongguoV5，纯 JS）：CENC key 派生直接复用 hongguo-app.js 的同源实现
   const local = req('./hongguo-local.js');
   local.setDeriveKey((s: string) => hgApp.deriveKey(s));
+  // 本地取流的匿名设备身份落盘复用 7 天（随机编的身份播放接口一律回空，见 hongguo-local.js）
+  if (typeof local.setIdentityFile === 'function') {
+    local.setIdentityFile(path.join(userDataDir, 'hongguo-identity.json'));
+  }
   // 红果是公开源：抓取强制直连，不吃「私密网络模式」的代理。
   // 否则用户在私密模式里选了代理，代理不通时红果首页/详情一起变空。
   const content = contentModule.createHongguoContent((url: string, timeoutMs: number) =>

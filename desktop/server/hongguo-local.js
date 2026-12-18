@@ -6,6 +6,8 @@
  * 不依赖 hongguo-fetch（127.0.0.1:18098）或任何后端服务。
  */
 const https = require('https');
+const fs = require('fs');
+const path = require('path');
 const { parseJsonPreservingIds } = require('./hongguo-content');
 const zlib = require('zlib');
 const V5 = require('./hongguo-v5');
@@ -30,11 +32,52 @@ const MODEL_LEVEL = 4;
 let deriveKeyFn = null;
 function setDeriveKey(fn) { deriveKeyFn = fn; }
 
-// 设备身份：与手机端 HongguoV5.DEVICE 同款，用固定 19 位设备号。
-// 桌面端没有 device_register 的持久化，用稳定的随机对（进程内一致即可，签名与 query 同源）。
-const DEVICE_ID = String(1000000000000000000n + (BigInt(Math.floor(Math.random() * 0x7fffffff)) % 8000000000000000000n));
-const IID = String(1000000000000000000n + (BigInt(Math.floor(Math.random() * 0x7fffffff)) % 8000000000000000000n));
+// 设备身份：必须先向 log.snssdk.com 注册匿名设备再取流，与安卓 HongguoDirect 同口径。
+// 以前这里用随机编的 device_id/iid：分集读接口能过，播放接口一律 200+0B，
+// 表现就是「本地优先开着、关掉后端播不了」，全靠后端兜底掩盖（2026-12-18 实测：
+// 随机身份三 shape+video_tab 全空，换注册身份 video_tab 直出 1080p+密钥）。
+// 注册到的身份落盘复用 7 天，避免每次启动新注册一台被上游判机器。
+let DEVICE_ID = String(1000000000000000000n + (BigInt(Math.floor(Math.random() * 0x7fffffff)) % 8000000000000000000n));
+let IID = String(1000000000000000000n + (BigInt(Math.floor(Math.random() * 0x7fffffff)) % 8000000000000000000n));
 const CDID = 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'.replace(/x/g, () => Math.floor(Math.random() * 16).toString(16).toUpperCase());
+const IDENTITY_TTL_MS = 7 * 24 * 3600 * 1000;
+let identityFile = '';
+let identityReady = null;
+function setIdentityFile(file) { identityFile = String(file || ''); }
+function loadIdentity() {
+  if (!identityFile) return false;
+  try {
+    const saved = JSON.parse(fs.readFileSync(identityFile, 'utf8'));
+    if (!/^[0-9]{1,32}$/.test(String(saved.device_id || '')) || !/^[0-9]{1,32}$/.test(String(saved.iid || ''))) return false;
+    if (Date.now() - Number(saved.savedAt || 0) >= IDENTITY_TTL_MS) return false;
+    DEVICE_ID = String(saved.device_id);
+    IID = String(saved.iid);
+    return true;
+  } catch (e) { return false; }
+}
+function ensureIdentity() {
+  if (!identityReady) {
+    identityReady = (async () => {
+      if (loadIdentity()) return true;
+      try {
+        const dev = await require('./hongguo-app').registerDevice();
+        if (dev && dev.device_id && dev.iid) {
+          DEVICE_ID = String(dev.device_id);
+          IID = String(dev.iid);
+          if (identityFile) {
+            try {
+              fs.mkdirSync(path.dirname(identityFile), { recursive: true });
+              fs.writeFileSync(identityFile, JSON.stringify({ device_id: DEVICE_ID, iid: IID, savedAt: Date.now() }));
+            } catch (e) { /* 落盘失败不影响本次取流 */ }
+          }
+          return true;
+        }
+      } catch (e) { /* 注册失败退回随机身份，分集仍可用、播放走后端兜底 */ }
+      return false;
+    })();
+  }
+  return identityReady;
+}
 
 /** 播放接口完整参数集（顺序照官方，签名按这个顺序算）。 */
 function playerQuery(now) {
@@ -275,6 +318,7 @@ async function fetchTab(vid, now, diag) {
 
 /** 本地取流主入口：三 shape × 域名 + video_tab，任一出片即返回。 */
 async function playDirect(seriesId, episode, album, opts = {}) {
+  await ensureIdentity();
   // 桌面端拿到的是 series_id + episode 序号，需要先定位 vid。
   // 若调用方已传 vid（opts.vid），直接用；否则用分集列表解析第 episode 集 vid。
   let vid = String(opts.vid || '').trim();
@@ -308,6 +352,7 @@ async function playDirect(seriesId, episode, album, opts = {}) {
 
 /** 分集列表：v5 签名 video_detail/v1（三域名 + 播放布局两轮）→ {vids, album, title, cover, episodeCnt}。 */
 async function episodeVids(seriesId, opts = {}) {
+  await ensureIdentity();
   const payload = Buffer.from(JSON.stringify({ series_id: String(seriesId) }), 'utf8');
   const values = detailValues();
   const now = Date.now();
@@ -414,6 +459,7 @@ async function commentRequest(episodeId, payload, source, channel, timeoutMs = 2
 
 /** 分集评论：只读 20 条/页。返回 {items, nextCursor, hasMore, total}。 */
 async function comments(seriesId, episodeId, cursor = '') {
+  await ensureIdentity();
   const payload = {
     comment_source: 4, server_channel: 18, group_id: String(episodeId), group_type: 30,
     comment_type: 4, sort: 1, need_count: true, count: 20, cursor: String(cursor || ''),
@@ -448,6 +494,7 @@ async function comments(seriesId, episodeId, cursor = '') {
 
 /** 时间轴弹幕：按 [start,duration) 取一段，每条带 timeMS（毫秒）。 */
 async function danmaku(seriesId, episodeId, start, duration) {
+  await ensureIdentity();
   start = Math.max(0, Number(start) || 0);
   duration = Number(duration) || 0;
   if (duration <= start) duration = start + 60000;
@@ -501,6 +548,7 @@ function extraValues(bookId, from) {
 }
 /** 相关作品：plan 接口的「相关作品」格（show_type 547），解析成卡片列表 */
 async function related(seriesId) {
+  await ensureIdentity();
   const values = extraValues(seriesId, 'detail_page_more_related');
   Object.assign(values, {
     scene: '10', new_search_middle_page: 'false', bookstore_tab_type: '0',
@@ -548,4 +596,4 @@ const _cast = require('./cast');
 async function cast(seriesId) { return _cast.getCast(seriesId); }
 async function castWorks(uid, encId) { return _cast.getActorWorks(uid, encId); }
 
-module.exports = { playDirect, episodeVids, setDeriveKey, comments, danmaku, related, cast, castWorks, HOSTS };
+module.exports = { playDirect, episodeVids, setDeriveKey, setIdentityFile, ensureIdentity, comments, danmaku, related, cast, castWorks, HOSTS };
