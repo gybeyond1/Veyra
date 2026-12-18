@@ -1472,8 +1472,6 @@ html[data-binge-boot] #scroll{visibility:hidden}
           <p class="binge-desc" id="binge-preview-desc"></p>
         </div>
       </div>
-      <button id="binge-exit" type="button">✕ 退出刷剧</button>
-      <span id="binge-pos" hidden></span>
       <div class="binge-msg" id="binge-msg" hidden></div>
     </div>
   </div>
@@ -3975,8 +3973,6 @@ function syncBingeCard() {
   const item = bingeState.items[bingeState.index];
   $('#binge-title').textContent = item.title || '';
   $('#binge-desc').textContent = item.description || '';
-  const pos = $('#binge-pos');
-  pos.hidden = false; pos.textContent = (bingeState.index + 1) + ' / ' + bingeState.items.length;
 }
 async function playBingeAt(index) {
   if (!bingeState) return;
@@ -4075,7 +4071,6 @@ function cancelBingeDrag() {
   }, 340);
 }
 $('#binge-btn').onclick = startBinge;
-$('#binge-exit').onclick = stopBinge;
 $('#binge-detail-btn').onclick = () => {
   if (!bingeState) return;
   const item = bingeState.items[bingeState.index];
