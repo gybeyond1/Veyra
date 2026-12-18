@@ -1894,7 +1894,7 @@ function errorState(msg, retryAttr) {
     + '<button type="button" class="btn-primary" ' + (retryAttr || 'data-retry-wall="1"') + '>重新尝试</button></div>';
 }
 function setRoute(next, push) {
-  if (push && route !== next) navStack.push({ route, scroll: scrollEl.scrollTop, wall, searchState, libTab, detailItem: detail && detail.item });
+  if (push && (route !== next || next === 'detail')) navStack.push({ route, scroll: scrollEl.scrollTop, wall, searchState, libTab, detailItem: detail && detail.item });
   route = next;
   appEl.dataset.route = next;
   appEl.dataset.mode = source === 'hongguo' ? 'public' : 'private';
