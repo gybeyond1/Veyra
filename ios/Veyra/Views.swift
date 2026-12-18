@@ -759,22 +759,37 @@ struct ShellView: View {
                         if let avatar = app.user?.avatar, !avatar.isEmpty,
                            let url = URL(string: avatar.hasPrefix("http")
                                          ? avatar : app.backend + avatar) {
-                            AsyncImage(url: url) { phase in
-                                if let image = phase.image {
-                                    image.resizable().scaledToFill()
-                                } else { avatarFallback }
-                            }
+                            CachedCoverImage(url: url)
                         } else { avatarFallback }
                     }
                     .frame(width: 38, height: 38)
                     .clipShape(Circle())
                     .overlay(Circle().stroke(T.accent, lineWidth: 2).padding(-2))
+                    // 角色徽标（安卓 .account-role-badge：头像底部居中压边，
+                    // 9px 字、底色按角色、1.5px 页面底色描边）
+                    .overlay(alignment: .bottom) {
+                        if let user = app.user {
+                            Text(user.roleText)
+                                .font(.system(size: 9))
+                                .lineLimit(1)
+                                .padding(.horizontal, 5).padding(.vertical, 3)
+                                .background(user.role == "admin" ? T.hex(0xB3332A)
+                                            : user.role == "vip" ? T.hex(0xC08A2E)
+                                            : T.hex(0x6B6457))
+                                .foregroundColor(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                                .overlay(RoundedRectangle(cornerRadius: 7)
+                                    .stroke(T.bg(dark), lineWidth: 1.5))
+                                .offset(y: 6)
+                        }
+                    }
                     .contentShape(Circle())
                 }
                 HStack(spacing: 9) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 16)).foregroundColor(T.muted(dark))
-                    TextField("搜索剧名", text: $query)
+                    TextField("", text: $query,
+                              prompt: Text("搜索剧名").foregroundColor(T.muted(dark)))
                         .font(.system(size: 13))
                         .foregroundColor(T.text(dark))
                         .autocapitalization(.none).disableAutocorrection(true)
@@ -876,22 +891,33 @@ struct ShellView: View {
                             .font(.system(size: 11, weight: .bold))
                             .foregroundColor(T.muted(dark))
                             .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
-                        ForEach(suggestions) { item in
+                        // 联想行（安卓 .search-suggest-card：34 方图圆角8 +
+                        // 13px 标题两行 + 右侧集数 10px muted，截 8 条）
+                        ForEach(Array(suggestions.prefix(8))) { item in
                             NavigationLink(destination: DetailView(item: item)) {
-                                HStack(spacing: 12) {
-                                    CoverImage(item: item).frame(width: 44, height: 59)
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(item.title)
-                                            .font(.system(size: 14))
-                                            .foregroundColor(T.text(dark)).lineLimit(2)
-                                        if !item.badge.isEmpty {
-                                            Text(item.badge).font(.system(size: 11))
-                                                .foregroundColor(T.muted(dark))
-                                        }
+                                HStack(spacing: 10) {
+                                    CoverImage(item: item, square: true)
+                                        .frame(width: 34, height: 34)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    Text(item.title)
+                                        .font(.system(size: 13))
+                                        .foregroundColor(T.text(dark)).lineLimit(2)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                    if !item.badge.isEmpty {
+                                        Text(item.badge).font(.system(size: 10))
+                                            .foregroundColor(T.muted(dark))
+                                            .lineLimit(1)
+                                    } else if item.episodeCount > 0 {
+                                        Text("\(item.episodeCount) 集")
+                                            .font(.system(size: 10))
+                                            .foregroundColor(T.muted(dark))
+                                            .lineLimit(1)
                                     }
-                                    Spacer()
                                 }
-                                .padding(.horizontal, 14).padding(.vertical, 7)
+                                .padding(.horizontal, 14).padding(.vertical, 9)
+                                .overlay(alignment: .top) {
+                                    Rectangle().fill(T.line(dark)).frame(height: 1)
+                                }
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -1009,29 +1035,100 @@ struct ShellView: View {
     }
 }
 
-// MARK: 海报卡（宽106 海报高143 圆角10 标题12/700/1.35 评分角标）
+// MARK: 封面缓存 loader（NSCache 内存 + URLCache 磁盘，失败重试一次；
+// 替代 AsyncImage：AsyncImage 无磁盘缓存、滚动回顶反复重下且失败不重试）
+final class CoverCache {
+    static let shared = CoverCache()
+    private let memory = NSCache<NSString, UIImage>()
+    private let urlCache = URLCache(memoryCapacity: 32 * 1024 * 1024,
+                                    diskCapacity: 128 * 1024 * 1024,
+                                    diskPath: "veyra-covers")
+    private let session: URLSession
+    private init() {
+        memory.countLimit = 300
+        let config = URLSessionConfiguration.default
+        config.urlCache = urlCache
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        session = URLSession(configuration: config)
+    }
+    func cached(_ url: URL) -> UIImage? {
+        memory.object(forKey: url.absoluteString as NSString)
+    }
+    func load(_ url: URL) async -> UIImage? {
+        if let hit = cached(url) { return hit }
+        for attempt in 0..<2 { // 首次失败重试一次
+            if Task.isCancelled { return nil }
+            do {
+                var req = URLRequest(url: url)
+                req.cachePolicy = attempt == 0 ? .returnCacheDataElseLoad
+                                               : .reloadIgnoringLocalCacheData
+                let (data, response) = try await session.data(for: req)
+                if let http = response as? HTTPURLResponse,
+                   !(200..<300).contains(http.statusCode) {
+                    throw URLError(.badServerResponse)
+                }
+                guard let image = UIImage(data: data) else {
+                    throw URLError(.cannotDecodeContentData)
+                }
+                memory.setObject(image, forKey: url.absoluteString as NSString)
+                urlCache.storeCachedResponse(
+                    CachedURLResponse(response: response, data: data), for: req)
+                return image
+            } catch {
+                if Task.isCancelled { return nil }
+                if attempt == 0 {
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                }
+            }
+        }
+        return nil
+    }
+}
+
+struct CachedCoverImage: View {
+    let url: URL
+    @State private var image: UIImage?
+    init(url: URL) {
+        self.url = url
+        _image = State(initialValue: CoverCache.shared.cached(url))
+    }
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+                    .frame(minWidth: 0, maxWidth: .infinity,
+                           minHeight: 0, maxHeight: .infinity)
+                    .clipped()
+            } else { Color.clear }
+        }
+        .task(id: url) {
+            // url 变化（换头像/复用）先清旧图，避免串图
+            image = CoverCache.shared.cached(url)
+            if image == nil { image = await CoverCache.shared.load(url) }
+        }
+    }
+}
+
+// MARK: 海报卡（宽114 海报高153 圆角10 标题12/700/1.35 评分角标；
+// square = 联想行 34 方图裁切、无角标）
 struct CoverImage: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
     let item: Item
+    var square: Bool = false
     var body: some View {
         ZStack(alignment: .bottomLeading) {
             T.surface2(appearance.value.dark)
             Text(String(item.title.prefix(1)))
-                .font(.system(size: 27, weight: .bold))
+                .font(.system(size: square ? 15 : 27, weight: .bold))
                 .foregroundColor(T.muted(appearance.value.dark))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             if let url = app.coverURL(item) {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image {
-                        image.resizable().scaledToFill()
-                            .frame(minWidth: 0, maxWidth: .infinity,
-                                   minHeight: 0, maxHeight: .infinity)
-                            .clipped()
-                    } else { Color.clear }
-                }
+                CachedCoverImage(url: url)
             }
-            if !item.score.isEmpty {
+            if square {
+                EmptyView()
+            } else if !item.score.isEmpty {
                 Text(item.score)
                     .font(.system(size: 11, weight: .bold))
                     .padding(.horizontal, 5).padding(.vertical, 3)
@@ -1049,7 +1146,7 @@ struct CoverImage: View {
                     .padding(5)
             }
         }
-        .aspectRatio(106.0 / 143.0, contentMode: .fit)
+        .aspectRatio(square ? 1.0 : 114.0 / 153.0, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .clipped()
     }
@@ -1116,18 +1213,13 @@ struct SectionHeading: View {
     }
 }
 
-// MARK: 首页（hero + 继续观看 + 标签 + 三列墙无限滚；私密源分类墙）
+// MARK: 首页（安卓 renderHome：hero + 标签条 + 继续观看 + 板块横滚；
+// 无切源行、无全部/短剧/漫剧筛选、无下方无限墙，切源走设置页）
 struct HomeView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
-    @State private var items: [Item] = []
-    @State private var kind = "all"
-    @State private var slug = ""
-    @State private var page = 0
-    @State private var nextPage: Int? = 1
     @State private var loading = false
     @State private var error: String? = nil
-    @State private var tags: [CategoryTag] = []
     @State private var privateCats: [(id: String, name: String)] = []
     @State private var unlockTarget: String? = nil
     @State private var unlockCode = ""
@@ -1143,13 +1235,10 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                sourceRow
-                if kind == "all" || kind == "private-home" {
-                    if !slides.isEmpty { heroCarousel }
-                    continueSection
-                }
+                if !slides.isEmpty { heroCarousel }
                 tagRow
-                if (kind == "all" || kind == "private-home") && !recommend.isEmpty {
+                continueSection
+                if !recommend.isEmpty {
                     sectionRow(title: app.source == "hongguo" ? "精选推荐" : "热门推荐",
                                items: recommend, moreKind: "short")
                     if !newest.isEmpty {
@@ -1157,27 +1246,19 @@ struct HomeView: View {
                                    items: newest, moreKind: "comic")
                     }
                 }
-                if let error, items.isEmpty {
+                if let error, slides.isEmpty && recommend.isEmpty && newest.isEmpty {
                     VStack(spacing: 10) {
                         Text(error).foregroundColor(T.muted(dark))
+                            .multilineTextAlignment(.center)
                         Button { Task { await reload() } } label: {
                             Text("重试").padding(.horizontal, 16).frame(height: 36)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).foregroundColor(T.accent2)
                     }
-                    .padding(.top, 60)
-                } else if items.isEmpty && loading {
+                    .padding(.horizontal, 18).padding(.top, 60)
+                } else if loading && slides.isEmpty && recommend.isEmpty {
                     ProgressView().tint(T.muted(dark)).padding(.top, 60)
-                } else {
-                    WallGrid(items: items) { Task { await loadMore() } }
-                    if loading {
-                        ProgressView().tint(T.muted(dark)).padding(.vertical, 12)
-                    } else if nextPage == nil && !items.isEmpty {
-                        Text("已经到底啦 · 共 \(items.count) 部")
-                            .font(.system(size: 11)).foregroundColor(T.muted(dark))
-                            .padding(.vertical, 12)
-                    }
                 }
             }
             .padding(.bottom, 20)
@@ -1213,13 +1294,13 @@ struct HomeView: View {
             }
         }
         .task {
-            if items.isEmpty { await reload() }
-            if tags.isEmpty { tags = await app.tags() }
+            if slides.isEmpty && recommend.isEmpty { await reload() }
+            if app.source != "hongguo" && privateCats.isEmpty {
+                privateCats = await app.privateCategories()
+            }
             await app.refreshLibrary(app.libSource)
         }
         .onChange(of: app.source) { _ in
-            kind = app.source == "hongguo" ? "all" : "private-home"
-            slug = ""
             Task {
                 await reload()
                 if app.source != "hongguo" {
@@ -1229,51 +1310,6 @@ struct HomeView: View {
         }
     }
 
-    private var sourceRow: some View {
-        HStack(spacing: 8) {
-            Menu {
-                Button { pickSource("hongguo") } label: {
-                    Label("红果（公开）",
-                          systemImage: app.source == "hongguo" ? "checkmark" : "globe")
-                }
-                ForEach(app.sites) { site in
-                    Button { pickSource(site.id) } label: {
-                        Label(site.name,
-                              systemImage: app.source == site.id ? "checkmark" : "lock.fill")
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.left.arrow.right")
-                        .font(.system(size: 12, weight: .bold))
-                    Text(app.source == "hongguo" ? "红果"
-                         : app.sites.first { $0.id == app.source }?.name ?? "私密源")
-                        .font(.system(size: 12, weight: .bold))
-                    Image(systemName: "chevron.down").font(.system(size: 9))
-                }
-                .padding(.horizontal, 12).frame(height: 32)
-                .background(T.surface(dark)).foregroundColor(T.text(dark))
-                .clipShape(Capsule())
-                .overlay(Capsule().stroke(T.line(dark), lineWidth: 1))
-                .contentShape(Capsule())
-            }
-            Spacer()
-        }
-        .padding(.horizontal, 18).padding(.vertical, 6)
-    }
-
-    private func pickSource(_ next: String) {
-        if next == app.source { return }
-        if next != "hongguo" && !app.privateUnlocked {
-            unlockTarget = next
-            return
-        }
-        if next != "hongguo" {
-            enterPrivate(next)
-        } else {
-            app.switchSource(next)
-        }
-    }
     // 私密进入：18+ 确认（首次）→ 全屏视频过渡 → 切源（安卓顺序）
     private func enterPrivate(_ target: String) {
         if !UserDefaults.standard.bool(forKey: "ageConfirmed") {
@@ -1302,17 +1338,11 @@ struct HomeView: View {
             ZStack(alignment: .bottomLeading) {
                 T.hex(dark ? 0x49332F : 0xB5A08B)
                 if let url = app.coverURL(item) {
-                    AsyncImage(url: url) { phase in
-                        if let image = phase.image {
-                            image.resizable().scaledToFill()
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                                .clipped()
-                                .mask(LinearGradient(
-                                    colors: [.clear, .black.opacity(0.35),
-                                             .black.opacity(0.75), .black],
-                                    startPoint: .leading, endPoint: .trailing))
-                        }
-                    }
+                    CachedCoverImage(url: url)
+                        .mask(LinearGradient(
+                            colors: [.clear, .black.opacity(0.35),
+                                     .black.opacity(0.75), .black],
+                            startPoint: .leading, endPoint: .trailing))
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     Text("本周焦点 · 独家精选")
@@ -1345,7 +1375,7 @@ struct HomeView: View {
                 }
                 .padding(.leading, 17).padding(.bottom, 17)
             }
-            .frame(height: 235)
+            .frame(height: 250)
             .clipShape(RoundedRectangle(cornerRadius: 15))
             .contentShape(RoundedRectangle(cornerRadius: 15))
             .padding(.horizontal, 16).padding(.top, 4)
@@ -1391,38 +1421,38 @@ struct HomeView: View {
         }
     }
 
+    // 标签条（安卓 homeTagBar）：「全部类型」+ 固定 8 标签奶油色，
+    // 点进列表页（ListPageView kind=genre）；私密源为源站分类，同样进列表页
+    private static let homeTags: [(slug: String, name: String)] = [
+        ("short:romance", "爱情"), ("short:period", "年代"),
+        ("short:comeback", "逆袭"), ("short:suspense", "悬疑"),
+        ("comic:creative", "脑洞"), ("comic:fantasy", "玄幻"),
+        ("comic:apocalypse", "末世"), ("comic:adventure", "冒险"),
+    ]
     private var tagRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 if app.source == "hongguo" {
-                    TagChip(dark: dark, title: "全部", active: kind == "all") {
-                        select(kind: "all", slug: "")
-                    }
-                    TagChip(dark: dark, title: "短剧", active: kind == "short") {
-                        select(kind: "short", slug: "")
-                    }
-                    TagChip(dark: dark, title: "漫剧", active: kind == "comic") {
-                        select(kind: "comic", slug: "")
-                    }
                     NavigationLink(destination: TagsPageView()) {
-                        Text("全部类型").font(.system(size: 12, weight: .bold))
-                            .padding(.horizontal, 13).frame(height: 36)
-                            .background(T.accent).foregroundColor(T.accentInk)
-                            .clipShape(Capsule())
-                            .contentShape(Capsule())
+                        HomeTagLabel(dark: dark, title: "全部类型", allTags: true)
                     }
-                    ForEach(tags.prefix(8)) { tag in
-                        TagChip(dark: dark, title: tag.name,
-                                active: kind == "genre" && slug == tag.slug) {
-                            select(kind: "genre", slug: tag.slug)
+                    .buttonStyle(.plain)
+                    ForEach(Self.homeTags, id: \.slug) { tag in
+                        NavigationLink(destination: ListPageView(
+                            title: tag.name, kind: "genre", slug: tag.slug)) {
+                            HomeTagLabel(dark: dark, title: tag.name)
                         }
+                        .buttonStyle(.plain)
                     }
                 } else {
                     ForEach(privateCats, id: \.id) { cat in
-                        TagChip(dark: dark, title: cat.name, active: slug == cat.id) {
-                            select(kind: cat.id.isEmpty ? "private-home" : "private-cat",
-                                   slug: cat.id)
+                        NavigationLink(destination: ListPageView(
+                            title: cat.name,
+                            kind: cat.id.isEmpty ? "private-home" : "private-cat",
+                            slug: cat.id)) {
+                            HomeTagLabel(dark: dark, title: cat.name)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -1432,21 +1462,19 @@ struct HomeView: View {
         .padding(.vertical, 4)
     }
 
-    private func select(kind: String, slug: String) {
-        self.kind = kind; self.slug = slug
-        Task { await reload() }
-    }
     private func reload() async {
-        items = []; page = 0; nextPage = 1; error = nil
-        if kind == "all" || kind == "private-home" {
-            if let sec = try? await app.homeSections() {
-                slides = sec.slides; recommend = sec.recommend; newest = sec.newest
-                heroIndex = 0
-            }
+        loading = true; error = nil
+        slides = []; recommend = []; newest = [] // 切源不留上一源的板块
+        do {
+            let sec = try await app.homeSections()
+            slides = sec.slides; recommend = sec.recommend; newest = sec.newest
+            heroIndex = 0
+        } catch let e {
+            error = e.localizedDescription
         }
-        await loadMore()
+        loading = false
     }
-    // hero 轮播：3s 自动切、圆点+序号（安卓 hero 235）
+    // hero 轮播：3s 自动切、圆点+序号（安卓 hero 250 + 顶部边距 4）
     private var heroCarousel: some View {
         VStack(spacing: 0) {
             TabView(selection: $heroIndex) {
@@ -1455,7 +1483,7 @@ struct HomeView: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: 243)
+            .frame(height: 254)
             HStack(spacing: 5) {
                 ForEach(slides.indices, id: \.self) { i in
                     Capsule().fill(i == heroIndex ? T.accent : T.muted(dark).opacity(0.4))
@@ -1500,7 +1528,10 @@ struct HomeView: View {
                 HStack(alignment: .top, spacing: 10) {
                     ForEach(items.prefix(18)) { item in
                         NavigationLink(destination: DetailView(item: item)) {
+                            // 定宽 114（安卓 .film-card；不定宽时封面
+                            // maxWidth 会把横滚卡撑成巨卡）
                             ItemCard(item: item)
+                                .frame(width: 114, alignment: .leading)
                         }.buttonStyle(.plain)
                     }
                 }.padding(.horizontal, 18).padding(.bottom, 5)
@@ -1508,24 +1539,7 @@ struct HomeView: View {
         }
         .padding(.top, 18).padding(.bottom, 11)
     }
-    private func loadMore() async {
-        guard !loading, let next = nextPage else { return }
-        loading = true
-        do {
-            let result = try await app.wallPage(kind: kind, slug: slug, page: next)
-            var seen = Set(items.map { $0.id })
-            for it in result.items where seen.insert(it.id).inserted {
-                items.append(it)
-            }
-            page = next
-            nextPage = result.next
-            error = nil
-        } catch let e {
-            error = e.localizedDescription
-            nextPage = nil
-        }
-        loading = false
-    }
+
 }
 
 // 18+ 确认（安卓 age-panel）
@@ -1572,77 +1586,91 @@ struct AgeGateView: View {
     }
 }
 
-// MARK: 剧场 / 漫剧（榜单墙 + 类型标签）
+// MARK: 剧场 / 漫剧（安卓分类页：无大标题/题材行，SegmentedTabs 双榜
+// 热播榜+真人榜 / 漫剧榜+AI榜 + 瀑布墙。注：现有 wallPage 接口只有
+// type=short/comic 两档、没有真人榜/AI榜的 rank 参数，两档暂同走
+// kind 数据，真分榜需 API.swift 加 rank 参数后在此切换）
 struct TheaterView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
     let kind: String // short / comic
     let title: String
     @State private var items: [Item] = []
-    @State private var slug = ""
+    @State private var rank = 0
     @State private var nextPage: Int? = 1
     @State private var loading = false
-    @State private var tags: [CategoryTag] = []
+    @State private var error: String? = nil
 
     private var dark: Bool { appearance.value.dark }
+    private var rankTitles: [String] {
+        kind == "short" ? ["热播榜", "真人榜"] : ["漫剧榜", "AI榜"]
+    }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                HStack {
-                    Text(title).font(.system(size: 26, weight: .bold))
-                        .foregroundColor(T.text(dark))
-                    Spacer()
-                }
-                .padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 6)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        TagChip(dark: dark, title: kind == "short" ? "热播榜" : "漫剧榜",
-                                active: slug.isEmpty) {
-                            slug = ""; Task { await reload() }
+                SegmentedTabs(dark: dark, titles: rankTitles, index: $rank)
+                    .padding(.horizontal, 17)
+                    .padding(.top, 14).padding(.bottom, 15)
+                if let error, items.isEmpty {
+                    VStack(spacing: 10) {
+                        Text(error).foregroundColor(T.muted(dark))
+                            .multilineTextAlignment(.center)
+                        Button { Task { await reload() } } label: {
+                            Text("加载失败，点击重试")
+                                .font(.system(size: 13, weight: .bold))
+                                .padding(.horizontal, 16).frame(height: 38)
+                                .background(T.accent).foregroundColor(T.accentInk)
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+                                .contentShape(Rectangle())
                         }
-                        ForEach(tags.filter { $0.group == kind }) { tag in
-                            TagChip(dark: dark, title: tag.name, active: slug == tag.slug) {
-                                slug = tag.slug; Task { await reload() }
-                            }
-                        }
+                        .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 16)
-                }
-                .frame(height: 42)
-                if items.isEmpty && loading {
+                    .padding(.horizontal, 18).padding(.top, 60)
+                } else if items.isEmpty && loading {
                     ProgressView().tint(T.muted(dark)).padding(.top, 60)
                 } else {
                     WallGrid(items: items) { Task { await loadMore() } }
                     if loading {
                         ProgressView().tint(T.muted(dark)).padding(.vertical, 12)
+                    } else if error != nil {
+                        Button { Task { await loadMore() } } label: {
+                            Text("加载失败，点击重试")
+                                .font(.system(size: 13))
+                                .padding(.horizontal, 16).frame(height: 38)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).foregroundColor(T.accent2)
+                        .padding(.vertical, 12)
+                    } else if nextPage == nil && !items.isEmpty {
+                        Text("已经到底了").font(.system(size: 11))
+                            .foregroundColor(T.muted(dark)).padding(.vertical, 12)
                     }
                 }
             }
             .padding(.bottom, 20)
         }
         .background(T.bg(dark))
-        .task {
-            if items.isEmpty { await reload() }
-            if tags.isEmpty { tags = await app.tags() }
-        }
+        .task { if items.isEmpty { await reload() } }
+        .onChange(of: rank) { _ in Task { await reload() } }
     }
 
     private func reload() async {
-        items = []; nextPage = 1
+        items = []; nextPage = 1; error = nil
         await loadMore()
     }
     private func loadMore() async {
         guard !loading, let next = nextPage else { return }
         loading = true
-        let result = try? await app.wallPage(
-            kind: slug.isEmpty ? kind : "genre", slug: slug, page: next)
-        if let result {
+        do {
+            let result = try await app.wallPage(kind: kind, slug: "", page: next)
             var seen = Set(items.map { $0.id })
             for it in result.items where seen.insert(it.id).inserted { items.append(it) }
             nextPage = result.next
-        } else {
-            nextPage = nil
+            error = nil
+        } catch let e {
+            error = e.localizedDescription
+            // 不清 nextPage：重试按钮靠它续拉同一页
         }
         loading = false
     }
@@ -1658,6 +1686,7 @@ struct ListPageView: View {
     @State private var items: [Item] = []
     @State private var nextPage: Int? = 1
     @State private var loading = false
+    @State private var error: String? = nil
     private var dark: Bool { appearance.value.dark }
     var body: some View {
         ScrollView {
@@ -1669,11 +1698,35 @@ struct ListPageView: View {
                         .foregroundColor(T.muted(dark))
                     Spacer()
                 }.padding(.horizontal, 18).padding(.vertical, 10)
-                if items.isEmpty && loading {
+                if let error, items.isEmpty {
+                    VStack(spacing: 10) {
+                        Text(error).foregroundColor(T.muted(dark))
+                            .multilineTextAlignment(.center)
+                        Button { Task { await loadMore() } } label: {
+                            Text("加载失败，点击重试")
+                                .font(.system(size: 13, weight: .bold))
+                                .padding(.horizontal, 16).frame(height: 38)
+                                .background(T.accent).foregroundColor(T.accentInk)
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 18).padding(.top, 60)
+                } else if items.isEmpty && loading {
                     ProgressView().tint(T.muted(dark)).padding(.top, 60)
                 } else {
                     WallGrid(items: items) { Task { await loadMore() } }
                     if loading { ProgressView().tint(T.muted(dark)).padding(.vertical, 12) }
+                    else if error != nil {
+                        Button { Task { await loadMore() } } label: {
+                            Text("加载失败，点击重试").font(.system(size: 13))
+                                .padding(.horizontal, 16).frame(height: 38)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).foregroundColor(T.accent2)
+                        .padding(.vertical, 12)
+                    }
                     else if nextPage == nil && !items.isEmpty {
                         Text("已经到底了").font(.system(size: 11))
                             .foregroundColor(T.muted(dark)).padding(.vertical, 12)
@@ -1688,11 +1741,16 @@ struct ListPageView: View {
     private func loadMore() async {
         guard !loading, let next = nextPage else { return }
         loading = true
-        if let result = try? await app.wallPage(kind: kind, slug: slug, page: next) {
+        do {
+            let result = try await app.wallPage(kind: kind, slug: slug, page: next)
             var seen = Set(items.map { $0.id })
             for it in result.items where seen.insert(it.id).inserted { items.append(it) }
             nextPage = result.next
-        } else { nextPage = nil }
+            error = nil
+        } catch let e {
+            error = e.localizedDescription
+            // 不清 nextPage：重试按钮靠它续拉同一页
+        }
         loading = false
     }
 }

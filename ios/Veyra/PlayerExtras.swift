@@ -403,6 +403,9 @@ struct DanmakuOverlayView: View {
     let item: Item
     let episode: Episode
     let player: AVPlayer
+    /// 弹幕上沿下限（pt）：避开顶栏标题；横屏视频竖屏状态传画面顶，
+    /// 弹幕从画面顶起、不进上方黑边（安卓 DanmakuView.setTopInsetPx）。
+    var topInset: CGFloat = 0
     @ObservedObject var settings: DanmakuSettings
     @StateObject private var controller = DanmakuController()
     @State private var lastHeight: CGFloat = 0
@@ -454,6 +457,9 @@ struct DanmakuOverlayView: View {
         .onChange(of: settings.lanes) { _ in updateLanes(size: CGSize(width: controller.viewportWidthForLayout, height: lastHeight)) }
         .onChange(of: settings.area) { _ in updateLanes(size: CGSize(width: controller.viewportWidthForLayout, height: lastHeight)) }
         .onChange(of: settings.merge) { _ in controller.refreshLayout() }
+        .onChange(of: topInset) { _ in
+            updateLanes(size: CGSize(width: controller.viewportWidthForLayout, height: lastHeight))
+        }
     }
 
     private func updateLanes(size: CGSize) {
@@ -461,7 +467,9 @@ struct DanmakuOverlayView: View {
         guard height > 0 else { return }
         let laneHeight = CGFloat(settings.fontSize) * 1.55
         let f = settings.area.fractions
-        let fit = max(1, Int((height * (f.bottom - f.top)) / laneHeight))
+        let areaTop = (settings.area == .top || settings.area == .full)
+            ? max(height * f.top, topInset) : height * f.top
+        let fit = max(1, Int((height * f.bottom - areaTop) / laneHeight))
         let count = settings.lanes > 0 ? min(settings.lanes, fit) : min(fit, 8)
         controller.setLaneCount(count, width: size.width)
     }
@@ -471,7 +479,12 @@ struct DanmakuOverlayView: View {
         let items = controller.laidOut
         let fontSize = CGFloat(settings.fontSize)
         let laneHeight = fontSize * 1.55
-        let areaTop = size.height * settings.area.fractions.top
+        var areaTop = size.height * settings.area.fractions.top
+        if (settings.area == .top || settings.area == .full) && topInset > areaTop {
+            // 安卓同钳制：不许把弹幕区推出画面底
+            areaTop = min(topInset,
+                          max(areaTop, size.height * settings.area.fractions.bottom - laneHeight))
+        }
         let alpha = Double(settings.alphaPercent) / 100.0
         return Canvas { context, canvasSize in
             // 二分定位到「刚进场」的第一条，避免每帧扫全集弹幕
@@ -1078,6 +1091,8 @@ struct AirPlayRoutePickerView: UIViewRepresentable {
 struct PlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
     var gravity: AVLayerVideoGravity = .resizeAspectFill
+    /// layer 就绪回调（画中画控制器绑 layer 用），刷剧等不需要时不传。
+    var onLayer: ((AVPlayerLayer) -> Void)? = nil
 
     final class LayerView: UIView {
         override class var layerClass: AnyClass { AVPlayerLayer.self }
@@ -1089,6 +1104,9 @@ struct PlayerLayerView: UIViewRepresentable {
         view.backgroundColor = .black
         view.playerLayer.player = player
         view.playerLayer.videoGravity = gravity
+        if let onLayer {
+            DispatchQueue.main.async { onLayer(view.playerLayer) }
+        }
         return view
     }
 

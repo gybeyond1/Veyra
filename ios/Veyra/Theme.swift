@@ -2,10 +2,11 @@ import SwiftUI
 
 // 安卓手机端 Sunny UI 令牌还原（app/src/mobile/assets/sunny-theme.css +
 // appearance.js 默认档：浅色 / soft 柔软浮雕 / veyra 金青配色 / 液态玻璃）。
-// 数值逐项取自 CSS：bg #eceff4、text #18212e、muted #6c7a8d、
+// 数值逐项取自 CSS：soft 浅色 bg≈#edeef0（accent 3% + #eef0f4）、
+// surface≈#eef0f2（accent 2% + #eef0f5，非纯白）、text #18212e、muted #6c7a8d、
 // accent 金 #d9a441、accent-2 青 #12b8a6、dock 高 68 圆角 24 边距 14/12、
 // 顶栏高 58、搜索框高 43 圆角 15、hero 高 250 圆角 15 边距 16、
-// 卡片宽 106、标题 12px/700/1.35、选集钮高 38 圆角 9、
+// 卡片宽 114、标题 12px/700/1.35、选集钮高 38 圆角 9、
 // segmented 高 51 圆角 19、toast 圆角 8、联想面板圆角 16。
 
 struct Appearance: Codable, Equatable {
@@ -44,14 +45,14 @@ final class AppearanceStore: ObservableObject {
 
 enum T {
     // 令牌随明暗切换；视图通过 @EnvironmentObject AppearanceStore 读 dark
-    static func bg(_ dark: Bool) -> Color { dark ? hex(0x24232C) : hex(0xECEFF4) }
-    static func surface(_ dark: Bool) -> Color { dark ? hex(0x302E3A) : hex(0xFFFFFF) }
-    static func surface2(_ dark: Bool) -> Color { dark ? hex(0x202834) : hex(0xF7F8FB) }
-    static func softBase(_ dark: Bool) -> Color { dark ? hex(0x2B2936) : hex(0xF3F5F9) }
+    static func bg(_ dark: Bool) -> Color { dark ? hex(0x24232C) : hex(0xEDEEF0) }
+    static func surface(_ dark: Bool) -> Color { dark ? hex(0x302E3A) : hex(0xEEF0F2) }
+    static func surface2(_ dark: Bool) -> Color { dark ? hex(0x202834) : hex(0xE7E9ED) }
+    static func softBase(_ dark: Bool) -> Color { dark ? hex(0x2B2936) : hex(0xECEEF1) }
     static func text(_ dark: Bool) -> Color { dark ? hex(0xE9EEF6) : hex(0x18212E) }
     static func text2(_ dark: Bool) -> Color { dark ? hex(0xBCC7D6) : hex(0x465468) }
     static func muted(_ dark: Bool) -> Color { dark ? hex(0x93A1B4) : hex(0x6C7A8D) }
-    static func line(_ dark: Bool) -> Color { dark ? hex(0x2B3542) : hex(0xE1E6EE) }
+    static func line(_ dark: Bool) -> Color { dark ? hex(0x2B3542) : hex(0xD8DCE2) }
     static let accent = hex(0xD9A441)      // 金
     static let accent2 = hex(0x12B8A6)     // 青
     static let accent3 = hex(0xB98A32)
@@ -72,17 +73,22 @@ enum Theme {
     static let gold = T.accent
 }
 
-// 玻璃面板：安卓液态玻璃近似 = 半透明材质 + 亮边 + 投影
+// 玻璃面板：安卓液态玻璃近似 = 近透明底（surface 4%，同安卓搜索框
+// color-mix(surface 4%, transparent)）+ 低不透明度材质 + 高光边 + 投影。
+// 顺序：后写的 background 在更底层，材质垫底、4% 底色盖在其上。
 struct GlassPanel: ViewModifier {
     var dark: Bool
     var radius: CGFloat = 24
     func body(content: Content) -> some View {
         content
-            .background(.ultraThinMaterial)
-            .background(T.surface(dark).opacity(dark ? 0.55 : 0.72))
+            .background(T.surface(dark).opacity(0.04))
+            .background(.ultraThinMaterial.opacity(dark ? 0.45 : 0.32))
             .clipShape(RoundedRectangle(cornerRadius: radius))
             .overlay(RoundedRectangle(cornerRadius: radius)
-                .stroke(Color.white.opacity(dark ? 0.14 : 0.55), lineWidth: 1))
+                .stroke(LinearGradient(
+                    colors: [Color.white.opacity(dark ? 0.34 : 0.54),
+                             Color.white.opacity(dark ? 0.10 : 0.20)],
+                    startPoint: .top, endPoint: .bottom), lineWidth: 1))
             .shadow(color: Color.black.opacity(dark ? 0.35 : 0.10),
                     radius: 12, x: 0, y: 10)
     }
@@ -98,7 +104,7 @@ extension View {
     }
 }
 
-// 胶囊标签（home-tag 高36 圆角20 字12）
+// 胶囊标签（高36 圆角20 字12，选中金底；首页奶油色见 HomeTagLabel）
 struct TagChip: View {
     var dark: Bool
     var title: String
@@ -117,6 +123,36 @@ struct TagChip: View {
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+    }
+}
+
+// 首页标签的链接形态（NavigationLink 内不能再嵌 Button）：奶油色同上，
+// min-width 58（安卓 .home-tag）；allTags = 「全部类型」描边形态
+// （安卓 .all-tags-link：边 #a58c62 / 底 bg / 粗体，暗色边 #a98c45）
+struct HomeTagLabel: View {
+    var dark: Bool
+    var title: String
+    var allTags: Bool = false
+    var body: some View {
+        HStack(spacing: 2) {
+            Text(title)
+                .font(.system(size: 12, weight: allTags ? .bold : .regular))
+            if allTags {
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .bold))
+            }
+        }
+        .padding(.horizontal, 13)
+        .frame(minWidth: 58)
+        .frame(height: 36)
+        .background(allTags ? T.bg(dark)
+                    : (dark ? T.hex(0x302A1E) : T.hex(0xFFF6DC)))
+        .foregroundColor(allTags ? T.text(dark)
+                         : (dark ? T.hex(0xF5E8C9) : T.hex(0x493A1D)))
+        .clipShape(Capsule())
+        .overlay(Capsule().stroke(
+            allTags ? (dark ? T.hex(0xA98C45) : T.hex(0xA58C62))
+                    : (dark ? T.hex(0x665638) : T.hex(0xF0DFB4)), lineWidth: 1))
+        .contentShape(Capsule())
     }
 }
 
@@ -151,8 +187,9 @@ struct SegmentedTabs: View {
     }
 }
 
-// 底栏 dock（高68 圆角24 左右14 底12，图标+10px文字，选中金字加粗，
-// 液态玻璃透镜近似为选中项金色胶囊底）
+// 底栏 dock（高68 圆角24 左右14 底12，图标+10px文字；选中 = 玻璃透镜
+// 白 6% 底 + 高光描边，字 #20180a 粗体、未选 #4f4b42；暗色选中金字、
+// 未选 #d9d2c3，透镜底白 10%）
 struct DockBar: View {
     @State private var dragIndex: Int? = nil
     var dark: Bool
@@ -179,11 +216,21 @@ struct DockBar: View {
                     .frame(maxWidth: .infinity)
                     .frame(height: 49)
                     .background((dragIndex ?? index) == i
-                                ? T.accent.opacity(dark ? 0.28 : 0.22) : Color.clear)
+                                ? Color.white.opacity(dark ? 0.10 : 0.06)
+                                : Color.clear)
                     .foregroundColor((dragIndex ?? index) == i
-                                     ? (dark ? T.accent : T.hex(0x3A2C06))
-                                     : T.muted(dark))
+                                     ? (dark ? T.accent : T.hex(0x20180A))
+                                     : (dark ? T.hex(0xD9D2C3) : T.hex(0x4F4B42)))
                     .clipShape(RoundedRectangle(cornerRadius: 17))
+                    .overlay(RoundedRectangle(cornerRadius: 17)
+                        .stroke((dragIndex ?? index) == i
+                                ? LinearGradient(
+                                    colors: [Color.white.opacity(dark ? 0.42 : 0.65),
+                                             Color.white.opacity(dark ? 0.14 : 0.25)],
+                                    startPoint: .top, endPoint: .bottom)
+                                : LinearGradient(colors: [.clear, .clear],
+                                                 startPoint: .top, endPoint: .bottom),
+                                lineWidth: 1))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -235,9 +282,9 @@ struct AndroidField: View {
     var body: some View {
         Group {
             if secure {
-                SecureField(placeholder, text: $text)
+                SecureField("", text: $text, prompt: promptText)
             } else {
-                TextField(placeholder, text: $text)
+                TextField("", text: $text, prompt: promptText)
             }
         }
         .font(.system(size: auth ? 14 : 13))
@@ -248,10 +295,21 @@ struct AndroidField: View {
         .onSubmit { onSubmit?() }
         .padding(.horizontal, 12)
         .frame(height: auth ? 42 : 43)
-        .background(auth ? Color.white : T.bg(dark))
+        // 框底凹陷：比页面底色再压一档（浅 #e2e4e8 / 暗 #1e1d26），
+        // 底部一道白高光衬出内凹；auth 登录卡仍白底（安卓 auth-panel input）
+        .background(auth ? Color.white
+                    : (dark ? T.hex(0x1E1D26) : T.hex(0xE2E4E8)))
         .foregroundColor(T.text(dark))
         .clipShape(RoundedRectangle(cornerRadius: 10))
         .overlay(RoundedRectangle(cornerRadius: 10)
-            .stroke(auth ? T.hex(0xDFE3EA) : T.line(dark), lineWidth: 1))
+            .stroke(auth ? T.hex(0xD3D9E2)
+                    : (dark ? T.hex(0x3D3B4A) : T.hex(0xC6CBD3)), lineWidth: 1))
+        .shadow(color: Color.white.opacity(dark ? 0.06 : 0.55),
+                radius: 0, x: 0, y: 1)
+    }
+    // 自定义 placeholder 色：muted（auth 为安卓 #9aa2b1）
+    private var promptText: Text {
+        Text(placeholder)
+            .foregroundColor(auth ? T.hex(0x9AA2B1) : T.muted(dark))
     }
 }

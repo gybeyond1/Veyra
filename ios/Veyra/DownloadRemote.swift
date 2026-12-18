@@ -2193,6 +2193,8 @@ final class ProgressDownloadDelegate: NSObject, URLSessionDownloadDelegate {
 /// + 远程传输任务列表 + 合并说明。
 struct OfflineDownloadsView: View {
     @EnvironmentObject var app: AppState
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
     @ObservedObject private var center = DownloadRemoteCenter.shared
     @ObservedObject private var transfers = RemoteTransferCenter.shared
     @ObservedObject private var servers = RemoteServerStore.shared
@@ -2203,26 +2205,26 @@ struct OfflineDownloadsView: View {
             VStack(alignment: .leading, spacing: 18) {
                 if center.packs.isEmpty {
                     Text("还没有本机离线下载。在详情页点「下载」选「本机直下」即可分集下载、断网播放。")
-                        .font(.subheadline).foregroundColor(.white.opacity(0.55))
+                        .font(.subheadline).foregroundColor(T.text(dark).opacity(0.55))
                         .padding(.horizontal, 14).padding(.top, 30)
                 }
                 ForEach(center.packs) { pack in
                     packCard(pack)
                 }
                 if !transfers.jobs.isEmpty {
-                    Text("远程传输").font(.headline).foregroundColor(.white)
+                    Text("远程传输").font(.headline).foregroundColor(T.text(dark))
                         .padding(.horizontal, 14)
                     ForEach(transfers.jobs) { job in
                         transferCard(job)
                     }
                 }
                 Text(DownloadRemoteCenter.mergeNote)
-                    .font(.caption).foregroundColor(.white.opacity(0.5))
+                    .font(.caption).foregroundColor(T.text(dark).opacity(0.5))
                     .padding(.horizontal, 14)
             }
             .padding(.vertical, 14)
         }
-        .background(Theme.bg.ignoresSafeArea())
+        .background(T.bg(dark).ignoresSafeArea())
         .navigationTitle("本机离线")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $uploadPack) { pack in
@@ -2237,15 +2239,15 @@ struct OfflineDownloadsView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(pack.title).font(.subheadline.bold())
-                    .foregroundColor(.white).lineLimit(2)
+                    .foregroundColor(T.text(dark)).lineLimit(2)
                 Spacer()
                 Text("\(pack.doneCount)/\(pack.episodes.count) 集")
-                    .font(.caption).foregroundColor(Theme.teal)
+                    .font(.caption).foregroundColor(T.accent2)
             }
-            ProgressView(value: pack.progress).tint(Theme.teal)
+            ProgressView(value: pack.progress).tint(T.accent2)
             Text("\(DRUtil.byteText(pack.totalBytes)) · 分集离线包"
                  + (pack.isComplete ? " · 可断网连播" : ""))
-                .font(.caption).foregroundColor(.white.opacity(0.6))
+                .font(.caption).foregroundColor(T.text(dark).opacity(0.6))
             ForEach(pack.episodes) { episode in
                 episodeRow(episode, pack: pack)
             }
@@ -2258,7 +2260,7 @@ struct OfflineDownloadsView: View {
                             .padding(.horizontal, 6).frame(height: 36)
                             .contentShape(Rectangle())
                     }
-                    .foregroundColor(Theme.teal)
+                    .foregroundColor(T.accent2)
                 }
                 if pack.episodes.contains(where: { $0.status == .downloading }) {
                     Button { center.pausePack(id: pack.id) } label: {
@@ -2289,10 +2291,10 @@ struct OfflineDownloadsView: View {
                 .buttonStyle(.plain)
             }
             .font(.subheadline)
-            .foregroundColor(.white.opacity(0.85))
+            .foregroundColor(T.text(dark).opacity(0.85))
         }
         .padding(14)
-        .background(Theme.card)
+        .background(T.surface(dark))
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .padding(.horizontal, 14)
     }
@@ -2301,19 +2303,19 @@ struct OfflineDownloadsView: View {
                             pack: OfflineSeriesPack) -> some View {
         HStack(spacing: 10) {
             Text("第\(episode.episode)集")
-                .font(.caption).foregroundColor(.white.opacity(0.85))
+                .font(.caption).foregroundColor(T.text(dark).opacity(0.85))
                 .frame(width: 52, alignment: .leading)
             if episode.status == .done {
                 NavigationLink(destination: OfflinePackPlayerView(
                     packId: pack.id, title: pack.title, startEpisode: episode.episode)) {
-                    Image(systemName: "play.circle").foregroundColor(Theme.teal)
+                    Image(systemName: "play.circle").foregroundColor(T.accent2)
                         .frame(width: 36, height: 36)
                         .contentShape(Rectangle())
                 }
             }
             VStack(alignment: .leading, spacing: 2) {
                 if episode.status == .downloading || episode.status == .paused {
-                    ProgressView(value: episode.progress).tint(Theme.teal)
+                    ProgressView(value: episode.progress).tint(T.accent2)
                 }
                 Text(episode.status.label
                      + (episode.status == .downloading
@@ -2321,7 +2323,7 @@ struct OfflineDownloadsView: View {
                      + (episode.bytes > 0 ? " · \(DRUtil.byteText(episode.bytes))" : "")
                      + (episode.detail.isEmpty || episode.status == .done
                         ? "" : " · \(episode.detail)"))
-                    .font(.caption2).foregroundColor(.white.opacity(0.55)).lineLimit(1)
+                    .font(.caption2).foregroundColor(T.text(dark).opacity(0.55)).lineLimit(1)
             }
             Spacer()
             if episode.status == .downloading {
@@ -2330,14 +2332,14 @@ struct OfflineDownloadsView: View {
                         .padding(.horizontal, 8).frame(height: 36)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).foregroundColor(Theme.teal)
+                .buttonStyle(.plain).foregroundColor(T.accent2)
             } else if episode.status == .paused || episode.status == .failed {
                 Button { center.resume(id: episode.id) } label: {
                     Text("继续").font(.caption)
                         .padding(.horizontal, 8).frame(height: 36)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain).foregroundColor(Theme.teal)
+                .buttonStyle(.plain).foregroundColor(T.accent2)
             }
             Button {
                 center.delete(id: episode.id)
@@ -2353,14 +2355,14 @@ struct OfflineDownloadsView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(job.title).font(.subheadline.bold())
-                    .foregroundColor(.white).lineLimit(2)
+                    .foregroundColor(T.text(dark)).lineLimit(2)
                 Spacer()
-                Text(job.status.label).font(.caption).foregroundColor(Theme.teal)
+                Text(job.status.label).font(.caption).foregroundColor(T.accent2)
             }
-            ProgressView(value: job.percent).tint(Theme.teal)
+            ProgressView(value: job.percent).tint(T.accent2)
             Text("\(job.doneFiles)/\(job.files.count) 个文件 → \(job.serverName) / \(job.dirName)"
                  + (job.detail.isEmpty ? "" : " · \(job.detail)"))
-                .font(.caption).foregroundColor(.white.opacity(0.6))
+                .font(.caption).foregroundColor(T.text(dark).opacity(0.6))
             HStack(spacing: 14) {
                 if job.status == .queued || job.status == .running {
                     Button { transfers.cancel(id: job.id) } label: {
@@ -2384,10 +2386,10 @@ struct OfflineDownloadsView: View {
                 .buttonStyle(.plain)
             }
             .font(.subheadline)
-            .foregroundColor(.white.opacity(0.85))
+            .foregroundColor(T.text(dark).opacity(0.85))
         }
         .padding(14)
-        .background(Theme.card)
+        .background(T.surface(dark))
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .padding(.horizontal, 14)
     }
@@ -2397,7 +2399,7 @@ struct OfflineDownloadsView: View {
             List {
                 if servers.servers.isEmpty {
                     Text("还没有远程服务器配置，先到设置里添加 WebDAV / FTP。")
-                        .foregroundColor(.white.opacity(0.6))
+                        .foregroundColor(T.text(dark).opacity(0.6))
                 }
                 ForEach(servers.servers) { server in
                     Button {
@@ -2411,18 +2413,18 @@ struct OfflineDownloadsView: View {
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("\(server.name)（\(server.kind.label)）")
-                                .foregroundColor(.white)
+                                .foregroundColor(T.text(dark))
                             Text(server.kind == .smb
                                  ? "iOS 不能直传 SMB，点选会说明替代方案"
                                  : server.addressDescription)
-                                .font(.caption).foregroundColor(.white.opacity(0.55))
+                                .font(.caption).foregroundColor(T.text(dark).opacity(0.55))
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
                     }
                 }
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(T.bg(dark).ignoresSafeArea())
             .navigationTitle("传到远程服务器")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -2432,6 +2434,8 @@ struct OfflineDownloadsView: View {
 
 /// 离线包连播播放器：一集播完自动下一集（分集离线包替代整剧合并文件的观看形态）
 struct OfflinePackPlayerView: View {
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
     let packId: String
     let title: String
     let startEpisode: Int
@@ -2453,11 +2457,11 @@ struct OfflinePackPlayerView: View {
                         .aspectRatio(16.0 / 9.0, contentMode: .fit)
                         .background(Color.black)
                 } else {
-                    ProgressView().tint(.white)
+                    ProgressView().tint(T.muted(dark))
                         .frame(maxWidth: .infinity).padding(.top, 60)
                 }
                 Text("\(title) · 第\(currentEpisode)集（离线）")
-                    .font(.headline).foregroundColor(.white)
+                    .font(.headline).foregroundColor(T.text(dark))
                     .padding(.horizontal, 14)
                 if let error {
                     Text(error).font(.footnote).foregroundColor(.red)
@@ -2476,9 +2480,9 @@ struct OfflinePackPlayerView: View {
                     .buttonStyle(.plain)
                     Spacer()
                     Text("播完自动连播下一集")
-                        .font(.caption).foregroundColor(.white.opacity(0.5))
+                        .font(.caption).foregroundColor(T.text(dark).opacity(0.5))
                 }
-                .foregroundColor(Theme.teal)
+                .foregroundColor(T.accent2)
                 .padding(.horizontal, 14)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 52), spacing: 10)], spacing: 10) {
                     ForEach(pack?.episodes ?? []) { episode in
@@ -2487,9 +2491,11 @@ struct OfflinePackPlayerView: View {
                                 .font(.subheadline)
                                 .frame(maxWidth: .infinity).padding(.vertical, 12)
                                 .background(episode.episode == currentEpisode
-                                            ? Theme.teal : Theme.card)
-                                .foregroundColor(episode.status == .done
-                                                 ? .white : .white.opacity(0.35))
+                                            ? T.accent2 : T.surface(dark))
+                                .foregroundColor(episode.status != .done
+                                                 ? T.muted(dark)
+                                                 : (episode.episode == currentEpisode
+                                                    ? .white : T.text(dark)))
                                 .clipShape(RoundedRectangle(cornerRadius: 10))
                                 .contentShape(Rectangle())
                         }
@@ -2501,7 +2507,7 @@ struct OfflinePackPlayerView: View {
             }
             .padding(.bottom, 30)
         }
-        .background(Theme.bg.ignoresSafeArea())
+        .background(T.bg(dark).ignoresSafeArea())
         .navigationTitle("离线播放")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -2548,6 +2554,8 @@ struct OfflinePackPlayerView: View {
 /// 本机直下、本机下完上传、后端 NAS、在线设备、后端登记的远程存储。
 struct DownloadTargetPickerView: View {
     @EnvironmentObject var app: AppState
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
     @Environment(\.presentationMode) private var presentationMode
     let item: Item
     let episodes: [Episode]
@@ -2588,7 +2596,7 @@ struct DownloadTargetPickerView: View {
                 Section("在线设备") {
                     if devices.isEmpty {
                         Text("暂无其它设备（设备登录同一账号并打开 App 后会出现）")
-                            .font(.caption).foregroundColor(.white.opacity(0.55))
+                            .font(.caption).foregroundColor(T.text(dark).opacity(0.55))
                     }
                     ForEach(devices.filter { $0.id != DeviceLinkCenter.shared.deviceId }) { device in
                         targetRow(title: "\(device.name)（\(device.platformLabel)）",
@@ -2608,7 +2616,7 @@ struct DownloadTargetPickerView: View {
                 Section("远程存储（后端登记）") {
                     if storages.isEmpty {
                         Text("暂无远程存储。在设置「远程服务器」添加，或在安卓/电脑/WebUI 添加后同步过来。")
-                            .font(.caption).foregroundColor(.white.opacity(0.55))
+                            .font(.caption).foregroundColor(T.text(dark).opacity(0.55))
                     }
                     ForEach(storages) { storage in
                         targetRow(title: "\(storage.name)（\(storage.typeName)）",
@@ -2621,7 +2629,7 @@ struct DownloadTargetPickerView: View {
                     }
                 }
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(T.bg(dark).ignoresSafeArea())
             .navigationTitle("下载《\(item.title)》")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2653,8 +2661,8 @@ struct DownloadTargetPickerView: View {
             }
         } label: {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).foregroundColor(.white)
-                Text(note).font(.caption).foregroundColor(.white.opacity(0.55))
+                Text(title).foregroundColor(T.text(dark))
+                Text(note).font(.caption).foregroundColor(T.text(dark).opacity(0.55))
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
@@ -2676,6 +2684,8 @@ struct DownloadTargetPickerView: View {
 
 struct RemoteServersView: View {
     @EnvironmentObject var app: AppState
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
     @ObservedObject private var store = RemoteServerStore.shared
     @State private var editing: RemoteServerConfig? = nil
     @State private var adding = false
@@ -2685,16 +2695,16 @@ struct RemoteServersView: View {
             Section {
                 if store.servers.isEmpty {
                     Text("还没有远程服务器。添加家里的 NAS（WebDAV 最推荐），下载完可自动传过去。")
-                        .foregroundColor(.white.opacity(0.6))
+                        .foregroundColor(T.text(dark).opacity(0.6))
                 }
                 ForEach(store.servers) { server in
                     Button { editing = server } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("\(server.name)（\(server.kind.label)）")
-                                .foregroundColor(.white)
+                                .foregroundColor(T.text(dark))
                             Text(server.addressDescription
                                  + (server.kind == .smb ? " · iOS 不能直传，见说明" : ""))
-                                .font(.caption).foregroundColor(.white.opacity(0.55))
+                                .font(.caption).foregroundColor(T.text(dark).opacity(0.55))
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .contentShape(Rectangle())
@@ -2728,7 +2738,7 @@ struct RemoteServersView: View {
                 }
             }
         }
-        .background(Theme.bg.ignoresSafeArea())
+        .background(T.bg(dark).ignoresSafeArea())
         .navigationTitle("远程服务器")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $adding) {
@@ -2742,6 +2752,8 @@ struct RemoteServersView: View {
 
 struct RemoteServerFormView: View {
     @EnvironmentObject var app: AppState
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
     @Environment(\.presentationMode) private var presentationMode
     @State private var draft: RemoteServerConfig
     @State private var password = ""
@@ -2771,7 +2783,7 @@ struct RemoteServerFormView: View {
                     }
                     if draft.kind == .ftp {
                         Text("iOS 版 FTP 为明文被动模式；FTPS（加密）暂不支持，勾选加密会报错。")
-                            .font(.caption).foregroundColor(.white.opacity(0.55))
+                            .font(.caption).foregroundColor(T.text(dark).opacity(0.55))
                     }
                 }
                 Section("服务器") {
@@ -2838,7 +2850,7 @@ struct RemoteServerFormView: View {
                     }
                 }
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(T.bg(dark).ignoresSafeArea())
             .navigationTitle(isNew ? "添加远程服务器" : "编辑远程服务器")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2861,6 +2873,8 @@ struct RemoteServerFormView: View {
 
 struct DeviceListView: View {
     @EnvironmentObject var app: AppState
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
     @ObservedObject private var link = DeviceLinkCenter.shared
     @State private var renaming = false
     @State private var newName = ""
@@ -2871,13 +2885,13 @@ struct DeviceListView: View {
             Section("这台设备") {
                 HStack {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(link.deviceName).foregroundColor(.white)
+                        Text(link.deviceName).foregroundColor(T.text(dark))
                         Text("iOS · 版本 \(link.appVersion) · "
                              + (link.isPolling ? "心跳/指令轮询中（40 秒）" : "未开启轮询"))
-                            .font(.caption).foregroundColor(.white.opacity(0.55))
+                            .font(.caption).foregroundColor(T.text(dark).opacity(0.55))
                     }
                     Spacer()
-                    Circle().fill(link.isPolling ? Theme.teal : Color.gray)
+                    Circle().fill(link.isPolling ? T.accent2 : Color.gray)
                         .frame(width: 10, height: 10)
                 }
                 Button {
@@ -2911,21 +2925,21 @@ struct DeviceListView: View {
             Section("同账号设备") {
                 if link.devices.isEmpty {
                     Text("暂无设备记录，点上方「立即注册」或下拉刷新。")
-                        .foregroundColor(.white.opacity(0.6))
+                        .foregroundColor(T.text(dark).opacity(0.6))
                 }
                 ForEach(link.devices) { device in
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(device.name
                                  + (device.id == link.deviceId ? "（本机）" : ""))
-                                .foregroundColor(.white)
+                                .foregroundColor(T.text(dark))
                             Text("\(device.platformLabel) · \(device.online ? "在线" : "离线")"
                                  + (device.appVersion.isEmpty ? "" : " · v\(device.appVersion)")
                                  + (device.taskCount > 0 ? " · \(device.taskCount) 个下载" : ""))
-                                .font(.caption).foregroundColor(.white.opacity(0.55))
+                                .font(.caption).foregroundColor(T.text(dark).opacity(0.55))
                         }
                         Spacer()
-                        Circle().fill(device.online ? Theme.teal : Color.gray)
+                        Circle().fill(device.online ? T.accent2 : Color.gray)
                             .frame(width: 10, height: 10)
                         if device.id != link.deviceId {
                             Button { removing = device } label: {
@@ -2944,7 +2958,7 @@ struct DeviceListView: View {
                 }
             }
         }
-        .background(Theme.bg.ignoresSafeArea())
+        .background(T.bg(dark).ignoresSafeArea())
         .navigationTitle("设备互通")
         .navigationBarTitleDisplayMode(.inline)
         .task { await link.refreshDevices(app: app) }
@@ -2985,6 +2999,8 @@ struct DeviceListView: View {
 
 private struct RemoveDeviceSheet: View {
     @EnvironmentObject var app: AppState
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
     @Environment(\.presentationMode) private var presentationMode
     let device: DeviceInfo
     var onDone: () -> Void
@@ -2996,7 +3012,7 @@ private struct RemoveDeviceSheet: View {
             Form {
                 Section {
                     Text("移除「\(device.name)」会让那台设备登录失效，需要当前动态码确认。")
-                        .font(.subheadline).foregroundColor(.white.opacity(0.75))
+                        .font(.subheadline).foregroundColor(T.text(dark).opacity(0.75))
                     TextField("6 位动态码", text: $code)
                         .keyboardType(.numberPad)
                     Button(role: .destructive) {
@@ -3020,7 +3036,7 @@ private struct RemoveDeviceSheet: View {
                     .disabled(busy || code.filter { $0.isNumber }.count != 6)
                 }
             }
-            .background(Theme.bg.ignoresSafeArea())
+            .background(T.bg(dark).ignoresSafeArea())
             .navigationTitle("移除设备")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -3031,6 +3047,8 @@ private struct RemoveDeviceSheet: View {
 /// 投屏接收播放页：集成层观察 DeviceLinkCenter.pendingCast 后呈现
 struct CastReceiverView: View {
     @EnvironmentObject var app: AppState
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
     @Environment(\.presentationMode) private var presentationMode
     let command: CastCommand
     @State private var player: AVPlayer? = nil
@@ -3045,10 +3063,10 @@ struct CastReceiverView: View {
             } else if let error {
                 Text(error).foregroundColor(.red).padding(.horizontal, 14)
             } else {
-                ProgressView().tint(.white).padding(.top, 60)
+                ProgressView().tint(T.muted(dark)).padding(.top, 60)
             }
             Text("投屏 · \(command.title) 第\(command.episode)集")
-                .font(.headline).foregroundColor(.white)
+                .font(.headline).foregroundColor(T.text(dark))
             Button {
                 player?.pause()
                 DeviceLinkCenter.shared.clearCast()
@@ -3058,10 +3076,10 @@ struct CastReceiverView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundColor(Theme.teal)
+            .foregroundColor(T.accent2)
             Spacer()
         }
-        .background(Theme.bg.ignoresSafeArea())
+        .background(T.bg(dark).ignoresSafeArea())
         .task { await start() }
         .onDisappear { player?.pause() }
     }
@@ -3100,6 +3118,8 @@ struct CastReceiverView: View {
 
 struct UpdateCheckView: View {
     @EnvironmentObject var app: AppState
+    @EnvironmentObject var appearance: AppearanceStore
+    private var dark: Bool { appearance.value.dark }
     @ObservedObject private var center = UpdateCenter.shared
     @State private var sharingIPA: URL? = nil
 
@@ -3109,27 +3129,27 @@ struct UpdateCheckView: View {
                 HStack {
                     Text("当前版本")
                     Spacer()
-                    Text(center.currentVersion).foregroundColor(.white.opacity(0.6))
+                    Text(center.currentVersion).foregroundColor(T.text(dark).opacity(0.6))
                 }
                 if let info = center.info {
                     HStack {
                         Text("最新版本")
                         Spacer()
                         Text(info.version.isEmpty ? "未知" : info.version)
-                            .foregroundColor(info.isNewer ? Theme.teal : .white.opacity(0.6))
+                            .foregroundColor(info.isNewer ? T.accent2 : T.text(dark).opacity(0.6))
                     }
                     if info.isNewer {
                         Text(info.downloadURL == nil
                              ? "后端正在拉取更新包，稍后再点检查更新。"
                              : "有新版本可下载\(info.size > 0 ? "（\(DRUtil.byteText(info.size))）" : "")。")
-                            .font(.subheadline).foregroundColor(Theme.teal)
+                            .font(.subheadline).foregroundColor(T.accent2)
                     } else {
                         Text("已是最新版本。")
-                            .font(.subheadline).foregroundColor(.white.opacity(0.6))
+                            .font(.subheadline).foregroundColor(T.text(dark).opacity(0.6))
                     }
                     if !info.notes.isEmpty {
                         Text(info.notes)
-                            .font(.caption).foregroundColor(.white.opacity(0.65))
+                            .font(.caption).foregroundColor(T.text(dark).opacity(0.65))
                     }
                 }
                 if let error = center.lastError {
@@ -3147,9 +3167,9 @@ struct UpdateCheckView: View {
             if let info = center.info, info.isNewer, info.downloadURL != nil {
                 Section("下载更新包") {
                     if center.downloading {
-                        ProgressView(value: center.downloadProgress).tint(Theme.teal)
+                        ProgressView(value: center.downloadProgress).tint(T.accent2)
                         Text("下载中 \(Int(center.downloadProgress * 100))%")
-                            .font(.caption).foregroundColor(.white.opacity(0.6))
+                            .font(.caption).foregroundColor(T.text(dark).opacity(0.6))
                     }
                     Button {
                         Task {
@@ -3174,12 +3194,12 @@ struct UpdateCheckView: View {
                         }
                     }
                     Text(UpdateCenter.reinstallNote)
-                        .font(.caption).foregroundColor(.white.opacity(0.55))
+                        .font(.caption).foregroundColor(T.text(dark).opacity(0.55))
                 }
             }
             Section("资源更新") {
                 Text(UpdateCenter.hotUpdateNote)
-                    .font(.caption).foregroundColor(.white.opacity(0.55))
+                    .font(.caption).foregroundColor(T.text(dark).opacity(0.55))
                 Button {
                     Task {
                         await center.refreshRemoteConfig(app: app)
@@ -3191,11 +3211,11 @@ struct UpdateCheckView: View {
                         .contentShape(Rectangle())
                 }
                 if let note = center.remoteConfigNote {
-                    Text(note).font(.caption).foregroundColor(Theme.teal)
+                    Text(note).font(.caption).foregroundColor(T.accent2)
                 }
             }
         }
-        .background(Theme.bg.ignoresSafeArea())
+        .background(T.bg(dark).ignoresSafeArea())
         .navigationTitle("检查更新")
         .navigationBarTitleDisplayMode(.inline)
         .task { _ = await center.check(app: app, manual: false) }
@@ -3220,6 +3240,7 @@ struct ShareSheet: UIViewControllerRepresentable {
 
 /// 启动更新提示：挂在 RootView/MainTabView 上，有新版自动弹 UpdateCheckView
 struct UpdatePromptModifier: ViewModifier {
+    @EnvironmentObject var appearance: AppearanceStore
     let app: AppState
     @ObservedObject private var center = UpdateCenter.shared
     @State private var presented = false
@@ -3239,6 +3260,7 @@ struct UpdatePromptModifier: ViewModifier {
                 }
                 .navigationViewStyle(.stack)
                 .environmentObject(app)
+                .environmentObject(appearance)
             }
     }
 }
