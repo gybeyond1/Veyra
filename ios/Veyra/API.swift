@@ -1,6 +1,8 @@
 import Foundation
 
-// 原生 iOS 数据层：全部走自建后端 HTTP 接口（与 WebUI 同口径）。
+// 原生 iOS 数据层：红果本地优先；私密源按网络三态严格选路——
+// 直连/代理走端侧本地链（PrivateLocal.swift，后端不参与，关后端也能看），
+// 后端转发走自建后端（仅管理员/特权组）。设什么走什么，不跨模式兜底。
 // 登录态、后端地址、七天强校验时间戳存 UserDefaults。
 
 enum Store {
@@ -61,7 +63,10 @@ final class AppState: ObservableObject {
     @Published var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "searchHistory") ?? []
     @Published var reservationAlerts: [Item] = []
     @Published var reservations: [ReservationInfo] = []
-    @Published var sites: [SourceSite] = []
+    /// 私密源清单：本地五源为骨架（关后端也能选源），后端下发后合并改名。
+    @Published var sites: [SourceSite] = PrivateSites.all
+    /// 切源/切网络模式代次：各列表页据此清残留并重拉，防旧源数据串台。
+    @Published var sourceEpoch: Int = 0
     @Published var bootState: BootState = .checking
     @Published var kickMessage: String? = nil
     @Published var toast: String? = nil
@@ -74,6 +79,24 @@ final class AppState: ObservableObject {
 
     var isLoggedIn: Bool { !token.isEmpty && user != nil }
     var libSource: String { source == "hongguo" ? "hongguo" : "huangguo" }
+    /// 后端转发仅管理员/特权组（Pad 同口径）；普通用户选了也落回直连，
+    /// 绝不静默经后端中转。角色未知（离线占位）同样不放行转发。
+    var canUseBackendForward: Bool {
+        user?.role == "admin" || user?.role == "vip"
+    }
+    /// 实际生效的私密网络模式：1 直连 / 2 代理 / 3 后端转发。
+    var privateNetMode: Int {
+        proxyMode == 3 && !canUseBackendForward ? 1 : proxyMode
+    }
+    var privateNetConfig: PrivateNetConfig {
+        PrivateNetConfig(mode: privateNetMode == 2 ? 2 : 1, proxy: proxyAddress)
+    }
+    /// 当前条目实际所属私密源：历史/收藏条目带 site 时按条目自己的源走，
+    /// 否则按当前源（切了源点旧历史不串到新源解析）。
+    func privateSite(for item: Item? = nil) -> String {
+        if let item, PrivateSites.known(item.site) { return item.site }
+        return PrivateSites.normalize(source)
+    }
 
     func showToast(_ msg: String) {
         toast = msg
@@ -118,7 +141,7 @@ final class AppState: ObservableObject {
 
     func coverURL(_ item: Item) -> URL? { coverURLs(item).first }
     // 封面候选链：红果归一化后直连 byteimg 图床优先（安卓同口径，快且不占后端），
-    // 直连失败再回退后端代理；私密源封面需后端鉴权/改写，只走代理。
+    // 直连失败再回退后端代理；私密封面按三态：转发走后端、直连/代理本机取+解密。
     func coverURLs(_ item: Item) -> [URL] {
         coverURLs(raw: item.cover, site: item.site.isEmpty
                   ? (source == "hongguo" ? "" : source) : item.site)
@@ -128,7 +151,20 @@ final class AppState: ObservableObject {
         if cover.isEmpty || cover.hasPrefix("data:") { return [] }
         let enc = cover.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? cover
         if !site.isEmpty {
-            return [URL(string: "\(backend)/api/sources/\(site)/cover?url=\(enc)")].compactMap { $0 }
+            if privateNetMode == 3 {
+                return [URL(string: "\(backend)/api/sources/\(site)/cover?url=\(enc)")].compactMap { $0 }
+            }
+            // 直连/代理：封面本机取+解密（黄果旧版/AI 密文头），不撞后端。
+            // 配置编码进 URL，CoverCache 据此取图且缓存按模式隔离。
+            let payload: JSONDict = ["site": site, "url": cover,
+                                     "mode": privateNetMode, "proxy": proxyAddress]
+            guard let data = try? JSONSerialization.data(withJSONObject: payload)
+            else { return [] }
+            let b64 = data.base64EncodedString()
+                .replacingOccurrences(of: "+", with: "-")
+                .replacingOccurrences(of: "/", with: "_")
+                .replacingOccurrences(of: "=", with: "")
+            return [URL(string: "veyra-cover://x/\(b64)/cover.img")].compactMap { $0 }
         }
         var urls: [URL] = []
         if cover.hasPrefix("https://") || cover.hasPrefix("http://"),
@@ -171,6 +207,7 @@ final class AppState: ObservableObject {
             do {
                 let d = try await request("/api/me", timeout: 8)
                 user = UserInfo(d.dict("user"))
+                cacheUser(d.dict("user"))
                 Store.lastVerifiedAt = now
             } catch let e as APIError where e.status == 401 || e.status == 403 {
                 kick("登录已失效，已退出登录"); return
@@ -181,6 +218,11 @@ final class AppState: ObservableObject {
             // 未满七天不校验不打扰；用户信息后台补拉，失败不踢
             if let d = try? await request("/api/me", timeout: 8) {
                 user = UserInfo(d.dict("user"))
+                cacheUser(d.dict("user"))
+            } else if let cached = cachedUser() {
+                // 关后端冷启动：用上次缓存的账号信息（含私密解锁态/角色），
+                // 直连/代理私密链不依赖后端照常进；转发仍按缓存角色门控。
+                user = cached
             } else {
                 user = UserInfo(["username": "Veyra"])
             }
@@ -192,6 +234,7 @@ final class AppState: ObservableObject {
     func kick(_ message: String) {
         token = ""; Store.token = ""
         user = nil
+        UserDefaults.standard.removeObject(forKey: "cachedUser")
         Store.lastVerifiedAt = 0
         privateUnlocked = false
         reservations = []
@@ -235,10 +278,22 @@ final class AppState: ObservableObject {
     private func adoptSession(_ d: JSONDict) {
         token = d.str("token"); Store.token = token
         user = UserInfo(d.dict("user"))
+        cacheUser(d.dict("user"))
         Store.lastVerifiedAt = Date().timeIntervalSince1970 // 登录起算七天
         kickMessage = nil
         bootState = .ready
         Task { await afterLogin() }
+    }
+    private func cacheUser(_ d: JSONDict) {
+        if let data = try? JSONSerialization.data(withJSONObject: d) {
+            UserDefaults.standard.set(data, forKey: "cachedUser")
+        }
+    }
+    private func cachedUser() -> UserInfo? {
+        guard let data = UserDefaults.standard.data(forKey: "cachedUser"),
+              let dict = (try? JSONSerialization.jsonObject(with: data)) as? JSONDict,
+              !dict.str("username").isEmpty else { return nil }
+        return UserInfo(dict)
     }
     /// 扫码登录落地（安卓 LanTextRelay.onLogin）：另一台已登录设备把会话推给本机。
     func adoptExternalLogin(server: String, token: String, user: JSONDict) {
@@ -271,8 +326,9 @@ final class AppState: ObservableObject {
 
     // MARK: 源与分类
     func loadSites() async {
-        if let d = try? await request("/api/sources") {
-            sites = d.arr("sources").map(SourceSite.init)
+        // 后端没下发（关后端/断网）保留本地五源清单，绝不清空到无源可选。
+        if let d = try? await request("/api/sources", timeout: 8) {
+            sites = PrivateSites.merged(remote: d.arr("sources").map(SourceSite.init))
         }
     }
     func unlockPrivate(code: String) async throws {
@@ -280,12 +336,16 @@ final class AppState: ObservableObject {
         privateUnlocked = true
     }
     var rememberedPrivateSite: String {
-        let v = Store.source
-        return v == "hongguo" || v.isEmpty ? (sites.first?.id ?? "huangguo") : v
+        // 历史遗留 huangguo 伪源/已下架 id 规范化为默认源（安卓 PrivateSite 同口径）
+        PrivateSites.normalize(Store.source)
     }
     func switchSource(_ next: String) {
-        source = next
-        if next != "hongguo" { Store.source = next }
+        let target = next == "hongguo" ? "hongguo" : PrivateSites.normalize(next)
+        if target == source { return }
+        source = target
+        if target != "hongguo" { Store.source = target }
+        sourceEpoch += 1
+        PrivateCache.shared.clear()
         Task { await refreshLibrary(libSource) }
     }
 
@@ -298,7 +358,21 @@ final class AppState: ObservableObject {
             let next = d.int("nextPage")
             return (d.arr("items").map { Item($0) }, next > 0 ? next : nil)
         }
-        let site = source
+        let site = privateSite()
+        if privateNetMode != 3 {
+            // 直连/代理：端侧解析，后端不参与（关后端照常出列表）
+            let net = privateNetConfig
+            if kind == "private-home" && page == 1 {
+                let home = try await PrivateLocal.home(site: site, net: net)
+                return (home.items, home.recommendNext)
+            }
+            // 首页板块「更多」沿用 short/comic kind：私密映射为推荐/最新分类
+            let localSlug = kind == "private-cat" || kind == "genre" ? slug
+                : kind == "comic" ? "new" : slug
+            let list = try await PrivateLocal.category(
+                site: site, slug: localSlug, page: page, net: net)
+            return (list.items, list.nextPage)
+        }
         if kind == "private-home" && page == 1 {
             let d = try await request("/api/sources/\(site)/home")
             var raw = d.arr("items")
@@ -308,7 +382,8 @@ final class AppState: ObservableObject {
             let hasNext = d.dict("recommend").int("nextPage") > 0 || d.int("nextPage") > 0
             return (raw.map { Item($0, site: site) }, hasNext ? 2 : nil)
         }
-        let slugEnc = slug.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? slug
+        let backendSlug = kind == "comic" ? "new" : slug
+        let slugEnc = backendSlug.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? backendSlug
         let d = try await request("/api/sources/\(site)/category?slug=\(slugEnc)&page=\(page)")
         let next = d.int("nextPage")
         return (d.arr("items").map { Item($0, site: site) }, next > 0 ? next : nil)
@@ -320,7 +395,16 @@ final class AppState: ObservableObject {
             .filter { !$0.slug.isEmpty && ($0.group == "short" || $0.group == "comic") }
     }
     func privateCategories() async -> [(id: String, name: String)] {
-        guard let d = try? await request("/api/sources/\(source)/categories") else {
+        if source == "hongguo" { return [] }
+        let site = privateSite()
+        if privateNetMode != 3 {
+            if let cats = try? await PrivateLocal.categories(
+                site: site, net: privateNetConfig), !cats.isEmpty {
+                return cats
+            }
+            return [("", "全部")]
+        }
+        guard let d = try? await request("/api/sources/\(site)/categories") else {
             return [("", "全部")]
         }
         let cats = d.arr("items").map { (id: $0.str("id"), name: $0.str("name")) }
@@ -336,9 +420,14 @@ final class AppState: ObservableObject {
             return d.arr("items").map { Item($0) }
         }
         // 私密源无轻量联想接口，用源搜索第一页作联想（与手机端同策略）
-        guard let d = try? await request("/api/sources/\(source)/search?q=\(enc)&page=1", timeout: 15)
+        if privateNetMode != 3 {
+            let list = try? await PrivateLocal.search(
+                site: privateSite(), keyword: q, page: 1, net: privateNetConfig)
+            return Array((list?.items ?? []).prefix(8))
+        }
+        guard let d = try? await request("/api/sources/\(privateSite())/search?q=\(enc)&page=1", timeout: 15)
         else { return [] }
-        return Array(d.arr("items").prefix(8)).map { Item($0, site: source) }
+        return Array(d.arr("items").prefix(8)).map { Item($0, site: privateSite()) }
     }
     func search(_ q: String) async throws -> [Item] {
         let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? q
@@ -347,8 +436,13 @@ final class AppState: ObservableObject {
                                       auth: false, timeout: 60)
             return SeriesSort.sorted(d.arr("items").map { Item($0) })
         }
-        let d = try await request("/api/sources/\(source)/search?q=\(enc)&page=1", timeout: 60)
-        return SeriesSort.sorted(d.arr("items").map { Item($0, site: source) })
+        if privateNetMode != 3 {
+            let list = try await PrivateLocal.search(
+                site: privateSite(), keyword: q, page: 1, net: privateNetConfig)
+            return SeriesSort.sorted(list.items)
+        }
+        let d = try await request("/api/sources/\(privateSite())/search?q=\(enc)&page=1", timeout: 60)
+        return SeriesSort.sorted(d.arr("items").map { Item($0, site: privateSite()) })
     }
 
     // MARK: 详情 / 演员 / 相关
@@ -399,8 +493,24 @@ final class AppState: ObservableObject {
                               album: d.bool("album"),
                               unavailable: d.bool("unavailable") && eps.isEmpty)
         }
-        let d = try await request("/api/sources/\(source)/detail?id=\(item.id)", timeout: 45)
+        let site = privateSite(for: item)
+        if privateNetMode != 3 {
+            // 直连/代理：端侧拿分集，关后端也能进详情
+            let local = try await PrivateLocal.detail(
+                site: site, id: item.id, net: privateNetConfig)
+            var it = item
+            it.site = site
+            if !local.title.isEmpty { it.title = local.title }
+            if !local.cover.isEmpty { it.cover = local.cover }
+            if !local.description.isEmpty { it.description = local.description }
+            if !local.badge.isEmpty { it.badge = local.badge }
+            let eps = local.episodes.map { Episode(number: $0, vid: "") }
+            return DetailData(item: it, episodes: eps, album: false,
+                              unavailable: eps.isEmpty)
+        }
+        let d = try await request("/api/sources/\(site)/detail?id=\(item.id)", timeout: 45)
         var it = item
+        it.site = site
         if !d.str("title").isEmpty { it.title = d.str("title") }
         if !d.str("cover").isEmpty { it.cover = d.str("cover") }
         if !d.str("description").isEmpty { it.description = d.str("description") }
@@ -430,8 +540,14 @@ final class AppState: ObservableObject {
             if let d = try? await request("/api/web/hongguo/search?q=\(enc)", auth: false, timeout: 45) {
                 items = d.arr("items").map { Item($0) }
             }
-        } else if let d = try? await request("/api/sources/\(source)/search?q=\(enc)&page=1", timeout: 45) {
-            items = d.arr("items").map { Item($0, site: source) }
+        } else if privateNetMode != 3 {
+            if let list = try? await PrivateLocal.search(
+                site: privateSite(for: item), keyword: query, page: 1,
+                net: privateNetConfig) {
+                items = list.items
+            }
+        } else if let d = try? await request("/api/sources/\(privateSite(for: item))/search?q=\(enc)&page=1", timeout: 45) {
+            items = d.arr("items").map { Item($0, site: privateSite(for: item)) }
         }
         var seen: Set<String> = [item.id]
         items = items.filter { seen.insert($0.id).inserted }
@@ -456,7 +572,7 @@ final class AppState: ObservableObject {
             + " · 画质 \(qualityLabel)"
     }
 
-    // MARK: 取流（红果本地优先，失败回退后端；私密源走后端）
+    // MARK: 取流（红果本地优先；私密按三态：直连/代理端侧、转发后端）
     /// forDownload 时不走本地直链：本地流是 CENC 加密分段，下载落盘需要后端
     /// 转好的明文流（与安卓下载走后端任务同口径）。
     func streamURL(item: Item, episode: Episode, album: Bool,
@@ -495,7 +611,21 @@ final class AppState: ObservableObject {
             else { throw APIError(message: "播放地址无效") }
             return url
         }
-        let d = try await request("/api/sources/\(source)/episode?id=\(item.id)&episode=\(episode.number)&net=\(proxyMode)\(proxyMode == 1 ? "&carry=1" : proxyMode == 2 && !proxyAddress.isEmpty ? "&proxy=" + (proxyAddress.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "") : "")",
+        let site = privateSite(for: item)
+        if privateNetMode != 3 {
+            // 直连/代理：端侧取流 + 本机网关代取分片（Referer/Cookie/代理出口），
+            // 后端一个字节不参与，关后端照常播。本机下载同样走网关地址。
+            let stream = try await PrivateLocal.episode(
+                site: site, id: item.id, number: episode.number,
+                net: privateNetConfig)
+            guard let url = PrivateStreamLoader.prepare(
+                stream: stream, config: privateNetConfig) else {
+                throw APIError(message: "播放地址无效")
+            }
+            return url
+        }
+        // 后端转发（仅管理员/特权组，privateNetMode 已门控）：net=3 后端令牌流
+        let d = try await request("/api/sources/\(site)/episode?id=\(item.id)&episode=\(episode.number)&net=3",
                                   timeout: 45)
         var s = d.str("source")
         if s.isEmpty { throw APIError(message: "后端没有返回播放地址") }
@@ -506,16 +636,35 @@ final class AppState: ObservableObject {
 
     // MARK: 片单（历史/收藏，多端同步）
     func refreshLibrary(_ src: String) async {
-        if let d = try? await request("/api/library?source=\(src)") {
+        // 先用本机缓存兜底（关后端冷启动历史/收藏照常显示），后端拉到再覆盖
+        if library[src] == nil, let cached = cachedLibrary(src) {
+            library[src] = cached
+        }
+        if let d = try? await request("/api/library?source=\(src)", timeout: 8) {
             library[src] = d.dict("payload")
+            cacheLibrary(src)
         } else if library[src] == nil {
             library[src] = [:]
         }
         objectWillChange.send()
     }
     func saveLibrary(_ src: String) async {
+        cacheLibrary(src)
         _ = try? await request("/api/library", method: "PUT",
-                               body: ["source": src, "payload": library[src] ?? [:]])
+                               body: ["source": src, "payload": library[src] ?? [:]],
+                               timeout: 8)
+    }
+    private func cacheLibrary(_ src: String) {
+        if let data = try? JSONSerialization.data(
+            withJSONObject: library[src] ?? [:]) {
+            UserDefaults.standard.set(data, forKey: "library-\(src)")
+        }
+    }
+    private func cachedLibrary(_ src: String) -> JSONDict? {
+        guard let data = UserDefaults.standard.data(forKey: "library-\(src)"),
+              let dict = (try? JSONSerialization.jsonObject(with: data)) as? JSONDict
+        else { return nil }
+        return dict
     }
     func bookmarks(_ src: String) -> [Item] {
         let b = (library[src] ?? [:]).dict("bookmarks")
@@ -602,11 +751,22 @@ final class AppState: ObservableObject {
 
     // MARK: 预约
     func loadReservations() async {
-        if let d = try? await request("/api/reservations") {
+        if reservations.isEmpty, let data = UserDefaults.standard.data(forKey: "reservations-cache"),
+           let raw = (try? JSONSerialization.jsonObject(with: data)) as? [Any] {
+            reservations = raw.compactMap { $0 as? JSONDict }.map(ReservationInfo.init)
+                .filter { !$0.item.id.isEmpty }
+                .sorted { $0.addedAt > $1.addedAt }
+            reservedKeys = Set(reservations.map { $0.id })
+        }
+        if let d = try? await request("/api/reservations", timeout: 8) {
             reservations = d.arr("items").map(ReservationInfo.init)
                 .filter { !$0.item.id.isEmpty }
                 .sorted { $0.addedAt > $1.addedAt }
             reservedKeys = Set(reservations.map { $0.id })
+            if let data = try? JSONSerialization.data(
+                withJSONObject: d.arr("items")) {
+                UserDefaults.standard.set(data, forKey: "reservations-cache")
+            }
         }
     }
     /// 「我的预约」只显示当前源那一份，和历史/收藏同口径
@@ -717,21 +877,23 @@ final class AppState: ObservableObject {
 
     // MARK: 代理三态 / 搜索历史 / 预约提醒 / 头像 / 本机二维码登录
     func setProxy(mode: Int, address: String) {
-        proxyMode = min(max(mode, 1), 3); proxyAddress = address.trimmingCharacters(in: .whitespaces)
+        let wanted = min(max(mode, 1), 3)
+        if wanted == 3 && !canUseBackendForward {
+            showToast("后端转发仅管理员与特权组可用，已保持直连")
+            proxyMode = 1
+        } else {
+            proxyMode = wanted
+        }
+        proxyAddress = address.trimmingCharacters(in: .whitespaces)
         UserDefaults.standard.set(proxyMode, forKey: "huangguoMode")
         UserDefaults.standard.set(proxyAddress, forKey: "huangguoProxy")
+        // 切模式立即生效：清端侧缓存并通知列表页重拉，不留旧通道数据
+        sourceEpoch += 1
+        PrivateCache.shared.clear()
     }
     func testProxy() async -> String {
-        // 测代理本身：经后端 admin 接口仅管理员可用；普通用户退化为测后端连通并明说
-        let t0 = Date()
-        do {
-            let d = try await request("/api/admin/proxy-test", method: "POST",
-                                      body: ["proxy": proxyAddress], timeout: 12)
-            let ms = Int(Date().timeIntervalSince(t0) * 1000)
-            return d.bool("ok") ? "代理可用 · \(ms)ms" : "代理不可用：\(d.str("error"))"
-        } catch {
-            return "检测失败（该检测需管理员账号）：\(error.localizedDescription)"
-        }
+        // 本机经配置代理实测（不经后端、不限管理员）
+        await PrivateNet.testProxy(address: proxyAddress)
     }
     func addSearchHistory(_ q: String) {
         let t = q.trimmingCharacters(in: .whitespaces)
@@ -766,7 +928,13 @@ final class AppState: ObservableObject {
                     d.arr("homepageRecommend").map { Item($0) },
                     d.arr("homepageNewest").map { Item($0) })
         }
-        let site = source
+        let site = privateSite()
+        if privateNetMode != 3 {
+            let home = try await PrivateLocal.home(site: site, net: privateNetConfig)
+            return (home.featured,
+                    home.recommend.isEmpty ? home.items : home.recommend,
+                    home.newest)
+        }
         let d = try await request("/api/sources/\(site)/home", timeout: 30)
         let items = d.arr("items").map { Item($0, site: site) }
         let rec = d.arr("recommend").map { Item($0, site: site) }

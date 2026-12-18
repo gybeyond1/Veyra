@@ -2,7 +2,17 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { userDataDir } from '../paths';
-import { request } from './http';
+import { requestVia } from './http';
+
+/**
+ * 黄果旧版全链（协议脚本/访客登录/接口）必须跟三态走：仅代理经配置代理，
+ * 仅直连本机直连。以前这里用裸 request()，仅代理模式下整源仍在直连。
+ * fallbackCurl=false 保持原有超时与单次请求语义（直连不做 3 秒探测截断），
+ * socks5 代理在 requestVia 内仍自动交给 curl。
+ */
+function request(url: string, options: Parameters<typeof requestVia>[1] = {}) {
+  return requestVia(url, { ...options, fallbackCurl: false });
+}
 
 /**
  * 旧版 App 接口的公共底座（黄果旧版 / 禁果用同一套协议）。

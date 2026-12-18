@@ -6,7 +6,7 @@ import crypto from 'node:crypto';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import type { DownloadTask } from '../shared/types';
 import { ffmpegAvailable, ffmpegNetworkBroken, lanAddress, userDataDir } from './paths';
-import { fetchBinary, fetchMediaFast, requestJson } from './http';
+import { fetchBinary, fetchMediaFast, isProxyMode, requestJson } from './http';
 import { serverModules } from './server-modules';
 import * as remoteSite from './remote-site';
 import { providerOf } from './private/registry';
@@ -473,12 +473,14 @@ function rewritePlaylist(text: string, base: string, referer: string): string {
  * 抓清单：先用 Node 长连接（快），被 TLS 指纹拦（黄果 AI / 帝果的媒体域会这么干）
  * 再退回 curl —— 换客户端就能过，比直接报错有用。
  */
-async function fetchWithHeaders(url: string, headers: Record<string, string>): Promise<Buffer> {
+async function fetchWithHeaders(url: string, headers: Record<string, string>, timeoutMs = HLSTIMEOUT): Promise<Buffer> {
   // 仅代理：隧道优先，被 TLS 指纹拦再 curl 经同一个代理；其它模式 Node 直连 → curl 兜底
   try {
-    return await fetchMediaFast(url, HLSTIMEOUT, headers);
-  } catch {
-    return fetchBinary(url, HLSTIMEOUT, headers);
+    return await fetchMediaFast(url, timeoutMs, headers);
+  } catch (error) {
+    // 仅代理没填代理时 fetchBinary 的 curl 会裸直连，必须把原错误抛回去
+    if (isProxyMode() && !String(readSettings().proxy || '').trim()) throw error;
+    return fetchBinary(url, timeoutMs, headers);
   }
 }
 
@@ -541,8 +543,10 @@ function rewritePlaylistSession(text: string, base: string, sid: string): string
 
 async function proxySegmentSession(url: string, sid: string): Promise<{ body: Buffer; type: string }> {
   const headers = mediaSessionHeaders(sid);
-  /* 按当前网络模式选通道：仅代理时走 CONNECT 隧道（以前分片永远直连） */
-  const body = await fetchMediaFast(url, 30000, headers);
+  /* 按当前网络模式选通道：仅代理走 CONNECT 隧道/同代理 curl，其它模式直连 Node→curl 兜底。
+     以前这里只有 fetchMediaFast 一条 Node 路，黄果 AI/帝果媒体域按 TLS 指纹拦 Node 时
+     清单/分片直接失败，没有 curl 兜底（无会话的 /seg 反而有）。 */
+  const body = await fetchWithHeaders(url, headers, 30000);
   const head = body.subarray(0, 16).toString('utf8');
   if (head.startsWith('#EXTM3U')) {
     return { body: Buffer.from(rewritePlaylistSession(body.toString('utf8'), url, sid), 'utf8'), type: 'application/vnd.apple.mpegurl' };
@@ -1303,7 +1307,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
     const session = sid ? mediaSession(sid) : null;
     if (!session || !session.url) return json(res, 404, { error: '播放会话已失效，请重新点一次播放' });
     try {
-      const body = await fetchMediaFast(session.url, 30000, session.headers);
+      const body = await fetchWithHeaders(session.url, session.headers, 30000);
       if (body.subarray(0, 8).toString('utf8').startsWith('#EXTM3U')) {
         const playlist = rewritePlaylistSession(body.toString('utf8'), session.url, sid);
         res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Access-Control-Allow-Origin': '*' });
@@ -1386,8 +1390,9 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse): Prom
             res.end();
             return;
           }
-          /* 仅直连 / 仅代理：帝果这类纯图源还有最后一条路 —— 交回浏览器，它至少带着自己的出口和 cookie */
-          if (coverHandsOver(site)) {
+          /* 仅直连：帝果这类纯图源还有最后一条路 —— 交回浏览器，它至少带着自己的出口和 cookie。
+             仅代理不能交：浏览器直连原图等于绕过配置代理，违背三态。 */
+          if (settings.proxyMode === 1 && coverHandsOver(site)) {
             res.writeHead(302, { Location: target, 'Cache-Control': 'no-store' });
             res.end();
             return;

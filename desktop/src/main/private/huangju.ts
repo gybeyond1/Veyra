@@ -1,4 +1,4 @@
-import { cached, getJSON, request } from './http';
+import { cached, getJSON, requestVia } from './http';
 import type { PrivateCard, PrivateDetail, PrivateHome, PrivateList, PrivateStream, SiteProvider } from './sites';
 
 /**
@@ -145,7 +145,9 @@ async function episode(id: string, number: number): Promise<PrivateStream> {
   const hit = info._episodes.find((item) => item.number === number);
   if (!hit || !hit.episodeId) throw new Error('这一集不存在');
 
-  const res = await request(`${API}/play/${encodeURIComponent(hit.episodeId)}`, { headers: HEADERS, timeout: 15000 });
+  // /play 必须跟三态走（仅代理经配置代理）：以前裸 request() 直连，列表通、播放不通。
+  // fallbackCurl=false 保住 Set-Cookie 原样与原超时，不做探测截断。
+  const res = await requestVia(`${API}/play/${encodeURIComponent(hit.episodeId)}`, { headers: HEADERS, timeout: 15000, fallbackCurl: false });
   if (res.status < 200 || res.status >= 300) throw new Error(`源站返回 ${res.status}`);
   let payload: any;
   try {

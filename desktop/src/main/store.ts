@@ -50,6 +50,9 @@ export function readSettings(): AppSettings {
 
 export function writeSettings(patch: Partial<AppSettings>): AppSettings {
   const next = { ...readSettings(), ...patch };
+  // 写入时就归一三态，别让非法值落盘后各处判定不一致（读时归一保留，兜旧文件）
+  const mode = Number(next.proxyMode);
+  next.proxyMode = mode === 1 || mode === 2 ? mode : 3;
   const quality = String(next.playbackQuality || 'auto');
   next.playbackQuality = (['360', '480', '720', '1080'].includes(quality)
     ? quality : 'auto') as AppSettings['playbackQuality'];

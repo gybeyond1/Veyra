@@ -833,7 +833,10 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
             // AVFoundation 无此键的公开常量（import 已有），按其识别的字符串名传
             let options: [String: Any] = authHeader.isEmpty
                 ? [:] : ["AVURLAssetHTTPHeaderFieldsKey": authHeader]
-            let asset = AVURLAsset(url: url, options: options)
+            // 私密直连/代理取流是本机网关地址：挂网关 loader 才能带头代取分片
+            let asset = url.scheme == PrivateStreamLoader.scheme
+                ? HongguoStreamLoader.makeAsset(url: url)
+                : AVURLAsset(url: url, options: options)
             task = assetSession.makeAssetDownloadTask(
                 asset: asset,
                 assetTitle: "\(record.title) 第\(record.episode)集",
@@ -3102,7 +3105,8 @@ struct CastReceiverView: View {
             }
             try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             try? AVAudioSession.sharedInstance().setActive(true)
-            let newPlayer = AVPlayer(url: url)
+            let newPlayer = AVPlayer(playerItem: AVPlayerItem(
+                asset: HongguoStreamLoader.makeAsset(url: url)))
             player = newPlayer
             if command.positionMs > 0 {
                 await newPlayer.seek(to: CMTime(

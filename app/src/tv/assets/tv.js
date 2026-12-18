@@ -2141,12 +2141,14 @@ var siteCats = [['', '全部'], ['new', '最新']];
 
 function applySiteCategories() {
   if (privateSite.id === 'huangguo') return;
+  var siteAtStart = privateSite.id;
   api('tags').then(function (data) {
+    if (privateSite.id !== siteAtStart) return; /* 切源后旧源分类作废，别盖到新源上 */
     var rows = (data && data.items) || [];
     var list = [['', '全部'], ['new', '最新']];
     for (var i = 0; i < rows.length && list.length < 8; i++) {
       var row = rows[i] || {};
-      if (!row.slug || row.slug === 'new') continue;
+      if (!row.slug || row.slug === 'new' || row.slug === 'hot') continue;
       list.push([row.slug, row.name || row.slug]);
     }
     siteCats = list;
@@ -2282,7 +2284,12 @@ var feedToken = 0;
 /* 首页缓存：私密源一页要经后端转发好几秒，电视开机先看到一屏骨架很难受。
    进来先用上一轮的内容铺满，新数据回来且确实变了再整体替换，没变就只补封面。 */
 var FEED_CACHE_TTL = 12 * 3600 * 1000;
-function feedCacheKey(id) { return 'veyra-tv-feed-' + id; }
+function feedCacheKey(id) {
+  /* 分类 id 五源同名（'' 全部 / 'new' 最新）：键不带模式+源，切源/进出私密
+     就会把上一个源的海报墙先画出来（Pad 270 同类问题）。旧键自然作废。 */
+  return 'veyra-tv-feed-' + state.source + '-'
+    + (state.source === 'huangguo' ? privateSite.id : '') + '-' + id;
+}
 function readFeedCache(id) {
   try {
     var raw = localStorage.getItem(feedCacheKey(id));
@@ -2336,6 +2343,8 @@ function loadFeed(id, reset, focusChip) {
   }
   var pageNo = state.feed && state.feed.nextPage ? state.feed.nextPage : 1;
   var token = ++feedToken;
+  var sourceAtStart = state.source;
+  var siteAtStart = privateSite.id;
   if (state.feed) state.feed.loading = true;
   /* 一页只有 20 条，8 列 × 3 行的首屏会空出 4 个位置，要滚到底才补上 —— 屏幕上就是半行缺口。
      首屏把第 2 页并着拉（两个请求同时走，首屏等待不变长），一次铺满 24 张；
@@ -2350,6 +2359,7 @@ function loadFeed(id, reset, focusChip) {
   ready.then(function (pair) {
     var data = pair[0], spare = pair[1];
     if (token !== feedToken || state.route !== 'home') return;
+    if (sourceAtStart !== state.source || siteAtStart !== privateSite.id) return;
     var incoming = list(data && data.items);
     var nextPage = data && data.nextPage ? data.nextPage : null;
     var pending = null, pendingNext = null;
@@ -2380,6 +2390,7 @@ function loadFeed(id, reset, focusChip) {
     }
   }).catch(function (error) {
     if (token !== feedToken || state.route !== 'home') return;
+    if (sourceAtStart !== state.source || siteAtStart !== privateSite.id) return;
     if (state.feed) { state.feed.loading = false; if (pageNo === 1) state.feed.error = true; renderHome(); }
     else { state.feed = { id: target, items: [], nextPage: null, loading: false, error: true }; renderHome(); }
     toast(error.message || '加载失败', true);
@@ -2651,10 +2662,11 @@ function t9Clear() {
 var t9SuggestCache = {};
 function t9Suggest() {
   var q = state.t9.str.trim();
+  var cacheKey = state.source + '|' + (state.source === 'huangguo' ? privateSite.id : '') + '|' + q;
   if (state.t9.suggestTimer) { clearTimeout(state.t9.suggestTimer); state.t9.suggestTimer = null; }
   if (!q) { state.t9.cands = []; state.t9.loading = false; return; }
-  if (t9SuggestCache[q]) {   /* 前缀缓存命中：0 延迟上屏 */
-    state.t9.cands = t9SuggestCache[q];
+  if (t9SuggestCache[cacheKey]) {   /* 前缀缓存命中：0 延迟上屏 */
+    state.t9.cands = t9SuggestCache[cacheKey];
     state.t9.loading = false;
     updateT9Panels();
     return;
@@ -2666,7 +2678,7 @@ function t9Suggest() {
     api('search', { query: q, suggest: true }).then(function (data) {
       if (id !== state.t9.requestId) return;   /* 丢弃过期响应 */
       var items = list(data && data.items).slice(0, 8);
-      t9SuggestCache[q] = items;
+      t9SuggestCache[cacheKey] = items;
       state.t9.cands = state.t9.str.trim() === q ? items : state.t9.cands;
       state.t9.loading = false;
       updateT9Panels();
@@ -2824,7 +2836,8 @@ function saveSearch(query, items) {
       var it = items[i];
       slim.push({ id: it.id, title: it.title, cover: it.cover, score: it.score, albumId: it.albumId, seasonIndex: it.seasonIndex, category: it.category, episodeLabel: it.episodeLabel, upcoming: !!it.upcoming });
     }
-    window.localStorage.setItem(SEARCH_STORE, JSON.stringify({ query: query, items: slim, at: Date.now() }));
+    window.localStorage.setItem(SEARCH_STORE, JSON.stringify({ query: query, items: slim, at: Date.now(),
+      source: state.source, site: state.source === 'huangguo' ? privateSite.id : '' }));
   } catch (error) { }
 }
 function restoreSearch() {
@@ -2833,6 +2846,9 @@ function restoreSearch() {
     if (!raw) return;
     var saved = JSON.parse(raw);
     if (!saved || !saved.query || !saved.items || !saved.items.length) return;
+    /* 上次搜索是别的模式/私密源的：恢复出来就是串源残留（旧存档无标记也一律不恢复） */
+    if (saved.source !== state.source) return;
+    if (state.source === 'huangguo' && saved.site !== privateSite.id) return;
     state.search.query = String(saved.query);
     state.search.items = saved.items;
   } catch (error) { }
@@ -5040,8 +5056,16 @@ window.hgTvLogin = function (ok) {
 /* 当前私密源要在首屏渲染前拿到：接口型源的两级 tab 跟黄果不一样 */
 api('private-site').then(function (data) {
   if (!data || !data.id) return;
+  var changed = privateSite.id !== data.id;
   privateSite = { id: data.id, name: data.name || data.id };
   if (data.id !== 'huangguo' && typeof applySiteCategories === 'function') applySiteCategories();
+  /* 开机占位源是 huangguo：真源晚到且已在私密首页画过占位分类/列表时，
+     不重来就会停在错源的 chips 与海报墙上。 */
+  if (changed && state.source === 'huangguo' && state.route === 'home') {
+    clearContentStateTv();
+    applySiteCategories();
+    go('home');
+  }
 }).catch(function () { });
 
 /* ---------------- 黄果网络通道：直连 / 代理 / 后端转发 ----------------
@@ -5191,6 +5215,41 @@ function closeSourcePanel() {
   restoreFocus();
 }
 
+/* 切私密源 / 进出私密模式共用全清，对齐 Pad 270：feed 池、分类、搜索、联想、
+   片单、详情、页面记忆全是上一个源的，只清 feed 时新源内容往后追加就是残留叠加。
+   feedToken/requestId/detailTicket 一并作废在飞的旧源请求。 */
+function clearContentStateTv() {
+  feedToken++;
+  detailTicket++;
+  dropDetailBack();
+  siteCats = [['', '全部'], ['new', '最新']];
+  state.home = null;
+  state.feed = null;
+  state.feedId = '';
+  state.library = null;
+  state.nas = null;
+  state.nasError = '';
+  state.reservations = null;
+  state.reservationsError = '';
+  state.detail = null;
+  state.detailLoading = false;
+  state.detailProgress = null;
+  state.detailExtrasId = '';
+  state.detailProducer = null;
+  state.detailRelated = [];
+  state.detailGroups = [];
+  state.search = { query: '', items: null, filter: 'all', pending: false, lastQuery: '', enriching: false, requestId: (state.search.requestId || 0) + 1 };
+  state.t9.cands = [];
+  state.t9.loading = false;
+  state.t9.requestId++;
+  if (state.t9.suggestTimer) { clearTimeout(state.t9.suggestTimer); state.t9.suggestTimer = null; }
+  t9SuggestCache = {};
+  state.memory = {};
+  state.pendingRestore = null;
+  lastRowIntent = null;
+  try { window.localStorage.removeItem(SEARCH_STORE); } catch (error) { }
+}
+
 function pickSite(id, name) {
   if (!id || id === privateSite.id) { closeSourcePanel(); return; }
   api('private-site', { id: id, name: name || id }).then(function (result) {
@@ -5204,7 +5263,8 @@ function pickSite(id, name) {
         if (key && key.indexOf('veyra-tv-feed-') === 0) localStorage.removeItem(key);
       }
     } catch (error) { }
-    state.feed = null;
+    clearContentStateTv();
+    applySiteCategories();
     go('home');
   }).catch(function (error) {
     toast((error && error.message) || '切换失败', true);
@@ -5422,15 +5482,10 @@ function startTvUpdate() {
 function applyMode(status, fallback) {
   state.source = (status && status.source) || fallback;
   if (typeof (status && status.unlocked) === 'boolean') state.unlocked = status.unlocked;
-  state.home = null;
-  state.feed = null;
-  /* 分类 id 是按内容源分的：公开源是 short/comic，私密源是 ai-duanju/ai-manju/…
-     沿用旧 id 过去，后端只会回一句「无效分类」，界面停在空列表上，
-     必须点一下顶部小标题才重新按新 id 拉 —— 就是「进来什么都没有」的原因。 */
-  state.feedId = '';
-  state.library = null;
-  state.nas = null;
-  state.detail = null;
+  /* 分类 id 是按内容源分的，沿用旧 id 过去后端只会回「无效分类」；
+     搜索/联想/片单同理全是上一个模式的，一并全清（clearContentStateTv）。 */
+  clearContentStateTv();
+  if (state.source === 'huangguo') applySiteCategories();
   if (accountPanel) accountPanel.hidden = true;
   toast(state.source === 'huangguo' ? '已进入私密内容' : '已返回公开内容');
   state.route = 'home';
@@ -5666,6 +5721,7 @@ function boot() {
       enterLogin();
       if (results[1] && results[1].kicked) toast(results[1].reason || '无法连接后端，已退出登录', true);
     } else {
+      restoreSearch();
       go('home');
       loadLibrary();
     }

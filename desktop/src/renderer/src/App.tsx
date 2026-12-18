@@ -281,8 +281,9 @@ export default function App() {
 
   /** 当前私密源：下载任务按它隔离（公开模式忽略） */
   const privateSite = settings?.privateSite || 'huangguoai';
-  /** 换源 / 换私密源都要把首页整份重来，用 key 直接重挂，分页和筛选一起清掉 */
-  const sourceKey = `${source}:${privateSite}`;
+  /** 换源 / 换私密源 / 切网络三态都要把列表整份重来，用 key 直接重挂，
+   *  分页、筛选、旧源卡片一起清掉（以前切三态不重挂，旧通道的卡片残存在墙上） */
+  const sourceKey = `${source}:${privateSite}:${settings?.proxyMode ?? 3}`;
 
   /**
    * 换源：公开的红果 ↔ 五个私密源，都在顶栏那颗标签里点。
@@ -423,7 +424,10 @@ export default function App() {
           />
         </div>
         <div className="view-keep" style={{ display: view === 'library' ? '' : 'none' }}>
+          {/* key 跟首页同口径：切私密源/三态整页重挂。以前没 key 且 effect 只依赖
+              source（恒为 huangguo），切源后历史/收藏/预约仍是上一个源的卡片。 */}
           <LibraryPage
+            key={sourceKey}
             source={source}
             onOpen={openDetail}
             onBack={() => setView('home')}

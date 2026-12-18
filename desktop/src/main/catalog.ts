@@ -107,9 +107,10 @@ function readCache<T>(key: string): T | null {
   }
 }
 
-/** 缓存按「公开/私密 + 具体私密源」分区：换源后不能还显示上一个源的片单 */
+/** 缓存按「公开/私密 + 具体私密源 + 网络模式」分区：换源/切三态后不能还显示上一份片单
+ *  （后端转发时缓存的卡片在仅直连下照样铺出来，就是旧卡片残存的一种）。 */
 function scope(source: ContentSource): string {
-  return source === 'huangguo' ? `huangguo:${privateSource.currentSite()}` : source;
+  return source === 'huangguo' ? `huangguo:${privateSource.currentSite()}:${privateSource.netMode()}` : source;
 }
 
 export function cachedHome(source: ContentSource): HomePayload | null {
@@ -126,10 +127,12 @@ export function cachedDetail(source: ContentSource, id: string): SeriesDetail | 
 }
 
 export async function home(source: ContentSource): Promise<HomePayload> {
-  // 私密模式：端侧优先、后端兜底，具体源由设置里的 privateSite 决定
+  // 私密模式：严格按三态选路（见 private/index.ts），具体源由设置里的 privateSite 决定。
+  // 缓存键在请求前定死：请求途中用户切源/切模式，旧结果不能写进新源的缓存分区。
+  const homeScope = scope(source);
   if (source === 'huangguo') {
     const payload = await privateSource.home();
-    writeCache(`home:${scope(source)}`, payload);
+    writeCache(`home:${homeScope}`, payload);
     return payload;
   }
   const data = await serverModules().content.home();
@@ -138,7 +141,7 @@ export async function home(source: ContentSource): Promise<HomePayload> {
     homepageRecommend: toCards(data?.homepageRecommend || data?.recommend?.items),
     homepageNewest: toCards(data?.homepageNewest || data?.newest?.items),
   };
-  writeCache(`home:${scope(source)}`, payload);
+  writeCache(`home:${homeScope}`, payload);
   return payload;
 }
 
@@ -260,8 +263,9 @@ export async function detail(source: ContentSource, id: string): Promise<SeriesD
   const seriesId = String(id || '').trim();
   if (!seriesId) throw new Error('缺少剧集 id');
   if (source === 'huangguo') {
+    const detailScope = scope(source);
     const payload = await privateSource.detail(seriesId);
-    writeCache(`detail:${scope(source)}:${id}`, payload);
+    writeCache(`detail:${detailScope}:${id}`, payload);
     return payload;
   }
 
@@ -373,7 +377,7 @@ export async function play(
 ): Promise<{ url: string; kind: 'hls' | 'file' | 'stream'; decrypt?: { url: string; key: string } }> {
   if (!id) throw new Error('缺少剧集 id');
   const number = Math.max(1, Number(episode) || 1);
-  // 私密模式：后端优先、端侧兜底，两种结果都收口到本机媒体服务（127.0.0.1）
+  // 私密模式：严格按三态选路，结果收口到本机媒体服务（127.0.0.1）
   if (source === 'huangguo') return privateSource.play(id, number);
   const needH264 = !hevcOk;
   const prepared = await prepare(source, id, number, needH264);

@@ -208,8 +208,10 @@ contentReady.then(async () => {
 async function loadPrivateCats(force) {
   if (!privateMode()) return [];
   if (state.privateCats.length && !force) return state.privateCats;
+  const siteAtStart = currentSiteId();
   try {
     const data = await api('tags');
+    if (siteAtStart !== currentSiteId()) return state.privateCats; // 切源后旧源分类作废
     const cats = asArray(data && data.items)
       // 和 WebUI 一致：'全部' / '最新' / '热门榜' 是通用入口，不算源站分类
       .filter(item => item && item.slug && ['', 'new', 'hot'].indexOf(String(item.slug)) < 0)
@@ -2491,9 +2493,11 @@ const roleCanUseBackend = () => state.account?.role === 'admin' || state.account
 function setProxyModeLabel(mode) {
   state.proxyMode = Number(mode) || 3;
   if (state.proxyMode < 1 || state.proxyMode > 3) state.proxyMode = 3;
-  if (state.proxyMode === 3 && !roleCanUseBackend()) state.proxyMode = 1; // 普通用户不允许走后端转发
+  /* 普通用户存量可能是后端转发（原生仍按 3 走、只是不许再选）：标签如实显示实际值
+     并标不可用，对齐 TV/Pad；以前这里偷偷改成「仅直连」，界面与实际通道对不上。 */
   const label = document.getElementById('proxy-mode-label');
-  if (label) label.textContent = PROXY_MODE_NAMES[state.proxyMode] || '走后端转发';
+  if (label) label.textContent = (PROXY_MODE_NAMES[state.proxyMode] || '走后端转发')
+    + (state.proxyMode === 3 && !roleCanUseBackend() ? ' · 当前账号不可用' : '');
   const menu = document.getElementById('proxy-mode-menu');
   if (menu) {
     for (const item of menu.querySelectorAll('[data-mode]')) {
@@ -2538,12 +2542,13 @@ function initProxyModeDropdown() {
         toast('走后端转发仅管理员与特权组可用，请联系管理员开通', true);
         return;
       }
+      const previousMode = state.proxyMode;
       setProxyModeLabel(value);
       close();
       api('set-proxy-mode', { value }).then(() => {
         toast(`已切换：${PROXY_MODE_NAMES[value] || value}`, false);
       }).catch(error => {
-        setProxyModeLabel(state.proxyMode);
+        setProxyModeLabel(previousMode);
         toast(error.message, true);
       });
     });
@@ -2623,7 +2628,8 @@ window.__veyraAccountBack = () => { if (accountPop && !accountPop.hidden) { clos
 window.__veyraAccountOpen = () => !!(accountPop && !accountPop.hidden);
 // v0.18.109：黄果网络通道/关于 Veyra 弹窗化（同账号管理弹窗，复用外观 scrim/pop 结构）
 function proxySummaryText() {
-  const m = PROXY_MODE_NAMES[state.proxyMode] || '走后端转发';
+  const m = (PROXY_MODE_NAMES[state.proxyMode] || '走后端转发')
+    + (state.proxyMode === 3 && !roleCanUseBackend() ? ' · 当前账号不可用' : '');
   return state.proxy ? `${m} · ${state.proxy}` : m;
 }
 function updateProxySummary() {
@@ -2683,7 +2689,7 @@ function buildSourcePopHtml() {
   }
   return `<div class="appearance-pop account-pop proxy-pop" role="dialog" aria-modal="true" aria-labelledby="source-title">
     <div class="appearance-head"><h2 id="source-title">私密内容源</h2></div>
-    <p class="appearance-note">剧果 / 禁果短剧 / 黄果旧版 / 黄果 AI / 帝果 —— 与网页端同一份清单。列表与播放都走后端解析，切完自动刷新首页。</p>
+    <p class="appearance-note">剧果 / 禁果短剧 / 黄果旧版 / 黄果 AI / 帝果 —— 与网页端同一份清单。列表与播放按「内容与网络」里的直连 / 代理 / 后端转发走，切完自动刷新首页。</p>
     <div class="site-list">${rows.map(row => `<button type="button" class="site-option${row.id === current ? ' is-active' : ''}" data-site-id="${esc(row.id)}" data-site-name="${esc(row.name)}"><strong>${esc(row.name)}</strong><small>${esc(row.description || '')}</small></button>`).join('')}</div>
   </div>`;
 }
@@ -2709,14 +2715,35 @@ async function pickPrivateSite(id, name) {
   try {
     const result = await api('private-site', { id, name });
     state.privateSite = { id: (result && result.id) || id, name: (result && result.name) || name };
-    state.home = null; state.category = null; state.tags = null;
-    // 页面快照属于上一个源：不清掉，返回键会把旧源的首页原样放回来
-    delete screenSnapshots.home;
-    delete screenSnapshots.category;
-    delete screenSnapshots.listing;
-    delete screenSnapshots.tags;
+    /* 切源全清，对齐 Pad 270：只清 home/category/tags 时，旧源的列表/详情/搜索/
+       返回快照还在，新源内容往后追加就是残留叠加。routeToken++ 作废在飞的
+       旧源列表/搜索/详情请求（loadMore 追加、cached 先画都靠它守），
+       联想序号一并作废，免得旧源联想卡盖到新源首页上。 */
+    ++routeToken;
+    hideSearchSuggest();
+    listingObserver?.disconnect();
+    categoryObserver?.disconnect();
+    stopBannerAuto();
+    state.home = null; state.category = null; state.categoryItems = [];
+    state.listing = null; state.tags = null;
+    state.detail = null; state.detailStack = []; state.detailProducer = null;
+    state.sourceItem = null; state.sourceQueue = []; state.sourceGroup = '';
+    state.search = null; state.searchPending = false; state.searchError = '';
+    state.previous = null;
+    state.listingReturn = null; state.tagsReturn = null;
+    state.settingsReturn = null; state.accountReturn = null;
+    state.banner = 0; state.categoryBanner = 0;
+    state.sub.adult = 0; state.sub.ai = 0;
+    // 页面快照全属于上一个源（含 library/search 等路由）：不清掉返回键会原样放回来
+    for (const key of Object.keys(screenSnapshots)) delete screenSnapshots[key];
+    /* 横滑页内存缓存虽按源命名空间隔离、不会命中新源，但切回旧源会采用切走前
+       的旧 DOM 再往后追加新页（残留+重复）。内存份全清，落盘快照按源保留。 */
+    swipePageCache.clear();
+    // 详情附加/演员缓存只按剧 id 键控，五源 id 会撞：不清会把旧源演员表套到新源同 id 剧上
+    detailExtrasCache.clear(); castCache.clear(); castWorksCache.clear();
     // 片单是按源分开存的：不清掉就会拿上一个源的收藏/历史先画一帧，看着像串源
     state.library = null;
+    state.reservationItems = null; state.reserved = {};
     // 分类是源站自己的：不清掉的话会拿上一个源的分类去请求新源（列表必空）
     state.privateCats = [];
     categoryIds.adult = ['', 'new'];

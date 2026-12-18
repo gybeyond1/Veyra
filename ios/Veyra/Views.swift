@@ -696,7 +696,8 @@ struct ShellView: View {
             .fullScreenCover(isPresented: $showBinge) {
                 BingeView()
             }
-            .onChange(of: app.source) { _ in
+            .onChange(of: app.sourceEpoch) { _ in
+                // 切源/切网络模式：搜索联想与结果全清，不留上一源残留
                 if isPrivate && tab > 1 { tab = 1 }
                 clearSearch()
             }
@@ -986,8 +987,11 @@ struct ShellView: View {
             try? await Task.sleep(nanoseconds: 300_000_000)
             if Task.isCancelled { return }
             searching = true
+            let epoch = app.sourceEpoch
             let items = await app.suggest(trimmed)
-            if !Task.isCancelled { suggestions = items }
+            if !Task.isCancelled && epoch == app.sourceEpoch {
+                suggestions = items
+            }
             searching = false
         }
     }
@@ -1002,14 +1006,22 @@ struct ShellView: View {
     private func doSearch() async {
         let q = query.trimmingCharacters(in: .whitespaces)
         if q.isEmpty { return }
+        let epoch = app.sourceEpoch
         searching = true; suggestions = []; resultFilter = "全部"
         app.addSearchHistory(q)
-        do { results = try await app.search(q.hasPrefix("#") ? String(q.dropFirst()) : q) }
-        catch { app.showToast(error.localizedDescription) }
-        searching = false
+        do {
+            let found = try await app.search(q.hasPrefix("#") ? String(q.dropFirst()) : q)
+            // 搜索途中切了源/模式：旧源结果不许落到新源界面
+            if epoch == app.sourceEpoch { results = found }
+        } catch {
+            if epoch == app.sourceEpoch { app.showToast(error.localizedDescription) }
+        }
+        if epoch == app.sourceEpoch { searching = false }
     }
     private func clearSearch() {
-        query = ""; suggestions = []; results = nil; searchFocused = false
+        suggestTask?.cancel()
+        query = ""; suggestions = []; results = nil; searching = false
+        searchFocused = false
     }
     private func scanLogin(_ payload: String) {
         guard let comps = URLComponents(string: payload), comps.scheme == "veyra" else {
@@ -1056,6 +1068,13 @@ final class CoverCache {
     }
     func load(_ url: URL) async -> UIImage? {
         if let hit = cached(url) { return hit }
+        if url.scheme == "veyra-cover" {
+            // 私密封面直连/代理：本机取图+解密（配置编码在 URL 里，
+            // 缓存键含模式/代理，切模式不串图、不撞后端）
+            guard let image = await loadPrivateCover(url) else { return nil }
+            memory.setObject(image, forKey: url.absoluteString as NSString)
+            return image
+        }
         for attempt in 0..<2 { // 首次失败重试一次
             if Task.isCancelled { return nil }
             do {
@@ -1082,6 +1101,25 @@ final class CoverCache {
             }
         }
         return nil
+    }
+}
+
+extension CoverCache {
+    func loadPrivateCover(_ url: URL) async -> UIImage? {
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard let encoded = parts.first else { return nil }
+        var b64 = encoded.replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let data = Data(base64Encoded: b64),
+              let payload = (try? JSONSerialization.jsonObject(with: data)) as? JSONDict
+        else { return nil }
+        let config = PrivateNetConfig(mode: payload.int("mode") == 2 ? 2 : 1,
+                                      proxy: payload.str("proxy"))
+        guard let bytes = await PrivateCover.fetch(
+            site: payload.str("site"), rawURL: payload.str("url"), config: config)
+        else { return nil }
+        return UIImage(data: bytes)
     }
 }
 
@@ -1235,6 +1273,7 @@ struct HomeView: View {
     @State private var recommend: [Item] = []
     @State private var newest: [Item] = []
     @State private var heroIndex = 0
+    @State private var loadGeneration = 0
 
     private var dark: Bool { appearance.value.dark }
 
@@ -1245,11 +1284,14 @@ struct HomeView: View {
                 tagRow
                 continueSection
                 if !recommend.isEmpty {
-                    sectionRow(title: app.source == "hongguo" ? "精选推荐" : "热门推荐",
-                               items: recommend, moreKind: "short")
+                        sectionRow(title: app.source == "hongguo" ? "精选推荐" : "热门推荐",
+                                   items: recommend,
+                                   moreKind: app.source == "hongguo" ? "short" : "private-home")
                     if !newest.isEmpty {
                         sectionRow(title: app.source == "hongguo" ? "热门漫剧" : "最新上架",
-                                   items: newest, moreKind: "comic")
+                                   items: newest,
+                                   moreKind: app.source == "hongguo" ? "comic" : "private-cat",
+                                   moreSlug: app.source == "hongguo" ? "" : "new")
                     }
                 }
                 if let error, slides.isEmpty && recommend.isEmpty && newest.isEmpty {
@@ -1301,18 +1343,12 @@ struct HomeView: View {
         }
         .task {
             if slides.isEmpty && recommend.isEmpty { await reload() }
-            if app.source != "hongguo" && privateCats.isEmpty {
-                privateCats = await app.privateCategories()
-            }
             await app.refreshLibrary(app.libSource)
         }
-        .onChange(of: app.source) { _ in
-            Task {
-                await reload()
-                if app.source != "hongguo" {
-                    privateCats = await app.privateCategories()
-                }
-            }
+        .onChange(of: app.sourceEpoch) { _ in
+            // 切源/切模式：分类与板块先全清再重拉，旧源分类不残留一帧
+            privateCats = []
+            Task { await reload() }
         }
     }
 
@@ -1470,16 +1506,31 @@ struct HomeView: View {
     }
 
     private func reload() async {
+        loadGeneration += 1
+        let generation = loadGeneration
+        let epoch = app.sourceEpoch
         loading = true; error = nil
         slides = []; recommend = []; newest = [] // 切源不留上一源的板块
+        if app.source != "hongguo" { privateCats = [] }
         do {
-            let sec = try await app.homeSections()
+            async let sectionsTask = app.homeSections()
+            async let catsTask: [(id: String, name: String)] =
+                app.source == "hongguo" ? [] : app.privateCategories()
+            let sec = try await sectionsTask
+            let cats = await catsTask
+            // 快速连切时旧请求后到：代次对不上直接丢弃，不覆盖新源
+            guard generation == loadGeneration && epoch == app.sourceEpoch else { return }
             slides = sec.slides; recommend = sec.recommend; newest = sec.newest
+            privateCats = cats
             heroIndex = 0
         } catch let e {
+            guard generation == loadGeneration && epoch == app.sourceEpoch else { return }
             error = e.localizedDescription
+            if app.source != "hongguo" {
+                privateCats = await app.privateCategories()
+            }
         }
-        loading = false
+        if generation == loadGeneration { loading = false }
     }
     // hero 轮播：3s 自动切、圆点+序号（安卓 hero 250 + 顶部边距 4）
     private var heroCarousel: some View {
@@ -1514,13 +1565,14 @@ struct HomeView: View {
             }
         }
     }
-    private func sectionRow(title: String, items: [Item], moreKind: String) -> some View {
+    private func sectionRow(title: String, items: [Item], moreKind: String,
+                            moreSlug: String = "") -> some View {
         VStack(spacing: 0) {
             HStack {
                 Text(title).font(.system(size: 20, weight: .bold))
                     .foregroundColor(T.text(dark))
                 Spacer()
-                NavigationLink(destination: ListPageView(title: title, kind: moreKind, slug: "")) {
+                NavigationLink(destination: ListPageView(title: title, kind: moreKind, slug: moreSlug)) {
                     HStack(spacing: 2) {
                         Text("更多").font(.system(size: 11))
                         Image(systemName: "chevron.right").font(.system(size: 11))
@@ -1660,6 +1712,7 @@ struct TheaterView: View {
         .background(T.bg(dark))
         .task { if items.isEmpty { await reload() } }
         .onChange(of: rank) { _ in Task { await reload() } }
+        .onChange(of: app.sourceEpoch) { _ in Task { await reload() } }
     }
 
     private func reload() async {
@@ -1668,15 +1721,17 @@ struct TheaterView: View {
     }
     private func loadMore() async {
         guard !loading, let next = nextPage else { return }
+        let epoch = app.sourceEpoch
         loading = true
         do {
             let result = try await app.wallPage(kind: kind, slug: "", page: next)
+            guard epoch == app.sourceEpoch else { loading = false; return }
             var seen = Set(items.map { $0.id })
             for it in result.items where seen.insert(it.id).inserted { items.append(it) }
             nextPage = result.next
             error = nil
         } catch let e {
-            error = e.localizedDescription
+            if epoch == app.sourceEpoch { error = e.localizedDescription }
             // 不清 nextPage：重试按钮靠它续拉同一页
         }
         loading = false
@@ -1744,18 +1799,25 @@ struct ListPageView: View {
         .background(T.bg(dark))
         .navigationBarTitleDisplayMode(.inline)
         .task { if items.isEmpty { await loadMore() } }
+        .onChange(of: app.sourceEpoch) { _ in
+            // 列表页打开时切源/切模式：旧源列表全清重拉，不残留不追加
+            items = []; nextPage = 1; error = nil; loading = false
+            Task { await loadMore() }
+        }
     }
     private func loadMore() async {
         guard !loading, let next = nextPage else { return }
+        let epoch = app.sourceEpoch
         loading = true
         do {
             let result = try await app.wallPage(kind: kind, slug: slug, page: next)
+            guard epoch == app.sourceEpoch else { loading = false; return }
             var seen = Set(items.map { $0.id })
             for it in result.items where seen.insert(it.id).inserted { items.append(it) }
             nextPage = result.next
             error = nil
         } catch let e {
-            error = e.localizedDescription
+            if epoch == app.sourceEpoch { error = e.localizedDescription }
             // 不清 nextPage：重试按钮靠它续拉同一页
         }
         loading = false

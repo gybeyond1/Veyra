@@ -166,7 +166,7 @@ export default function HomePage({ source, site, keyword, onClearSearch, onOpen 
 
     call<CategoryPayload | null>('catalog.cachedCategory', { type, slug, page: 1, source })
       .then((cached) => {
-        if (!alive || !cached?.items?.length) return;
+        if (!alive || epoch !== epochRef.current || !cached?.items?.length) return;
         idsRef.current = new Set(cached.items.map((item) => item.id));
         setItems(cached.items);
         setHasMore(Boolean(cached.hasMore));

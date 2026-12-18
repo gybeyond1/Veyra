@@ -55,6 +55,7 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
       onSaved(saved);
       notify('设置已保存');
     } catch (issue) {
+      setDraft(settings);
       notify(errorText(issue), 'error');
     } finally {
       setSaving(false);
@@ -321,13 +322,12 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
             <div className="row">
               <div>
                 <strong>代理地址</strong>
-                <p>形如 192.168.31.108:7893 或 http://127.0.0.1:7890，仅「仅代理」时在本机使用，不会交给服务器。</p>
+                <p>形如 192.168.31.108:7893 或 http://127.0.0.1:7890，可先填好再切「仅代理」；只在本机使用，不会交给服务器。</p>
               </div>
               <input
                 className="text"
                 value={draft.proxy}
                 placeholder="host:port"
-                disabled={draft.proxyMode !== 2}
                 onChange={(event) => setDraft({ ...draft, proxy: event.target.value })}
                 onBlur={() => save({ proxy: draft.proxy })}
               />

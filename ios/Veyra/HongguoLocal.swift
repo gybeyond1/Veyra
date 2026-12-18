@@ -2488,8 +2488,12 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
         return url
     }
 
-    /// 播放器建 asset 的统一入口：本地 scheme 挂解密 loader，其余原样。
+    /// 播放器建 asset 的统一入口：红果本地 scheme 挂解密 loader，
+    /// 私密网关 scheme 挂 PrivateStreamLoader，其余原样。
     static func makeAsset(url: URL) -> AVURLAsset {
+        if let privateAsset = PrivateStreamLoader.makeAsset(url: url) {
+            return privateAsset
+        }
         let asset = AVURLAsset(url: url)
         if url.scheme == scheme {
             let token = url.deletingPathExtension().lastPathComponent

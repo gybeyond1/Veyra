@@ -13,10 +13,9 @@ import { PRIVATE_SITES, normalizeSite, siteName, type PrivateCard } from './site
  * 后端转发走服务器。以前不分模式「本机优先、失败再后端」，选后端转发时帝果每个请求
  * 都先在本机撞 3~9 秒（这站拦家庭/机房出口）标题封面半天才出来，现在收口。
  *
- * 播放：和手机端 DualContentRepository.preferBackend 对齐，一律后端优先 —— 播放是
- * 最容易坏的环节，只保留一份解析（同一个后端、同一套 net+carry 下发）。后端下发的是
- * 源站真实地址（仅直连/仅代理）或后端令牌（后端转发），媒体流始终由本机 Node 取，
- * 不继承系统代理。后端失败时仅直连/仅代理回退本机 provider，后端转发无回退。
+ * 播放：与列表同一口径，严格按模式选路 —— 仅直连/仅代理只走本机 provider
+ *（关掉后端也能播五源，代理模式经配置代理），后端转发只走后端令牌。
+ * 媒体流始终由本机 Node 取，不继承系统代理。
  */
 
 export type NetMode = 1 | 2 | 3;
@@ -48,10 +47,13 @@ export function currentSite(): string {
 /** 私密源清单：本地清单为骨架，后端下发的同名源以后端为准（改名不用发版） */
 export async function listSites(): Promise<{ id: string; name: string; description?: string }[]> {
   let remote: { id: string; name: string; description?: string }[] = [];
-  try {
-    remote = await remoteSite.sources();
-  } catch {
-    /* 没登录/断网时用本地清单，至少能选源 */
+  // 仅直连/仅代理不碰后端：关后端时别让源清单先等一次后端超时（启动 Promise.all 会被拖住）
+  if (netMode() === 3) {
+    try {
+      remote = await remoteSite.sources();
+    } catch {
+      /* 没登录/断网时用本地清单，至少能选源 */
+    }
   }
   const byId = new Map(remote.map((row) => [row.id, row]));
   return PRIVATE_SITES.map((row) => {
@@ -97,22 +99,20 @@ function remoteCard(site: string, row: SeriesCard): SeriesCard {
 
 /**
  * 列表类：按模式选路，不自动兜底。
- * 仅直连 / 仅代理 → 本机（没有本机实现的源才去后端解析）；本机失败就把原因报出来。
- * 后端转发 → 后端，后端失败同样把后端的原话报出来。
+ * 仅直连 / 仅代理 → 只走本机（五源都有本机实现）；本机失败就把原因报出来。
+ * 后端转发 → 只走后端，后端失败同样把后端的原话报出来。
  */
 async function byMode<T>(site: string, local: (() => Promise<T>) | null, remote: () => Promise<T>): Promise<T> {
   const mode = netMode();
   if (mode === 3) return remote();
   if (mode === 2) requireProxy();
-  if (local) {
-    try {
-      return await local();
-    } catch (error) {
-      const reason = (error as Error).message || String(error);
-      throw new Error(`${MODE_LABEL[mode]}：本机${mode === 2 ? '经代理' : ''}连不上${siteName(site) || site}（${reason}）`);
-    }
+  if (!local) throw new Error(`${MODE_LABEL[mode]}：${siteName(site) || site}没有本机实现，无法端侧取数`);
+  try {
+    return await local();
+  } catch (error) {
+    const reason = (error as Error).message || String(error);
+    throw new Error(`${MODE_LABEL[mode]}：本机${mode === 2 ? '经代理' : ''}连不上${siteName(site) || site}（${reason}）`);
   }
-  return remote();
 }
 
 export async function home(): Promise<HomePayload> {
@@ -248,25 +248,15 @@ export async function detail(id: string): Promise<SeriesDetail> {
 }
 
 /**
- * 播放地址：按模式选路，和列表一个口径。
- *   后端转发 → 后端签发的 stream 地址，本机媒体服务只转发；
- *   仅直连 / 仅代理 → 本机解析（没有本机实现的源才让后端解析、本机取流）。
- * 两条路都在这里把地址解析完，存进本机媒体服务的会话，再把会话号交给渲染层：
- * 渲染层拿到 127.0.0.1 的地址后，媒体路由只按会话取流，不再二次解析。
- * 以前 /rs/ 路由里会再调一次后端解析（帝果 = 两次出境抓页 + 一次签名），播放器等清单
- * 只等 10 秒，第二次解析还没回就报「流解析失败」—— 这就是「详情都进去了，点播放播不了」。
- * 解析阶段的错误也在这里就抛给渲染层（原话），不会被 hls.js 吞成一句「流解析失败」。
- */
-/**
- * 播放取址：与手机端 DualContentRepository.preferBackend 对齐 —— 一律后端优先。
- *
- * 后端用 net=<mode>&carry=1 知道该下发什么：
- *   · 仅直连 / 仅代理 → 源站真实地址 + 凭据，本机网关带凭据（代理模式再带局域网代理）取流；
- *   · 后端转发 → 后端签发的一次性令牌，本机连后端取流。
- * 两种情况下媒体流都由本机（Node）取，不继承系统代理 —— 手机端 Java 那个坑这里没有。
- *
- * 后端失败才回退本机 provider（出口和后端不同，常能救回来）；「后端转发」是用户明确
- * 选的纯后端通道，没有本机回退，直接把后端原话报出来。
+ * 播放取址：与列表同一口径，严格按模式选路，不跨通道兜底。
+ *   · 仅直连 / 仅代理 → 只走本机 provider 解析（五源都有端侧实现，关掉后端也能播；
+ *     代理模式的解析请求与后续清单/分片都经配置代理）。以前这里一律后端优先、
+ *     失败才回退本机：关后端时每集先等后端超时（最长 45 秒）才轮到本机，
+ *     且「仅直连」实际先经后端解析，违背三态语义。
+ *   · 后端转发 → 只走后端签发的 stream 地址，本机媒体服务只转发。
+ * 解析完存进本机媒体服务的会话，再把会话号交给渲染层：渲染层拿到 127.0.0.1
+ * 的地址后，媒体路由只按会话取流，不再二次解析。解析阶段的错误在这里就抛给
+ * 渲染层（原话），不会被 hls.js 吞成一句「流解析失败」。
  */
 export async function play(id: string, episode: number): Promise<{ url: string; kind: 'hls' | 'file' | 'stream' }> {
   const site = currentSite();
@@ -276,28 +266,30 @@ export async function play(id: string, episode: number): Promise<{ url: string; 
 
   if (mode === 2) requireProxy();
 
-  try {
-    const found = await remoteSite.play(id, number);
-    const sid = stageStream(found.url, found.headers);
-    return { url: remoteSitePlayUrl(site, id, number, sid), kind: found.kind };
-  } catch (error) {
-    const reason = (error as Error).message || String(error);
-    // 后端转发是纯后端通道，没有第二条路，把后端原话报出来
-    if (mode === 3 || !provider) {
+  if (mode === 3) {
+    try {
+      const found = await remoteSite.play(id, number);
+      const sid = stageStream(found.url, found.headers);
+      return { url: remoteSitePlayUrl(site, id, number, sid), kind: found.kind };
+    } catch (error) {
+      const reason = (error as Error).message || String(error);
       throw new Error(`后端转发：服务器没能解析出这一集（${reason}）`);
     }
-    // 仅直连 / 仅代理：后端这段没拿到，回退本机解析（本机出口与后端不同）
-    try {
-      const info = await provider.episode(id, number);
-      const headers: Record<string, string> = {};
-      if (info.referer) headers.Referer = info.referer;
-      if (info.cookie) headers.Cookie = info.cookie;
-      if (info.userAgent) headers['User-Agent'] = info.userAgent;
-      const sid = stageStream(info.url, headers);
-      return { url: localSitePlayUrl(site, id, number, sid), kind: 'hls' };
-    } catch (localError) {
-      throw new Error(`${MODE_LABEL[mode]}：后端与本机都没能解析出这一集（后端：${reason}；本机：${(localError as Error).message || localError}）`);
-    }
+  }
+
+  if (!provider) throw new Error(`${MODE_LABEL[mode]}：${siteName(site) || site}没有本机实现，无法端侧播放`);
+  try {
+    const info = await provider.episode(id, number);
+    const headers: Record<string, string> = {};
+    if (info.referer) headers.Referer = info.referer;
+    if (info.cookie) headers.Cookie = info.cookie;
+    if (info.userAgent) headers['User-Agent'] = info.userAgent;
+    const sid = stageStream(info.url, headers);
+    // 端侧源不全是 HLS（禁果/黄果 AI/帝果可能下发 mp4 直链），按后缀判，别写死 hls
+    return { url: localSitePlayUrl(site, id, number, sid), kind: /\.mp4(\?|$)/i.test(info.url) ? 'file' : 'hls' };
+  } catch (error) {
+    const reason = (error as Error).message || String(error);
+    throw new Error(`${MODE_LABEL[mode]}：本机${mode === 2 ? '经代理' : ''}没能解析出这一集（${reason}）`);
   }
 }
 

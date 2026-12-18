@@ -131,6 +131,9 @@ struct SourceSite: Identifiable, Hashable {
     init(_ d: JSONDict) {
         id = d.str("id"); name = d.str("name"); description = d.str("description")
     }
+    init(id: String, name: String, description: String) {
+        self.id = id; self.name = name; self.description = description
+    }
 }
 
 struct CategoryTag: Identifiable, Hashable {

@@ -208,6 +208,8 @@ export function fetchMediaFast(url: string, timeoutMs = 10000, headers?: Record<
     if (tunnel) return nodeGet(url, timeoutMs, headers, true, tunnel);
     const proxy = proxyForCurl();
     if (proxy) return fetchBinary(url, timeoutMs, headers);
+    // 仅代理却没填/填错代理：报错，绝不悄悄改直连（设什么走什么）
+    return Promise.reject(new Error('仅代理模式需要先在「设置 → 私密网络模式」里填写代理地址'));
   }
   return nodeGet(url, timeoutMs, headers, true);
 }

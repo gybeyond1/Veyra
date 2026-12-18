@@ -534,7 +534,7 @@ struct SettingsView: View {
                     section {
                         linkRow("外观", appearance.summary) { showAppearance = true }
                     }
-                    group("内容与网络")
+                    group("私密模式")
                     section {
                         Text("私密模式与内容源（切源也可回首页左上角）")
                             .font(.system(size: 12)).foregroundColor(T.text2(dark))
@@ -558,16 +558,21 @@ struct SettingsView: View {
                             }
                         }
                         .padding(.bottom, 14)
-                        Text("私密源网络通道（公开内容永远直连）")
+                        Text("私密流量走法（公开内容永远直连）")
                             .font(.system(size: 12)).foregroundColor(T.text2(dark))
                             .padding(.bottom, 10)
-                        SegmentedTabs(dark: dark, titles: ["仅直连", "仅代理", "走后端转发"],
+                        SegmentedTabs(dark: dark, titles: ["直连", "代理", "后端转发"],
                                       index: Binding(
-                                        get: { app.proxyMode - 1 },
+                                        get: { app.privateNetMode - 1 },
                                         set: { app.setProxy(mode: $0 + 1, address: proxyText) }))
-                        .padding(.bottom, 12)
+                        .padding(.bottom, 8)
+                        Text(app.canUseBackendForward
+                             ? "直连/代理在本机解析私密源，关掉后端也能看；后端转发全部经后端中转。切换立即生效。"
+                             : "直连/代理在本机解析私密源，关掉后端也能看；后端转发仅管理员与特权组。切换立即生效。")
+                            .font(.system(size: 12)).foregroundColor(T.text2(dark))
+                            .padding(.bottom, 12)
                         AndroidField(dark: dark,
-                                     placeholder: "代理地址 host:port，如 192.168.3.10:7890",
+                                     placeholder: "代理地址 host:port，如 192.168.3.10:7890（走法选「代理」时生效）",
                                      text: $proxyText)
                         HStack(spacing: 9) {
                             settingsButton("保存代理") {
@@ -597,6 +602,7 @@ struct SettingsView: View {
                             }
                             settingsButton("清内容缓存") {
                                 URLCache.shared.removeAllCachedResponses()
+                                PrivateCache.shared.clear()
                                 app.showToast("缓存已清")
                             }
                         }
@@ -769,7 +775,7 @@ struct SettingsView: View {
         if (try? await app.request("/api/web/hongguo/home", auth: false, timeout: 20)) != nil {
             lines.append("红果经后端取首页 \(Int(Date().timeIntervalSince(t1) * 1000))ms")
         } else { lines.append("红果经后端取流失败") }
-        lines.append("当前私密通道：\(["仅直连", "仅代理", "走后端转发"][app.proxyMode - 1])")
+        lines.append("当前私密通道：\(["直连", "代理", "后端转发"][app.privateNetMode - 1])")
         lines.append("红果取址：\(app.routeSummary)")
         lines.append("本地链路：\(HongguoLocal.lastMode)")
         return lines.joined(separator: "\n")

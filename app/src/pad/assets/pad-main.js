@@ -195,7 +195,7 @@ function goCategory(tab, sub, catId, catLabel) {
   setRoute('category');
   var id = categoryId();
   var refreshing = api('category', { id: id, page: 1 });
-  return api('cached', { key: 'category:' + id + ':1' + (privateMode() ? '@' + currentSiteId() : '') }).catch(function () { return null; })
+  return api('cached', { key: 'category:' + id + ':1' }).catch(function () { return null; })
     .then(function (cached) {
       if (token !== routeToken) return;
       state.category = cached && cached.data
@@ -233,7 +233,7 @@ function goTags() {
   state.tab = 'home';
   setRoute('tags');
   var refreshing = api('tags');
-  return api('cached', { key: 'tags' + (privateMode() ? '@' + currentSiteId() : '') }).catch(function () { return null; }).then(function (cached) {
+  return api('cached', { key: 'tags' }).catch(function () { return null; }).then(function (cached) {
     if (token !== routeToken) return;
     state.tags = (cached && cached.data) || state.tags;
     if (state.tags) renderTags(); else renderSkeleton();
@@ -261,7 +261,7 @@ function goTag(slug, label) {
   searchInput.value = '#' + (privateMode() ? '' : (String(slug).indexOf('comic:') === 0 ? '漫剧·' : '短剧·'))
     + String(label || '').replace(/^#+/, '');
   var refreshing = api('tag-list', { slug: slug, page: 1 });
-  return api('cached', { key: 'tag:' + slug + ':1' + (privateMode() ? '@' + currentSiteId() : '') }).catch(function () { return null; })
+  return api('cached', { key: 'tag:' + slug + ':1' }).catch(function () { return null; })
     .then(function (cached) {
       if (token !== routeToken) return;
       var firstLoad = !(cached && cached.data);
@@ -300,7 +300,7 @@ function goTagQuery(query) {
   }
   var tags = asArray(state.tags && state.tags.items);
   var work = tags.length ? Promise.resolve(tags)
-    : api('cached', { key: 'tags' + (privateMode() ? '@' + currentSiteId() : '') }).catch(function () { return null; })
+    : api('cached', { key: 'tags' }).catch(function () { return null; })
       .then(function (cached) { return asArray(cached && cached.data && cached.data.items); });
   return work.then(function (list) {
     tags = list;
@@ -539,6 +539,15 @@ function sourcePopHtml(sources) {
   html += '</div><p class="source-note">解锁与年龄确认沿用账号规则；代理在设置「内容与网络」里改。</p>';
   return html;
 }
+/* 下拉面板左缘对齐按钮左缘（Gy 2026-12-19），右界不超屏 */
+function anchorPopLeft(pop, btn) {
+  if (!pop || !btn) return;
+  var left = btn.getBoundingClientRect().left;
+  var width = Math.min(pop.offsetWidth || 400, window.innerWidth * 0.92);
+  left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+  pop.style.left = left + 'px';
+  pop.style.right = 'auto';
+}
 function toggleSourcePop() {
   var pop = document.getElementById('source-pop');
   if (!pop.hidden) { closeSourcePop(); return; }
@@ -547,6 +556,7 @@ function toggleSourcePop() {
   pop.innerHTML = sourcePopHtml(state.privateSites && state.privateSites.length
     ? state.privateSites : null);
   pop.hidden = false;
+  anchorPopLeft(pop, document.getElementById('source-capsule'));
   document.getElementById('source-capsule').setAttribute('aria-expanded', 'true');
   updateBackEnabled();
   api('private-sites').then(function (result) {
@@ -857,6 +867,7 @@ document.addEventListener('click', function (event) {
       }
       menu.hidden = !willOpen;
       var trigger = document.getElementById('cat-trigger');
+      if (willOpen) anchorPopLeft(menu, trigger);
       if (trigger) trigger.setAttribute('aria-expanded', String(willOpen));
       updateBackEnabled();
     }
