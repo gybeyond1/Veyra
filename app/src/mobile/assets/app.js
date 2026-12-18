@@ -1570,6 +1570,93 @@ function paintLibraryBody() {
   if (state.libraryTab === 'reservations') renderLibraryReservations();
 }
 
+/* 我的页分段切换（重写）：单层内容区，永不同屏两页。
+   旧轨道把目标整页 fixed 浮在旧页上、页头靠 visibility 摘除、几何靠手工补偿，
+   跨格/连点时旧新碎片拼在一起乱跳。几个子页不值得这套复杂度：
+   页头与分段栏原地不动，#library-body 整块滑出淡出 -> 同步换内容 -> 整块滑入。
+   任一时刻屏幕上只有一页内容，不存在拼接/串层。连点只记最后一个目标，动画完接着切。 */
+let libSwitchBusy = false;
+let libSwitchPending = null;
+function librarySegSync() {
+  const bar = document.querySelector('.library-tabs');
+  if (bar && window.SegGlass) { const seg = window.SegGlass.handle(bar); seg.setDragging(false); seg.setFollow(false); seg.clearHover(); seg.sync(true); }
+}
+function librarySwitchTo(next, dirSign) {
+  if (!next || next === state.libraryTab) return true;
+  if (libSwitchBusy) { libSwitchPending = { next, dirSign }; return true; }
+  const body = document.getElementById('library-body');
+  if (!body || state.route !== 'library') {
+    state.libraryTab = next; syncLibraryTabs(); paintLibraryBody(); librarySegSync(); return true;
+  }
+  libSwitchBusy = true;
+  const dir = dirSign < 0 ? -1 : 1;
+  body.style.willChange = 'transform,opacity';
+  body.style.transition = 'transform .11s ease-in,opacity .11s ease-in';
+  body.style.transform = `translateX(${-dir * 36}px)`;
+  body.style.opacity = '0';
+  setTimeout(() => {
+    if (state.route !== 'library' || !body.isConnected) { libSwitchBusy = false; libSwitchPending = null; return; }
+    state.libraryTab = next;
+    syncLibraryTabs();
+    paintLibraryBody();
+    librarySegSync();
+    body.style.transition = 'none';
+    body.style.transform = `translateX(${dir * 36}px)`;
+    body.style.opacity = '0';
+    void body.offsetWidth;
+    body.style.transition = 'transform .16s cubic-bezier(.22,.61,.36,1),opacity .16s ease-out';
+    body.style.transform = 'translateX(0)';
+    body.style.opacity = '1';
+    setTimeout(() => {
+      body.style.transition = ''; body.style.transform = ''; body.style.opacity = ''; body.style.willChange = '';
+      libSwitchBusy = false;
+      const pending = libSwitchPending; libSwitchPending = null;
+      if (pending && pending.next !== state.libraryTab) librarySwitchTo(pending.next, pending.dirSign);
+    }, 170);
+  }, 115);
+  return true;
+}
+/* 我的页内容区横滑：只平移 #library-body 整块跟手，松手提交走上面的单层切换，
+   取消整块滑回。滑到头（历史右滑/下载左滑）不拦截，交回通用轨道跨底栏。 */
+let libSwipe = null;
+function librarySwipeStart(dx) {
+  if (state.route !== 'library' || libSwitchBusy) return false;
+  const tabs = libraryTabs();
+  const pos = tabs.indexOf(state.libraryTab);
+  const delta = dx < 0 ? 1 : -1;
+  const dest = pos + delta;
+  if (pos < 0 || tabs[dest] === undefined) return false;
+  const body = document.getElementById('library-body');
+  if (!body) return false;
+  const bar = document.querySelector('.library-tabs');
+  let seg = null;
+  if (bar && window.SegGlass && !window.__segGestureSwitch) { seg = window.SegGlass.handle(bar); seg.setDragging(true); }
+  libSwipe = { body, seg, from: pos, to: dest, next: tabs[dest], delta, width: scroll.clientWidth || 360 };
+  body.style.willChange = 'transform';
+  scroll.style.overflowY = 'hidden'; scroll.style.touchAction = 'none';
+  return true;
+}
+function librarySwipeLay(dx) {
+  if (!libSwipe) return;
+  libSwipe.body.style.transform = `translateX(${dx}px)`;
+  if (libSwipe.seg) libSwipe.seg.progress(libSwipe.from, libSwipe.to, Math.abs(dx) / libSwipe.width);
+}
+function librarySwipeEnd(commit) {
+  const t = libSwipe; libSwipe = null;
+  if (!t) return;
+  scroll.style.overflowY = ''; scroll.style.touchAction = '';
+  if (t.seg) { t.seg.setDragging(false); t.seg.clearHover(); }
+  if (commit) {
+    t.body.style.transition = ''; t.body.style.transform = ''; t.body.style.willChange = '';
+    librarySwitchTo(t.next, t.delta);
+  } else {
+    t.body.style.transition = 'transform .18s cubic-bezier(.22,.61,.36,1)';
+    t.body.style.transform = 'translateX(0)';
+    if (t.seg) t.seg.sync(true);
+    setTimeout(() => { t.body.style.transition = ''; t.body.style.transform = ''; t.body.style.willChange = ''; }, 190);
+  }
+}
+
 function syncLibraryTabs() {
   document.querySelectorAll('[data-library-tab]').forEach(button => {
     const on = button.dataset.libraryTab === state.libraryTab;
@@ -6332,11 +6419,12 @@ scroll.addEventListener('touchmove', event => {
     if (Math.abs(dx) < Math.abs(dy) * 1.3) { swipeAxis = 'y'; swipeStart = null; return; }
     if (swipeScrollOwner(start.target, dx)) { swipeStart = null; return; }
     swipeAxis = 'x';
-    swipeOpenTrack(dx < 0 ? 1 : -1, dx);   // 手指左滑=前进，右滑=后退
+    if (!librarySwipeStart(dx)) swipeOpenTrack(dx < 0 ? 1 : -1, dx);   // 手指左滑=前进，右滑=后退
   }
   if (swipeAxis !== 'x') return;
   if (event.cancelable) event.preventDefault();
-  if (swipeTrack) swipeLayTrack(dx);
+  if (libSwipe) librarySwipeLay(dx);
+  else if (swipeTrack) swipeLayTrack(dx);
   else scroll.style.transform = `translateX(${dx * 0.3}px)`;   // 边界：阻尼跟手
 }, { passive: false });
 
@@ -6355,6 +6443,7 @@ scroll.addEventListener('touchend', event => {
   const passed = elapsed <= SWIPE_MAX_MS
     && Math.abs(dx) >= Math.abs(dy) * 1.3
     && (Math.abs(dx) >= width * SWIPE_MIN_RATIO || (fling && Math.abs(dx) >= SWIPE_MIN_PX));
+  if (libSwipe) { librarySwipeEnd(passed); return; }
   if (track) { swipeCloseTrack(passed); return; }
   swipeSettleBack();
 }, { passive: true });
@@ -6363,7 +6452,8 @@ scroll.addEventListener('touchcancel', () => {
   touching = false;
   const track = swipeTrack, axis = swipeAxis;
   swipeStart = null; swipeAxis = null;
-  if (track) swipeCloseTrack(false);
+  if (libSwipe) librarySwipeEnd(false);
+  else if (track) swipeCloseTrack(false);
   else if (axis === 'x') swipeSettleBack();
 });
 
@@ -6380,7 +6470,7 @@ function navigateDock(tab, keepScroll = false, toTop = false, subOverride = null
 }
 
 function tapDock(button) {
-  if (swiping || swipeTrack) return;   // 横滑/转场中点底栏不叠加第二套转场
+  if (swiping || swipeTrack || libSwitchBusy || libSwipe) return;   // 横滑/转场中点底栏不叠加第二套转场
   const tab = button.dataset.nav;
   const now = performance.now();
   if (lastDockTap.tab === tab && now - lastDockTap.at < 320) {
@@ -6818,10 +6908,8 @@ function showMergeInProgress(id) {
     const nextTab = libraryTab.dataset.libraryTab;
     const order = libraryTabs();
     const delta = order.indexOf(nextTab) - order.indexOf(state.libraryTab);
-    /* 统一走局部横滑轨道（页头钉住、气泡滑、只滑内容区），跨格同理；
-       轨道建不起来就直接换内容，绝不回退整页 VT（整页快照含标题+tab 栏，必叠影）。 */
-    if (clickSubSwitch(delta)) return;
-    state.libraryTab = nextTab; syncLibraryTabs(); paintLibraryBody(); scroll.scrollTop = 0;
+    /* 单层内容区切换（见 librarySwitchTo），跨格/相邻/连点同一条路。 */
+    librarySwitchTo(nextTab, delta < 0 ? -1 : 1);
     return;
   }
   if (event.target.closest('[data-all-history]')) { state.libraryQuery = ''; goLibrary('history'); return; }
