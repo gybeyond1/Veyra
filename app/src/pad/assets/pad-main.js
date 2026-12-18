@@ -195,7 +195,7 @@ function goCategory(tab, sub, catId, catLabel) {
   setRoute('category');
   var id = categoryId();
   var refreshing = api('category', { id: id, page: 1 });
-  return api('cached', { key: 'category:' + id + ':1' }).catch(function () { return null; })
+  return api('cached', { key: 'category:' + id + ':1' + (privateMode() ? '@' + currentSiteId() : '') }).catch(function () { return null; })
     .then(function (cached) {
       if (token !== routeToken) return;
       state.category = cached && cached.data
@@ -233,7 +233,7 @@ function goTags() {
   state.tab = 'home';
   setRoute('tags');
   var refreshing = api('tags');
-  return api('cached', { key: 'tags' }).catch(function () { return null; }).then(function (cached) {
+  return api('cached', { key: 'tags' + (privateMode() ? '@' + currentSiteId() : '') }).catch(function () { return null; }).then(function (cached) {
     if (token !== routeToken) return;
     state.tags = (cached && cached.data) || state.tags;
     if (state.tags) renderTags(); else renderSkeleton();
@@ -261,7 +261,7 @@ function goTag(slug, label) {
   searchInput.value = '#' + (privateMode() ? '' : (String(slug).indexOf('comic:') === 0 ? '漫剧·' : '短剧·'))
     + String(label || '').replace(/^#+/, '');
   var refreshing = api('tag-list', { slug: slug, page: 1 });
-  return api('cached', { key: 'tag:' + slug + ':1' }).catch(function () { return null; })
+  return api('cached', { key: 'tag:' + slug + ':1' + (privateMode() ? '@' + currentSiteId() : '') }).catch(function () { return null; })
     .then(function (cached) {
       if (token !== routeToken) return;
       var firstLoad = !(cached && cached.data);
@@ -300,7 +300,7 @@ function goTagQuery(query) {
   }
   var tags = asArray(state.tags && state.tags.items);
   var work = tags.length ? Promise.resolve(tags)
-    : api('cached', { key: 'tags' }).catch(function () { return null; })
+    : api('cached', { key: 'tags' + (privateMode() ? '@' + currentSiteId() : '') }).catch(function () { return null; })
       .then(function (cached) { return asArray(cached && cached.data && cached.data.items); });
   return work.then(function (list) {
     tags = list;

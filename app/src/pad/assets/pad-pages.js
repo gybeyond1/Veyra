@@ -213,7 +213,7 @@ function dedupeItems(list) {
 function seedWallFeed() {
   var data = state.home || {};
   var feed = {
-    homeRef: state.home, private: privateMode(),
+    homeRef: state.home, private: privateMode(), siteId: privateMode() ? currentSiteId() : '',
     featured: [], pools: { a: [], b: [] },
     slugs: { a: '', b: '' },
     next: { a: 2, b: 2 }, done: { a: false, b: false },
@@ -240,7 +240,8 @@ function seedWallFeed() {
   return feed;
 }
 function ensureWallFeed() {
-  if (!wallFeed || wallFeed.private !== privateMode()) return seedWallFeed();
+  if (!wallFeed || wallFeed.private !== privateMode()
+    || (privateMode() && wallFeed.siteId !== currentSiteId())) return seedWallFeed();
   if (wallFeed.homeRef !== state.home && wallFeed.rendered <= wallFeed.featured.length
     + wallFeed.pools.a.length + wallFeed.pools.b.length
     && wallFeed.next.a <= 2 && wallFeed.next.b <= 2) {

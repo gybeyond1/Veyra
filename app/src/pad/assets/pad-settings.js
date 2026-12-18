@@ -322,7 +322,15 @@ function switchPrivateSite(id, name) {
   }).catch(function (error) { toast(error.message || '切换失败', true); });
 }
 function clearContentState() {
+  /* 切源必须连无限滚动池与页面快照一起清：只清 state.home 时
+     wallFeed 旧池子保留、新源内容只往后追加，残留卡片叠加（Gy 实测）。 */
+  if (typeof wallFeed !== 'undefined' && wallFeed) { wallFeed.epoch += 1; wallFeed = null; }
+  screenSnapshots = {};
+  if (typeof suggestCache !== 'undefined') suggestCache.clear();
   state.home = null;
+  state.categoryItems = [];
+  state.listing = null;
+  state.tags = null;
   state.detail = null;
   state.detailStack = [];
   state.category = null;
