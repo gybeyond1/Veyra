@@ -804,8 +804,8 @@ public final class PlayerActivity extends Activity {
     }
 
     private boolean edgeGestureStart(float y) {
-        int top = padMode ? dp(20) : dp(64);
-        int bottom = padMode ? dp(20) : dp(88);
+        int top = padMode ? 0 : dp(64);
+        int bottom = padMode ? 0 : dp(88);
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsets insets = root.getRootWindowInsets();
             if (insets != null) {
