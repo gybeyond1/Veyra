@@ -858,6 +858,31 @@ func cgMergeSearchItem(dst, src map[string]any) {
 	}
 }
 
+// cgFillOwnCovers 给无封面项补本剧真实封面（video_detail.series_cover）。
+func cgFillOwnCovers(items []map[string]any) {
+	var idx []int
+	for i, it := range items {
+		if asString(it["cover"]) == "" && asString(it["id"]) != "" {
+			idx = append(idx, i)
+		}
+	}
+	if len(idx) == 0 {
+		return
+	}
+	covers := cgRunLimited(len(idx), 6, func(k int) string {
+		_, meta, err := episodeVids(asString(items[idx[k]]["id"]))
+		if err != nil {
+			return ""
+		}
+		return normalizeCover(asString(meta["cover"]))
+	})
+	for k, i := range idx {
+		if covers[k] != "" {
+			items[i]["cover"] = covers[k]
+		}
+	}
+}
+
 // cgFillMissingCovers 未上线项上游 video_data 为空、根本不给封面（实测联想行），
 // 详情接口也 unavailable 无封面；同系列已上线季有封面，按标题最长公共前缀借一张。
 // 只借同系列（公共前缀够长），借不到保持空、客户端显示首字占位，不乱配图。
@@ -1138,6 +1163,9 @@ func cgSearch(keyword string, page int) map[string]any {
 	for _, id := range order {
 		items = append(items, seen[id])
 	}
+	// 未上线项联想行无封面，但 video_detail 有本剧真实封面：先逐项补本剧封面，
+	// 借同系列封面只作拿不到时的兜底，不得张冠李戴。
+	cgFillOwnCovers(items)
 	cgFillMissingCovers(append(items, donors...))
 	return map[string]any{
 		"items": items, "query": keyword, "base": base, "page": page,

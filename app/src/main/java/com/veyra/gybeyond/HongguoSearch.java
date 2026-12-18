@@ -137,6 +137,7 @@ final class HongguoSearch {
             android.util.Log.w("Veyra", "联想补全失败：" + error);
         }
         if (merged.length() == 0 && failure != null) throw failure;
+        fillOwnCovers(merged);
         fillMissingCovers(merged, donors);
         fillCategoryFromSiblings(merged);
         attachCredits(merged);
@@ -288,6 +289,28 @@ final class HongguoSearch {
      *  同系列已上线季有封面，按标题最长公共前缀借一张（与后端 cgFillMissingCovers 同策略）。
      *  只借同系列（公共前缀够长），借不到保持空、客户端显示首字占位，不乱配图。
      *  donors 为被过滤掉的同系列项（不进结果、只借封面），可为 null。 */
+
+    /** 未上线项联想行 video_data 为空无封面，但 video_detail 有本剧真实封面：
+     *  先逐项补本剧封面，借同系列封面只作拿不到时的兜底，不得张冠李戴。 */
+    private void fillOwnCovers(JSONArray items) {
+        java.util.List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            final JSONObject it = items.optJSONObject(i);
+            if (it == null || !it.optString("cover").isEmpty()) continue;
+            futures.add(POOL.submit(new Runnable() {
+                @Override public void run() {
+                    try {
+                        JSONObject info = appApi.fetch(it.optString("id"));
+                        if (info != null && !info.optString("series_cover").isEmpty()) {
+                            it.put("cover", info.optString("series_cover"));
+                        }
+                    } catch (Exception ignored) { }
+                }
+            }));
+        }
+        for (java.util.concurrent.Future<?> f : futures) { try { f.get(); } catch (Exception ignored) { } }
+    }
+
     private static void fillMissingCovers(JSONArray items, List<JSONObject> donors) {
         List<JSONObject> pool = new ArrayList<>();
         for (int i = 0; i < items.length(); i++) {
@@ -651,6 +674,11 @@ final class HongguoSearch {
                         if (info == null) return;
                         it.put("albumId", info.optString("album_id"));
                         it.put("seasonIndex", info.optInt("season_index", 0));
+                        /* 未上线项联想行 video_data 为空无封面，但 video_detail 有本剧真实封面；
+                           优先填本剧封面，借同系列封面只作拿不到时的兜底，不得张冠李戴。 */
+                        if (it.optString("cover").isEmpty() && !info.optString("series_cover").isEmpty()) {
+                            it.put("cover", info.optString("series_cover"));
+                        }
                     } catch (Exception ignored) { }
                 }
             }));

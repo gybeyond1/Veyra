@@ -235,7 +235,16 @@ export async function search(source: ContentSource, q: string): Promise<{ items:
   if (!keyword) return { items: [] };
   if (source === 'huangguo') return privateSource.search(keyword);
   const data = await serverModules().content.search(keyword);
-  return { items: fillMissingCovers(toCards(data?.items)) };
+  const cards = toCards(data?.items);
+  // 未上线项联想行无封面，但 video_detail 有本剧真实封面：先补本剧封面，
+  // 借同系列封面只作拿不到时的兜底，不得张冠李戴。
+  await Promise.all(cards.filter((c) => !c.cover).map(async (c) => {
+    try {
+      const info = await (serverModules().hgApp as any).seriesInfo?.(c.id);
+      if (info?.cover) c.cover = proxyCover(String(info.cover));
+    } catch { /* 拿不到走借封面兜底 */ }
+  }));
+  return { items: fillMissingCovers(cards) };
 }
 
 /** 输入联想：公开红果源走 suggestion 单接口（~0.1s），只回精简候选；
