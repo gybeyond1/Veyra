@@ -150,9 +150,8 @@ function openSettings() {
   openPop('settings', popHead('设置', '改动即时保存')
     + settingsSection('account', '账号管理', '切源在首页顶栏源标签，不用进设置', accountBodyHtml())
     + settingsSection('link', '取址方式', '播放地址从哪里来', linkBodyHtml())
-    + settingsSection('content', '内容与网络', '只填代理地址；切源在首页顶栏', contentBodyHtml())
+    + settingsSection('content', '私密模式', '私密流量走法与代理地址；切源在首页顶栏', contentBodyHtml())
     + settingsSection('remotes', '远程服务器', 'SMB / WebDAV / FTP，下载成品可自动上传', remotesBodyHtml())
-    + settingsSection('appearance', '外观', '主题、玻璃与动效', appearanceBodyHtml())
     + settingsSection('about', '关于 Veyra', '版本与更新', aboutBodyHtml()),
     { wide: true, className: 'pop-settings-long' });
   initLinkBody();
@@ -276,17 +275,38 @@ function runLinkDiagnose() {
   });
 }
 
-/* ---------- 内容与网络：只填代理地址（切源在首页顶栏源标签） ---------- */
+/* ---------- 私密模式：流量走法（直连/代理/后端转发）+ 代理地址 ---------- */
+var PROXY_MODE_OPTIONS = [[1, '直连'], [2, '代理'], [3, '后端转发']];
 function contentBodyHtml() {
-  return '<label class="field-label" for="proxy-value">代理地址（留空不用代理）</label>'
+  return '<div class="settings-row"><div><strong>私密流量走法</strong>'
+    + '<small>直连不走代理；代理走下方地址；后端转发全部经后端中转（仅管理员与特权组）。</small></div>'
+    + '<div class="quality-chips" role="radiogroup" aria-label="私密流量走法">'
+    + PROXY_MODE_OPTIONS.map(function (o) {
+        return '<button type="button" class="quality-chip" data-proxy-mode="' + o[0]
+          + '" role="radio" aria-checked="false">' + o[1] + '</button>';
+      }).join('')
+    + '</div></div>'
+    + '<label class="field-label" for="proxy-value">代理地址（走法选「代理」时生效）</label>'
     + '<input id="proxy-value" class="field-input" type="text" placeholder="http://127.0.0.1:7890" autocomplete="off" spellcheck="false">'
     + '<div class="pop-buttons"><button type="button" class="btn-primary" data-proxy-save="1">保存</button></div>';
+}
+function paintProxyModeChips(current) {
+  var chips = document.querySelectorAll('[data-proxy-mode]');
+  for (var i = 0; i < chips.length; i++) {
+    var on = Number(chips[i].getAttribute('data-proxy-mode')) === current;
+    chips[i].classList.toggle('active', on);
+    chips[i].setAttribute('aria-checked', String(on));
+  }
 }
 function initContentBody() {
   api('get-proxy').then(function (value) {
     var input = document.getElementById('proxy-value');
     if (input && value) input.value = String(value);
   }).catch(function () { });
+  api('get-proxy-mode').then(function (v) {
+    state.proxyMode = Number(v) || 3;
+    paintProxyModeChips(state.proxyMode);
+  }).catch(function () { paintProxyModeChips(state.proxyMode || 3); });
 }
 function switchPrivateSite(id, name) {
   if (String(id) === String(state.privateSite && state.privateSite.id)) return;

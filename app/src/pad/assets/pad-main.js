@@ -996,6 +996,16 @@ document.addEventListener('click', function (event) {
     return;
   }
   if (closestData(event, '[data-link-diag]')) { runLinkDiagnose(); return; }
+  if ((el = closestData(event, '[data-proxy-mode]'))) {
+    var mode = Number(el.getAttribute('data-proxy-mode')) || 3;
+    api('set-proxy-mode', { value: mode }).then(function () {
+      state.proxyMode = mode;
+      paintProxyModeChips(mode);
+      var names = { 1: '直连', 2: '代理', 3: '后端转发' };
+      toast('私密流量已切换：' + (names[mode] || ''));
+    }).catch(function (e) { toast(e.message, true); paintProxyModeChips(state.proxyMode || 3); });
+    return;
+  }
   if (closestData(event, '[data-proxy-save]')) {
     var value = document.getElementById('proxy-value').value.trim();
     api('set-proxy', { value: value }).then(function () {
