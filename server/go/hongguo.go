@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -40,8 +41,16 @@ type epEntry struct {
 	ID    string `json:"id"`
 }
 
-// v5Device 返回指定用途的设备参数（版本号按接口用途切换）。
 func v5Device(purpose string) map[string]string {
+	d := v5DeviceRaw(purpose)
+	hgIdentMu.Lock()
+	if hgIdentID != "" { d["device_id"] = hgIdentID; d["iid"] = hgIdentIID }
+	hgIdentMu.Unlock()
+	return d
+}
+
+// v5DeviceRaw 返回指定用途的设备参数（版本号按接口用途切换）。
+func v5DeviceRaw(purpose string) map[string]string {
 	d := map[string]string{
 		"iid": "1905892595382586", "device_id": "1905892595378490", "ac": "wifi", "channel": "update_64",
 		"aid": "8662", "app_name": "novelread", "device_platform": "android", "os": "android",
@@ -142,7 +151,9 @@ func truncate(s string, n int) string {
 }
 
 // ---------- 分集列表 ----------
-func episodeVids(seriesID string) ([]epEntry, map[string]any, error) {
+func episodeVids(seriesID string) ([]epEntry, map[string]any, error) { return episodeVidsRetry(seriesID, 3) }
+func episodeVidsFresh(seriesID string) ([]epEntry, map[string]any, error) { return episodeVidsRetry(seriesID, 0) }
+func episodeVidsRetry(seriesID string, retries int) ([]epEntry, map[string]any, error) {
 	epCacheMu.Lock()
 	hit := seriesEpCache[seriesID]
 	epCacheMu.Unlock()
@@ -166,6 +177,9 @@ func episodeVids(seriesID string) ([]epEntry, map[string]any, error) {
 			continue
 		}
 		eps = append(eps, epEntry{Index: len(eps) + 1, ID: id})
+	}
+	if len(eps) == 0 && retries > 0 && registerHgDevice() {
+		return episodeVidsRetry(seriesID, retries-1)
 	}
 	meta := map[string]any{"title": asString(vd["series_title"]), "cover": asString(vd["series_cover"]), "episodeCnt": toInt(vd["episode_cnt"]), "label": asString(vd["episode_right_text"])}
 	if len(eps) > 0 {
@@ -1376,3 +1390,25 @@ func registerHongguoRoutes(r *router) {
 }
 
 var _ = http.MethodGet
+
+// 匿名设备注册：硬编码身份被上游判死后注册新身份重试，防详情只剩3集预览。
+var hgIdentMu sync.Mutex
+var hgIdentID, hgIdentIID string
+func hgRandHex(n int) string { b:=make([]byte,n); rand.Read(b); return fmt.Sprintf("%X",b) }
+func registerHgDevice() bool {
+ now:=time.Now().UnixMilli()
+ header:=map[string]any{"display_name":"红果免费短剧","aid":8662,"app_version":"7.3.5.32","version_code":73532,"manifest_version_code":73532,"update_version_code":73532,"channel":"update_64","package":"com.phoenix.read","app_language":"zh","os":"Android","os_version":"16","os_api":36,"device_model":"25053RT47C","device_brand":"Redmi","device_manufacturer":"Xiaomi","cpu_abi":"arm64-v8a","density_dpi":520,"display_density":"xxhdpi","resolution":"2772x1280","language":"zh","timezone":8,"access":"wifi","openudid":strings.ToLower(hgRandHex(8)),"clientudid":hgRandHex(16),"cdid":hgRandHex(16),"region":"CN","tz_name":"Asia/Shanghai","tz_offset":28800,"sim_region":"cn","device_platform":"android","not_request_sender":0,"is_system_app":0,"sdk_flavor":"china","rom":"OS2.0","rom_version":"BP2A.250605.031.A3"}
+ body,_:=json.Marshal(map[string]any{"magic_tag":"ss_app_log","header":header,"_gen_time":now})
+ dev:=v5DeviceRaw("cast"); delete(dev,"device_id"); delete(dev,"iid")
+ dev["req_id"]=hgRandHex(16); dev["_rticket"]=fmt.Sprint(now)
+ keys:=[]string{}; for k:=range dev{keys=append(keys,k)}; sort.Strings(keys)
+ parts:=[]string{}; for _,k:=range keys{parts=append(parts,k+"="+url.QueryEscape(dev[k]))}
+ fr,err:=curlFetch("https://log.snssdk.com/service/2/device_register/?"+strings.Join(parts,"&"),fetchOptions{Method:"POST",Body:body,Headers:map[string]string{"User-Agent":"com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)","Content-Type":"application/json; charset=utf-8","Accept":"application/json"},Proxy:cfg.BackendProxy,Timeout:20*time.Second,MaxBytes:1<<20})
+ if err!=nil||fr==nil{return false}
+ root,err:=hgParseJSONBytes(fr.Body); if err!=nil{return false}
+ did:=asString(root["device_id_str"]); if did==""{did=asString(root["device_id"])}
+ iid:=asString(root["install_id_str"]); if iid==""{iid=asString(root["install_id"])}
+ if did==""||iid==""||did=="0"||iid=="0"{return false}
+ hgIdentMu.Lock(); hgIdentID,hgIdentIID=did,iid; hgIdentMu.Unlock()
+ return true
+}
