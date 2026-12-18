@@ -1403,9 +1403,16 @@ func registerHgDevice() bool {
  dev["req_id"]=hgRandHex(16); dev["_rticket"]=fmt.Sprint(now)
  keys:=[]string{}; for k:=range dev{keys=append(keys,k)}; sort.Strings(keys)
  parts:=[]string{}; for _,k:=range keys{parts=append(parts,k+"="+url.QueryEscape(dev[k]))}
- fr,err:=curlFetch("https://log.snssdk.com/service/2/device_register/?"+strings.Join(parts,"&"),fetchOptions{Method:"POST",Body:body,Headers:map[string]string{"User-Agent":"com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)","Content-Type":"application/json; charset=utf-8","Accept":"application/json"},Proxy:cfg.BackendProxy,Timeout:20*time.Second,MaxBytes:1<<20})
- if err!=nil||fr==nil{return false}
- root,err:=hgParseJSONBytes(fr.Body); if err!=nil{return false}
+ for _,proxy:=range []string{cfg.BackendProxy,""} {
+ fr,err:=curlFetch("https://log.snssdk.com/service/2/device_register/?"+strings.Join(parts,"&"),fetchOptions{Method:"POST",Body:body,Headers:map[string]string{"User-Agent":"com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)","Content-Type":"application/json; charset=utf-8","Accept":"application/json"},Proxy:proxy,Timeout:20*time.Second,MaxBytes:1<<20})
+ if err!=nil||fr==nil{log.Printf("[detail] device_register 失败 proxy=%v err=%v",proxy!="",err);continue}
+ if ok:=hgIdentFromRegister(fr.Body);ok{return true}
+ log.Printf("[detail] device_register 无身份 proxy=%v status=%d body=%s",proxy!="",fr.Status,truncate(string(fr.Body),160))
+ }
+ return false
+}
+func hgIdentFromRegister(b []byte) bool {
+ root,err:=hgParseJSONBytes(b); if err!=nil{return false}
  did:=asString(root["device_id_str"]); if did==""{did=asString(root["device_id"])}
  iid:=asString(root["install_id_str"]); if iid==""{iid=asString(root["install_id"])}
  if did==""||iid==""||did=="0"||iid=="0"{return false}
