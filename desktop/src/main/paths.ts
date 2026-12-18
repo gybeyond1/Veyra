@@ -10,7 +10,7 @@ export const userDataDir = app.getPath('userData');
 /** 仓库里的 server/*.js：开发时直接引用，打包后随 extraResources 放在 resources/server。 */
 export function serverDir(): string {
   if (app.isPackaged) return path.join(process.resourcesPath, 'server');
-  return path.resolve(__dirname, '../../../server');
+  return path.resolve(__dirname, '../../../desktop/server');
 }
 
 /** 自带 ffmpeg：Windows 包里是 ffmpeg.exe，其余平台同名，开发时优先系统 PATH。 */

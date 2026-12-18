@@ -54,6 +54,7 @@ final class AppState: ObservableObject {
     @Published var proxyAddress: String = UserDefaults.standard.string(forKey: "huangguoProxy") ?? ""
     @Published var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "searchHistory") ?? []
     @Published var reservationAlerts: [Item] = []
+    @Published var reservations: [ReservationInfo] = []
     @Published var sites: [SourceSite] = []
     @Published var bootState: BootState = .checking
     @Published var kickMessage: String? = nil
@@ -179,6 +180,8 @@ final class AppState: ObservableObject {
         user = nil
         Store.lastVerifiedAt = 0
         privateUnlocked = false
+        reservations = []
+        reservedKeys = []
         kickMessage = message
         bootState = .needLogin
     }
@@ -528,10 +531,15 @@ final class AppState: ObservableObject {
     // MARK: 预约
     func loadReservations() async {
         if let d = try? await request("/api/reservations") {
-            reservedKeys = Set(d.arr("items").map {
-                ($0.str("source").isEmpty ? "hongguo" : $0.str("source")) + "|" + $0.str("id")
-            })
+            reservations = d.arr("items").map(ReservationInfo.init)
+                .filter { !$0.item.id.isEmpty }
+                .sorted { $0.addedAt > $1.addedAt }
+            reservedKeys = Set(reservations.map { $0.id })
         }
+    }
+    /// 「我的预约」只显示当前源那一份，和历史/收藏同口径
+    func reservationItems(_ src: String) -> [ReservationInfo] {
+        reservations.filter { $0.source == src }
     }
     func isReserved(_ item: Item) -> Bool { reservedKeys.contains(libSource + "|" + item.id) }
     func toggleReservation(_ item: Item) async throws -> Bool {
@@ -539,13 +547,28 @@ final class AppState: ObservableObject {
         if isReserved(item) {
             _ = try await request("/api/reservations?id=\(item.id)&source=\(src)", method: "DELETE")
             reservedKeys.remove(src + "|" + item.id)
+            reservations.removeAll { $0.id == src + "|" + item.id }
             return false
         }
         _ = try await request("/api/reservations", method: "POST",
                               body: ["id": item.id, "source": src,
                                      "title": item.title, "cover": item.cover])
         reservedKeys.insert(src + "|" + item.id)
+        reservations.removeAll { $0.id == src + "|" + item.id }
+        reservations.insert(
+            ReservationInfo(item: Item(id: item.id, title: item.title, cover: item.cover),
+                            source: src,
+                            addedAt: Date().timeIntervalSince1970 * 1000),
+            at: 0)
         return true
+    }
+    /// 「我的预约」列表里取消：按条目自己的 source 删（不假设当前源）
+    func cancelReservation(_ entry: ReservationInfo) async throws {
+        _ = try await request(
+            "/api/reservations?id=\(entry.item.id)&source=\(entry.source)",
+            method: "DELETE")
+        reservedKeys.remove(entry.id)
+        reservations.removeAll { $0.id == entry.id }
     }
 
     // MARK: 下载（后端任务 + 拉回本地离线）

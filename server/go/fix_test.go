@@ -144,3 +144,30 @@ func TestAsSliceTyped(t *testing.T) {
 		t.Fatalf("typed slice swallowed: %v", out)
 	}
 }
+
+func TestSearchCoverFill(t *testing.T) {
+	// 未上线项上游不给封面：同系列已上线季借封面；无关剧不借
+	items := []map[string]any{
+		{"id": "1", "title": "聚宝仙盆之杂灵根才是真BOSS逆命归来", "cover": "", "upcoming": true},
+		{"id": "2", "title": "聚宝仙盆之杂灵根才是真BOSS第十八季", "cover": "https://img.example/a.jpg", "episodeCount": int64(200)},
+		{"id": "3", "title": "王敦的修仙系统", "cover": ""},
+		{"id": "4", "title": "闪婚老公动了心2", "cover": "", "upcoming": true},
+		{"id": "5", "title": "闪婚老公动了心", "cover": "https://img.example/b.jpg", "episodeCount": int64(84)},
+	}
+	cgFillMissingCovers(items)
+	if items[0]["cover"] != "https://img.example/a.jpg" {
+		t.Fatalf("未上线同系列未借到封面: %v", items[0]["cover"])
+	}
+	if items[2]["cover"] != "" {
+		t.Fatalf("无关剧不应借封面: %v", items[2]["cover"])
+	}
+	if items[3]["cover"] != "https://img.example/b.jpg" {
+		t.Fatalf("续作未上线未借到封面: %v", items[3]["cover"])
+	}
+	// 同 id 多路合并：先入无封面、后到带封面须补齐
+	dst := map[string]any{"id": "9", "title": "x", "cover": "", "badge": "待上线"}
+	cgMergeSearchItem(dst, map[string]any{"id": "9", "cover": "https://img.example/c.jpg", "badge": "全 10 集"})
+	if dst["cover"] != "https://img.example/c.jpg" || dst["badge"] != "待上线" {
+		t.Fatalf("同 id 合并错: %v", dst)
+	}
+}

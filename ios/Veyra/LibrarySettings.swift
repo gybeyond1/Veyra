@@ -1,7 +1,7 @@
 import SwiftUI
 import AVFoundation
 
-// 我的（观看历史/我的收藏/我的下载）+ 设置（安卓 settings-page 形态）+ 扫码。
+// 我的（观看历史/我的收藏/我的预约/我的下载）+ 设置（安卓 settings-page 形态）+ 扫码。
 // 安卓参数：my-heading h1 26、segmented 高51 圆角19、history-card 高118 圆角16
 // （poster 78x104、状态字 #795800、标题 14、进度条 4px）、library-count 12、
 // 设置标题 16、settings-group 12/700、section h2 16、p 12 text2、按钮高40-43 圆角10-11。
@@ -9,8 +9,9 @@ import AVFoundation
 struct LibraryView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
-    @State private var tab = 0
+    @State private var tab = 0 // 0 历史 / 1 收藏 / 2 预约 / 3 下载
     @State private var showClearConfirm = false
+    @State private var cancelling: Set<String> = []
 
     private var dark: Bool { appearance.value.dark }
 
@@ -21,7 +22,7 @@ struct LibraryView: View {
                     Text("我的").font(.system(size: 26, weight: .bold))
                         .foregroundColor(T.text(dark))
                     Spacer()
-                    if tab != 2 {
+                    if tab < 2 {
                         Button { showClearConfirm = true } label: {
                             Image(systemName: "trash")
                                 .font(.system(size: 18))
@@ -35,14 +36,16 @@ struct LibraryView: View {
                 }
                 .padding(.horizontal, 18).padding(.top, 10)
                 SegmentedTabs(dark: dark,
-                              titles: ["观看历史", "我的收藏", "我的下载"],
+                              titles: ["观看历史", "我的收藏", "我的预约", "我的下载"],
                               index: $tab)
                     .padding(.horizontal, 18)
                     .padding(.top, 18).padding(.bottom, 17)
-                if tab != 2 {
+                if tab != 3 {
                     Text(tab == 0
                          ? "最近观看的 \(app.historyItems(app.libSource).count) 部作品"
-                         : "已收藏 \(app.bookmarks(app.libSource).count) 部作品")
+                         : tab == 1
+                         ? "已收藏 \(app.bookmarks(app.libSource).count) 部作品"
+                         : "已预约 \(app.reservationItems(app.libSource).count) 部作品")
                         .font(.system(size: 12)).foregroundColor(T.muted(dark))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 18).padding(.bottom, 17)
@@ -50,6 +53,7 @@ struct LibraryView: View {
                 Group {
                     if tab == 0 { historyList }
                     else if tab == 1 { favoritesList }
+                    else if tab == 2 { reservationsList }
                     else { DownloadsList() }
                 }
                 .padding(.bottom, 30)
@@ -66,9 +70,18 @@ struct LibraryView: View {
         } message: {
             Text("清空后不可恢复。")
         }
-        .task { await app.refreshLibrary(app.libSource) }
+        .task {
+            await app.refreshLibrary(app.libSource)
+            await app.loadReservations()
+        }
         .onChange(of: app.source) { _ in
-            Task { await app.refreshLibrary(app.libSource) }
+            Task {
+                await app.refreshLibrary(app.libSource)
+                await app.loadReservations()
+            }
+        }
+        .onChange(of: tab) { next in
+            if next == 2 { Task { await app.loadReservations() } }
         }
     }
 
@@ -144,6 +157,92 @@ struct LibraryView: View {
                 WallGrid(items: items)
             }
         }
+    }
+
+    private var reservationsList: some View {
+        let rows = app.reservationItems(app.libSource)
+        return Group {
+            if rows.isEmpty {
+                VStack(spacing: 8) {
+                    Text("还没有预约")
+                        .font(.system(size: 13)).foregroundColor(T.muted(dark))
+                    Text("在待播剧详情页点「立即预约」，上线后会自动提醒你")
+                        .font(.system(size: 12)).foregroundColor(T.muted(dark))
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity).padding(.top, 60)
+                .padding(.horizontal, 18)
+            } else {
+                LazyVStack(spacing: 12) {
+                    ForEach(rows) { entry in
+                        reservationCard(entry)
+                    }
+                }
+                .padding(.horizontal, 18)
+            }
+        }
+    }
+
+    private func reservationCard(_ entry: ReservationInfo) -> some View {
+        HStack(spacing: 12) {
+            NavigationLink(destination: DetailView(item: entry.item)) {
+                HStack(spacing: 12) {
+                    CoverImage(item: entry.item)
+                        .frame(width: 78, height: 104)
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(entry.statusText)
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(dark ? T.accent
+                                             : T.hex(0x795800))
+                        Text(entry.item.title)
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundColor(T.text(dark)).lineLimit(2)
+                        Spacer(minLength: 0)
+                        Text(reservationSub(entry))
+                            .font(.system(size: 11))
+                            .foregroundColor(T.muted(dark))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Button {
+                cancelling.insert(entry.id)
+                Task {
+                    do {
+                        try await app.cancelReservation(entry)
+                        app.showToast("已取消预约")
+                    } catch {
+                        app.showToast("取消预约失败：\(error.localizedDescription)")
+                    }
+                    cancelling.remove(entry.id)
+                }
+            } label: {
+                Text(cancelling.contains(entry.id) ? "取消中…" : "取消预约")
+                    .font(.system(size: 12))
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 64, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(cancelling.contains(entry.id))
+            .foregroundColor(T.danger)
+        }
+        .padding(10)
+        .frame(minHeight: 118)
+        .background(T.surface(dark))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func reservationSub(_ entry: ReservationInfo) -> String {
+        if entry.isAvailable { return "已上线，点开即可观看" }
+        guard entry.addedAt > 0 else { return "已预约，上线后自动提醒" }
+        let date = Date(timeIntervalSince1970: entry.addedAt / 1000)
+        let parts = Calendar.current.dateComponents([.month, .day], from: date)
+        return "\(parts.month ?? 1)月\(parts.day ?? 1)日预约 · 上线后自动提醒"
     }
 
     private func emptyText(_ s: String) -> some View {

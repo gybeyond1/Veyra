@@ -484,6 +484,9 @@ html[data-motion="off"] .spinner{animation:none}
   background:rgba(18,184,166,.9);color:var(--teal-ink);
   font-size:12.5px;font-weight:700}
 .lib-resume-link svg{width:13px;height:13px}
+.lib-reserve-cancel{position:absolute;top:8px;right:8px;z-index:3;min-height:40px;
+  padding:0 14px;border:0;border-radius:999px;display:inline-flex;align-items:center;
+  background:rgba(8,11,15,.72);color:#fff;font-size:12.5px;font-weight:700}
 
 /* 下载卡：状态角标左下、来源角标左上（不重叠），···右上 */
 .dl-source-badge{position:absolute;left:8px;top:8px;z-index:2;font-size:11px;
@@ -4091,7 +4094,7 @@ $('#binge-full-btn').onclick = () => {
     else if (e.key === 'Escape') stopBinge();
   });
 })();
-/* ---------- 我的（观看历史 / 收藏 / 下载） ---------- */
+/* ---------- 我的（观看历史 / 收藏 / 预约 / 下载） ---------- */
 $('#my-btn').onclick = () => { libTab = 'history'; showLibrary(); };
 $('#brand-home').onclick = () => { navStack = []; showHome(); };
 async function showLibrary() {
@@ -4101,7 +4104,7 @@ async function showLibrary() {
   if (route === 'library') renderLibrary();
 }
 function renderLibrary() {
-  const tabs = [['history', '观看历史'], ['favorites', '收藏'], ['downloads', '下载']];
+  const tabs = [['history', '观看历史'], ['favorites', '收藏'], ['reservations', '预约'], ['downloads', '下载']];
   contentEl.innerHTML = '<div class="library-page">'
     + '<div class="page-head"><h1>我的</h1><span class="page-count">' + esc(currentUser ? currentUser.username : '') + '</span></div>'
     + '<div class="library-tools" style="margin:12px 0 18px"><div class="segmented" role="tablist" aria-label="我的片单分类">'
@@ -4110,6 +4113,7 @@ function renderLibrary() {
   $$('[data-lib-tab]', contentEl).forEach(b => b.onclick = () => { libTab = b.dataset.libTab; syncHash(false); renderLibrary(); });
   const body = $('#library-body', contentEl);
   if (libTab === 'downloads') { renderDownloadTasks(body); return; }
+  if (libTab === 'reservations') { renderReservations(body); return; }
   const got = libItems(libraryCache[libSource()] || {});
   const list = libTab === 'favorites' ? got.fav : got.hist;
   const items = list.map(it => Object.assign({}, it, { _site: it.site || (source === 'hongguo' ? '' : source) }));
@@ -4138,6 +4142,48 @@ function renderLibrary() {
   };
 }
 const DL_STATUS = { queued: '排队中', downloading: '下载中', merging: '合并中', ready: '待合并', done: '已完成', failed: '失败' };
+/* 我的预约：账号级预约列表，只看当前源（与历史/收藏一样不串源）。
+   状态看后端 notifiedAt：上线检测命中后写时间戳 → 已上线；还没命中 → 待上线。 */
+async function renderReservations(body) {
+  body.innerHTML = '<p class="muted-note">正在加载预约…</p>';
+  try {
+    const d = await api('/api/reservations');
+    const all = asArray(d.items);
+    reservedMap = {};
+    all.forEach(it => { reservedMap[(it.source || 'hongguo') + '|' + it.id] = true; });
+    if (route !== 'library' || libTab !== 'reservations') return;
+    const items = all.filter(it => (it.source || 'hongguo') === libSource())
+      .map(it => Object.assign({}, it, { _site: source === 'hongguo' ? '' : source }));
+    if (!items.length) {
+      body.innerHTML = '<div class="empty-state"><h2>还没有预约的剧</h2><p>未上线的剧在详情页点「立即预约」，上线后会提醒你</p>'
+        + '<button type="button" class="btn-primary" data-go-home="1">去首页看看</button></div>';
+      const go = $('[data-go-home]', body); if (go) go.onclick = () => showHome();
+      return;
+    }
+    body.innerHTML = '<div class="page-head"><span class="page-count">共 ' + items.length + ' 部</span></div>'
+      + '<div class="wall">' + items.map(it => {
+        const online = Number(it.notifiedAt) > 0;
+        return '<div class="lib-card">' + itemCard(it, { subText: online ? '已上线' : '待上线' })
+          + '<button type="button" class="lib-reserve-cancel" data-reserve-cancel="' + esc(it.id)
+          + '" data-reserve-source="' + esc(it.source || 'hongguo')
+          + '" aria-label="取消预约《' + esc(it.title || '剧集') + '》">取消预约</button></div>';
+      }).join('') + '</div>';
+    bindCards(body, items);
+    $$('[data-reserve-cancel]', body).forEach(b => b.onclick = async () => {
+      try {
+        await api('/api/reservations?id=' + encodeURIComponent(b.dataset.reserveCancel)
+          + '&source=' + encodeURIComponent(b.dataset.reserveSource), { method: 'DELETE' });
+        delete reservedMap[b.dataset.reserveSource + '|' + b.dataset.reserveCancel];
+        toast('已取消预约');
+        renderLibrary();
+      } catch (e) { toast(e.message, true); }
+    });
+  } catch (e) {
+    if (route === 'library' && libTab === 'reservations') {
+      body.innerHTML = '<div class="empty-state"><h2>预约列表加载失败</h2><p>' + esc(e.message) + '</p></div>';
+    }
+  }
+}
 async function renderDownloadTasks(body) {
   body.innerHTML = '<p class="muted-note">正在加载下载任务…</p>';
   try {

@@ -156,6 +156,8 @@ var state = {
   libraryTab: 'history',
   nas: null,            /* NAS 下载任务列表 */
   nasError: '',
+  reservations: null,   /* 我的预约列表（null=还没拉过） */
+  reservationsError: '',
   detail: null,
   detailFrom: 'home',
   detailLoading: false,
@@ -2085,7 +2087,7 @@ function cardMarkup(item, index) {
   var key = 'card:' + (item.id || index);
   var rank = Number(item.rank) || 0;
   /* 榜单卡片用名次当角标（前 3 名描金），观看记录用「第N集」，其余用评分 */
-  var badge = item.upcoming ? '待上线' : (rank ? ('#' + rank) : (item.episode ? ('第' + item.episode + '集') : (item.score || '')));
+  var badge = item.badgeText || (item.upcoming ? '待上线' : (rank ? ('#' + rank) : (item.episode ? ('第' + item.episode + '集') : (item.score || ''))));
   var badgeClass = rank ? ('badge is-rank' + (rank <= 3 ? ' is-top' : '')) : 'badge';
   return '<button type="button" class="card" data-focusable data-key="' + esc(key) + '" data-id="' + esc(item.id) + '">'
     + '<span class="art"><img data-cover="' + esc(normalizeCoverUrl(item.cover || '')) + '" data-cover-w="300" alt="">'
@@ -2902,10 +2904,25 @@ function renderLibrary() {
     + '<div class="tabs chips">'
     + '<button type="button" class="chip' + (tab === 'history' ? ' is-active' : '') + '" data-focusable data-key="tab:history" data-tab="history">观看历史</button>'
     + '<button type="button" class="chip' + (tab === 'bookmarks' ? ' is-active' : '') + '" data-focusable data-key="tab:bookmarks" data-tab="bookmarks">收藏</button>'
+    + '<button type="button" class="chip' + (tab === 'reservations' ? ' is-active' : '') + '" data-focusable data-key="tab:reservations" data-tab="reservations">预约</button>'
     + '<button type="button" class="chip' + (tab === 'nas' ? ' is-active' : '') + '" data-focusable data-key="tab:nas" data-tab="nas">下载</button>'
     + '</div>');
   var html = '';
-  if (tab === 'nas') {
+  if (tab === 'reservations') {
+    /* 我的预约：只看当前源（与历史/收藏一样不串源）；状态看后端 notifiedAt，
+       上线检测命中后写时间戳 → 已上线，还没命中 → 待上线。 */
+    var reservedItems = list(state.reservations).filter(function (item) {
+      return (item.source || 'hongguo') === state.source;
+    });
+    if (state.reservationsError) html += '<p class="empty">' + esc(state.reservationsError) + '</p>';
+    else if (!state.reservations) html += '<p class="empty">正在读取预约…</p>';
+    else if (!reservedItems.length) html += '<p class="empty">还没有预约的剧<br><span class="tip">未上线的剧在详情页点「立即预约」，上线后会提醒你</span></p>';
+    else {
+      html += '<div class="grid">';
+      for (var r = 0; r < reservedItems.length; r++) html += reservationMarkup(reservedItems[r], r);
+      html += '</div>';
+    }
+  } else if (tab === 'nas') {
     html += '<div class="nas-panel">';
     if (state.nasError) html += '<p class="empty">' + esc(state.nasError) + '</p>';
     else if (!state.nas) html += '<p class="empty">正在读取下载…</p>';
@@ -2964,6 +2981,50 @@ function loadNas() {
     state.nasError = '读取失败：' + ((error && error.message) || '网络异常');
     if (state.route === 'library' && state.libraryTab === 'nas') renderLibrary();
   });
+}
+
+/* 我的预约卡片：封面卡（OK 进详情）+ 下方取消预约胶囊，两者都可聚焦，
+   遥控器上下左右按空间最近邻走（focusables 收集 data-focusable）。 */
+function reservationMarkup(item, index) {
+  var online = Number(item.notifiedAt) > 0;
+  var source = item.source || 'hongguo';
+  return '<div class="reserve-cell">'
+    + cardMarkup({ id: item.id, title: item.title, cover: item.cover, badgeText: online ? '已上线' : '待上线' }, index)
+    + '<button type="button" class="chip reserve-cancel" data-focusable data-key="reserve-cancel:'
+    + esc(source) + '|' + esc(item.id) + '" data-reserve-cancel="' + esc(item.id)
+    + '" data-reserve-source="' + esc(source) + '">取消预约</button></div>';
+}
+
+function loadReservationList() {
+  state.reservationsError = '';
+  api('reservation-list').then(function (data) {
+    state.reservations = list(data && data.items);
+    var next = {};
+    for (var i = 0; i < state.reservations.length; i++) {
+      next[reservationKey(state.reservations[i].source, state.reservations[i].id)] = true;
+    }
+    state.reserved = next;
+    if (state.route === 'library' && state.libraryTab === 'reservations') renderLibrary();
+  }).catch(function (error) {
+    if (!state.reservations) {
+      state.reservationsError = '读取失败：' + ((error && error.message) || '网络异常');
+    }
+    if (state.route === 'library' && state.libraryTab === 'reservations') renderLibrary();
+  });
+}
+
+function cancelReservation(id, source) {
+  api('reservation-remove', { id: String(id), source: source || state.source }).then(function () {
+    setReserved(id, source, false);
+    state.reservations = list(state.reservations).filter(function (item) {
+      return !(String(item.id) === String(id)
+        && (item.source || 'hongguo') === (source || state.source));
+    });
+    toast('已取消预约');
+    /* 卡片没了，焦点落回预约页签，别让遥控器焦点丢在空中 */
+    state.focusKey = 'tab:reservations';
+    if (state.route === 'library' && state.libraryTab === 'reservations') renderLibrary();
+  }).catch(function (error) { toast(error.message || '操作失败', true); });
 }
 
 function playNas(id) {
@@ -4323,6 +4384,7 @@ function go(tab, restore) {
     setActiveNav('library'); renderLibrary();
     loadLibrary();
     if (state.libraryTab === 'nas') loadNas();
+    if (state.libraryTab === 'reservations') loadReservationList();
   }
   applyBackdropMode();
   applyPendingRestore();
@@ -4614,6 +4676,7 @@ document.addEventListener('click', function (event) {
     state.focusKey = 'tab:' + state.libraryTab;
     renderLibrary();
     if (state.libraryTab === 'nas') loadNas();
+    if (state.libraryTab === 'reservations') loadReservationList();
     return;
   }
 
@@ -4642,6 +4705,12 @@ document.addEventListener('click', function (event) {
 
   var recent = target.closest('[data-recent]');
   if (recent) { runSearch(recent.dataset.recent); return; }
+
+  var reserveCancel = target.closest('[data-reserve-cancel]');
+  if (reserveCancel) {
+    cancelReservation(reserveCancel.dataset.reserveCancel, reserveCancel.dataset.reserveSource);
+    return;
+  }
 
   var nasCard = target.closest('[data-nas]');
   if (nasCard) {

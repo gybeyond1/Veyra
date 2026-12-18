@@ -474,6 +474,9 @@ html[data-motion="off"] .spinner{animation:none}
   background:rgba(18,184,166,.9);color:var(--teal-ink);
   font-size:12.5px;font-weight:700}
 .lib-resume-link svg{width:13px;height:13px}
+.lib-reserve-cancel{position:absolute;top:8px;right:8px;z-index:3;min-height:40px;
+  padding:0 14px;border:0;border-radius:999px;display:inline-flex;align-items:center;
+  background:rgba(8,11,15,.72);color:#fff;font-size:12.5px;font-weight:700}
 
 /* 下载卡：状态角标左下、来源角标左上（不重叠），···右上 */
 .dl-source-badge{position:absolute;left:8px;top:8px;z-index:2;font-size:11px;

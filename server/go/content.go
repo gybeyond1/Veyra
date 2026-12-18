@@ -839,6 +839,77 @@ func cgFetch(target string, timeoutMS int) string {
 	return body
 }
 
+// cgMergeSearchItem 同 id 多路结果合并：先入项字段为空时用后到项补齐。
+// 主结果接口常先给出无封面版，联想/App 补充后到带封面，去重直接丢弃会全是占位图。
+func cgMergeSearchItem(dst, src map[string]any) {
+	if dst == nil || src == nil {
+		return
+	}
+	for _, k := range []string{"cover", "description", "type", "badge", "title"} {
+		if asString(dst[k]) == "" && asString(src[k]) != "" {
+			dst[k] = src[k]
+		}
+	}
+	if toInt64(dst["episodeCount"]) == 0 && toInt64(src["episodeCount"]) > 0 {
+		dst["episodeCount"] = src["episodeCount"]
+	}
+	if len(asSlice(dst["tags"])) == 0 && len(asSlice(src["tags"])) > 0 {
+		dst["tags"] = src["tags"]
+	}
+}
+
+// cgFillMissingCovers 未上线项上游 video_data 为空、根本不给封面（实测联想行），
+// 详情接口也 unavailable 无封面；同系列已上线季有封面，按标题最长公共前缀借一张。
+// 只借同系列（公共前缀够长），借不到保持空、客户端显示首字占位，不乱配图。
+func cgFillMissingCovers(items []map[string]any) {
+	for _, it := range items {
+		if asString(it["cover"]) != "" {
+			continue
+		}
+		title := []rune(cgLoose(asString(it["title"])))
+		if len(title) < 4 {
+			continue
+		}
+		bestScore := 0
+		bestCover := ""
+		for _, donor := range items {
+			cover := asString(donor["cover"])
+			if cover == "" || asString(donor["id"]) == asString(it["id"]) {
+				continue
+			}
+			dt := []rune(cgLoose(asString(donor["title"])))
+			n := 0
+			for n < len(title) && n < len(dt) && title[n] == dt[n] {
+				n++
+			}
+			// 公共前缀须覆盖较短标题的季名基底，或本身足够长，才算同系列
+			base := len([]rune(cgLoose(cgSeasonBase(asString(it["title"])))))
+			dbase := len([]rune(cgLoose(cgSeasonBase(asString(donor["title"])))))
+			shorter := base
+			if dbase < shorter {
+				shorter = dbase
+			}
+			if n < 6 && n < shorter {
+				continue
+			}
+			score := n * 10
+			if !cgBool(donor["upcoming"]) {
+				score += 5
+			}
+			if toInt64(donor["episodeCount"]) > 0 {
+				score += 3
+			}
+			if score > bestScore {
+				bestScore = score
+				bestCover = cover
+			}
+		}
+		if bestCover != "" {
+			it["cover"] = bestCover
+		}
+	}
+}
+
 func cgParseRows(body, fallbackTitle string) []map[string]any {
 	v, err := cgParseJSON(body)
 	if err != nil {
@@ -959,12 +1030,19 @@ func cgSearch(keyword string, page int) map[string]any {
 	needle := cgLoose(base)
 	seen := map[string]map[string]any{}
 	order := []string{}
+	// donors：被 needle 过滤掉的同系列项不进结果，但封面可借给未上线项
+	// （搜全名时只有未上线项命中 needle，已上线季全被过滤，donor 池是唯一封面来源）
+	donors := []map[string]any{}
 	add := func(item map[string]any) {
 		if item == nil {
 			return
 		}
+		if asString(item["cover"]) != "" {
+			donors = append(donors, item)
+		}
 		id := asString(item["id"])
-		if _, ok := seen[id]; ok {
+		if prev, ok := seen[id]; ok {
+			cgMergeSearchItem(prev, item)
 			return
 		}
 		if !strings.Contains(cgLoose(asString(item["title"])), needle) {
@@ -1060,6 +1138,7 @@ func cgSearch(keyword string, page int) map[string]any {
 	for _, id := range order {
 		items = append(items, seen[id])
 	}
+	cgFillMissingCovers(append(items, donors...))
 	return map[string]any{
 		"items": items, "query": keyword, "base": base, "page": page,
 		"counts": map[string]any{"total": len(items)},
@@ -1114,11 +1193,12 @@ func cgSearchSuggest(q string) map[string]any {
 					"description": item["description"], "badge": item["badge"], "episodeLabel": item["badge"],
 					"episodeCount": item["episodeCount"], "tags": item["tags"],
 				})
-				if len(items) >= 8 {
-					break
-				}
 			}
 		}
+	}
+	cgFillMissingCovers(items)
+	if len(items) > 8 {
+		items = items[:8]
 	}
 	cgSuggestCache.mu.Lock()
 	cgSuggestCache.data[q] = cgSuggestEntry{At: nowMs(), Items: items}
@@ -1251,19 +1331,21 @@ func cgSearchCached(q string) map[string]any {
 	data := cgSearch(q, 1)
 	if extra := cgAppSearch(q); len(extra) > 0 {
 		items := cgCardSlice(data["items"])
-		seen := map[string]bool{}
+		seen := map[string]map[string]any{}
 		for _, it := range items {
-			seen[asString(it["id"])] = true
+			seen[asString(it["id"])] = it
 		}
 		for _, it := range extra {
 			id := asString(it["id"])
-			if seen[id] {
+			cgNormalizeAppCover(it)
+			if prev, ok := seen[id]; ok {
+				cgMergeSearchItem(prev, it)
 				continue
 			}
-			cgNormalizeAppCover(it)
-			seen[id] = true
+			seen[id] = it
 			items = append(items, it)
 		}
+		cgFillMissingCovers(items)
 		data["items"] = items
 		data["counts"] = map[string]any{"total": len(items)}
 	}

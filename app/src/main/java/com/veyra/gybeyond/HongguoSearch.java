@@ -81,6 +81,7 @@ final class HongguoSearch {
             }
         }
         JSONArray items = suggestionItemsSingle(q);
+        fillMissingCovers(items, null);
         synchronized (suggestCache) {
             suggestCache.put(q, new SuggestEntry(items));
             while (suggestCache.size() > SUGGEST_MAX) {
@@ -105,19 +106,23 @@ final class HongguoSearch {
         if (keyword.isEmpty()) return new JSONObject().put("items", new JSONArray()).put("nextPage", JSONObject.NULL);
         if (keyword.length() > 80) throw new IllegalArgumentException("搜索词过长");
         JSONArray merged = new JSONArray();
-        Set<String> seen = new HashSet<>();
+        Map<String, JSONObject> seen = new java.util.LinkedHashMap<>();
+        /* donors：被标题过滤掉的同系列项不进结果，但封面可借给未上线项
+           （搜全名时只有未上线项命中，已上线季全被过滤，donor 池是唯一封面来源，
+           与后端 cgSearch 同策略） */
+        List<JSONObject> donors = new ArrayList<>();
         Exception failure = null;
         /* 站点接口按页给 10 条、有 totalPages，而且短剧（203）和漫剧（205）在同一个结果里；
            App 接口只吃 tab_type=11 的短剧 tab，漏漫剧就是这么来的。
            两个都跑，站点为主、App 补充，按 series_id 去重。 */
         try {
-            collectSite(keyword, merged, seen);
+            collectSite(keyword, merged, seen, donors);
         } catch (Exception error) {
             failure = error;
             android.util.Log.w("Veyra", "站点搜索失败：" + error);
         }
         try {
-            collectApp(keyword, merged, seen);
+            collectApp(keyword, merged, seen, donors);
         } catch (Exception error) {
             if (failure == null) failure = error;
             android.util.Log.w("Veyra", "App 搜索失败：" + error);
@@ -126,12 +131,13 @@ final class HongguoSearch {
            联想接口单次上限 20 条，但按季号探针并集能拿全，所以正式搜索必须把
            联想穷举并进来补全，suggestionItems 以前是死代码没被调用。 */
         try {
-            collectSuggestion(keyword, merged, seen);
+            collectSuggestion(keyword, merged, seen, donors);
         } catch (Exception error) {
             if (failure == null) failure = error;
             android.util.Log.w("Veyra", "联想补全失败：" + error);
         }
         if (merged.length() == 0 && failure != null) throw failure;
+        fillMissingCovers(merged, donors);
         fillCategoryFromSiblings(merged);
         attachCredits(merged);
         return new JSONObject().put("items", merged).put("nextPage", JSONObject.NULL);
@@ -200,7 +206,7 @@ final class HongguoSearch {
      * 结果是模糊匹配（会掺进无关推荐），
      * 所以页数上限按「够把标题匹配的都翻出来」定，不追到第 21 页。
      */
-    private void collectSite(String query, JSONArray out, Set<String> seen) throws Exception {
+    private void collectSite(String query, JSONArray out, Map<String, JSONObject> seen, List<JSONObject> donors) throws Exception {
         JSONObject first = sitePage(query, 1);
         int pages = Math.min(Math.max(1, first.optInt("totalPages", 1)), SITE_MAX_PAGES);
         List<JSONObject> responses = new ArrayList<>();
@@ -218,12 +224,12 @@ final class HongguoSearch {
             }
         }
         for (JSONObject response : responses) {
-            try { merge(parse(response, query, false), out, seen); } catch (Exception ignored) { }
+            try { merge(parse(response, query, false), out, seen, donors); } catch (Exception ignored) { }
         }
     }
 
     /** App 接口：只吃短剧 tab，页数少，纯补充站点漏掉的条目。 */
-    private void collectApp(String keyword, JSONArray out, Set<String> seen) throws Exception {
+    private void collectApp(String keyword, JSONArray out, Map<String, JSONObject> seen, List<JSONObject> donors) throws Exception {
         for (int page = 1; page <= APP_MAX_PAGES; page++) {
             JSONObject one = HongguoApi.search(keyword, page);
             JSONArray rows = one.optJSONArray("items");
@@ -231,7 +237,11 @@ final class HongguoSearch {
             for (int i = 0; rows != null && i < rows.length(); i++) {
                 JSONObject item = rows.optJSONObject(i);
                 String id = item == null ? "" : item.optString("id");
-                if (id.isEmpty() || !seen.add(id)) continue;
+                if (id.isEmpty()) continue;
+                if (!item.optString("cover").isEmpty()) donors.add(item);
+                JSONObject prev = seen.get(id);
+                if (prev != null) { mergeSearchItem(prev, item); continue; }
+                seen.put(id, item);
                 out.put(item);
                 added++;
             }
@@ -240,12 +250,78 @@ final class HongguoSearch {
         }
     }
 
-    private static void merge(JSONObject page, JSONArray out, Set<String> seen) {
+    private static void merge(JSONObject page, JSONArray out, Map<String, JSONObject> seen, List<JSONObject> donors) {
         JSONArray items = page.optJSONArray("items");
         for (int i = 0; items != null && i < items.length(); i++) {
             JSONObject item = items.optJSONObject(i);
             String id = item == null ? "" : item.optString("id");
-            if (!id.isEmpty() && seen.add(id)) out.put(item);
+            if (id.isEmpty()) continue;
+            if (!item.optString("cover").isEmpty()) donors.add(item);
+            JSONObject prev = seen.get(id);
+            if (prev != null) { mergeSearchItem(prev, item); continue; }
+            seen.put(id, item);
+            out.put(item);
+        }
+    }
+
+    /** 同 id 多路结果合并：先入项字段为空时用后到项补齐（与后端 cgMergeSearchItem 同策略）。
+     *  主结果接口常先给出无封面版，联想/App 补充后到带封面，去重直接丢弃会全是占位图。 */
+    private static void mergeSearchItem(JSONObject dst, JSONObject src) {
+        if (dst == null || src == null) return;
+        for (String k : new String[] { "cover", "description", "category", "title" }) {
+            if (dst.optString(k).isEmpty() && !src.optString(k).isEmpty()) {
+                try { dst.put(k, src.optString(k)); } catch (Exception ignored) { }
+            }
+        }
+        /* episodeLabel 单独处理：已上线项不能被后到的「待上线」污染 */
+        if (dst.optString("episodeLabel").isEmpty() && !src.optString("episodeLabel").isEmpty()
+                && (dst.optBoolean("upcoming") || !"待上线".equals(src.optString("episodeLabel")))) {
+            try { dst.put("episodeLabel", src.optString("episodeLabel")); } catch (Exception ignored) { }
+        }
+        JSONArray dstTags = dst.optJSONArray("tags"), srcTags = src.optJSONArray("tags");
+        if ((dstTags == null || dstTags.length() == 0) && srcTags != null && srcTags.length() > 0) {
+            try { dst.put("tags", srcTags); } catch (Exception ignored) { }
+        }
+    }
+
+    /** 未上线项上游 video_data 为空、根本不给封面，详情接口也 unavailable 无封面；
+     *  同系列已上线季有封面，按标题最长公共前缀借一张（与后端 cgFillMissingCovers 同策略）。
+     *  只借同系列（公共前缀够长），借不到保持空、客户端显示首字占位，不乱配图。
+     *  donors 为被过滤掉的同系列项（不进结果、只借封面），可为 null。 */
+    private static void fillMissingCovers(JSONArray items, List<JSONObject> donors) {
+        List<JSONObject> pool = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it != null) pool.add(it);
+        }
+        if (donors != null) pool.addAll(donors);
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it == null || !it.optString("cover").isEmpty()) continue;
+            int[] title = normalize(it.optString("title")).codePoints().toArray();
+            if (title.length < 4) continue;
+            String baseText = normalize(seasonBase(it.optString("title")));
+            int base = baseText.codePointCount(0, baseText.length());
+            int bestScore = 0;
+            String bestCover = "";
+            for (JSONObject donor : pool) {
+                String cover = donor.optString("cover");
+                if (cover.isEmpty() || donor.optString("id").equals(it.optString("id"))) continue;
+                int[] dt = normalize(donor.optString("title")).codePoints().toArray();
+                int n = 0;
+                while (n < title.length && n < dt.length && title[n] == dt[n]) n++;
+                /* 公共前缀须覆盖较短标题的季名基底，或本身足够长，才算同系列 */
+                String donorBase = normalize(seasonBase(donor.optString("title")));
+                int dbase = donorBase.codePointCount(0, donorBase.length());
+                if (n < 6 && n < Math.min(base, dbase)) continue;
+                int score = n * 10;
+                if (!donor.optBoolean("upcoming")) score += 5;
+                if (donor.optString("episodeLabel").startsWith("全")) score += 3;
+                if (score > bestScore) { bestScore = score; bestCover = cover; }
+            }
+            if (!bestCover.isEmpty()) {
+                try { it.put("cover", bestCover); } catch (Exception ignored) { }
+            }
         }
     }
 
@@ -285,11 +361,11 @@ final class HongguoSearch {
      *  与查询词匹配、条数最多的前 4 个系列按完整基名补季号+番外探针；无系列的
      *  普通短词不发额外请求。探针档位按已见最大季号收（≤max+5），已发不重复；
      *  补完最大季号长高时下一轮多一档（最多两轮）。与 server/hongguo-content.js 同策略。 */
-    private void collectSuggestion(String keyword, JSONArray out, Set<String> seen) throws Exception {
+    private void collectSuggestion(String keyword, JSONArray out, Map<String, JSONObject> seen, List<JSONObject> donors) throws Exception {
         String base = seasonBase(keyword);
         String needle = normalize(base);
         java.util.LinkedHashSet<String> sent = suggestionQueries(base);
-        mergeSuggestion(suggestionItems(sent), needle, null, out, seen);
+        mergeSuggestion(suggestionItems(sent), needle, null, out, seen, donors);
         /* 结果驱动轮次：每轮按已见最大季号外推一档探针，直到探针不再带来新条目
            或触熔断。轮数上限只是防失控，正常系列 1~3 轮收敛。 */
         for (int round = 0; round < PROBE_ROUNDS; round++) {
@@ -297,18 +373,22 @@ final class HongguoSearch {
             if (probe.queries.isEmpty()) break;
             sent.addAll(probe.queries);
             int before = out.length();
-            mergeSuggestion(suggestionItems(probe.queries), needle, probe.bases, out, seen);
+            mergeSuggestion(suggestionItems(probe.queries), needle, probe.bases, out, seen, donors);
             if (out.length() == before) break;
         }
     }
 
     private static void mergeSuggestion(JSONArray items, String needle,
-                                        java.util.List<String> onlyBases, JSONArray out, Set<String> seen) {
+                                        java.util.List<String> onlyBases, JSONArray out,
+                                        Map<String, JSONObject> seen, List<JSONObject> donors) {
         for (int i = 0; i < items.length(); i++) {
             JSONObject item = items.optJSONObject(i);
             if (item == null) continue;
             String id = item.optString("id");
-            if (id.isEmpty() || seen.contains(id)) continue;
+            if (id.isEmpty()) continue;
+            if (!item.optString("cover").isEmpty()) donors.add(item);
+            JSONObject prev = seen.get(id);
+            if (prev != null) { mergeSearchItem(prev, item); continue; }
             String title = normalize(item.optString("title"));
             if (!needle.isEmpty() && !title.contains(needle)) continue;
             if (onlyBases != null) {
@@ -322,7 +402,7 @@ final class HongguoSearch {
                 }
                 if (!belongs) continue;
             }
-            seen.add(id);
+            seen.put(id, item);
             out.put(item);
         }
     }
@@ -475,11 +555,17 @@ final class HongguoSearch {
                         if (!n.isEmpty()) tags.put(n);
                     }
                 }
-                items.put(new JSONObject().put("id", id).put("title", title)
+                JSONObject built = new JSONObject().put("id", id).put("title", title)
                         .put("cover", HongguoApi.coverOf(video))
                         .put("description", video == null ? "" : video.optString("series_intro"))
                         .put("episodeLabel", video == null ? "" : video.optString("episode_right_text"))
-                        .put("category", "").put("score", "").put("tags", tags));
+                        .put("category", "").put("score", "").put("tags", tags);
+                JSONObject prev = null;
+                for (int k = 0; k < items.length(); k++) {
+                    JSONObject old = items.optJSONObject(k);
+                    if (old != null && id.equals(old.optString("id"))) { prev = old; break; }
+                }
+                if (prev == null) items.put(built); else mergeSearchItem(prev, built);
             }
         }
         return items;
@@ -526,13 +612,15 @@ final class HongguoSearch {
                                         if (!n.isEmpty()) tags.put(n);
                                     }
                                 }
-                                seen.putIfAbsent(id, new JSONObject().put("id", id).put("title", title)
+                                JSONObject built = new JSONObject().put("id", id).put("title", title)
                                         .put("cover", HongguoApi.coverOf(video))
                                         .put("description", video == null ? "" : video.optString("series_intro"))
                                         .put("episodeLabel", upcoming ? "待上线"
                                                 : (video == null ? "" : video.optString("episode_right_text")))
                                         .put("upcoming", upcoming)
-                                        .put("category", "").put("score", "").put("tags", tags));
+                                        .put("category", "").put("score", "").put("tags", tags);
+                                JSONObject prev = seen.get(id);
+                                if (prev == null) seen.put(id, built); else mergeSearchItem(prev, built);
                             }
                         }
                     } catch (Exception ignored) { }

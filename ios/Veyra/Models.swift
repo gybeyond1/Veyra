@@ -143,6 +143,31 @@ struct CategoryTag: Identifiable, Hashable {
     }
 }
 
+// 剧集预约条目（账号级，/api/reservations）：后端只存 id/source/title/cover/
+// addedAt/notifiedAt，notifiedAt>0 即已确认上线并提醒过。
+// item.site 留空：预约只记 hongguo/huangguo 大源，封面/详情走当前源上下文。
+struct ReservationInfo: Identifiable, Hashable {
+    var item: Item
+    var source: String
+    var addedAt: Double // 毫秒
+    var notifiedAt: Double // 毫秒，0 = 还没上线
+    var id: String { source + "|" + item.id }
+    var isAvailable: Bool { notifiedAt > 0 }
+    var statusText: String { isAvailable ? "已上线" : "待上线" }
+    init(_ d: JSONDict) {
+        item = Item(id: d.str("id"),
+                    title: d.str("title").isEmpty ? "剧集" : d.str("title"),
+                    cover: d.str("cover"))
+        source = d.str("source").isEmpty ? "hongguo" : d.str("source")
+        addedAt = d.dbl("addedAt")
+        notifiedAt = d.dbl("notifiedAt")
+    }
+    init(item: Item, source: String, addedAt: Double, notifiedAt: Double = 0) {
+        self.item = item; self.source = source
+        self.addedAt = addedAt; self.notifiedAt = notifiedAt
+    }
+}
+
 struct DownloadTaskInfo: Identifiable, Hashable {
     var id: String
     var title: String

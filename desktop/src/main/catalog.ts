@@ -38,6 +38,44 @@ function toCards(list: any): SeriesCard[] {
   return (Array.isArray(list) ? list : []).map(toCard).filter(Boolean) as SeriesCard[];
 }
 
+/** 未上线项上游 video_data 为空、根本不给封面；同系列已上线季有封面，
+ *  按标题最长公共前缀借一张（与后端 cgFillMissingCovers / 安卓 HongguoSearch 同策略）。
+ *  只借同系列（公共前缀够长），借不到保持空、前端显示首字占位，不乱配图。
+ *  注意：桌面搜索走本地 hongguo-content.js，本层只能在已返回的结果内借，
+ *  拿不到被本地搜索标题过滤掉的 donor（搜全名只有未上线项命中时可能借不到）。 */
+function seasonBase(title: string): string {
+  const m = /第\s*[0-9零〇一二两兩三四五六七八九十百]+\s*[季部][\p{P}\s]*$/u.exec(title);
+  if (!m) return title;
+  const base = title.slice(0, m.index).replace(/[\p{P}\s]+$/u, '').trim();
+  return base || title;
+}
+
+function fillMissingCovers(cards: SeriesCard[]): SeriesCard[] {
+  const loose = (t: string) => [...String(t || '').replace(/\s+/g, '').toLowerCase()];
+  for (const card of cards) {
+    if (card.cover) continue;
+    const title = loose(card.title);
+    if (title.length < 4) continue;
+    const base = loose(seasonBase(card.title)).length;
+    let bestScore = 0;
+    let bestCover = '';
+    for (const donor of cards) {
+      if (!donor.cover || donor.id === card.id) continue;
+      const dt = loose(donor.title);
+      let n = 0;
+      while (n < title.length && n < dt.length && title[n] === dt[n]) n++;
+      const dbase = loose(seasonBase(donor.title)).length;
+      if (n < 6 && n < Math.min(base, dbase)) continue;
+      let score = n * 10;
+      if (!donor.upcoming) score += 5;
+      if ((donor.episodeCount || 0) > 0) score += 3;
+      if (score > bestScore) { bestScore = score; bestCover = donor.cover; }
+    }
+    if (bestCover) card.cover = bestCover;
+  }
+  return cards;
+}
+
 /* ---------------- 本地缓存（stale-while-revalidate） ----------------
  * 私密源解析一次要好几秒（还要经后端转发），每次进首页都从零加载、整屏骨架屏，
  * 体感非常差。这里把上一次的结果落盘：进来先立刻用缓存渲染，
@@ -197,7 +235,7 @@ export async function search(source: ContentSource, q: string): Promise<{ items:
   if (!keyword) return { items: [] };
   if (source === 'huangguo') return privateSource.search(keyword);
   const data = await serverModules().content.search(keyword);
-  return { items: toCards(data?.items) };
+  return { items: fillMissingCovers(toCards(data?.items)) };
 }
 
 /** 输入联想：公开红果源走 suggestion 单接口（~0.1s），只回精简候选；
@@ -206,7 +244,7 @@ export async function suggest(source: ContentSource, q: string): Promise<{ items
   const keyword = String(q || '').trim();
   if (!keyword || source === 'huangguo') return { items: [] };
   const data = await serverModules().content.searchSuggest(keyword);
-  return { items: toCards(data?.items) };
+  return { items: fillMissingCovers(toCards(data?.items)) };
 }
 
 export async function detail(source: ContentSource, id: string): Promise<SeriesDetail> {

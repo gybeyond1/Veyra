@@ -96,7 +96,7 @@ var state = {
   listing: null, tags: null, tagsReturn: null, listingReturn: null,
   libraryTab: 'history', library: null,
   account: { loggedIn: false }, sourceGroup: '', sourceQueue: [], previous: null,
-  detailProgress: null, reserved: {}, detailStack: [], epGroup: 0,
+  detailProgress: null, reserved: {}, reservationItems: null, detailStack: [], epGroup: 0,
   privateCats: [], privateSite: null, privateUnlocked: false, privateSites: [],
   proxy: '', proxyMode: 3, bookmarked: false, coverSeedSrc: '', deviceTasks: [],
   homeShape: 'all', downloadActive: 0, downloadTotal: 0,

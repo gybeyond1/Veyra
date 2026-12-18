@@ -798,6 +798,9 @@ function libraryBodyHtml() {
   if (state.libraryTab === 'downloads') {
     return '<div id="library-downloads" class="downloads-wrap"><p class="muted-note">正在加载…</p></div>';
   }
+  if (state.libraryTab === 'reservations') {
+    return '<div id="library-reservations">' + reservationsBodyHtml() + '</div>';
+  }
   var history = state.libraryTab === 'history';
   var clearBtn = history
     ? (progress.length ? '<button type="button" class="dl-btn" data-clear="history">清空历史</button>' : '')
@@ -813,11 +816,73 @@ function libraryBodyHtml() {
         : '<div class="empty-state"><h2>还没有收藏作品</h2><p>在详情页点星标收藏</p>'
           + '<button type="button" class="btn-primary" data-nav-go="home">去首页看看</button></div>'));
 }
+/* 我的预约：账号级预约列表，只看当前源（与历史/收藏一样不串源）。
+   状态看后端 notifiedAt：上线检测命中后写时间戳 → 已上线；还没命中 → 待上线。 */
+function currentReservations() {
+  return asArray(state.reservationItems).filter(function (item) {
+    return (item.source || 'hongguo') === contentSource;
+  });
+}
+function reservationCard(item) {
+  var online = Number(item.notifiedAt) > 0;
+  return '<div class="lib-card">' + itemCard(item, { subText: online ? '已上线' : '待上线' })
+    + '<button type="button" class="lib-reserve-cancel" data-reserve-cancel="' + esc(item.id)
+    + '" data-reserve-source="' + esc(item.source || 'hongguo')
+    + '" aria-label="取消预约《' + esc(item.title || '剧集') + '》">取消预约</button></div>';
+}
+function reservationsBodyHtml() {
+  if (state.reservationItems == null) return '<p class="muted-note">正在加载…</p>';
+  var items = currentReservations();
+  if (!items.length) {
+    return '<div class="empty-state"><h2>还没有预约的剧</h2><p>未上线的剧在详情页点「立即预约」，上线后会提醒你</p>'
+      + '<button type="button" class="btn-primary" data-nav-go="home">去首页看看</button></div>';
+  }
+  return '<div class="page-head"><span class="page-count">已预约 ' + items.length + ' 部作品</span></div>'
+    + '<div class="wall">' + items.map(reservationCard).join('') + '</div>';
+}
+var libraryReservationsToken = 0;
+function renderLibraryReservations() {
+  var token = ++libraryReservationsToken;
+  api('reservation-list').then(function (data) {
+    if (token !== libraryReservationsToken) return;
+    state.reservationItems = asArray(data && data.items);
+    var next = {};
+    state.reservationItems.forEach(function (item) { next[reservationKey(item.source, item.id)] = true; });
+    state.reserved = next;
+    if (state.route !== 'library' || state.libraryTab !== 'reservations') return;
+    var host = document.getElementById('library-reservations');
+    if (!host) return;
+    host.innerHTML = reservationsBodyHtml();
+    hydrateImages();
+  }).catch(function (error) {
+    if (token !== libraryReservationsToken || state.reservationItems != null) return;
+    var host = document.getElementById('library-reservations');
+    if (host && state.route === 'library' && state.libraryTab === 'reservations') {
+      host.innerHTML = '<div class="empty-state"><h2>预约列表加载失败</h2><p>'
+        + esc(error.message || '网络异常') + '</p></div>';
+    }
+  });
+}
+function cancelReservation(id, source) {
+  api('reservation-remove', { id: String(id), source: source || contentSource }).then(function () {
+    setReserved(id, source, false);
+    state.reservationItems = asArray(state.reservationItems).filter(function (item) {
+      return !(String(item.id) === String(id)
+        && (item.source || 'hongguo') === (source || contentSource));
+    });
+    toast('已取消预约');
+    if (state.route === 'library' && state.libraryTab === 'reservations') renderLibrary();
+  }).catch(function (error) { toast(error.message || '操作失败', true); });
+}
 function renderLibrary() {
   var active = state.libraryTab;
   var data = state.library || { progress: [], bookmarks: [] };
   var histCount = asArray(data.progress).filter(inCurrentSite).length;
   var bmCount = asArray(data.bookmarks).filter(inCurrentSite).length;
+  var reserveCount = state.reservationItems != null ? currentReservations().length
+    : Object.keys(state.reserved).filter(function (k) {
+        return state.reserved[k] && k.indexOf(contentSource + '|') === 0;
+      }).length;
   var tab = function (id, label) {
     return '<button type="button" role="tab" data-library-tab="' + id + '" aria-selected="'
       + (active === id) + '" class="' + (active === id ? 'selected' : '') + '">' + label + '</button>';
@@ -828,11 +893,13 @@ function renderLibrary() {
     + '<div class="library-tools"><div class="segmented" role="tablist" aria-label="我的片单分类">'
     + tab('history', '观看历史 (' + histCount + ')')
     + tab('bookmarks', '收藏 (' + bmCount + ')')
+    + tab('reservations', '预约 (' + reserveCount + ')')
     + tab('downloads', '下载' + (state.downloadTotal ? ' (' + state.downloadTotal + ')' : ''))
     + '</div></div>'
     + '<div id="library-body">' + libraryBodyHtml() + '</div></div>';
   hydrateImages();
   if (state.libraryTab === 'downloads') renderLibraryDownloads();
+  if (state.libraryTab === 'reservations') renderLibraryReservations();
 }
 function paintLibraryBody() {
   var body = document.getElementById('library-body');
@@ -840,6 +907,7 @@ function paintLibraryBody() {
   body.innerHTML = libraryBodyHtml();
   hydrateImages();
   if (state.libraryTab === 'downloads') renderLibraryDownloads();
+  if (state.libraryTab === 'reservations') renderLibraryReservations();
 }
 
 /* ---------- 详情舞台 ---------- */

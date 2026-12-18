@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import type { DownloadTask, RemoteTask, SeriesCard } from '@shared/types';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { DownloadTask, RemoteTask, ReservationItem, SeriesCard } from '@shared/types';
 import { call, errorText } from '../api';
 import Cover from '../components/Cover';
 import { pickCover } from '../titleCover';
@@ -10,7 +10,7 @@ interface Props {
   onOpen: (id: string, fallback: { title: string; cover: string }) => void;
   /** 整页没有顶栏，返回键自己带 */
   onBack: () => void;
-  /** 下载任务：下载页并进「我的」，三个 tab 并排 */
+  /** 下载任务：下载页并进「我的」，与历史/收藏/预约四个 tab 并排 */
   tasks: DownloadTask[];
   remote: RemoteTask[];
   onRefresh: () => void;
@@ -53,13 +53,31 @@ function progressText(item: LibraryItem): string {
   return `第 ${episode} 集 · ${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
+/** 预约状态：后端只存 addedAt/notifiedAt，notifiedAt>0 即已确认上线并提醒过 */
+function reservationStatus(item: ReservationItem): string {
+  return Number(item.notifiedAt) > 0 ? '已上线' : '待上线';
+}
+
+function reservationSub(item: ReservationItem): string {
+  if (Number(item.notifiedAt) > 0) return '已上线，点开即可观看';
+  const addedAt = Number(item.addedAt) || 0;
+  if (!addedAt) return '已预约，上线后自动提醒';
+  const date = new Date(addedAt);
+  return `${date.getMonth() + 1}月${date.getDate()}日预约 · 上线后自动提醒`;
+}
+
 export default function LibraryPage({ source, onOpen, onBack, tasks, remote, onRefresh, onPlayLocal, onPlayRemote, notify }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [bookmarks, setBookmarks] = useState<LibraryItem[]>([]);
   const [history, setHistory] = useState<LibraryItem[]>([]);
   const [siteName, setSiteName] = useState('');
-  const [tab, setTab] = useState<'history' | 'bookmarks' | 'downloads'>('history');
+  const [tab, setTab] = useState<'history' | 'bookmarks' | 'reservations' | 'downloads'>('history');
+  /** 我的预约：账号级（/api/reservations），只显示当前源那一份，和历史/收藏同口径 */
+  const [reservations, setReservations] = useState<ReservationItem[]>([]);
+  const [reserveLoading, setReserveLoading] = useState(true);
+  const [reserveError, setReserveError] = useState('');
+  const [cancelling, setCancelling] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     let alive = true;
@@ -83,10 +101,66 @@ export default function LibraryPage({ source, onOpen, onBack, tasks, remote, onR
     };
   }, [source]);
 
+  // 预约独立拉（不跟片单同步绑一起）：进页面先拉一次给 tab 计数，切到预约 tab 再刷一次拿最新状态
+  const reserveSeq = useRef(0);
+  const loadReservations = useCallback(() => {
+    const seq = ++reserveSeq.current;
+    call<{ items: ReservationItem[] }>('reservation.list')
+      .then((res) => {
+        if (seq !== reserveSeq.current) return; // 切源/连刷时旧响应别盖新结果
+        const rows = (res?.items || []).filter(
+          (item) => item && item.id && (item.source || 'hongguo') === source,
+        );
+        rows.sort((a, b) => (Number(b.addedAt) || 0) - (Number(a.addedAt) || 0));
+        setReservations(rows);
+        setReserveError('');
+      })
+      .catch((issue) => {
+        if (seq === reserveSeq.current) setReserveError(errorText(issue));
+      })
+      .finally(() => {
+        if (seq === reserveSeq.current) setReserveLoading(false);
+      });
+  }, [source]);
+
+  useEffect(() => {
+    setReserveLoading(true);
+    loadReservations();
+  }, [loadReservations]);
+
+  useEffect(() => {
+    if (tab === 'reservations') loadReservations();
+  }, [tab, loadReservations]);
+
+  const cancelReservation = async (item: ReservationItem) => {
+    const key = `${item.source || 'hongguo'}|${item.id}`;
+    if (cancelling.has(key)) return;
+    setCancelling((current) => new Set(current).add(key));
+    try {
+      const res = await call<{ ok: boolean }>('reservation.remove', {
+        id: item.id,
+        source: item.source || source,
+      });
+      if (res && res.ok === false) throw new Error('请先登录');
+      setReservations((current) =>
+        current.filter((row) => `${row.source || 'hongguo'}|${row.id}` !== key),
+      );
+      notify('已取消预约');
+    } catch (issue) {
+      notify(`取消预约失败：${errorText(issue)}`, 'error');
+    } finally {
+      setCancelling((current) => {
+        const next = new Set(current);
+        next.delete(key);
+        return next;
+      });
+    }
+  };
+
   const items = tab === 'history' ? history : bookmarks;
   const stats = useMemo(
-    () => ({ history: history.length, bookmarks: bookmarks.length }),
-    [history.length, bookmarks.length],
+    () => ({ history: history.length, bookmarks: bookmarks.length, reservations: reservations.length }),
+    [history.length, bookmarks.length, reservations.length],
   );
 
   return (
@@ -112,12 +186,80 @@ export default function LibraryPage({ source, onOpen, onBack, tasks, remote, onR
         <button type="button" className={tab === 'bookmarks' ? 'active' : ''} onClick={() => setTab('bookmarks')}>
           收藏 ({stats.bookmarks})
         </button>
+        <button type="button" className={tab === 'reservations' ? 'active' : ''} onClick={() => setTab('reservations')}>
+          我的预约 ({stats.reservations})
+        </button>
         <button type="button" className={tab === 'downloads' ? 'active' : ''} onClick={() => setTab('downloads')}>
           下载 ({tasks.length + remote.length})
         </button>
       </div>
 
-      {tab === 'downloads' ? (
+      {tab === 'reservations' ? (
+        reserveLoading && reservations.length === 0 ? (
+          <div className="grid">
+            {Array.from({ length: 10 }).map((_, index) => (
+              <div key={index} className="tile-skeleton" />
+            ))}
+          </div>
+        ) : reserveError && reservations.length === 0 ? (
+          <div className="empty-block">
+            <h3>预约加载失败</h3>
+            <p>{reserveError}</p>
+          </div>
+        ) : reservations.length === 0 ? (
+          <div className="empty-block">
+            <h3>还没有预约</h3>
+            <p>在待播剧详情页点「立即预约」，上线后会自动提醒你，预约的剧会出现在这里。</p>
+          </div>
+        ) : (
+          <div className="grid">
+            {reservations.map((item) => {
+              const title = item.title || '剧集';
+              const cover = pickCover(item.cover || '', title, item.id);
+              const key = `${item.source || 'hongguo'}|${item.id}`;
+              const busy = cancelling.has(key);
+              const open = () => onOpen(item.id, { title, cover });
+              return (
+                <div key={key} className="tile tile-task tile-reservation">
+                  <div
+                    className="tile-art"
+                    role="button"
+                    tabIndex={0}
+                    title={title}
+                    onClick={open}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        open();
+                      }
+                    }}
+                  >
+                    <Cover src={cover} alt={title} />
+                    <span className="tile-badge">{reservationStatus(item)}</span>
+                    <span className="tile-play">
+                      <svg viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M8 5.5v13l11-6.5z" />
+                      </svg>
+                    </span>
+                  </div>
+                  <p className="tile-title" onClick={open} title={title}>
+                    {title}
+                  </p>
+                  <p className="tile-sub">{reservationSub(item)}</p>
+                  <button
+                    type="button"
+                    className="ghost tiny danger tile-cancel"
+                    disabled={busy}
+                    onClick={() => void cancelReservation(item)}
+                  >
+                    {busy ? '取消中…' : '取消预约'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : tab === 'downloads' ? (
         <DownloadsPage
           tasks={tasks}
           remote={remote}

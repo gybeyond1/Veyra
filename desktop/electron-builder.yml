@@ -22,11 +22,11 @@ files:
   # 将来若新增真正运行时 require 的生产依赖，必须先删掉这一行。
   - '!node_modules/**/*'
 
-# 解析/下载/合并直接复用仓库 server/ 里的实现，随包放进 resources/server。
+# 解析/下载/合并复用 desktop/server/ 里的实现（后端已换 Go，桌面本地模块在此独立维护），随包放进 resources/server。
 # 只带桌面实际 require 的闭包（server-modules.ts 入口 4 个 + 它们互相 require 的 4 个）；
 # 新增复用文件时记得同步这里，否则打包版运行时才报找不到模块。
 extraResources:
-  - from: ../server
+  - from: server
     to: server
     filter:
       - 'hongguo-app.js'

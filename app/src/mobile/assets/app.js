@@ -142,6 +142,8 @@ const state = {
   detailProgress: null,
   /* 账号级预约：source|id -> true，详情页「立即预约」按钮状态 */
   reserved: {},
+  /* 我的预约列表缓存（null=还没拉过）；进分段时先画缓存再刷新 */
+  reservationItems: null,
   /* 详情→详情（制作方作品、相关作品）的返回栈：返回先退栈回到上一部剧 */
   detailStack: [], detailProducer: null, epGroup: 0, epPickerOpen: false,
   /* 当前私密源自己的分类（源站给的，与 WebUI 的二级 tab 同一份） */
@@ -1467,6 +1469,9 @@ function libraryBodyHtml() {
   if (state.libraryTab === 'downloads') {
     return '<div id="library-downloads"><p class="page-loading">正在加载…</p></div>';
   }
+  if (state.libraryTab === 'reservations') {
+    return `<div id="library-reservations">${reservationsBodyHtml()}</div>`;
+  }
   const history = state.libraryTab === 'history';
   return `<p class="library-count">${history ? `最近观看的 ${progress.length} 部作品` : `已收藏 ${bookmarks.length} 部作品`}</p>
     ${history
@@ -1483,19 +1488,73 @@ function historyCard(item) {
       <strong>${esc(item.title || '影片')}</strong><span class="progress"><i style="width:${percentage}%"></i></span><span class="history-hint">${completed ? '打开详情选择剧集' : `已看 ${Math.floor(item.position / 60000)} 分钟`}</span></span></button>`;
 }
 
+/* 我的预约：账号级预约列表，只看当前源（与历史/收藏一样不串源）。
+   状态看后端 notifiedAt：上线检测命中后写时间戳 → 已上线；还没命中 → 待上线。 */
+function currentReservations() {
+  return asArray(state.reservationItems).filter(item => (item.source || 'hongguo') === contentSource);
+}
+function reservationCard(item) {
+  const online = Number(item.notifiedAt) > 0;
+  const card = itemCard({ ...item, upcoming: !online, episodeLabel: online ? '已上线' : '' });
+  return `<div class="lib-reserve-wrap">${card}<button type="button" class="lib-reserve-cancel" data-reserve-cancel="${esc(item.id)}" data-reserve-source="${esc(item.source || 'hongguo')}" aria-label="取消预约《${esc(item.title || '剧集')}》">取消预约</button></div>`;
+}
+function reservationsBodyHtml() {
+  if (state.reservationItems == null) return '<p class="page-loading">正在加载…</p>';
+  const items = currentReservations();
+  if (!items.length) return '<div class="empty-state">还没有预约的剧，未上线的剧在详情页点「立即预约」，上线后会提醒你</div>';
+  return `<p class="library-count">已预约 ${items.length} 部作品</p><div class="search-grid library-bookmark-grid">${items.map(reservationCard).join('')}</div>`;
+}
+let libraryReservationsToken = 0;
+async function renderLibraryReservations() {
+  const token = ++libraryReservationsToken;
+  try {
+    const data = await api('reservation-list');
+    if (token !== libraryReservationsToken) return;
+    state.reservationItems = asArray(data?.items);
+    const next = {};
+    for (const item of state.reservationItems) next[reservationKey(item.source, item.id)] = true;
+    state.reserved = next;
+  } catch (error) {
+    if (token !== libraryReservationsToken) return;
+    if (state.reservationItems == null) {
+      const host = document.getElementById('library-reservations');
+      if (host && state.route === 'library' && state.libraryTab === 'reservations') {
+        host.innerHTML = `<div class="empty-state">预约列表加载失败：${esc(error.message || '网络异常')}</div>`;
+      }
+      return;
+    }
+  }
+  if (state.route !== 'library' || state.libraryTab !== 'reservations') return;
+  const host = document.getElementById('library-reservations');
+  if (!host) return;
+  host.innerHTML = reservationsBodyHtml();
+  hydrateImages();
+}
+function cancelReservation(id, source) {
+  api('reservation-remove', { id: String(id), source: source || contentSource })
+    .then(() => {
+      setReserved(id, source, false);
+      state.reservationItems = asArray(state.reservationItems)
+        .filter(item => !(String(item.id) === String(id) && (item.source || 'hongguo') === (source || contentSource)));
+      toast('已取消预约');
+      if (state.route === 'library' && state.libraryTab === 'reservations') paintLibraryBody();
+    })
+    .catch(error => toast(error.message || '操作失败', true));
+}
+
 function libraryTabsHtml() {
   const active = state.libraryTab;
   const tab = (id, label) => `<button type="button" role="tab" data-library-tab="${id}" aria-selected="${active === id}" class="${active === id ? 'selected' : ''}">${label}</button>`;
-  return `<div class="segmented library-tabs" role="tablist" aria-label="我的片单分类">${tab('history', '观看历史')}${tab('bookmarks', '我的收藏')}${tab('downloads', '我的下载')}</div>`;
+  return `<div class="segmented library-tabs" role="tablist" aria-label="我的片单分类">${tab('history', '观看历史')}${tab('bookmarks', '我的收藏')}${tab('reservations', '我的预约')}${tab('downloads', '我的下载')}</div>`;
 }
 
 function renderLibrary() {
   content.innerHTML = `<div class="library-page"><div class="my-heading"><h1>我的</h1></div>
-    ${state.account.loggedIn ? '' : `<button type="button" class="my-account" data-account-action="1">点击头像登录，同步收藏和观看历史 ${icon('arrow')}</button>`}
     ${libraryTabsHtml()}
     <div id="library-body">${libraryBodyHtml()}</div></div>`;
   hydrateImages();
   if (state.libraryTab === 'downloads' && !swipePrefetchBusy) renderLibraryDownloads();
+  if (state.libraryTab === 'reservations' && !swipePrefetchBusy) renderLibraryReservations();
 }
 
 /* 切子项只换下半身：tab 栏和它那枚玻璃透镜原地不动。
@@ -1506,6 +1565,7 @@ function paintLibraryBody() {
   body.innerHTML = libraryBodyHtml();
   hydrateImages();
   if (state.libraryTab === 'downloads') renderLibraryDownloads();
+  if (state.libraryTab === 'reservations') renderLibraryReservations();
 }
 
 function syncLibraryTabs() {
@@ -4742,6 +4802,7 @@ async function goLibrary(tab = 'history', keepScroll = false, toTop = false) {
       // DOM 已落位，只补图片；但下载页的任务进度要实时，交给它自己刷列表
       try { hydrateImages(); } catch (ignore) { }
       if (state.libraryTab === 'downloads') renderLibraryDownloads();
+      if (state.libraryTab === 'reservations') renderLibraryReservations();
     } else renderLibrary();
   }
   catch (error) { if (token === routeToken) renderError(error, 'library'); }
@@ -5360,7 +5421,7 @@ const DOCK_ORDER = ['home', 'adult', 'ai', 'library'];
  */
 const PRIVATE_DOCK_ORDER = ['home', 'library'];
 function dockOrder() { return privateMode() ? PRIVATE_DOCK_ORDER : DOCK_ORDER; }
-const LIBRARY_TABS = ['history', 'bookmarks', 'downloads'];
+const LIBRARY_TABS = ['history', 'bookmarks', 'reservations', 'downloads'];
 const SWIPE_MIN_PX = 40;        // 快速甩动的最短位移
 const SWIPE_MIN_RATIO = 0.22;   // 或拖过屏宽 22%
 const SWIPE_MAX_MS = 900;
@@ -5584,11 +5645,16 @@ async function swipePrefetchAll(force = false) {
   }
   // “我的”三个子页都备一份：数据本来就在 state.library 里，纯本地渲染、不额外耗流量，
   // 这样左右切历史/收藏时落下就有真内容，不会再先闪一帧骨架。
-  const libraryJobs = ['history', 'bookmarks', 'downloads'].map((tab, index) => [
+  const libraryJobs = ['history', 'bookmarks', 'reservations', 'downloads'].map((tab, index) => [
     'library:' + tab,
     async () => {
       if (index === 0) return { library: await withTimeout(api('library'), 8000).catch(() => null) || state.library };
       if (index === 1) return { library: state.library };
+      if (tab === 'reservations') {
+        // 预约列表预取时就拉回来，滑过去直接是真列表（拉失败保留旧缓存）
+        const data = await withTimeout(api('reservation-list'), 4000).catch(() => null);
+        return { library: state.library, reservations: data ? asArray(data.items) : state.reservationItems };
+      }
       // downloads：预取时就把真实列表拉回来，克隆里才有真内容（否则滑到下载是骨架 → 提交时整套重渲染闪一下）
       let phone = [];
       try { phone = asArray(await withTimeout(api('download-list'), 4000)); } catch (ignore) { phone = []; }
@@ -5601,6 +5667,7 @@ async function swipePrefetchAll(force = false) {
     },
     (data) => {
       state.library = data.library; state.libraryTab = tab; state.libraryQuery = ''; state.query = '';
+      if (tab === 'reservations') state.reservationItems = data.reservations;
       if (tab !== 'downloads') { renderLibrary(); return; }
       // 下载页：先按正常布局搭出壳，再同步填进真实列表（克隆前就填好，免得克隆里是「正在加载…」）
       renderLibrary();
@@ -5707,7 +5774,7 @@ function swipeBuildSkeleton(key) {
   if (String(key).indexOf('library:') === 0) {
     const cards = Array.from({ length: 4 }, () => '<div class="skeleton sk-card"></div>').join('');
     wrap.innerHTML = '<div class="library-page swipe-skel" role="status" aria-label="正在加载内容"><div class="my-heading"><h1>我的</h1></div>'
-      + '<div class="segmented library-tabs skeleton-tabs" role="tablist"><span class="skeleton skeleton-pill"></span><span class="skeleton skeleton-pill"></span><span class="skeleton skeleton-pill"></span></div>'
+      + '<div class="segmented library-tabs skeleton-tabs" role="tablist"><span class="skeleton skeleton-pill"></span><span class="skeleton skeleton-pill"></span><span class="skeleton skeleton-pill"></span><span class="skeleton skeleton-pill"></span></div>'
       + '<p class="library-count"><span class="skeleton sk-sm"></span></p>'
       + `<div class="sk-list">${cards}</div></div>`;
   } else {
@@ -5773,6 +5840,7 @@ function swipeResolve(delta) {
                 if (on) b.setAttribute('aria-selected', 'true'); else b.removeAttribute('aria-selected');
               }
               if (next === 'downloads') { try { renderLibraryDownloads(); } catch (ignore) { } }
+              if (next === 'reservations') { try { renderLibraryReservations(); } catch (ignore) { } }
               try { hydrateImages(); } catch (ignore) { }
             }
             scroll.scrollTop = keepTop;
@@ -6693,10 +6761,12 @@ function showMergeInProgress(id) {
   }
   const nav = event.target.closest('[data-nav]');
   if (nav) { tapDock(nav); return; }
+  const reserveCancel = event.target.closest('[data-reserve-cancel]');
+  if (reserveCancel) { cancelReservation(reserveCancel.dataset.reserveCancel, reserveCancel.dataset.reserveSource); return; }
   const libraryTab = event.target.closest('[data-library-tab]');
   if (libraryTab) {
     const nextTab = libraryTab.dataset.libraryTab;
-    const LIB_TAB_ORDER = ['history', 'bookmarks', 'downloads'];
+    const LIB_TAB_ORDER = ['history', 'bookmarks', 'reservations', 'downloads'];
     const delta = LIB_TAB_ORDER.indexOf(nextTab) - LIB_TAB_ORDER.indexOf(state.libraryTab);
     /* 相邻子项：走局部横滑轨道（页头钉住、气泡滑、只滑海报区）；否则回退普通渲染。 */
     if (clickSubSwitch(delta)) return;

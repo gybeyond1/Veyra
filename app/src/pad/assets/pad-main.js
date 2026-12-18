@@ -1175,6 +1175,10 @@ function handlePageClick(event) {
     });
     return;
   }
+  if ((el = closestData(event, '[data-reserve-cancel]'))) {
+    cancelReservation(el.dataset.reserveCancel, el.dataset.reserveSource);
+    return;
+  }
   if ((el = closestData(event, '[data-library-tab]'))) {
     state.libraryTab = el.dataset.libraryTab;
     renderLibrary();

@@ -1267,6 +1267,17 @@ input::placeholder {
   border-color: rgba(232, 122, 122, 0.6);
   color: #e87a7a;
 }
+/* 「我的预约」卡片：标题可点进详情，取消按钮常驻可见（不藏 hover 里） */
+.tile-reservation .tile-title {
+  cursor: pointer;
+}
+.tile-cancel {
+  align-self: flex-start;
+}
+/* 状态角标（待上线/已上线）悬停时也留着，不跟下载卡一样让位给操作条 */
+.tile.tile-task.tile-reservation:hover .tile-badge {
+  opacity: 1;
+}
 /* 右上角的「···」：常驻提示，hover 后让位给操作条 */
 .tile-more {
   position: absolute;
