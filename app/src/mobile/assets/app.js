@@ -2372,7 +2372,8 @@ function refreshSettingsSummaries(root = document) {
   loadRemoteServers(true).catch(() => {});   // 摘要要显示「已配置几台」
   api('get-link-route', {}).then(route => {
     const el = root.querySelector('[data-route-summary]');
-    if (el) el.textContent = route.priority === 2 ? '后端优先 · 拿不到再走本地' : '本地优先 · 关掉后端也能播';
+    if (el) el.textContent = (route.priority === 2 ? '后端优先 · 拿不到再走本地' : '本地优先 · 关掉后端也能播')
+      + ' · 画质' + qualityLabel(route.quality);
   }).catch(() => {});
 }
 function renderSettings() {
@@ -2900,12 +2901,26 @@ function diagRowHtml(item) {
     <small class="diag-detail">${esc(item.detail || '')}</small></div>`;
 }
 
+const QUALITY_OPTIONS = [[0, '自动'], [1080, '1080p'], [720, '720p'], [480, '480p'], [360, '360p']];
+function qualityLabel(value) {
+  const found = QUALITY_OPTIONS.find(([v]) => v === Number(value || 0));
+  return found ? found[1] : '自动';
+}
+function qualityRowHtml(route) {
+  const current = Number(route.quality || 0);
+  return `<div class="diag-quality">
+    <span class="ap-row-title">画质<span class="diag-mode-sub">只针对红果，选了全局该画质；没有该档时就近取低一档</span></span>
+    <div class="quality-chips" role="radiogroup" aria-label="画质">
+      ${QUALITY_OPTIONS.map(([value, label]) => `<button type="button" class="quality-chip${value === current ? ' active' : ''}" data-quality="${value}" role="radio" aria-checked="${value === current}">${label}</button>`).join('')}
+    </div>
+  </div>`;
+}
 function currentDiagRoute() {
   if (diagRoute) return diagRoute;
   if (diagData && typeof diagData.priority === 'number') {
-    return { priority: diagData.priority, layout: diagData.layout || 2, shape: diagData.shape || 1, detailSign: diagData.detailSign || 1 };
+    return { priority: diagData.priority, layout: diagData.layout || 2, shape: diagData.shape || 1, detailSign: diagData.detailSign || 1, quality: diagData.quality || 0 };
   }
-  return { priority: 1, layout: 2, shape: 1, detailSign: 1 };
+  return { priority: 1, layout: 2, shape: 1, detailSign: 1, quality: 0 };
 }
 
 function diagRouteHtml() {
@@ -2916,6 +2931,7 @@ function diagRouteHtml() {
       <span class="ap-row-title">本地优先<span class="diag-mode-sub">${localFirst ? '关掉后端也能播' : '先问后端，拿不到再走本地'}</span></span>
       <button type="button" class="ap-switch" data-route-toggle role="switch" aria-pressed="${localFirst}" aria-label="本地优先"><i></i></button>
     </div>
+    ${qualityRowHtml(route)}
   </div>`;
 }
 
@@ -2955,6 +2971,7 @@ function renderDiagPop() {
       <span class="ap-row-title">本地优先<span class="diag-mode-sub">${localFirst ? '关掉后端也能播' : '先问后端，拿不到再走本地'}</span></span>
       <button type="button" class="ap-switch" data-route-toggle role="switch" aria-pressed="${localFirst}" aria-label="本地优先"><i></i></button>
     </div>
+    ${qualityRowHtml(route)}
   </div>`;
 }
 
@@ -2966,6 +2983,11 @@ function ensureDiagPop() {
   diagPop.addEventListener('click', event => {
     if (event.target === diagPop || event.target.closest('[data-diag-close]')) { closeDiagPop(); return; }
     if (event.target.closest('[data-diag-run]')) runDiagnose();
+    const qualityBtn = event.target.closest('[data-quality]');
+    if (qualityBtn) {
+      setDiagRoute({ quality: Number(qualityBtn.dataset.quality) || 0 });
+      return;
+    }
     const toggle = event.target.closest('[data-route-toggle]');
     if (toggle) {
       const localFirst = toggle.getAttribute('aria-pressed') !== 'true';
@@ -2995,7 +3017,8 @@ async function setDiagRoute(patch) {
   renderDiagPop();
   try {
     await api('set-link-route', patch);
-    toast(patch.priority === 2 ? '已切换：后端优先' : '已切换：本地优先');
+    toast('quality' in patch ? '画质已切换：' + qualityLabel(patch.quality)
+      : patch.priority === 2 ? '已切换：后端优先' : '已切换：本地优先');
   } catch (error) {
     diagRoute = null;
     toast(error.message || '切换失败', true);
@@ -3018,7 +3041,7 @@ async function runDiagnose() {
   try {
     diagData = await api('link-diagnose', {});
     if (diagData && typeof diagData.priority === 'number') {
-      diagRoute = { priority: diagData.priority, layout: diagData.layout || 2, shape: diagData.shape || 1 };
+      diagRoute = { priority: diagData.priority, layout: diagData.layout || 2, shape: diagData.shape || 1, quality: diagData.quality || 0 };
     }
   } catch (error) {
     diagData = { items: [{ group: 'local', name: '检测请求失败', ok: false, ms: 0, detail: error.message }] };

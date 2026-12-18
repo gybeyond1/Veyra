@@ -1689,7 +1689,7 @@ final class BingePlayerBox: ObservableObject {
         // 与主播放器同口径：等 readyToPlay 再 seek+play()，就绪前不起播，
         // 避免缓冲期时钟空走、画面后到与进度错位；绝不直接设 rate。
         player.automaticallyWaitsToMinimizeStalling = true
-        let item = AVPlayerItem(asset: AVURLAsset(url: url))
+        let item = AVPlayerItem(asset: HongguoStreamLoader.makeAsset(url: url))
         player.replaceCurrentItem(with: item)
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
@@ -1797,7 +1797,7 @@ final class PrivateIntroBox: ObservableObject {
     func play(url: URL) {
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
-        let item = AVPlayerItem(asset: AVURLAsset(url: url))
+        let item = AVPlayerItem(asset: HongguoStreamLoader.makeAsset(url: url))
         player.replaceCurrentItem(with: item)
         player.isMuted = false
         player.volume = 1

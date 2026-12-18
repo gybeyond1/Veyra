@@ -32,6 +32,31 @@ const QUALITY = {
   1920: 1080, 1280: 720, 1024: 576, 854: 480, 640: 360,
 };
 
+
+/* 画质选档（设置「红果取址方式」里选，全局生效，只针对红果）：
+   auto=最高档（旧行为）；指定档位取不高于所选的最高档，没有则最低档。
+   档位按 definition 数字认，认不出按短边（竖屏 1080x1920 是 1080 档）。 */
+function normalizeQuality(value) {
+  const q = String(value == null ? 'auto' : value).toLowerCase().replace(/p$/, '');
+  return ['360', '480', '720', '1080'].includes(q) ? q : 'auto';
+}
+function effectiveDefinition(meta, row) {
+  const def = String((meta && meta.definition) || (row && (row.definition || row.quality)) || '');
+  const digits = def.replace(/[^0-9]/g, '');
+  const n = digits ? parseInt(digits, 10) : 0;
+  if (n >= 144 && n <= 2160) return n;
+  const w = Number(meta && meta.vwidth) || 0;
+  const h = Number(meta && meta.vheight) || 0;
+  if (w > 0 && h > 0) return Math.min(w, h);
+  return Math.max(w, h);
+}
+function betterForTarget(eff, score, bestEff, bestScore, target) {
+  if (bestEff <= 0) return true;
+  if ((eff <= target) !== (bestEff <= target)) return eff <= target;
+  if (eff !== bestEff) return eff <= target ? eff > bestEff : eff < bestEff;
+  return score > bestScore;
+}
+
 function qualityNumber(value) {
   const m = /2160|1440|1080|720|576|540|480|360/.exec(String(value || ''));
   if (m) return parseInt(m[0], 10);
@@ -299,7 +324,7 @@ async function videoDetail(seriesId) {
 }
 
 /** 单集取流：签名调用 video_model/v1，选最高清晰度档（对齐 python 参照，无上限）。 */
-async function videoModel(vid) {
+async function videoModel(vid, quality) {
   const json = await signedPost('/novel/player/video_model/v1/', {
     video_id: String(vid),
     content_type: 1,
@@ -344,15 +369,26 @@ async function videoModel(vid) {
       let q = h > 0 ? h * 10 : (w > 0 ? w * 10 : qualityNumber(meta.definition || ''));
       const codec = String(meta.codec_type || '').toLowerCase();
       if (codec === 'h264' || codec === 'avc1') q += 1;
-      return { ...r, q };
+      return { ...r, q, eff: effectiveDefinition(meta, r.o) };
     })
     .filter(r => r.urls.length > 0
-      && !/bytevc2|bvc2/i.test(String(r.meta.codec_type || ''))
-      && !/bytevc2/i.test(String(r.o.gear_des_key || '')))
+      && !/bytevc2|bvc2|h266|vvc/i.test(String(r.meta.codec_type || ''))
+      && !/bytevc2|h266/i.test(String(r.o.gear_des_key || '')))
     .sort((a, b) => b.q - a.q);
   if (rows.length === 0) throw new Error('没有可用清晰度');
-  // 对齐 python 参照实现：直接取最高分档（分数=height*10，h264 +1）
-  const selected = rows[0];
+  // auto：直接取最高分档（分数=height*10，h264 +1，与旧行为一致）；
+  // 指定档位：不高于所选的最高档，没有则最低档。
+  const target = parseInt(normalizeQuality(quality), 10) || 0;
+  let selected = rows[0];
+  if (target > 0) {
+    let bestEff = -1, bestScore = -1;
+    for (const r of rows) {
+      if (r.eff <= 0) continue;
+      if (betterForTarget(r.eff, r.q, bestEff, bestScore, target)) {
+        bestEff = r.eff; bestScore = r.q; selected = r;
+      }
+    }
+  }
   let key = '';
   const spade = selected.o.encrypt_info && selected.o.encrypt_info.spade_a;
   const encrypted = (selected.o.encrypt_info && selected.o.encrypt_info.encrypt) === true
@@ -609,7 +645,8 @@ async function videoModelByEpisode(episodeId, opts) {
   }
   let json;
   try {
-    json = await fetchJson(`/play?episode=${encodeURIComponent(String(episodeId))}${album ? '&album=1' : ''}`);
+    const quality = normalizeQuality(opts && opts.quality);
+    json = await fetchJson(`/play?episode=${encodeURIComponent(String(episodeId))}${album ? '&album=1' : ''}${quality !== 'auto' ? '&quality=' + quality : ''}`);
   } catch (e) {
     noteEmpty(kind, e.message);
     throw e;
@@ -628,4 +665,4 @@ async function videoModelByEpisode(episodeId, opts) {
   };
 }
 
-module.exports = { videoDetail, seriesInfo, albumInfo, markAlbumVids, isAlbumVid, videoModel, deriveKey, searchSeries, appSearch, fetchWebUrl, registerDevice, currentDevice, buildQuery, goEscape, signedPost, episodeIds, videoModelByEpisode, resetEmptyStreak };
+module.exports = { videoDetail, seriesInfo, albumInfo, markAlbumVids, isAlbumVid, videoModel, deriveKey, searchSeries, appSearch, fetchWebUrl, registerDevice, currentDevice, buildQuery, goEscape, signedPost, episodeIds, videoModelByEpisode, resetEmptyStreak, normalizeQuality, effectiveDefinition, betterForTarget };

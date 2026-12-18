@@ -154,7 +154,7 @@ func serialHGFetch(episodeID string, album bool) (map[string]any, error) {
 		}
 	}
 	hgLastFetchAt = time.Now()
-	got, err := fetchFromHGFetch(episodeID, album)
+	got, err := fetchFromHGFetch(episodeID, album, "auto") // 下载任务不带画质，保持最高档
 	if err == nil && asString(got["url"]) == "" {
 		err = fmt.Errorf("取流结果为空")
 	}

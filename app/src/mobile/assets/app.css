@@ -778,7 +778,12 @@ html[data-glass=off] #app.binge #binge-fab{
 }
 .ap-sec:first-child{margin-top:0}
 .ap-row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:30px}
-.ap-row-title{font-size:14px;font-weight:600;color:var(--text)}.diag-mode-row{padding:14px 0}.diag-mode-row .ap-row-title{display:flex;flex-direction:column;gap:3px}.diag-mode-sub{font-size:11px;font-weight:500;color:var(--muted)}
+.ap-row-title{font-size:14px;font-weight:600;color:var(--text)}.diag-mode-row{padding:14px 0}
+.diag-quality{padding:2px 0 14px}
+.diag-quality .ap-row-title{display:flex;flex-direction:column;gap:3px;margin-bottom:10px}
+.quality-chips{display:flex;flex-wrap:wrap;gap:8px}
+.quality-chip{min-height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--line,rgba(127,127,127,.35));background:transparent;color:var(--text);font-size:13.5px;cursor:pointer}
+.quality-chip.active{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}.diag-mode-row .ap-row-title{display:flex;flex-direction:column;gap:3px}.diag-mode-sub{font-size:11px;font-weight:500;color:var(--muted)}
 .ap-label{display:block;font-size:13px;font-weight:600;color:var(--text);margin:2px 0 10px}
 .ap-seg-gap{height:8px}
 .ap-panel .ap-seg{padding:4px;gap:6px;border-radius:calc(12px * var(--corner-scale,1))}

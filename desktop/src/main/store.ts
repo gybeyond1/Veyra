@@ -21,6 +21,8 @@ export const defaultSettings: AppSettings = {
   lastAccount: '',
   // 红果取址：本地 v5 签名优先，关掉后端也能播（旧配置缺这项时按下述逻辑补 true）
   playbackLocal: true,
+  // 红果画质：默认自动最高档
+  playbackQuality: 'auto',
 };
 
 let cachedSettings: AppSettings | null = null;
@@ -39,11 +41,18 @@ export function readSettings(): AppSettings {
   cachedSettings.proxyMode = mode === 1 || mode === 2 ? mode : 3;
   // 旧版本没有 playbackLocal：默认本地优先。只有显式写 false 才走后端。
   cachedSettings.playbackLocal = (stored as Record<string, unknown>).playbackLocal !== false;
+  // 旧版本没有 playbackQuality / 值非法：按自动最高档
+  const quality = String(cachedSettings.playbackQuality || 'auto');
+  cachedSettings.playbackQuality = (['360', '480', '720', '1080'].includes(quality)
+    ? quality : 'auto') as AppSettings['playbackQuality'];
   return cachedSettings;
 }
 
 export function writeSettings(patch: Partial<AppSettings>): AppSettings {
   const next = { ...readSettings(), ...patch };
+  const quality = String(next.playbackQuality || 'auto');
+  next.playbackQuality = (['360', '480', '720', '1080'].includes(quality)
+    ? quality : 'auto') as AppSettings['playbackQuality'];
   cachedSettings = next;
   ensureDir(userDataDir);
   try {

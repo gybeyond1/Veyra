@@ -86,7 +86,7 @@ final class LinkDiagnostics {
         } else {
             String root = base.trim().replaceAll("/+$", "");
             items.put(probeHealth(root));
-            items.put(probePlayDirect(root, sample));
+            items.put(probePlayDirect(context, root, sample));
         }
 
         JSONObject result = new JSONObject();
@@ -98,6 +98,7 @@ final class LinkDiagnostics {
             result.put("layout", PlaybackRoute.layout(context));
             result.put("shape", PlaybackRoute.shape(context));
             result.put("detailSign", PlaybackRoute.detailSign(context));
+            result.put("quality", PlaybackRoute.quality(context));
             result.put("at", System.currentTimeMillis());
         } catch (Throwable ignored) {
             // JSONObject.put 只有 key 为空才会抛，这里的 key 全是常量
@@ -123,8 +124,9 @@ final class LinkDiagnostics {
     }
 
     /** 后端能不能替这台设备取到播放地址。 */
-    private static JSONObject probePlayDirect(String root, String vid) {
-        String endpoint = root + "/api/hongguo/play-direct?vid=" + vid;
+    private static JSONObject probePlayDirect(Context context, String root, String vid) {
+        String endpoint = root + "/api/hongguo/play-direct?vid=" + vid
+                + "&quality=" + PlaybackRoute.qualityParam(context);
         long started = System.currentTimeMillis();
         try {
             Request request = new Request.Builder()

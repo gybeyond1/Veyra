@@ -1596,7 +1596,8 @@ public final class MainActivity extends Activity {
                     .put("priority", PlaybackRoute.priority(this))
                     .put("layout", PlaybackRoute.layout(this))
                     .put("shape", PlaybackRoute.shape(this))
-                    .put("detailSign", PlaybackRoute.detailSign(this));
+                    .put("detailSign", PlaybackRoute.detailSign(this))
+                    .put("quality", PlaybackRoute.quality(this));
         }
         if ("set-link-route".equals(action)) {
             // 切换后立即生效：布局同步进签名器，下一次取址就按新策略走
@@ -1612,6 +1613,9 @@ public final class MainActivity extends Activity {
             if (args.has("detailSign")) {
                 PlaybackRoute.setDetailSign(this,
                         args.optInt("detailSign", HongguoAppApi.DETAIL_SIGN_ON));
+            }
+            if (args.has("quality")) {
+                PlaybackRoute.setQuality(this, args.optInt("quality", 0));
             }
             return true;
         }

@@ -986,6 +986,15 @@ document.addEventListener('click', function (event) {
     }).catch(function (e) { toast(e.message, true); });
     return;
   }
+  if ((el = closestData(event, '[data-link-quality]'))) {
+    var quality = Number(el.getAttribute('data-link-quality')) || 0;
+    paintQualityChips(quality);
+    api('set-link-route', { quality: quality }).then(function () {
+      var found = QUALITY_OPTIONS.filter(function (o) { return o[0] === quality; })[0];
+      toast('画质已切换：' + (found ? found[1] : '自动'));
+    }).catch(function (e) { toast(e.message, true); });
+    return;
+  }
   if (closestData(event, '[data-link-diag]')) { runLinkDiagnose(); return; }
   if (closestData(event, '[data-proxy-save]')) {
     var value = document.getElementById('proxy-value').value.trim();

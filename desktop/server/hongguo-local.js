@@ -29,6 +29,31 @@ const DETAIL_UA = 'com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/
 const VERSION_NAME = '7.4.5.32';
 const MODEL_LEVEL = 4;
 
+
+/* 画质选档（设置「红果取址方式」里选，全局生效，只针对红果）：
+   auto=最高档（旧行为）；指定档位取不高于所选的最高档，没有则最低档。
+   档位按 definition 数字认，认不出按短边（竖屏 1080x1920 是 1080 档）。 */
+function normalizeQuality(value) {
+  const q = String(value == null ? 'auto' : value).toLowerCase().replace(/p$/, '');
+  return ['360', '480', '720', '1080'].includes(q) ? q : 'auto';
+}
+function effectiveDefinition(meta, row) {
+  const def = String((meta && meta.definition) || (row && (row.definition || row.quality)) || '');
+  const digits = def.replace(/[^0-9]/g, '');
+  const n = digits ? parseInt(digits, 10) : 0;
+  if (n >= 144 && n <= 2160) return n;
+  const w = Number(meta && meta.vwidth) || 0;
+  const h = Number(meta && meta.vheight) || 0;
+  if (w > 0 && h > 0) return Math.min(w, h);
+  return Math.max(w, h);
+}
+function betterForTarget(eff, score, bestEff, bestScore, target) {
+  if (bestEff <= 0) return true;
+  if ((eff <= target) !== (bestEff <= target)) return eff <= target;
+  if (eff !== bestEff) return eff <= target ? eff > bestEff : eff < bestEff;
+  return score > bestScore;
+}
+
 let deriveKeyFn = null;
 function setDeriveKey(fn) { deriveKeyFn = fn; }
 
@@ -163,7 +188,7 @@ function firstUrl(row) {
 }
 
 /** 解析 multi_video_model 响应 → { url, key, quality } 或 null。 */
-function parsePlay(text, vid) {
+function parsePlay(text, vid, qualityOpt) {
   if (!text || !text.trim()) return null;
   let json;
   try { json = parseJsonPreservingIds(text); } catch (e) { return null; }
@@ -198,16 +223,30 @@ function parsePlay(text, vid) {
   if (Array.isArray(list0)) rows = list0.filter(r => r && typeof r === 'object');
   else if (list0 && typeof list0 === 'object') rows = Object.values(list0).filter(r => r && typeof r === 'object');
   if (!rows.length) return null;
-  let best = null, bestScore = -1;
+  const target = parseInt(normalizeQuality(qualityOpt), 10) || 0;
+  let best = null, bestScore = -1, bestEff = -1;
   for (const row of rows) {
     const meta = row.video_meta || {};
     const codec = String(row.codec_type || meta.codec_type || '').toLowerCase();
-    if (codec.includes('bytevc2') || codec.includes('h266') || codec.includes('vvc')) continue;
+    const gear = String(row.gear_des_key || '').toLowerCase();
+    if (codec.includes('bytevc2') || codec.includes('h266') || codec.includes('vvc')
+      || gear.includes('bytevc2') || gear.includes('h266')) continue;
     let height = Number(meta.vheight) || 0;
     if (height <= 0) height = Number(meta.vwidth) || 0;
     if (height <= 0) height = Number(row.vheight || row.height) || 0;
     const score = height * 10 + (codec === 'h264' || codec === 'avc' || codec === 'avc1' ? 1 : 0);
-    if (score > bestScore) { bestScore = score; best = row; }
+    if (target <= 0) {
+      if (score > bestScore) { bestScore = score; best = row; }
+      continue;
+    }
+    const eff = effectiveDefinition(meta, row);
+    if (eff <= 0) {
+      if (!best && score > bestScore) { bestScore = score; best = row; }
+      continue;
+    }
+    if (betterForTarget(eff, score, bestEff, bestScore, target)) {
+      bestEff = eff; bestScore = score; best = row;
+    }
   }
   if (!best) return null;
   const url = firstUrl(best);
@@ -226,7 +265,7 @@ function parsePlay(text, vid) {
 }
 
 /** 尝试一种 shape 的播放取址，成功返回 {url,key,quality}，失败返回 null。 */
-async function fetchPlayerShape(host, vid, album, shape, now, diag) {
+async function fetchPlayerShape(host, vid, album, shape, now, diag, quality) {
   const values = playerQuery(now);
   const group = album ? '1001' : '1004';
   const grouped = '{"biz_param":{"detail_page_version":0,"device_level":' + MODEL_LEVEL + ','
@@ -261,7 +300,7 @@ async function fetchPlayerShape(host, vid, album, shape, now, diag) {
     'x-xs-from-web': '0',
   };
   const text = await post(signed.url, headers, body, 20000, diag);
-  const got = parsePlay(text, vid);
+  const got = parsePlay(text, vid, quality);
   if (diag && !got) diag.push('响应里没有可用片源(可能版本/签名被拒)');
   return got;
 }
@@ -282,7 +321,7 @@ function tabQuery(vid, now) {
   return values;
 }
 
-async function fetchTab(vid, now, diag) {
+async function fetchTab(vid, now, diag, quality) {
   const host = HOSTS[0];
   const values = tabQuery(vid, now);
   const endpoint = host + TAB_PATH;
@@ -308,7 +347,7 @@ async function fetchTab(vid, now, diag) {
         if ((res.headers['content-encoding'] || '').includes('gzip')) { try { buf = zlib.gunzipSync(buf); } catch (e) { } }
         const text = buf.toString('utf8');
         if (diag) diag.push(`tab HTTP${res.statusCode}/${buf.length}B`);
-        resolve(parsePlay(text.length ? text : null, vid));
+        resolve(parsePlay(text.length ? text : null, vid, quality));
       });
     });
     req.on('error', (e) => { if (diag) diag.push('tab网络:' + (e.code || e.message)); reject(e); });
@@ -335,7 +374,7 @@ async function playDirect(seriesId, episode, album, opts = {}) {
     for (const host of HOSTS) {
       const step = [];
       try {
-        const got = await fetchPlayerShape(host, vid, album, shape, now, step);
+        const got = await fetchPlayerShape(host, vid, album, shape, now, step, opts.quality);
         if (got && got.url) return { ...got, vid, mode: `v5-${shape}·${host.includes('sinfonlinea') ? 'a' : host.includes('sinfonlinec') ? 'c' : 'b'}` };
       } catch (e) { step.push(e instanceof Error ? e.message : String(e)); }
       diag.push(`${shape}/${host.includes('sinfonlinea') ? 'a' : host.includes('sinfonlinec') ? 'c' : 'b'}:${step.join(',') || '空'}`);
@@ -343,7 +382,7 @@ async function playDirect(seriesId, episode, album, opts = {}) {
   }
   const tabStep = [];
   try {
-    const tab = await fetchTab(vid, now, tabStep);
+    const tab = await fetchTab(vid, now, tabStep, opts.quality);
     if (tab && tab.url) return { ...tab, vid, mode: 'v5-video_tab' };
   } catch (e) { tabStep.push(e instanceof Error ? e.message : String(e)); }
   diag.push(`video_tab:${tabStep.join(',') || '无片源'}`);
@@ -596,4 +635,4 @@ const _cast = require('./cast');
 async function cast(seriesId) { return _cast.getCast(seriesId); }
 async function castWorks(uid, encId) { return _cast.getActorWorks(uid, encId); }
 
-module.exports = { playDirect, episodeVids, setDeriveKey, setIdentityFile, ensureIdentity, comments, danmaku, related, cast, castWorks, HOSTS };
+module.exports = { playDirect, episodeVids, setDeriveKey, setIdentityFile, ensureIdentity, comments, danmaku, related, cast, castWorks, HOSTS, normalizeQuality, effectiveDefinition, betterForTarget, parsePlay };

@@ -320,6 +320,39 @@ function paintDecodeButton() {
   }).catch(function () { });
 }
 
+/* ---------------- 画质（只针对红果） ----------------
+   电视端没有「取址方式」弹窗，画质跟解码方式一样放账号面板里，点一下轮换一档：
+   自动（最高）→ 1080p → 720p → 480p → 360p → 自动。没有该档时就近取低一档，
+   私密模式不受限制。值存原生 PlaybackRoute，本地/后端取流都按它选档。 */
+var QUALITY_CYCLE = [0, 1080, 720, 480, 360];
+function qualityLabel(value) {
+  var q = Number(value) || 0;
+  return '画质 · ' + (q === 0 ? '自动' : q + 'p');
+}
+function paintQualityButton() {
+  var btn = document.getElementById('account-quality');
+  if (!btn) return;
+  api('get-link-route').then(function (route) {
+    btn.textContent = qualityLabel(route && route.quality);
+  }).catch(function () { });
+}
+function cycleQuality() {
+  api('get-link-route').then(function (route) {
+    var current = Number(route && route.quality) || 0;
+    var idx = QUALITY_CYCLE.indexOf(current);
+    var next = QUALITY_CYCLE[(idx + 1) % QUALITY_CYCLE.length];
+    return api('set-link-route', { quality: next }).then(function () {
+      var btn = document.getElementById('account-quality');
+      if (btn) btn.textContent = qualityLabel(next);
+      toast(next === 0 ? '画质已切换：自动（最高档）' : '画质已切换：' + next + 'p（没有该档时就近取低一档）');
+      state.focusKey = 'acct:quality';
+      restoreFocus();
+    });
+  }).catch(function (error) {
+    toast('切换失败：' + (error && error.message ? error.message : error), true);
+  });
+}
+
 function toggleDecode() {
   api('get-decode-mode').then(function (value) {
     var next = Number(value) === 1 ? 0 : 1;
@@ -4732,6 +4765,7 @@ document.addEventListener('click', function (event) {
   if (target.closest('[data-account]')) { openAccount(); return; }
   if (target.closest('#account-theme')) { openTheme(); return; }
   if (target.closest('#account-decode')) { toggleDecode(); return; }
+  if (target.closest('#account-quality')) { cycleQuality(); return; }
   if (target.closest('[data-tune-bake]')) { saveCustomBg(); return; }
   if (target.closest('[data-tune-reset]')) { resetHero(); return; }
   var swatch = target.closest('[data-theme-key]');
@@ -5233,6 +5267,7 @@ function openAccount() {
   var versionEl = document.getElementById('account-version');
   if (versionEl) versionEl.textContent = state.version ? ('版本 v' + state.version) : '版本 —';
   paintDecodeButton();
+  paintQualityButton();
   showAccountPage('main');
   accountPanel.hidden = false;
   /* 老内核主题按钮已隐藏，焦点改落解码方式，别让 restoreFocus 兜底到面板背后的海报卡 */

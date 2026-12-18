@@ -42,6 +42,8 @@ export interface AppSettings {
   lastAccount: string;
   /** 红果取址方式：true 本地 v5 签名优先（关掉后端也能播），false 只用后端。默认 true。 */
   playbackLocal: boolean;
+  /** 红果画质：auto 最高档（默认），其余为目标档位。只针对红果，私密源不受限制。 */
+  playbackQuality: 'auto' | '360' | '480' | '720' | '1080';
 }
 
 export interface SeriesCard {

@@ -19,6 +19,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
  * 不再依赖 Go 原生二进制 libhongguo_sign.so（该 .so 不在仓库，旧版因此直连必失败）。
  */
 object HongguoSigner {
+    /** 画质目标档位：0=自动最高，其余 360/480/720/1080。由 PlaybackRoute 同步进来。 */
+    @JvmField var qualityTarget: Int = 0
+
     private const val BASE = "https://api5-normal-sinfonlineb.fqnovel.com"
     private const val UA = "com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
     private const val AID = "8662"
@@ -393,18 +396,40 @@ object HongguoSigner {
             val list = vm.optJSONArray("video_list") ?: throw IOException("无 video_list")
             var best: JSONObject? = null
             var bestScore = -1
+            var bestEff = -1
             var bestMeta: JSONObject? = null
+            val target = qualityTarget
             for (i in 0 until list.length()) {
                 val item = list.getJSONObject(i)
                 val meta = item.optJSONObject("video_meta") ?: continue
                 val codec = meta.optString("codec_type", "").lowercase()
-                if (codec == "bytevc2") continue
-                if (item.optString("gear_des_key", "").contains("bytevc2", ignoreCase = true)) continue
+                if (codec.contains("bytevc2") || codec.contains("h266") || codec.contains("vvc")) continue
+                val gear = item.optString("gear_des_key", "").lowercase()
+                if (gear.contains("bytevc2") || gear.contains("h266")) continue
                 var h = meta.optLong("vheight", 0)
                 if (h <= 0) h = meta.optLong("vwidth", 0)
                 var score = (h * 10).toInt()
                 if (codec == "h264" || codec == "avc1") score++
-                if (score > bestScore) { bestScore = score; best = item; bestMeta = meta }
+                if (target <= 0) {
+                    if (score > bestScore) { bestScore = score; best = item; bestMeta = meta }
+                    continue
+                }
+                // 档位按 definition 数字认，认不出按短边；不高于所选取最高，全高于取最低
+                val defNum = Regex("[0-9]+").find(meta.optString("definition", ""))?.value?.toIntOrNull() ?: 0
+                val w = meta.optLong("vwidth", 0); val hh = meta.optLong("vheight", 0)
+                val eff = if (defNum in 144..2160) defNum
+                    else if (w > 0 && hh > 0) minOf(w, hh).toInt() else maxOf(w, hh).toInt()
+                if (eff <= 0) {
+                    if (best == null && score > bestScore) { bestScore = score; best = item; bestMeta = meta }
+                    continue
+                }
+                val better = when {
+                    bestEff <= 0 -> true
+                    (eff <= target) != (bestEff <= target) -> eff <= target
+                    eff != bestEff -> if (eff <= target) eff > bestEff else eff < bestEff
+                    else -> score > bestScore
+                }
+                if (better) { bestEff = eff; bestScore = score; best = item; bestMeta = meta }
             }
             best ?: throw IOException("无可用清晰度")
             var mainUrl = best.optString("main_url", "")

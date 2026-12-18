@@ -439,6 +439,7 @@ struct SettingsView: View {
     @State private var proxyText = UserDefaults.standard.string(forKey: "huangguoProxy") ?? ""
     @State private var busy = false
     @State private var showAppearance = false
+    @State private var showRoute = false
     @State private var showRemote = false
     @State private var showDevices = false
     @State private var updateInfo: String? = nil
@@ -588,8 +589,7 @@ struct SettingsView: View {
                             Text(proxyTestResult).font(.system(size: 12))
                                 .foregroundColor(T.text2(dark)).padding(.top, 9)
                         }
-                        Text("取址方式：iOS 版红果内容经后端转发取流（安卓为本地签名直连）；后端需常驻，关后端 iOS 端无法播放。")
-                            .font(.system(size: 12)).foregroundColor(T.text2(dark))
+                        linkRow("取址方式", app.routeSummary) { showRoute = true }
                             .padding(.top, 14)
                         HStack(spacing: 9) {
                             settingsButton("链路诊断") {
@@ -678,6 +678,7 @@ struct SettingsView: View {
             .background(T.bg(dark))
             .navigationBarHidden(true)
             .sheet(isPresented: $showAppearance) { AppearanceView() }
+            .sheet(isPresented: $showRoute) { RouteSettingsView() }
             .sheet(isPresented: $showRemote) { RemoteServersView() }
             .sheet(isPresented: $showDevices) { DeviceListView() }
             .sheet(isPresented: $showUpdate) { UpdateCheckView() }
@@ -769,7 +770,99 @@ struct SettingsView: View {
             lines.append("红果经后端取首页 \(Int(Date().timeIntervalSince(t1) * 1000))ms")
         } else { lines.append("红果经后端取流失败") }
         lines.append("当前私密通道：\(["仅直连", "仅代理", "走后端转发"][app.proxyMode - 1])")
+        lines.append("红果取址：\(app.routeSummary)")
+        lines.append("本地链路：\(HongguoLocal.lastMode)")
         return lines.joined(separator: "\n")
+    }
+}
+
+// 取址方式弹窗（安卓同形态）：本地优先开关 + 画质选择（开关下方）。
+// 画质全局生效，只针对红果，私密模式不受限制。
+struct RouteSettingsView: View {
+    @EnvironmentObject var app: AppState
+    @EnvironmentObject var appearance: AppearanceStore
+    @Environment(\.presentationMode) var presentationMode
+    private var dark: Bool { appearance.value.dark }
+
+    private let qualityOptions: [(value: String, title: String, sub: String)] = [
+        ("auto", "自动最高", "按上游最高档播放"),
+        ("1080", "1080p", "高清"),
+        ("720", "720p", "清晰"),
+        ("480", "480p", "流畅"),
+        ("360", "360p", "省流量")]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    Text("取址方式").font(.system(size: 20, weight: .bold))
+                        .foregroundColor(T.text(dark))
+                    Spacer()
+                    Button { presentationMode.wrappedValue.dismiss() } label: {
+                        Text("完成").padding(.horizontal, 12).frame(height: 36)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).foregroundColor(T.accent2)
+                }
+                Text("本地能出片就用本地，出不了再交给后端；两个都不行才会提示故障。")
+                    .font(.system(size: 13)).foregroundColor(T.text2(dark))
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("本地优先").font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(T.text(dark))
+                        Text("关掉后端也能播").font(.system(size: 12))
+                            .foregroundColor(T.text2(dark))
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { app.localFirst },
+                        set: { app.setLocalFirst($0) }))
+                        .labelsHidden().tint(T.accent)
+                }
+                .padding(14)
+                .background(T.surface(dark))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("画质").font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(T.text(dark))
+                    Text("选定后全局按该画质播放，只针对红果，私密模式不受限制；该档不存在时自动取最接近的一档。")
+                        .font(.system(size: 12)).foregroundColor(T.text2(dark))
+                }
+                VStack(spacing: 0) {
+                    ForEach(qualityOptions.indices, id: \.self) { index in
+                        let option = qualityOptions[index]
+                        Button { app.setQuality(option.value) } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(option.title)
+                                        .font(.system(size: 15, weight: .semibold))
+                                        .foregroundColor(T.text(dark))
+                                    Text(option.sub).font(.system(size: 12))
+                                        .foregroundColor(T.text2(dark))
+                                }
+                                Spacer()
+                                if app.quality == option.value {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 15, weight: .bold))
+                                        .foregroundColor(T.accent)
+                                }
+                            }
+                            .padding(.horizontal, 14).frame(minHeight: 52)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if option.value != qualityOptions.last?.value {
+                            Rectangle().fill(T.line(dark)).frame(height: 1)
+                                .padding(.leading, 14)
+                        }
+                    }
+                }
+                .background(T.surface(dark))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+            }
+            .padding(20)
+        }
+        .background(T.bg(dark).ignoresSafeArea())
     }
 }
 

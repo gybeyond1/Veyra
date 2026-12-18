@@ -653,6 +653,9 @@ html[data-motion="off"] .switch,html[data-motion="off"] .switch i{transition:non
   color:var(--muted);background:rgba(255,255,255,.04);border:1px solid var(--line)}
 .filter-chip.active{background:rgba(18,184,166,.14);color:var(--teal);
   border-color:rgba(18,184,166,.4);font-weight:600}
+.quality-chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.quality-chip{min-height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--line);background:transparent;color:var(--text);font-size:13.5px;cursor:pointer}
+.quality-chip.active{background:rgba(18,184,166,.14);color:var(--teal);border-color:rgba(18,184,166,.4);font-weight:600}
 .site-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
 @media (max-width:640px){.site-grid{grid-template-columns:1fr}}
 .site-card{display:flex;flex-direction:column;gap:4px;text-align:left;padding:16px;
@@ -3113,6 +3116,20 @@ function attachVideo(video, url, onFatal) {
   }
   video.play().catch(() => { });
 }
+/* ---------- 画质（只针对红果，设置「取址方式」里选，全局生效） ----------
+   WebUI 取流固定后端转发，画质作为 quality 参数传给后端选档；
+   没有该档时后端就近回退（不高于所选的最高档，没有则最低档）。私密源不受限制。 */
+const QUALITY_OPTIONS = [['auto', '自动'], ['1080', '1080p'], ['720', '720p'], ['480', '480p'], ['360', '360p']];
+function playbackQuality() {
+  try {
+    const q = localStorage.getItem('veyraQuality') || 'auto';
+    return QUALITY_OPTIONS.some(([v]) => v === q) ? q : 'auto';
+  } catch (e) { return 'auto'; }
+}
+function setPlaybackQuality(q) {
+  try { localStorage.setItem('veyraQuality', q); } catch (e) { }
+  bingeUrlCache.clear(); /* 刷剧预载地址带旧画质，清掉重取 */
+}
 async function episodeStreamUrl(epNumber, quiet) {
   const item = detail.item;
   if (source === 'hongguo') {
@@ -3123,6 +3140,7 @@ async function episodeStreamUrl(epNumber, quiet) {
     if (item.title) q.push('title=' + encodeURIComponent(item.title));
     q.push('episode=' + encodeURIComponent(epNumber));
     if (detail.album) q.push('album=1');
+    q.push('quality=' + playbackQuality());
     return { url: '/api/web/hongguo/stream?' + q.join('&'), vid: ep.vid || '' };
   }
   const netQ = '&net=3'; /* 固定后端转发 */
@@ -3880,7 +3898,8 @@ async function resolveBingeUrl(item) {
       return '/api/web/hongguo/stream?vid=' + encodeURIComponent(vids[0])
         + '&series=' + encodeURIComponent(item.id) + '&episode=1'
         + (item.title ? '&title=' + encodeURIComponent(item.title) : '')
-        + (data.album ? '&album=1' : '');
+        + (data.album ? '&album=1' : '')
+        + '&quality=' + playbackQuality();
     }
     const d = await api('/api/sources/' + encodeURIComponent(source) + '/episode?id=' + encodeURIComponent(item.id) + '&episode=1&net=3');
     if (!d.source) throw new Error('后端没有返回播放地址');
@@ -4363,6 +4382,13 @@ function openSettings() {
     + '<div class="settings-inline" id="set-password-slot" hidden></div>'
     + '<button type="button" class="settings-entry" id="set-sync-btn"><span class="settings-entry-main"><strong>立即同步</strong><small>历史、收藏与片单</small></span><span class="settings-chevron">›</span></button>'
     + '</div><div class="pop-buttons"><button type="button" class="btn-danger" id="set-logout">退出登录</button></div>';
+  const qualityNow = playbackQuality();
+  const routeBody = '<div class="settings-row"><div><strong>画质</strong>'
+    + '<small>只针对红果，选了全局该画质；没有该档时就近取低一档。取流固定后端转发。</small></div>'
+    + '<div class="quality-chips" role="radiogroup" aria-label="画质">'
+    + QUALITY_OPTIONS.map(([v, label]) => '<button type="button" class="quality-chip' + (v === qualityNow ? ' active' : '')
+      + '" data-quality="' + v + '" role="radio" aria-checked="' + (v === qualityNow) + '">' + label + '</button>').join('')
+    + '</div></div>';
   const aboutBody = '<div class="settings-list">'
     + '<div class="settings-entry static"><span class="settings-entry-main"><strong>版本</strong><small id="about-version">读取中…</small></span></div>'
     + '<a class="settings-entry" href="https://github.com/gybeyond1/Veyra" target="_blank" rel="noopener" style="text-decoration:none"><span class="settings-entry-main"><strong>项目地址</strong><small>github.com/gybeyond1/Veyra</small></span><span class="settings-chevron">›</span></a>'
@@ -4371,6 +4397,7 @@ function openSettings() {
     '<div class="pop-head"><div><h2>设置</h2><p>账号、设备与远程存储</p></div>'
     + '<button type="button" class="pop-close" data-pop-close="1" aria-label="关闭">✕</button></div>'
     + settingsSection('account', '账号管理', '切源在首页顶栏源标签，不用进设置', accountBody)
+    + settingsSection('route', '取址方式', '播放地址从哪里来', routeBody)
     + settingsSection('devices', '设备管理', '同账号设备：改名或移除', '<div id="settings-devices"><p class="pop-note">加载中…</p></div>')
     + settingsSection('remotes', '远程存储', 'WebDAV / SMB / FTP，下载目标可选', '<div id="settings-remotes"><p class="pop-note">加载中…</p></div>')
     + settingsSection('about', '关于 Veyra', '版本信息', aboutBody), true);
@@ -4384,6 +4411,18 @@ function openSettings() {
   }).catch(() => { const el = $('#about-version', scrim); if (el) el.textContent = '读取失败'; });
 }
 function bindSettings(scrim) {
+  scrim.querySelectorAll('[data-quality]').forEach(btn => {
+    btn.onclick = () => {
+      setPlaybackQuality(btn.dataset.quality);
+      scrim.querySelectorAll('[data-quality]').forEach(b => {
+        const on = b.dataset.quality === btn.dataset.quality;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-checked', String(on));
+      });
+      const found = QUALITY_OPTIONS.find(([v]) => v === btn.dataset.quality);
+      toast('画质已切换：' + (found ? found[1] : '自动'));
+    };
+  });
   $('#set-logout', scrim).onclick = logoutWatch;
   $('#set-sync-btn', scrim).onclick = async () => {
     await Promise.allSettled([refreshLibrary('hongguo'), refreshLibrary('huangguo'), loadReservations()]);

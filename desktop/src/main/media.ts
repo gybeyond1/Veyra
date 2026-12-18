@@ -868,8 +868,8 @@ interface PlayDirectResult {
  *
  * 先按普通短剧问；502 再按 UGC 合集（PUGC 分组）问一次 —— 这两类在站方是两套语义。
  */
-async function backendPlayDirect(server: string, seriesId: string, episode: number): Promise<PlayDirectResult> {
-  const query = new URLSearchParams({ series_id: seriesId, episode: String(episode) });
+async function backendPlayDirect(server: string, seriesId: string, episode: number, quality: string): Promise<PlayDirectResult> {
+  const query = new URLSearchParams({ series_id: seriesId, episode: String(episode), quality });
   let first: unknown = null;
   try {
     const data = await requestJson<PlayDirectResult>(server, `/api/hongguo/play-direct?${query.toString()}`, { timeoutMs: 60000 });
@@ -894,13 +894,15 @@ async function backendPlayDirect(server: string, seriesId: string, episode: numb
  * 封装成统一的 {main_url, encrypt, mode}，后面的明文/CENC 处理两种来源共用。
  */
 async function resolvePlayDirect(seriesId: string, episode: number): Promise<{ main_url: string; encrypt: { key?: string } | null; mode: string }> {
-  const localFirst = readSettings().playbackLocal !== false;
+  const settings = readSettings();
+  const localFirst = settings.playbackLocal !== false;
+  const quality = settings.playbackQuality || 'auto';
   const current = session();
   const errors: string[] = [];
 
   if (localFirst) {
     try {
-      const local = await serverModules().local.playDirect(seriesId, episode, false);
+      const local = await serverModules().local.playDirect(seriesId, episode, false, { quality });
       if (local && local.url) {
         return { main_url: String(local.url), encrypt: local.key ? { key: String(local.key) } : null, mode: 'local:' + (local.mode || 'v5') };
       }
@@ -913,7 +915,7 @@ async function resolvePlayDirect(seriesId: string, episode: number): Promise<{ m
   // 后端兜底（也可能被用户在设置里设为首选）
   if (current?.server) {
     try {
-      const model = await backendPlayDirect(current.server, seriesId, episode);
+      const model = await backendPlayDirect(current.server, seriesId, episode, quality);
       return { main_url: String(model.main_url || ''), encrypt: model.encrypt || null, mode: 'backend' };
     } catch (error) {
       errors.push('后端：' + (error instanceof Error ? error.message : String(error)));
@@ -930,7 +932,8 @@ async function resolvePlayDirect(seriesId: string, episode: number): Promise<{ m
 }
 
 async function hongguoStream(seriesId: string, episode: number): Promise<PlayTarget> {
-  const key = `rg-${seriesId}-${episode}`;
+  // 解析缓存按画质分开：切了画质不能复用旧档位地址
+  const key = `rg-${seriesId}-${episode}-${readSettings().playbackQuality || 'auto'}`;
   const known = cachedResolve(key);
   if (known) return known;
   const existing = streamJobs.get(key) as Promise<PlayTarget> | undefined;

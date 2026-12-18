@@ -1,12 +1,12 @@
 package main
 
 import (
-	"encoding/hex"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -59,15 +59,28 @@ func init() {
 	}()
 }
 
+// normalizeQuality 归一画质参数：auto（默认，最高档）/ 360 / 480 / 720 / 1080。
+func normalizeQuality(raw string) string {
+	q := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(raw)), "p")
+	switch q {
+	case "360", "480", "720", "1080":
+		return q
+	default:
+		return "auto"
+	}
+}
+
 func handleStream(w http.ResponseWriter, r *http.Request) {
 	vid := r.URL.Query().Get("vid")
 	if vid == "" {
 		http.Error(w, "missing vid", 400)
 		return
 	}
+	quality := normalizeQuality(r.URL.Query().Get("quality"))
+	cacheKey := vid + "|" + quality // 缓存按画质分开，切档不能复用旧档位
 
 	streamCache.Lock()
-	if cs, ok := streamCache.items[vid]; ok && time.Now().Before(cs.expiry) {
+	if cs, ok := streamCache.items[cacheKey]; ok && time.Now().Before(cs.expiry) {
 		streamCache.Unlock()
 		serveDecrypted(w, r, cs.data)
 		return
@@ -97,23 +110,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		vmStr = string(b)
 	}
 	var vm struct {
-		VideoList []struct {
-			MainURL    string   `json:"main_url"`
-			BackupURL  string   `json:"backup_url"`
-			BackupURLs []string `json:"backup_urls"`
-			GearDesKey string   `json:"gear_des_key"`
-			EncryptInfo struct {
-				Encrypt bool   `json:"encrypt"`
-				SpadeA  string `json:"spade_a"`
-				Method  string `json:"encryption_method"`
-			} `json:"encrypt_info"`
-			VideoMeta struct {
-				Definition string `json:"definition"`
-				CodecType  string `json:"codec_type"`
-				VWidth     int64  `json:"vwidth"`
-				VHeight    int64  `json:"vheight"`
-			} `json:"video_meta"`
-		} `json:"video_list"`
+		VideoList []videoVariant `json:"video_list"`
 	}
 	if err := json.Unmarshal([]byte(vmStr), &vm); err != nil {
 		http.Error(w, "video_model parse: "+err.Error(), 502)
@@ -124,14 +121,11 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 选最高清晰度：height*10（h264/avc1 +1），跳过 bytevc2（含 gear_des_key）
-	best := vm.VideoList[0]
-	bestScore := scoreVariant(best)
-	for _, v := range vm.VideoList {
-		if s := scoreVariant(v); s > bestScore {
-			best = v
-			bestScore = s
-		}
+	// 按画质选档：auto=最高档；指定档位取不高于所选的最高档，没有则最低档。
+	best, ok := pickVariant(vm.VideoList, quality)
+	if !ok {
+		http.Error(w, "无可用清晰度", 502)
+		return
 	}
 
 	cdnURL := best.MainURL
@@ -159,7 +153,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if cdnURL == "" || !strings.HasPrefix(cdnURL, "http") {
-			http.Error(w, "无可用播放地址", 502)
+		http.Error(w, "无可用播放地址", 502)
 		return
 	}
 
@@ -196,7 +190,7 @@ func handleStream(w http.ResponseWriter, r *http.Request) {
 		expiry:   time.Now().Add(2 * time.Hour),
 	}
 	streamCache.Lock()
-	streamCache.items[vid] = cs
+	streamCache.items[cacheKey] = cs
 	streamCache.Unlock()
 
 	serveDecrypted(w, r, encData)
@@ -250,11 +244,11 @@ func downloadFull(ctx context.Context, url string) ([]byte, error) {
 	return data, err
 }
 
-func scoreVariant(v struct {
-	MainURL    string   `json:"main_url"`
-	BackupURL  string   `json:"backup_url"`
-	BackupURLs []string `json:"backup_urls"`
-	GearDesKey string   `json:"gear_des_key"`
+type videoVariant struct {
+	MainURL     string   `json:"main_url"`
+	BackupURL   string   `json:"backup_url"`
+	BackupURLs  []string `json:"backup_urls"`
+	GearDesKey  string   `json:"gear_des_key"`
 	EncryptInfo struct {
 		Encrypt bool   `json:"encrypt"`
 		SpadeA  string `json:"spade_a"`
@@ -266,9 +260,13 @@ func scoreVariant(v struct {
 		VWidth     int64  `json:"vwidth"`
 		VHeight    int64  `json:"vheight"`
 	} `json:"video_meta"`
-}) int {
+}
+
+func scoreVariant(v videoVariant) int {
 	codec := strings.ToLower(v.VideoMeta.CodecType)
-	if strings.Contains(codec, "bytevc2") || strings.Contains(strings.ToLower(v.GearDesKey), "bytevc2") {
+	gear := strings.ToLower(v.GearDesKey)
+	if strings.Contains(codec, "bytevc2") || strings.Contains(codec, "h266") || strings.Contains(codec, "vvc") ||
+		strings.Contains(gear, "bytevc2") || strings.Contains(gear, "h266") {
 		return -1
 	}
 	h := v.VideoMeta.VHeight
@@ -281,6 +279,79 @@ func scoreVariant(v struct {
 		score++
 	}
 	return score
+}
+
+// effectiveDefinition 一行的档位数字：优先 definition（如 720p），认不出按短边。
+func effectiveDefinition(v videoVariant) int {
+	digits := ""
+	for _, r := range v.VideoMeta.Definition {
+		if r >= '0' && r <= '9' {
+			digits += string(r)
+		}
+	}
+	if digits != "" {
+		if n, err := strconv.Atoi(digits); err == nil && n >= 144 && n <= 2160 {
+			return n
+		}
+	}
+	w, h := v.VideoMeta.VWidth, v.VideoMeta.VHeight
+	if w > 0 && h > 0 {
+		if w < h {
+			return int(w)
+		}
+		return int(h)
+	}
+	if w > h {
+		return int(w)
+	}
+	return int(h)
+}
+
+// pickVariant 按画质选档：auto=最高档（旧行为）；指定档位取不高于所选的最高档，
+// 一档都不高于时取最低档。bytevc2/H266 一律排除（scoreVariant 返回 -1）。
+func pickVariant(list []videoVariant, quality string) (videoVariant, bool) {
+	target, _ := strconv.Atoi(normalizeQuality(quality)) // auto -> 0
+	var best videoVariant
+	bestScore, bestEff := -1, -1
+	found := false
+	for _, v := range list {
+		score := scoreVariant(v)
+		if score < 0 {
+			continue
+		}
+		if target <= 0 {
+			if !found || score > bestScore {
+				best, bestScore, found = v, score, true
+			}
+			continue
+		}
+		eff := effectiveDefinition(v)
+		if eff <= 0 {
+			if !found {
+				best, bestScore, found = v, score, true
+			}
+			continue
+		}
+		better := false
+		switch {
+		case bestEff <= 0:
+			better = true
+		case (eff <= target) != (bestEff <= target):
+			better = eff <= target
+		case eff != bestEff:
+			if eff <= target {
+				better = eff > bestEff
+			} else {
+				better = eff < bestEff
+			}
+		default:
+			better = score > bestScore
+		}
+		if better {
+			best, bestScore, bestEff, found = v, score, eff, true
+		}
+	}
+	return best, found
 }
 
 func deriveKey(spadeA string) []byte {

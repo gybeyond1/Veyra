@@ -216,10 +216,19 @@ function openPasswordPop() {
 
 /* ---------- 取址方式 + 链路检测 ---------- */
 var linkDiagRunning = false;
+var QUALITY_OPTIONS = [[0, '自动'], [1080, '1080p'], [720, '720p'], [480, '480p'], [360, '360p']];
 function linkBodyHtml() {
   return '<div class="settings-row"><div><strong>本地优先</strong>'
     + '<small>先在平板本地解析播放地址，失败再走后端。关掉则后端优先。</small></div>'
     + '<button type="button" class="switch" data-link-local role="switch" aria-checked="true"><i></i></button></div>'
+    + '<div class="settings-row"><div><strong>画质</strong>'
+    + '<small>只针对红果，选了全局该画质；没有该档时就近取低一档。</small></div>'
+    + '<div class="quality-chips" role="radiogroup" aria-label="画质">'
+    + QUALITY_OPTIONS.map(function (o) {
+        return '<button type="button" class="quality-chip' + (o[0] === 0 ? ' active' : '')
+          + '" data-link-quality="' + o[0] + '" role="radio" aria-checked="' + (o[0] === 0) + '">' + o[1] + '</button>';
+      }).join('')
+    + '</div></div>'
     + '<div class="settings-row"><div><strong>链路检测</strong>'
     + '<small>逐段测试详情、本地取址、后端取址与流媒体连通性。</small></div>'
     + '<button type="button" class="dl-btn" data-link-diag="1">开始检测</button></div>'
@@ -229,7 +238,16 @@ function initLinkBody() {
   api('get-link-route').then(function (route) {
     var sw = document.querySelector('[data-link-local]');
     if (sw) sw.setAttribute('aria-checked', Number(route && route.priority) === 2 ? 'false' : 'true');
+    paintQualityChips(Number(route && route.quality) || 0);
   }).catch(function () { });
+}
+function paintQualityChips(current) {
+  var chips = document.querySelectorAll('[data-link-quality]');
+  for (var i = 0; i < chips.length; i++) {
+    var on = Number(chips[i].getAttribute('data-link-quality')) === current;
+    chips[i].classList.toggle('active', on);
+    chips[i].setAttribute('aria-checked', String(on));
+  }
 }
 function runLinkDiagnose() {
   if (linkDiagRunning) return;

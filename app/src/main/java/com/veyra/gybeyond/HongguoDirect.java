@@ -412,7 +412,8 @@ final class HongguoDirect {
             return null;
         }
         if (base == null || base.trim().isEmpty()) return null;
-        String endpoint = base.trim().replaceAll("/+$", "") + "/api/hongguo/play-direct?vid=" + vid + (album ? "&album=1" : "");
+        String endpoint = base.trim().replaceAll("/+$", "") + "/api/hongguo/play-direct?vid=" + vid
+                + "&quality=" + PlaybackRoute.qualityParam(appContext) + (album ? "&album=1" : "");
         BACKEND_NOTE.remove();
         StreamInfo info = backendStream(QUICK, endpoint);
         if (info == null) info = backendStream(HTTP, endpoint);
@@ -489,9 +490,14 @@ final class HongguoDirect {
 
     // ---------------- 近期地址（空正文时复用） ----------------
 
+    /** 近期地址按画质分开记：切了画质不能复用旧档位的地址。 */
+    private static String recentKey(String vid) {
+        return vid + "|" + PlaybackRoute.quality(appContext);
+    }
+
     private static void remember(String vid, StreamInfo info) {
         if (vid == null || info == null || info.getUrl() == null) return;
-        RECENT.put(vid, new Object[]{info, System.currentTimeMillis()});
+        RECENT.put(recentKey(vid), new Object[]{info, System.currentTimeMillis()});
         /* 顺手记下最近一次真的取到地址的分集：诊断拿它当样例最可靠 ——
            用它测出来的结果才代表「用户正在看的这批内容能不能播」。 */
         if (appContext != null && !vid.equals(lastPersistedVid)) {
@@ -510,16 +516,17 @@ final class HongguoDirect {
                 long at = (Long) entry.getValue()[1];
                 if (at < oldestAt) { oldestAt = at; oldest = entry.getKey(); }
             }
-            if (oldest != null && !oldest.equals(vid)) RECENT.remove(oldest);
+            if (oldest != null && !oldest.equals(recentKey(vid))) RECENT.remove(oldest);
         }
     }
 
     /** 近期地址还能用吗：一次 1 字节的 Range 请求，200/206 且拿得到字节才算数。 */
     private static StreamInfo recall(String vid) {
-        Object[] row = RECENT.get(vid);
+        String key = recentKey(vid);
+        Object[] row = RECENT.get(key);
         if (row == null) return null;
         long age = System.currentTimeMillis() - (Long) row[1];
-        if (age < 0 || age > RECENT_TTL_MS) { RECENT.remove(vid); return null; }
+        if (age < 0 || age > RECENT_TTL_MS) { RECENT.remove(key); return null; }
         StreamInfo info = (StreamInfo) row[0];
         try {
             Request request = new Request.Builder()
@@ -530,7 +537,7 @@ final class HongguoDirect {
                     .build();
             try (Response response = HTTP.newCall(request).execute()) {
                 if (response.code() != 200 && response.code() != 206) {
-                    RECENT.remove(vid);
+                    RECENT.remove(key);
                     return null;
                 }
                 if (response.body() != null) response.body().close();
@@ -549,7 +556,11 @@ final class HongguoDirect {
     static String diagnoseVid() {
         for (Map.Entry<String, Object[]> entry : RECENT.entrySet()) {
             Object[] row = entry.getValue();
-            if (row != null && row[0] != null) return entry.getKey();
+if (row != null && row[0] != null) {
+                String key = entry.getKey();
+                int bar = key.indexOf('|');
+                return bar > 0 ? key.substring(0, bar) : key;
+            }
         }
         // 进程刚起来时 RECENT 是空的，读上一次真正取到地址的分集（比内置样例可靠）
         if (appContext != null) {
@@ -1202,18 +1213,38 @@ final class HongguoDirect {
         }
         if (rows.isEmpty()) return null;
 
+        /* 画质选档（设置「取址方式」里选，全局生效，只针对红果）：
+           自动（0）= 最高档，行为与以前一致；选了档位就取不高于所选的最高档，
+           一档都不高于时取最低档。档位按 definition 数字认（认不出时按短边），
+           竖屏 1080x1920 的档位是 1080 不是 1920。bytevc2/H266 一律排除。 */
+        int target = PlaybackRoute.quality(appContext);
         JSONObject best = null;
         int bestScore = -1;
+        int bestEff = -1;
         for (JSONObject row : rows) {
             JSONObject meta = row.optJSONObject("video_meta");
             String codec = row.optString("codec_type",
                     meta == null ? "" : meta.optString("codec_type", "")).toLowerCase();
-            if (codec.contains("bytevc2") || codec.contains("h266") || codec.contains("vvc")) continue;
+            String gear = row.optString("gear_des_key", "").toLowerCase();
+            if (codec.contains("bytevc2") || codec.contains("h266") || codec.contains("vvc")
+                    || gear.contains("bytevc2") || gear.contains("h266")) continue;
             int height = meta == null ? 0 : meta.optInt("vheight", 0);
             if (height <= 0 && meta != null) height = meta.optInt("vwidth", 0);
             if (height <= 0) height = row.optInt("vheight", row.optInt("height", 0));
             int score = height * 10 + (codec.equals("h264") || codec.equals("avc") || codec.equals("avc1") ? 1 : 0);
-            if (score > bestScore) { bestScore = score; best = row; }
+            if (target <= 0) {
+                if (score > bestScore) { bestScore = score; best = row; }
+                continue;
+            }
+            int eff = effectiveDefinition(row, meta);
+            if (eff <= 0) {
+                /* 认不出档位的行只在完全没候选时兜底，不抢已知档位 */
+                if (best == null && score > bestScore) { bestScore = score; best = row; }
+                continue;
+            }
+            if (bestEff <= 0 || betterForTarget(eff, score, bestEff, bestScore, target)) {
+                bestEff = eff; bestScore = score; best = row;
+            }
         }
         if (best == null) return null;
 
@@ -1237,6 +1268,32 @@ final class HongguoDirect {
         String number = quality.replaceAll("[^0-9]", "");
         if (number.isEmpty() && meta != null) number = String.valueOf(meta.optInt("vheight", 0));
         return new StreamInfo(url, key, number);
+    }
+
+    /** 一行的档位数字：优先 definition（如 720p），认不出按短边（竖屏取宽）。 */
+    private static int effectiveDefinition(JSONObject row, JSONObject meta) {
+        String def = meta == null ? "" : meta.optString("definition", "");
+        if (def.isEmpty()) def = row.optString("definition", row.optString("quality", ""));
+        String digits = def.replaceAll("[^0-9]", "");
+        if (!digits.isEmpty()) {
+            try {
+                int n = Integer.parseInt(digits);
+                if (n >= 144 && n <= 2160) return n;
+            } catch (NumberFormatException ignored) { }
+        }
+        int w = meta == null ? 0 : meta.optInt("vwidth", 0);
+        int h = meta == null ? 0 : meta.optInt("vheight", 0);
+        if (w > 0 && h > 0) return Math.min(w, h);
+        return Math.max(w, h);
+    }
+
+    /** 目标档位下 eff 是否比当前最优更合适：不高于目标的取最高，全高于目标取最低。 */
+    private static boolean betterForTarget(int eff, int score, int bestEff, int bestScore, int target) {
+        boolean effUnder = eff <= target;
+        boolean bestUnder = bestEff <= target;
+        if (effUnder != bestUnder) return effUnder;
+        if (eff != bestEff) return effUnder ? eff > bestEff : eff < bestEff;
+        return score > bestScore;
     }
 
     /** video_model 有时是对象，有时是被序列化过一次的 JSON 字符串。 */

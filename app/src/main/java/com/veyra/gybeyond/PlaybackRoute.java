@@ -27,6 +27,7 @@ final class PlaybackRoute {
     private static final String KEY_LAYOUT = "hongguoMedusaLayout";
     private static final String KEY_SHAPE = "hongguoPrimaryShape";
     private static final String KEY_DETAIL_SIGN = "hongguoDetailSign";
+    private static final String KEY_QUALITY = "hongguoQuality";
 
     static final int LOCAL_FIRST = 1;
     static final int BACKEND_FIRST = 2;
@@ -101,8 +102,36 @@ final class PlaybackRoute {
         HongguoAppApi.setDetailSign(chosen);   // 立即生效
     }
 
+    /**
+     * 红果画质：0=自动（最高档，默认），其余为目标档位 360/480/720/1080。
+     * 只作用于红果公开模式取流，私密源不受限制。无该档时就近回退：
+     * 不高于所选的最高档，没有则最低档（选档逻辑在 HongguoDirect）。
+     */
+    static int quality(Context context) {
+        if (context == null) return 0;
+        return normalizeQuality(prefs(context).getInt(KEY_QUALITY, 0));
+    }
+
+    static void setQuality(Context context, int value) {
+        if (context == null) return;
+        int chosen = normalizeQuality(value);
+        prefs(context).edit().putInt(KEY_QUALITY, chosen).apply();
+        com.hongguotv.core.HongguoSigner.qualityTarget = chosen;   // 立即生效
+    }
+
+    static int normalizeQuality(int value) {
+        return (value == 360 || value == 480 || value == 720 || value == 1080) ? value : 0;
+    }
+
+    /** 传给后端的 quality 参数：auto / 360 / 480 / 720 / 1080。 */
+    static String qualityParam(Context context) {
+        int q = quality(context);
+        return q == 0 ? "auto" : String.valueOf(q);
+    }
+
     /** 冷启动把落盘的布局与分集签名档位喂给签名器。 */
     static void apply(Context context) {
+        com.hongguotv.core.HongguoSigner.qualityTarget = quality(context);
         HongguoV5.setPlaybackLayout(layout(context));
         HongguoAppApi.setDetailSign(detailSign(context));
     }

@@ -271,6 +271,31 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
                 <span />
               </label>
             </div>
+            <div className="row">
+              <div>
+                <strong>画质</strong>
+                <p>只针对红果，选了全局该画质；没有该档时就近取低一档。私密模式不受限制。</p>
+              </div>
+            </div>
+            <div className="mode-group">
+              {([
+                { value: 'auto', title: '自动', desc: '最高档' },
+                { value: '1080', title: '1080p', desc: '' },
+                { value: '720', title: '720p', desc: '' },
+                { value: '480', title: '480p', desc: '' },
+                { value: '360', title: '360p', desc: '' },
+              ] as const).map((item) => (
+                <button
+                  key={item.value}
+                  type="button"
+                  className={`mode-option${(draft.playbackQuality || 'auto') === item.value ? ' active' : ''}`}
+                  onClick={() => save({ playbackQuality: item.value })}
+                >
+                  <strong>{item.title}</strong>
+                  {item.desc ? <small>{item.desc}</small> : null}
+                </button>
+              ))}
+            </div>
           </section>
 
           <section className="panel">

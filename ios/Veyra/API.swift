@@ -50,6 +50,12 @@ final class AppState: ObservableObject {
     @Published var user: UserInfo? = nil
     @Published var source: String = "hongguo" // 冷启动回公开（安卓语义：解锁只存内存）；Store.source 记上次私密源
     @Published var privateUnlocked = false
+    /// 红果取址：本地优先默认开（安卓 PlaybackRoute 同口径），关掉走后端。
+    @Published var localFirst: Bool =
+        UserDefaults.standard.object(forKey: "hongguoLocalFirst") as? Bool ?? true
+    /// 红果画质：auto（自动最高）或 360/480/720/1080，全局生效，只管红果。
+    @Published var quality: String =
+        UserDefaults.standard.string(forKey: "hongguoQuality") ?? "auto"
     @Published var proxyMode: Int = UserDefaults.standard.integer(forKey: "huangguoMode") == 0 ? 3 : UserDefaults.standard.integer(forKey: "huangguoMode")
     @Published var proxyAddress: String = UserDefaults.standard.string(forKey: "huangguoProxy") ?? ""
     @Published var searchHistory: [String] = UserDefaults.standard.stringArray(forKey: "searchHistory") ?? []
@@ -354,6 +360,20 @@ final class AppState: ObservableObject {
     }
     func detail(_ item: Item) async throws -> DetailData {
         if source == "hongguo" {
+            // 本地优先：先本地签名直连拿分集，拿不到再回退后端（关后端也能进详情）。
+            if localFirst, let local = await HongguoLocal.detail(seriesId: item.id) {
+                var it = item
+                if !local.title.isEmpty { it.title = local.title }
+                if it.cover.isEmpty { it.cover = local.cover }
+                if it.description.isEmpty { it.description = local.intro }
+                if !local.label.isEmpty { it.badge = local.label }
+                if local.episodeCnt > 0 { it.episodeCount = local.episodeCnt }
+                let eps = local.vids.enumerated().map {
+                    Episode(number: $0.offset + 1, vid: $0.element)
+                }
+                return DetailData(item: it, episodes: eps, album: local.album,
+                                  unavailable: eps.isEmpty)
+            }
             let d = try await request("/api/web/hongguo/detail?id=\(item.id)",
                                       auth: false, timeout: 45)
             let raw = d.dict("raw")
@@ -418,9 +438,50 @@ final class AppState: ObservableObject {
         return Array(SeriesSort.sorted(items).prefix(14))
     }
 
-    // MARK: 取流（后端转发）
-    func streamURL(item: Item, episode: Episode, album: Bool) async throws -> URL {
+    // MARK: 取址设置（本地优先 / 画质）
+    func setLocalFirst(_ on: Bool) {
+        localFirst = on
+        UserDefaults.standard.set(on, forKey: "hongguoLocalFirst")
+    }
+    func setQuality(_ value: String) {
+        quality = ["auto", "360", "480", "720", "1080"].contains(value)
+            ? value : "auto"
+        UserDefaults.standard.set(quality, forKey: "hongguoQuality")
+    }
+    var qualityLabel: String {
+        quality == "auto" ? "自动最高" : "\(quality)p"
+    }
+    var routeSummary: String {
+        (localFirst ? "本地优先 · 关掉后端也能播" : "后端取流")
+            + " · 画质 \(qualityLabel)"
+    }
+
+    // MARK: 取流（红果本地优先，失败回退后端；私密源走后端）
+    /// forDownload 时不走本地直链：本地流是 CENC 加密分段，下载落盘需要后端
+    /// 转好的明文流（与安卓下载走后端任务同口径）。
+    func streamURL(item: Item, episode: Episode, album: Bool,
+                   forDownload: Bool = false) async throws -> URL {
         if source == "hongguo" {
+            if localFirst && !forDownload {
+                var vid = episode.vid
+                var isAlbum = album
+                if vid.isEmpty,
+                   let local = await HongguoLocal.detail(seriesId: item.id) {
+                    isAlbum = local.album
+                    if episode.number >= 1,
+                       episode.number <= local.vids.count {
+                        vid = local.vids[episode.number - 1]
+                    }
+                }
+                if !vid.isEmpty,
+                   let stream = await HongguoLocal.play(
+                       vid: vid, album: isAlbum, quality: quality),
+                   let url = try? await HongguoStreamLoader.prepare(
+                       stream: stream) {
+                    return url
+                }
+                // 本地三层全空或直链不可播：回退后端，画质参数一并传过去。
+            }
             var q: [String] = []
             if !episode.vid.isEmpty { q.append("vid=\(episode.vid)") }
             q.append("series=\(item.id)")
@@ -429,6 +490,7 @@ final class AppState: ObservableObject {
             }
             q.append("episode=\(episode.number)")
             if album { q.append("album=1") }
+            q.append("quality=\(quality)")
             guard let url = URL(string: "\(backend)/api/web/hongguo/stream?\(q.joined(separator: "&"))")
             else { throw APIError(message: "播放地址无效") }
             return url

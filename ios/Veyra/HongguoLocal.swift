@@ -1,0 +1,2629 @@
+import Foundation
+#if canImport(AVFoundation)
+import AVFoundation
+#endif
+
+// 红果本地优先（iOS）：v5 签名 + 匿名设备注册 + 详情/取流直连 + CENC 边下边解。
+// 协议与安卓 HongguoDirect/HongguoAppApi/HongguoV5、桌面 desktop/server/hongguo-{v5,local,app}.js 同源：
+//   1) log.snssdk.com 注册匿名设备，身份落盘复用 7 天，签名两轮全空丢身份重注册；
+//   2) 详情 video_detail/album_detail 走 v5 全套签名（sign）三域名 + 模拟器布局（signPlayback）两轮，
+//      再不行回退旧无签名读接口（与安卓 HongguoAppApi.post 同序）；
+//   3) 取流 multi_video_model 主接口（gzip 正文 + signPlayback）→ video_tab GET → b 域主接口，
+//      同一身份重试一轮，连续三轮全空丢身份（与安卓 HongguoDirect.fetch 同序）；
+//   4) 直链是 CENC 加密 mp4，AVPlayer 不能直接播：用 AVAssetResourceLoaderDelegate 按 Range 拉取、
+//      按 third_party MediaCrypto 同算法改 moov（encv/enca→frma 原编码、sinf→free）+ AES-CTR 解样本。
+// MD5/SHA-512/AES 均自带实现，不依赖 CryptoKit/CommonCrypto，签名可离线对拍桌面 JS 版。
+
+// MARK: - 字节工具
+
+typealias HGBytes = [UInt8]
+
+func hgHex(_ s: String) -> HGBytes {
+    var out: HGBytes = []
+    out.reserveCapacity(s.count / 2)
+    var idx = s.startIndex
+    while idx < s.endIndex {
+        let next = s.index(idx, offsetBy: 2, limitedBy: s.endIndex) ?? s.endIndex
+        out.append(UInt8(s[idx..<next], radix: 16) ?? 0)
+        idx = next
+    }
+    return out
+}
+func hgHexText(_ d: HGBytes) -> String { d.map { String(format: "%02x", $0) }.joined() }
+func hgLE32(_ v: UInt32) -> HGBytes {
+    [UInt8(v & 255), UInt8((v >> 8) & 255), UInt8((v >> 16) & 255), UInt8((v >> 24) & 255)]
+}
+func hgBE32(_ v: UInt32) -> HGBytes {
+    [UInt8((v >> 24) & 255), UInt8((v >> 16) & 255), UInt8((v >> 8) & 255), UInt8(v & 255)]
+}
+func hgLE64(_ v: UInt64) -> HGBytes { (0..<8).map { UInt8((v >> UInt64(8 * $0)) & 255) } }
+func hgI32BE(_ d: HGBytes, _ at: Int) -> Int32 {
+    Int32(bitPattern: (UInt32(d[at]) << 24) | (UInt32(d[at + 1]) << 16)
+          | (UInt32(d[at + 2]) << 8) | UInt32(d[at + 3]))
+}
+func hgI32LE(_ d: HGBytes, _ at: Int) -> Int32 {
+    Int32(bitPattern: UInt32(d[at]) | (UInt32(d[at + 1]) << 8)
+          | (UInt32(d[at + 2]) << 16) | (UInt32(d[at + 3]) << 24))
+}
+func hgI64LE(_ d: HGBytes, _ at: Int) -> UInt64 {
+    var v: UInt64 = 0
+    for i in stride(from: 7, through: 0, by: -1) { v = (v << 8) | UInt64(d[at + i]) }
+    return v
+}
+/// Java int32 左旋（移位量按 31 掩码，与 JS rol 一致）。
+func hgRol(_ v: Int32, _ b: Int32) -> Int32 {
+    let n = UInt32(bitPattern: b) & 31
+    if n == 0 { return v }
+    let u = UInt32(bitPattern: v)
+    return Int32(bitPattern: (u << n) | (u >> (32 - n)))
+}
+func hgRor(_ v: Int32, _ b: Int32) -> Int32 {
+    hgRol(v, Int32(bitPattern: (32 - (UInt32(bitPattern: b) & 31)) & 31))
+}
+func hgRandom32() -> UInt32 {
+    var g = SystemRandomNumberGenerator()
+    return UInt32.random(in: UInt32.min...UInt32.max, using: &g)
+}
+
+// MARK: - MD5（自带实现）
+
+func hgMD5(_ input: HGBytes) -> HGBytes {
+    let s: [UInt32] = [7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+                       5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+                       4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+                       6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21]
+    let k: [UInt32] = (0..<64).map {
+        UInt32(floor(abs(sin(Double($0 + 1))) * 4294967296.0))
+    }
+    var msg = input
+    let bitLen = UInt64(input.count) &* 8
+    msg.append(0x80)
+    while msg.count % 64 != 56 { msg.append(0) }
+    msg.append(contentsOf: hgLE64(bitLen))
+    var a0: UInt32 = 0x67452301, b0: UInt32 = 0xefcdab89
+    var c0: UInt32 = 0x98badcfe, d0: UInt32 = 0x10325476
+    for chunkStart in stride(from: 0, to: msg.count, by: 64) {
+        var m = [UInt32](repeating: 0, count: 16)
+        for i in 0..<16 {
+            m[i] = UInt32(msg[chunkStart + i * 4])
+                | (UInt32(msg[chunkStart + i * 4 + 1]) << 8)
+                | (UInt32(msg[chunkStart + i * 4 + 2]) << 16)
+                | (UInt32(msg[chunkStart + i * 4 + 3]) << 24)
+        }
+        var a = a0, b = b0, c = c0, d = d0
+        for i in 0..<64 {
+            let f: UInt32
+            let g: Int
+            switch i / 16 {
+            case 0: f = (b & c) | (~b & d); g = i
+            case 1: f = (d & b) | (~d & c); g = (5 * i + 1) % 16
+            case 2: f = b ^ c ^ d; g = (3 * i + 5) % 16
+            default: f = c ^ (b | ~d); g = (7 * i) % 16
+            }
+            let tmp = d
+            d = c
+            c = b
+            let sum = a &+ f &+ k[i] &+ m[g]
+            b = b &+ ((sum << s[i]) | (sum >> (32 - s[i])))
+            a = tmp
+        }
+        a0 &+= a; b0 &+= b; c0 &+= c; d0 &+= d
+    }
+    return hgLE32(a0) + hgLE32(b0) + hgLE32(c0) + hgLE32(d0)
+}
+
+// MARK: - SHA-512（decryptUrl 的 KDF 用）
+
+func hgSHA512(_ input: HGBytes) -> HGBytes {
+    let k: [UInt64] = [
+        0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc,
+        0x3956c25bf348b538, 0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118,
+        0xd807aa98a3030242, 0x12835b0145706fbe, 0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2,
+        0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235, 0xc19bf174cf692694,
+        0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+        0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5,
+        0x983e5152ee66dfab, 0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4,
+        0xc6e00bf33da88fc2, 0xd5a79147930aa725, 0x06ca6351e003826f, 0x142929670a0e6e70,
+        0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed, 0x53380d139d95b3df,
+        0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+        0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30,
+        0xd192e819d6ef5218, 0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8,
+        0x19a4c116b8d2d0c8, 0x1e376c085141ab53, 0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8,
+        0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373, 0x682e6ff3d6b2b8a3,
+        0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+        0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b,
+        0xca273eceea26619c, 0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178,
+        0x06f067aa72176fba, 0x0a637dc5a2c898a6, 0x113f9804bef90dae, 0x1b710b35131c471b,
+        0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc, 0x431d67c49c100d4c,
+        0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817]
+    var h: [UInt64] = [0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b,
+                       0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f,
+                       0x1f83d9abfb41bd6b, 0x5be0cd19137e2179]
+    var msg = input
+    let bitLen = UInt64(input.count) &* 8
+    msg.append(0x80)
+    while msg.count % 128 != 112 { msg.append(0) }
+    msg.append(contentsOf: [UInt8](repeating: 0, count: 8))
+    for i in stride(from: 7, through: 0, by: -1) {
+        msg.append(UInt8((bitLen >> UInt64(8 * i)) & 255))
+    }
+    func rotr(_ x: UInt64, _ n: UInt64) -> UInt64 { (x >> n) | (x << (64 - n)) }
+    for chunkStart in stride(from: 0, to: msg.count, by: 128) {
+        var w = [UInt64](repeating: 0, count: 80)
+        for i in 0..<16 {
+            var v: UInt64 = 0
+            for j in 0..<8 { v = (v << 8) | UInt64(msg[chunkStart + i * 8 + j]) }
+            w[i] = v
+        }
+        for i in 16..<80 {
+            let s0 = rotr(w[i - 15], 1) ^ rotr(w[i - 15], 8) ^ (w[i - 15] >> 7)
+            let s1 = rotr(w[i - 2], 19) ^ rotr(w[i - 2], 61) ^ (w[i - 2] >> 6)
+            w[i] = w[i - 16] &+ s0 &+ w[i - 7] &+ s1
+        }
+        var a = h[0], b = h[1], c = h[2], d = h[3]
+        var e = h[4], f = h[5], g = h[6], hh = h[7]
+        for i in 0..<80 {
+            let s1 = rotr(e, 14) ^ rotr(e, 18) ^ rotr(e, 41)
+            let ch = (e & f) ^ (~e & g)
+            let t1 = hh &+ s1 &+ ch &+ k[i] &+ w[i]
+            let s0 = rotr(a, 28) ^ rotr(a, 34) ^ rotr(a, 39)
+            let maj = (a & b) ^ (a & c) ^ (b & c)
+            let t2 = s0 &+ maj
+            hh = g; g = f; f = e; e = d &+ t1
+            d = c; c = b; b = a; a = t1 &+ t2
+        }
+        h[0] &+= a; h[1] &+= b; h[2] &+= c; h[3] &+= d
+        h[4] &+= e; h[5] &+= f; h[6] &+= g; h[7] &+= hh
+    }
+    var out: HGBytes = []
+    for v in h {
+        for i in stride(from: 7, through: 0, by: -1) {
+            out.append(UInt8((v >> UInt64(8 * i)) & 255))
+        }
+    }
+    return out
+}
+
+// MARK: - AES-128（CENC CTR 解密 + decryptUrl CBC 解密）
+
+enum HGAES {
+    static let sbox: HGBytes = {
+        var box = HGBytes(repeating: 0, count: 256)
+        var p: UInt8 = 1
+        var q: UInt8 = 1
+        func rotl(_ v: UInt8, _ n: UInt8) -> UInt8 {
+            (v << n) | (v >> (8 - n))
+        }
+        repeat {
+            let pHigh: UInt8 = (p & 0x80) != 0 ? 0x1b : 0
+            p = p ^ (p << 1) ^ pHigh
+            q ^= q << 1
+            q ^= q << 2
+            q ^= q << 4
+            let qHigh: UInt8 = (q & 0x80) != 0 ? 0x09 : 0
+            q ^= qHigh
+            let x: UInt8 = q ^ rotl(q, 1) ^ rotl(q, 2) ^ rotl(q, 3)
+                ^ rotl(q, 4) ^ 0x63
+            box[Int(p)] = x
+        } while p != 1
+        box[0] = 0x63
+        return box
+    }()
+    static let invSbox: HGBytes = {
+        var inv = HGBytes(repeating: 0, count: 256)
+        for i in 0..<256 { inv[Int(sbox[i])] = UInt8(i) }
+        return inv
+    }()
+    private static func xtime(_ x: UInt8) -> UInt8 {
+        (x << 1) ^ ((x & 0x80) != 0 ? 0x1b : 0)
+    }
+    private static func gfMul(_ a: UInt8, _ b: UInt8) -> UInt8 {
+        var a = a, b = b, r: UInt8 = 0
+        while b != 0 {
+            if b & 1 != 0 { r ^= a }
+            a = xtime(a); b >>= 1
+        }
+        return r
+    }
+    private static func expandKey(_ key: HGBytes) -> [HGBytes] {
+        var w = key
+        var rcon: UInt8 = 1
+        while w.count < 176 {
+            var t = Array(w[(w.count - 4)..<w.count])
+            if w.count % 16 == 0 {
+                t = [sbox[Int(t[1])] ^ rcon, sbox[Int(t[2])],
+                     sbox[Int(t[3])], sbox[Int(t[0])]]
+                rcon = xtime(rcon)
+            }
+            for i in 0..<4 { w.append(w[w.count - 16] ^ t[i]) }
+        }
+        return stride(from: 0, to: 176, by: 16).map { Array(w[$0..<($0 + 16)]) }
+    }
+    private static func addRoundKey(_ state: inout HGBytes, _ rk: HGBytes) {
+        for i in 0..<16 { state[i] ^= rk[i] }
+    }
+    static func encryptBlock(key: HGBytes, _ block: HGBytes) -> HGBytes {
+        let rks = expandKey(key)
+        var s = block
+        addRoundKey(&s, rks[0])
+        for round in 1..<10 {
+            for i in 0..<16 { s[i] = sbox[Int(s[i])] }
+            s = [s[0], s[5], s[10], s[15], s[4], s[9], s[14], s[3],
+                 s[8], s[13], s[2], s[7], s[12], s[1], s[6], s[11]]
+            for c in 0..<4 {
+                let a = Array(s[(c * 4)..<(c * 4 + 4)])
+                s[c * 4] = gfMul(a[0], 2) ^ gfMul(a[1], 3) ^ a[2] ^ a[3]
+                s[c * 4 + 1] = a[0] ^ gfMul(a[1], 2) ^ gfMul(a[2], 3) ^ a[3]
+                s[c * 4 + 2] = a[0] ^ a[1] ^ gfMul(a[2], 2) ^ gfMul(a[3], 3)
+                s[c * 4 + 3] = gfMul(a[0], 3) ^ a[1] ^ a[2] ^ gfMul(a[3], 2)
+            }
+            addRoundKey(&s, rks[round])
+        }
+        for i in 0..<16 { s[i] = sbox[Int(s[i])] }
+        s = [s[0], s[5], s[10], s[15], s[4], s[9], s[14], s[3],
+             s[8], s[13], s[2], s[7], s[12], s[1], s[6], s[11]]
+        addRoundKey(&s, rks[10])
+        return s
+    }
+    static func decryptBlock(key: HGBytes, _ block: HGBytes) -> HGBytes {
+        let rks = expandKey(key)
+        var s = block
+        addRoundKey(&s, rks[10])
+        for round in stride(from: 9, through: 1, by: -1) {
+            s = [s[0], s[13], s[10], s[7], s[4], s[1], s[14], s[11],
+                 s[8], s[5], s[2], s[15], s[12], s[9], s[6], s[3]]
+            for i in 0..<16 { s[i] = invSbox[Int(s[i])] }
+            addRoundKey(&s, rks[round])
+            for c in 0..<4 {
+                let a = Array(s[(c * 4)..<(c * 4 + 4)])
+                s[c * 4] = gfMul(a[0], 14) ^ gfMul(a[1], 11) ^ gfMul(a[2], 13) ^ gfMul(a[3], 9)
+                s[c * 4 + 1] = gfMul(a[0], 9) ^ gfMul(a[1], 14) ^ gfMul(a[2], 11) ^ gfMul(a[3], 13)
+                s[c * 4 + 2] = gfMul(a[0], 13) ^ gfMul(a[1], 9) ^ gfMul(a[2], 14) ^ gfMul(a[3], 11)
+                s[c * 4 + 3] = gfMul(a[0], 11) ^ gfMul(a[1], 13) ^ gfMul(a[2], 9) ^ gfMul(a[3], 14)
+            }
+        }
+        s = [s[0], s[13], s[10], s[7], s[4], s[1], s[14], s[11],
+             s[8], s[5], s[2], s[15], s[12], s[9], s[6], s[3]]
+        for i in 0..<16 { s[i] = invSbox[Int(s[i])] }
+        addRoundKey(&s, rks[0])
+        return s
+    }
+    /// AES-CTR（大端计数器，与 CENC 一致）：加解密同操作。
+    static func ctr(key: HGBytes, iv: HGBytes, data: HGBytes) -> HGBytes {
+        var out = HGBytes(repeating: 0, count: data.count)
+        var counter = iv
+        var at = 0
+        while at < data.count {
+            let stream = encryptBlock(key: key, counter)
+            let take = min(16, data.count - at)
+            for i in 0..<take { out[at + i] = data[at + i] ^ stream[i] }
+            at += take
+            var i = 15
+            while i >= 0 {
+                counter[i] &+= 1
+                if counter[i] != 0 { break }
+                i -= 1
+            }
+        }
+        return out
+    }
+    static func cbcDecrypt(key: HGBytes, iv: HGBytes, data: HGBytes) -> HGBytes {
+        var out: HGBytes = []
+        var prev = iv
+        var at = 0
+        while at + 16 <= data.count {
+            let block = Array(data[at..<(at + 16)])
+            let dec = decryptBlock(key: key, block)
+            for i in 0..<16 { out.append(dec[i] ^ prev[i]) }
+            prev = block
+            at += 16
+        }
+        return out
+    }
+}
+
+// MARK: - v5 签名（桌面 hongguo-v5.js / 安卓 HongguoV5 逐字节移植）
+
+enum HongguoV5 {
+    static let layoutVeyra = 1
+    static let layoutOpenEmulator = 2
+    static let appUA = "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)"
+
+    private static let magic = hgHex("2d4b4fca49750d433fb5ae2c226dcc56")
+    private static let license = "646637794"
+    private static let signKey = hgHex("b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26e9489d")
+    private static let ohgMagic = hgHex("f7e85ffad7d7dc3bd62ac87057cf6118")
+    private static let ohgLicense = "AXYQOS6n2m60x1fVZHIrH3iol"
+    private static let ohgSignKey = hgHex("8ebdfa3806ecc5cee79423e6029ed82540bc2218bb7eaef71cb691f7aa8aa2f5")
+    private static let ohgFlags = hgHex("0800000000000000")
+    private static let veyraFlags = hgHex("4480000000000000")
+    private static let ohgStatus: Int64 = 369
+    private static let ohgJSON = "{\"cmr\":16777216,\"cmr2\":16777216,\"un_h\":2398682137,\"vpn\":0,\"sts\":27,\"kd\":0,\"fkd\":1963693275,\"pd\":1442983616,\"lp\":\"2|520830913092|521433182354|2078052786776|1081701896\",\"fl\":\"0|0|2523408538|2586339478|997724116|0|0|0|0|606600138\",\"dyn\":\"\",\"do\":0,\"tk\":true}"
+    private static let veyraJSON = "{\"cmr\":16777216,\"cmr2\":16777216,\"un_h\":11,\"vpn\":0,\"kd\":0,\"dyn\":\"\",\"do\":1,\"tk\":true}"
+
+    private static let sbox: HGBytes = hgHex(
+        "53290fe9e51f316f90f74a7e034d367784ab49237cd0135cdc632c322fd3be0e2624a417ecd9151a7ff64f60730a87f9445ec6ada2f865d22b696c4188f24c0d"
+        + "f37b75510b939f6bc2fe6883e68bc8c722181ba0bdb08c9871b50c9a16b46eea8eed20ba4b8a14e0fcf1468dbbef05a93e5a9d7dcf06898635c1fd99f5de287a"
+        + "80c594daaab19b6279fbd75070cb52eb2555c456e39e7839853874e2f0013ac0b64742d8ca10e4b79c955de8b843ce4ed464a6a72ed508091c92e7b3eedd1e1d"
+        + "d12afac321618fa3d65f9167c982f43d66a53c6a1997585b346dbf9672ff37cdbc073b2dae11453304df00815476b2a13fccdb30b957a8acafe1274002485912"
+        + "38922563e36406d37a24100b7902a028044e218453c2a399199c9d13dc40c55ba67e502273850ebdc1a2e2188b8f2d9e3cb909b8c46a2a9f4a6dd93007eafa65"
+        + "b7b3a881aa908cc74f0ad76bbbb58617c37012ca05a469fd44e62eecf1e4272ce860c0ae5eadf99b20d8f0234174006f3f110d7657d01645d4eff8f71471cbfe"
+        + "1cb2f52648727bf3c9de55153e031b4d61757db63dbf7782eeafe9018a8891362fb14759ac32bab03b349aeb5a377c5156be4c8dfbe13a684bda39cf836697c8"
+        + "94545fe0f2491acea9fc6252f4ff1e0fe72bd2df6e67a7f635e5bcc6d1a5dd951d89960887a18eb40c785cdb1f80ed42299333ab98cdd67f316cd54346585dcc"
+        + "d759fb722789b08807cc0fda293f7e5e1819bb0353517020b31d3d00374952bea2c421e862040a9ec892a05b266b7a0d0cc316f483b81af39715657ffe32ad8d"
+        + "e0c13077646035236ee5363e5f900e9a7cf850a81cd9960b6df73317226f99eaa6fff15cec34acb98246639b918ab2851466a7cdfc4ad1b52c2ae95a58d3734e"
+        + "47ddd5b7560193f644ef9c408b7dee39b4d6aabf4de761e3252d4c7ba3843187745d55e6a5db05d42b45caed43c0c5d0b64bfa9d94a4a9d8f2f0e1a108dcfd28"
+        + "8fd2bc1fc7bd675412138169cb09249875ba3b68cfb11180afae104fc9789571c6dfce02413886796ae21e3c488cc21b9f423a066c2eabf98e2fdeeb5776e4f5"
+        + "d09a515ba58cbbab3e37b09fd4f6d9244df80512e84cd7956be301cf64f1429d58577cc241f3a2c655144f81aaf95a4e108da894b38970561ae9002619fbbac9"
+        + "1fa922ed202bfc62cb08e0de2a7f3631435f8b47c8a3c563b4db4071ce74c46da6fa696a9e282d1e825d663b93bfd56c48dce1884bb10fccea063929f746443f"
+        + "d830a4232e53da21a1f2d1bdfebc3a02c10a1b8ad31d04fd616590d272ac737e98eb33af60528716bee78ec0ee8699031177277d9cff32542c67caf5f4459168"
+        + "1335ae0e178f3409a7803db83892dde5b9b7f0c750e24aef077badd678a09b850b84ec1597e4963cb5e675df1c0d6fb618496ecd76c35c798325590c2fb27a5e")
+
+    private static let hashTable: [UInt32] = [
+        0xebb64faf, 0x07aadcc2, 0xcf3187bf, 0xe01138ff, 0x6d0bfcff, 0x5a30a3be, 0xb41ad638, 0x34180eb8,
+        0xf233eb6f, 0xb1a584cc, 0xccc30dc7, 0x47d1db51, 0xd55653de, 0x70a84fa1, 0x57473c12, 0xf76f0288,
+        0x2c077f0a, 0xda0dcad0, 0xfbb86f6c, 0xfdc4cf00, 0x688a020d, 0xe676c6a6, 0x8cd6338b, 0x1a3c8d0e,
+        0xcce8b06b, 0x6ad0ed0b, 0xa0522717, 0xdc71ac83, 0x2285db71, 0xd5b4dda6, 0x736f8650, 0x6560306c,
+        0x617ce2a6, 0xe423417e, 0x0a40e143, 0x544e4032, 0x88dffb2a, 0x716c1ae0, 0x4c467a88, 0x05b23bb3,
+        0xe1d0b866, 0xbaa3dcb8, 0xae3374d3, 0xc3381a50, 0x1702f75b, 0xfe6da368, 0xf0b4cf48, 0x4e0ffbb8,
+        0x72aad10d, 0x26c53a3d, 0xf2bce0f6, 0xb4557581, 0x4a257fdd, 0x8c3182a2, 0xab0b3b86, 0x3d5dfb14,
+        0x4f103634, 0xd37b52d7, 0x444eff16, 0xeb0a33d1, 0x6ca86f6e, 0x00284ba7, 0x08387cfa, 0x5fb37586]
+    private static let aesCon: [[Int]] = [[2, 0, 3, 1], [1, 3, 2, 0], [3, 2, 1, 0], [2, 3, 1, 0]]
+    private static let aesOrder: [[Int]] = [
+        [0, 9, 14, 15, 4, 13, 2, 7, 8, 1, 6, 3, 12, 5, 10, 11],
+        [0, 9, 14, 11, 4, 13, 2, 3, 8, 1, 6, 15, 12, 5, 10, 7],
+        [0, 9, 14, 3, 4, 13, 2, 15, 8, 1, 6, 11, 12, 5, 10, 7],
+        [0, 9, 14, 15, 4, 13, 2, 3, 8, 1, 6, 11, 12, 5, 10, 7]]
+    private static let aesInitial: [UInt32] = [0xbbb5de72, 0xd4638d5b, 0x92a5f73b, 0x89f8a1c9]
+    private static let aesWire = [6, 5, 3, 4, 2, 7, 1, 0]
+    private static let aesCompact = [1, 7, 3, 6, 2, 0, 4, 5]
+
+    /// 有序参数表（JS 对象展开语义：已有键原地改值，新键追加到尾）。
+    typealias Params = [(String, String)]
+    static func setParam(_ params: inout Params, _ key: String, _ value: String) {
+        if let at = params.firstIndex(where: { $0.0 == key }) {
+            params[at].1 = value
+        } else {
+            params.append((key, value))
+        }
+    }
+    static func param(_ params: Params, _ key: String) -> String {
+        params.first(where: { $0.0 == key })?.1 ?? ""
+    }
+
+    static let device: Params = [
+        ("iid", "1905892595382586"), ("device_id", "1905892595378490"), ("ac", "wifi"),
+        ("channel", "update_64"), ("aid", "8662"), ("app_name", "novelread"),
+        ("version_code", "71332"), ("version_name", "7.1.3.32"),
+        ("device_platform", "android"), ("os", "android"), ("ssmix", "a"),
+        ("device_type", "25053RT47C"), ("device_brand", "Redmi"), ("language", "zh"),
+        ("os_api", "36"), ("os_version", "16"), ("manifest_version_code", "71332"),
+        ("resolution", "1280*2772"), ("dpi", "520"), ("update_version_code", "71332"),
+        ("host_abi", "arm64-v8a"), ("dragon_device_type", "phone"), ("pv_player", "71332"),
+        ("compliance_status", "0"), ("need_personal_recommend", "1"),
+        ("player_so_load", "1"), ("is_android_pad_screen", "0")]
+
+    // 进程级 nonce / 启动时间（对齐 Java 静态初始化）；var 便于离线对拍注入。
+    static var processNonce: String = {
+        let bytes = (0..<18).map { _ in UInt8(hgRandom32() & 255) }
+        return Data(bytes).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }()
+    static var processStarted: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+
+    // MARK: SM3
+    static func sm3(_ input: HGBytes) -> HGBytes {
+        let iv: [UInt32] = [0x7380166f, 0x4914b2b9, 0x172442d7, 0xda8a0600,
+                            0xa96f30bc, 0x163138aa, 0xe38dee4d, 0xb0fb0e4e]
+        func p0(_ x: Int32) -> Int32 { x ^ hgRol(x, 9) ^ hgRol(x, 17) }
+        func p1(_ x: Int32) -> Int32 { x ^ hgRol(x, 15) ^ hgRol(x, 23) }
+        let total = ((input.count + 9 + 63) / 64) * 64
+        var message = HGBytes(repeating: 0, count: total)
+        message.replaceSubrange(0..<input.count, with: input)
+        message[input.count] = 0x80
+        let bits = UInt64(input.count) &* 8
+        for i in 0..<8 { message[total - 1 - i] = UInt8((bits >> UInt64(8 * i)) & 255) }
+        var v = iv.map { Int32(bitPattern: $0) }
+        var w = [Int32](repeating: 0, count: 68)
+        var w1 = [Int32](repeating: 0, count: 64)
+        for off in stride(from: 0, to: total, by: 64) {
+            for i in 0..<16 { w[i] = hgI32BE(message, off + i * 4) }
+            for i in 16..<68 {
+                w[i] = p1(w[i - 16] ^ w[i - 9] ^ hgRol(w[i - 3], 15))
+                    ^ hgRol(w[i - 13], 7) ^ w[i - 6]
+            }
+            for i in 0..<64 { w1[i] = w[i] ^ w[i + 4] }
+            var a = v[0], b = v[1], c = v[2], d = v[3]
+            var e = v[4], f = v[5], g = v[6], h = v[7]
+            for j in 0..<64 {
+                let t: Int32 = j < 16 ? 0x79cc4519 : 0x7a879d8a
+                let ss1 = hgRol(hgRol(a, 12) &+ e &+ hgRol(t, Int32(j)), 7)
+                let ss2 = ss1 ^ hgRol(a, 12)
+                let ff: Int32 = j < 16 ? (a ^ b ^ c) : ((a & b) | (a & c) | (b & c))
+                let gg: Int32 = j < 16 ? (e ^ f ^ g) : ((e & f) | (~e & g))
+                let tt1 = ff &+ d &+ ss2 &+ w1[j]
+                let tt2 = gg &+ h &+ ss1 &+ w[j]
+                d = c; c = hgRol(b, 9); b = a; a = tt1
+                h = g; g = hgRol(f, 19); f = e; e = p0(tt2)
+            }
+            v[0] ^= a; v[1] ^= b; v[2] ^= c; v[3] ^= d
+            v[4] ^= e; v[5] ^= f; v[6] ^= g; v[7] ^= h
+        }
+        var out: HGBytes = []
+        for word in v { out.append(contentsOf: hgBE32(UInt32(bitPattern: word))) }
+        return out
+    }
+
+    // MARK: hashF13
+    private static func getIv(_ initial: Int32, _ data: HGBytes) -> Int32 {
+        var value = initial
+        for i in 0..<data.count {
+            let item = Int32(data[i])
+            if i & 1 == 0 {
+                value = Int32(bitPattern: UInt32(bitPattern: value) >> 4)
+                    ^ value ^ (value << 6) ^ item
+            } else {
+                value = ~(Int32(bitPattern: UInt32(bitPattern: value) >> 7)
+                          ^ value ^ (item | (value << 12)))
+            }
+        }
+        return value
+    }
+    private static func ivOf(_ query: HGBytes, _ body: HGBytes, _ ts: Int32) -> Int32 {
+        getIv(getIv(getIv(0x20230928, query), body), hgLE32(UInt32(bitPattern: ts)))
+    }
+    static func branch(query: String, body: HGBytes?, ts: Int32) -> Int {
+        let low = ivOf(sm3(Array(query.utf8)),
+                       body == nil ? HGBytes(repeating: 0, count: 16) : hgMD5(body!),
+                       ts) & 15
+        return low == 12 ? 0 : 1
+    }
+    private static func sumMd5(_ data: HGBytes) -> Int32 {
+        var check: Int32 = 0x20220420
+        for i in 0..<12 {
+            let temp = Int32(bitPattern: UInt32(bitPattern: check)
+                             >> UInt32(i & 1 == 0 ? 3 : 5)) ^ check
+            if i & 1 == 0 {
+                check = Int32(data[i]) ^ (check << 7)
+            } else {
+                check = ~(Int32(data[i]) | (check << 11))
+            }
+            check ^= temp
+        }
+        return (check | 4) ^ 0x1000000
+    }
+    static func hashF13(query: HGBytes, body: HGBytes, ts: Int32) -> HGBytes {
+        let ivv = ivOf(query, body, ts)
+        _ = ivv
+        let seedBase: UInt32 = 0x9d4a97c2
+        let count = Int32(bitPattern: seedBase) &+ ts
+        var table = [Int32](repeating: 0, count: 64)
+        for i in 0..<64 {
+            table[i] = hgRor(Int32(bitPattern: hashTable[i]), count &+ 1)
+        }
+        let shift = (count &+ 2) & 7
+        let pads: [Int32] = [0xfa, 0x45, 0x61, 0xd7]
+        var pad = HGBytes(repeating: 0, count: 4)
+        for i in 0..<4 {
+            pad[i] = UInt8(((pads[i] | (pads[i] << 8)) >> shift) & 255)
+        }
+        let data = query + body + hgLE32(UInt32(bitPattern: ts)) + pad
+            + hgHex("00000000000001a0")
+        let words = data.count / 4
+        var di = [Int32](repeating: 0, count: words + 112)
+        for i in 0..<words { di[i] = hgI32BE(data, i * 4) }
+        for i in 0..<112 {
+            let x = di[i + 1], y = di[i + 14]
+            di[words + i] = di[i] &+ di[i + 9]
+                &+ (hgRol(x, 14) ^ hgRol(x, 25)
+                    ^ Int32(bitPattern: UInt32(bitPattern: x) >> 3))
+                &+ (hgRol(y, 13) ^ hgRol(y, 15)
+                    ^ Int32(bitPattern: UInt32(bitPattern: y) >> 10))
+        }
+        var initial: [Int32] = [0x7aba4fc8, 0x67166507, 0x6403fa00, 0x340f512f,
+                                984304912, Int32(bitPattern: 3005047866),
+                                Int32(bitPattern: 2874125293),
+                                Int32(bitPattern: 2152413264)]
+        for i in 0..<8 { initial[i] = hgRor(initial[i], count) }
+        let chosen = [96, 1, 3, 4, 0, 6, 5, 2, 0, 7, 7]
+        var state = initial
+        for i in 0..<chosen[0] {
+            let base = seedBase &+ UInt32(i)
+            let n1 = ((state[chosen[3]] ^ state[chosen[4]]) & state[chosen[1]])
+                ^ state[chosen[3]]
+            let n2 = hgRol(state[chosen[1]], 26) ^ hgRol(state[chosen[1]], 21)
+                ^ hgRol(state[chosen[1]], 7)
+            let n4 = di[Int(base & 127)] &+ n1 &+ n2
+                &+ table[Int(base & 63)] &+ state[chosen[5]]
+            let n5 = hgRol(state[chosen[2]], 30) ^ hgRol(state[chosen[2]], 19)
+                ^ hgRol(state[chosen[2]], 10)
+            let n6 = (state[chosen[2]] & state[chosen[6]])
+                | ((state[chosen[2]] | state[chosen[6]]) & state[chosen[7]])
+            let moved = state[chosen[9]]
+            state.remove(at: chosen[9])
+            state.insert(moved, at: 0)
+            state[chosen[10]] = n5 &+ n6 &+ n4
+            state[chosen[8]] = moved &+ n4
+        }
+        var ret: HGBytes = []
+        for i in 0..<8 {
+            ret.append(contentsOf: hgBE32(UInt32(bitPattern: state[i] &+ initial[i])))
+        }
+        var folded = HGBytes(repeating: 0, count: 16)
+        for i in 0..<16 { folded[i] = ret[i] ^ ret[i + 16] }
+        return folded + hgLE32(UInt32(bitPattern: sumMd5(folded) | 0x20))
+    }
+
+    // MARK: 自研 AES 变体（medusa 用）
+    struct Cipher {
+        let box: HGBytes
+        let con: [Int]
+        let order: [Int]
+        let keys: [[Int]]
+        init(key: HGBytes, ts: Int32) {
+            let word = Int(UInt32(bitPattern: ts) & 3)
+            box = Array(HongguoV5.sbox[(word * 256)..<(word * 256 + 256)])
+            con = HongguoV5.aesCon[word]
+            order = HongguoV5.aesOrder[word]
+            let initial = HongguoV5.aesInitial[word]
+            let seed = hgLE32(initial)
+            var expanded = [Int](repeating: 0, count: 48)
+            for i in 0..<16 { expanded[i] = Int(seed[i % 4] ^ key[i]) }
+            var rounds = 8
+            for i in 4..<12 {
+                let at = 4 * (i - 1)
+                var a = expanded[at], b = expanded[at + 1]
+                var c = expanded[at + 2], d = expanded[at + 3]
+                if i & 3 == 0 {
+                    let swap = Int(((initial >> UInt32(rounds & 24))
+                                    ^ UInt32(box[b])) & 255)
+                    b = Int(box[c]); c = Int(box[d]); d = Int(box[a]); a = swap
+                }
+                rounds += 2
+                expanded[at + 4] = a ^ expanded[at - 12]
+                expanded[at + 5] = b ^ expanded[at - 11]
+                expanded[at + 6] = c ^ expanded[at - 10]
+                expanded[at + 7] = d ^ expanded[at - 9]
+            }
+            keys = stride(from: 0, to: 48, by: 4).map {
+                Array(expanded[$0..<($0 + 4)])
+            }
+        }
+        private func xt(_ v: Int) -> Int {
+            ((v << 1) ^ ((v & 128) != 0 ? 0x1b : 0)) & 255
+        }
+        private func addCon(_ rows: inout [[Int]], _ offset: Int) {
+            for i in 0..<4 {
+                for j in 0..<4 { rows[i][j] ^= keys[offset + i][con[j]] }
+            }
+        }
+        func block(_ value: HGBytes) -> HGBytes {
+            var rows = (0..<4).map { i in (0..<4).map { j in Int(value[i * 4 + j]) } }
+            addCon(&rows, 0)
+            for round in 1...2 {
+                for i in 0..<4 {
+                    for j in 0..<4 { rows[i][j] = Int(box[rows[i][j]]) }
+                }
+                let before = rows
+                for i in 0..<4 { rows[i] = before[con[i]] }
+                let flat = rows.flatMap { $0 }
+                for i in 0..<16 { rows[i / 4][i % 4] = flat[order[i]] }
+                if round == 1 {
+                    for i in 0..<4 {
+                        let old = rows[i]
+                        for j in 0..<4 { rows[i][j] = old[con[j]] }
+                    }
+                    for i in 0..<4 {
+                        let t = rows[0][i] ^ rows[1][i] ^ rows[2][i] ^ rows[3][i]
+                        let head = rows[0][i]
+                        rows[0][i] ^= t ^ xt(rows[0][i] ^ rows[1][i])
+                        rows[1][i] ^= t ^ xt(rows[1][i] ^ rows[2][i])
+                        rows[2][i] ^= t ^ xt(rows[2][i] ^ rows[3][i])
+                        rows[3][i] ^= t ^ xt(rows[3][i] ^ head)
+                    }
+                }
+                addCon(&rows, round * 4)
+            }
+            var out = HGBytes(repeating: 0, count: 16)
+            for i in 0..<4 {
+                for j in 0..<4 {
+                    out[i * 4 + j] = UInt8((rows[i][j] ^ keys[4 + i][j]) & 255)
+                }
+            }
+            return out
+        }
+        func encrypt(source: HGBytes, iv: HGBytes) -> HGBytes {
+            var plain = HGBytes(repeating: 0, count: 32)
+            for i in 0..<31 {
+                for j in 0..<8 {
+                    let bit = (source[i * 8 + j] >> UInt8(HongguoV5.aesWire[j])) & 1
+                    plain[i] |= bit << UInt8(HongguoV5.aesCompact[j])
+                }
+            }
+            plain[31] = 1
+            func xor(_ a: HGBytes, _ b: HGBytes) -> HGBytes {
+                zip(a, b).map { $0 ^ $1 }
+            }
+            let first = block(xor(Array(plain[0..<16]), iv))
+            let second = block(xor(Array(plain[16..<32]), first))
+            let key = first + second
+            var out = source
+            for i in 0..<31 {
+                for j in 0..<8 {
+                    let at = i * 8 + j
+                    let bit = (key[i] >> UInt8(HongguoV5.aesCompact[j])) & 1
+                    out[at] = (out[at] & ~(UInt8(1) << UInt8(HongguoV5.aesWire[j])))
+                        | (bit << UInt8(HongguoV5.aesWire[j]))
+                }
+            }
+            return [key[31]] + out
+        }
+    }
+
+    // MARK: 字节混淆
+    static func xmxor(data: HGBytes, key: HGBytes) -> HGBytes {
+        let size = data.count
+        var encoded = [Int](repeating: 0, count: size)
+        for i in 0..<size {
+            let at = (i * 4) & 28
+            let d0 = Int(key[at]), d1 = Int(key[at + 1])
+            let value = Int(data[i])
+            var mixed = ((((value << 4) | (value >> 4)) & 255) + d0) & 255
+            mixed = ((~mixed) ^ d1) & 255
+            mixed = (((mixed << 3) | (mixed >> 5)) & 255)
+            mixed = (mixed + d1) & 255
+            mixed = (mixed ^ d0) & 255
+            encoded[size - i - 1] = (~mixed) & 255
+        }
+        let last = encoded[size - 1] ^ encoded[size - 2]
+        let first = encoded[0]
+        encoded[0] = ((~last) + first) & 255
+        encoded[1] = ((encoded[0] ^ encoded[size - 1] ^ 254) + encoded[1]) & 255
+        encoded[2] = (encoded[2]
+            + ((last - first)
+               ^ (((encoded[1] << 3) | (encoded[1] >> 5)) & 255) ^ 2)) & 255
+        if size > 4 {
+            for i in 0..<(size - 4) {
+                let temp = ((((encoded[i + 2] << 3) | (encoded[i + 2] >> 5)) & 255)
+                    ^ encoded[i + 1] ^ (i + 3)) & 255
+                encoded[i + 3] = ((~temp) + encoded[i + 3]) & 255
+            }
+        }
+        encoded[size - 1] = encoded[size - 1] ^ encoded[size - 2]
+        var sum = 0
+        for i in 1..<size { sum += encoded[i] }
+        encoded[0] = ((encoded[0] ^ encoded[1]) + sum) & 255
+        return encoded.map { UInt8($0 & 255) }
+    }
+
+    // MARK: protobuf
+    struct Proto {
+        var parts: HGBytes = []
+        private mutating func varint(_ value: UInt64) {
+            var remaining = value
+            while remaining > 127 {
+                parts.append(UInt8((remaining & 127) | 128))
+                remaining >>= 7
+            }
+            parts.append(UInt8(remaining))
+        }
+        mutating func sint(_ tag: Int, _ value: Int64) {
+            varint(UInt64(tag) << 3)
+            varint(value < 0 ? UInt64(-value) * 2 - 1 : UInt64(value) * 2)
+        }
+        mutating func text(_ tag: Int, _ value: String) {
+            if value.isEmpty { return }
+            bytes(tag, Array(value.utf8))
+        }
+        mutating func f32(_ tag: Int, _ value: Float) {
+            varint((UInt64(tag) << 3) | 5)
+            parts.append(contentsOf: hgLE32(value.bitPattern))
+        }
+        mutating func bytes(_ tag: Int, _ value: HGBytes) {
+            if value.isEmpty { return }
+            varint((UInt64(tag) << 3) | 2)
+            varint(UInt64(value.count))
+            parts.append(contentsOf: value)
+        }
+        mutating func empty(_ tag: Int) {
+            varint((UInt64(tag) << 3) | 2)
+            varint(0)
+        }
+        func done() -> HGBytes { parts }
+    }
+}
+
+extension HongguoV5 {
+    // MARK: Helios
+    static func helios(ts: Int32, random: UInt32, license: String = license) -> String {
+        let ascii = Array(hgHexText(hgMD5(hgLE32(random) + Array("8662".utf8))).utf8)
+        let w0 = hgI64LE(ascii, 0), w1 = hgI64LE(ascii, 8)
+        let w2 = hgI64LE(ascii, 16), w3 = hgI64LE(ascii, 24)
+        func rotR(_ v: UInt64, _ n: UInt64) -> UInt64 { (v >> n) | (v << (64 - n)) }
+        var table: [UInt64] = [w0]
+        var queue: [UInt64] = [w2, w3]
+        var b0 = w0, b8 = w1
+        for i in 0..<34 {
+            var x8 = (rotR(b8, 8) &+ b0) ^ UInt64(i)
+            queue.append(x8)
+            x8 ^= rotR(b0, 61)
+            table.append(x8)
+            b0 = x8
+            b8 = queue.removeFirst()
+        }
+        let text = Array("\(ts)-\(license)-8662".utf8)
+        let padding = 16 - (text.count % 16)
+        var data = text + HGBytes(repeating: UInt8(padding), count: padding)
+        if data.count == text.count { data = text }
+        var chunks = hgLE32(random)
+        for at in stride(from: 0, to: data.count, by: 16) {
+            var a = hgI64LE(data, at), b = hgI64LE(data, at + 8)
+            for i in 0..<34 {
+                b = table[i] ^ (a &+ rotR(b, 8))
+                a = b ^ rotR(a, 61)
+            }
+            chunks.append(contentsOf: hgLE64(a))
+            chunks.append(contentsOf: hgLE64(b))
+        }
+        return Data(chunks).base64EncodedString()
+    }
+
+    // MARK: openhongguo f13V5 摘要
+    private static func openVariant(querySm3: HGBytes, bodyMd5: HGBytes,
+                                    ts: Int32) -> Int32 {
+        ivOf(querySm3, bodyMd5, ts) & 15
+    }
+    static func openDigestSupported(query: String, body: HGBytes?,
+                                    ts: Int32) -> Bool {
+        let v = openVariant(querySm3: sm3(Array(query.utf8)),
+                            bodyMd5: body == nil
+                                ? HGBytes(repeating: 0, count: 16) : hgMD5(body!),
+                            ts: ts)
+        return v == 5 || v == 12
+    }
+    private static func openTail(_ head: HGBytes) -> HGBytes {
+        var h: Int32 = 0x20220420
+        for i in 0..<8 {
+            let cb = Int32(head[i])
+            if i & 1 == 0 {
+                h = (h << 7) ^ cb
+                    ^ Int32(bitPattern: UInt32(bitPattern: h) >> 3) ^ h
+            } else {
+                h = ~(((h << 11) | cb)
+                      ^ Int32(bitPattern: UInt32(bitPattern: h) >> 5) ^ h)
+            }
+        }
+        var out = hgLE32(UInt32(bitPattern: h))
+        out[0] &= 0xdb
+        out[3] ^= 1
+        return out
+    }
+    private static let openIV: [UInt32] = [0x79e0f2fb, 0xc8b52570, 0xebc2f8cd, 0x7c104d93]
+    private static let openFinal: [UInt32] = [0x19be4866, 0xe85986b4, 0xe19b326e, 0x71d1d7d4]
+    private static let openPad = hgHex("8496779dd4150bf8")
+    private static let openK: [UInt32] = [
+        0xa7aefe20, 0x7149f1d6, 0x47e4ca07, 0xe9b58f67, 0x93b924de, 0xc614d0f5, 0x38afe0ef, 0xb2bbad73,
+        0xe24444c3, 0x9d3aec9b, 0xdf7b37e4, 0xd8b16d40, 0xf8ac31b8, 0x76b9a90b, 0x31d833ee, 0x953fce64,
+        0x6a6b2b48, 0x8c138276, 0x6d24a010, 0x18da124b, 0xbbeb82ee, 0x39f7ea56, 0x149f4fe1, 0x229946bc,
+        0x0327f309, 0xf4f50e66, 0x62d569aa, 0x78419f92, 0x4db088a7, 0x7430a018, 0xf31d88f4, 0x2f4ed651,
+        0x9b13fe59, 0x45c5910d, 0x374bf0ec, 0xd5a5b69e, 0xefaceb16, 0x714f4811, 0x4c98233b, 0xc9e6e7b1,
+        0xd0623b3f, 0xdf5e4f6f, 0xccb31244, 0xaddab856, 0x6faf9c9e, 0x62804e10, 0x6fa7e29d, 0x7e429d51,
+        0xcdb31e01, 0xb339e419, 0xe497a8a3, 0xebeca6bc, 0x1746cd57, 0xfbf4f54a, 0xd5ea2a8b, 0xb4f02ed2,
+        0x0512b192, 0xefad4d29, 0xd59bec05, 0x2a1436e2, 0xfaea73c1, 0x1ebdbae8, 0x8ff257bd, 0x2d59351d]
+    private static let openOrder: [Int] = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        0, 10, 5, 14, 3, 4, 15, 13, 6, 1, 12, 8, 9, 7, 11, 2,
+        8, 10, 3, 1, 14, 3, 7, 2, 5, 0, 13, 9, 11, 4, 15, 12,
+        8, 9, 15, 10, 2, 6, 5, 13, 13, 1, 7, 3, 11, 14, 4, 12]
+    private static let openShift: [Int32] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21]
+    private static func ror8(_ value: UInt8, _ count: Int32) -> UInt8 {
+        let c = UInt8(UInt32(bitPattern: count) & 7)
+        if c == 0 { return value }
+        return (value >> c) | (value << (8 - c))
+    }
+    private static func openHeadMd5(querySm3: HGBytes, bodyMd5: HGBytes,
+                                    ts: Int32) -> HGBytes {
+        var inb = HGBytes(repeating: 0, count: 52)
+        inb.replaceSubrange(0..<32, with: querySm3[0..<32])
+        inb.replaceSubrange(32..<48, with: bodyMd5[0..<16])
+        inb.replaceSubrange(48..<52, with: hgLE32(UInt32(bitPattern: ts)))
+        let rot = (ts &- 1) & 7
+        var pw0: UInt32 = 0, pw1: UInt32 = 0
+        for i in 0..<4 {
+            pw0 |= UInt32(ror8(openPad[i], rot)) << UInt32(8 * i)
+            pw1 |= UInt32(ror8(openPad[4 + i], rot)) << UInt32(8 * i)
+        }
+        let m: [Int32] = [
+            hgI32LE(inb, 36), hgI32LE(inb, 32), Int32(bitPattern: pw0), hgI32LE(inb, 24),
+            hgI32LE(inb, 40), hgI32LE(inb, 28), Int32(bitPattern: pw1), hgI32LE(inb, 44),
+            hgI32LE(inb, 0), hgI32LE(inb, 4), hgI32LE(inb, 8), 0x1a0,
+            hgI32LE(inb, 48), hgI32LE(inb, 16), hgI32LE(inb, 20), hgI32LE(inb, 12)]
+        var ivv = [Int32](repeating: 0, count: 4)
+        for i in 0..<4 {
+            ivv[i] = hgRor(Int32(bitPattern: openIV[i]), ts &+ 2)
+        }
+        var a = ivv[0], b = ivv[1], c = ivv[2], d = ivv[3]
+        for i in 0..<64 {
+            let f: Int32
+            let q = i / 16
+            switch q {
+            case 0: f = d ^ (b & (c ^ d))
+            case 1: f = c ^ (d & (b ^ c))
+            case 2: f = b ^ c ^ d
+            default: f = c ^ (b | ~d)
+            }
+            let k = hgRor(Int32(bitPattern: openK[i]), ts &+ 3 &+ Int32(q))
+            let x = a &+ f &+ m[openOrder[i]] &+ k
+            let na = d, nb = b &+ hgRol(x, openShift[i]), nc = b, nd = c
+            a = na; b = nb; c = nc; d = nd
+        }
+        let state = [a, b, c, d]
+        var out: HGBytes = []
+        for i in 0..<4 {
+            let word = (ivv[i] &+ state[i])
+                ^ hgRor(Int32(bitPattern: openFinal[i]), ts &+ 8)
+            out.append(contentsOf: hgLE32(UInt32(bitPattern: word)))
+        }
+        return out
+    }
+    static func openDigest(querySm3: HGBytes, bodyMd5: HGBytes,
+                           ts: Int32) -> HGBytes {
+        let variant = openVariant(querySm3: querySm3, bodyMd5: bodyMd5, ts: ts)
+        let head = variant == 5
+            ? openHeadMd5(querySm3: querySm3, bodyMd5: bodyMd5, ts: ts)
+            : Array(hashF13(query: querySm3, body: bodyMd5, ts: ts)[0..<16])
+        return head + openTail(head)
+    }
+
+    // MARK: Medusa
+    private static func openEmulatorDevice(deviceId: String,
+                                           launchMillis: Int64) -> HGBytes {
+        var p = Proto()
+        p.sint(1, 1); p.text(3, "8662"); p.text(4, deviceId)
+        for tag in 5...40 {
+            if tag == 5 || tag == 6 || (11...13).contains(tag) || tag == 15
+                || tag == 22 || (30...37).contains(tag) {
+                p.text(tag, "!notset!")
+            } else if (7...10).contains(tag) || tag == 14
+                || (23...25).contains(tag) || tag == 27 || tag == 29 || tag == 38 {
+                p.sint(tag, -999999)
+            } else if (16...21).contains(tag) {
+                p.f32(tag, -999999)
+            } else if tag == 26 || tag == 28 || tag == 40 {
+                p.sint(tag, launchMillis)
+            }
+        }
+        return p.done()
+    }
+    private static func openEmulatorEnv(ts: Int32, deviceId: String,
+                                        launchMillis: Int64) -> HGBytes {
+        var p = Proto()
+        p.text(6, "v04.10.03.04-bugfix"); p.sint(7, 4321)
+        p.text(8, "xiaomi_8662_64")
+        p.bytes(12, openEmulatorDevice(deviceId: deviceId,
+                                       launchMillis: launchMillis))
+        p.empty(13); p.text(14, "!notset!"); p.sint(15, 1234)
+        p.sint(18, Int64(ts) + 766353820)
+        p.sint(19, Int64(ts) + 16)
+        p.sint(20, Int64(ts) - 1072050540)
+        return p.done()
+    }
+
+    static func medusa(url: String, body: HGBytes?, ts: Int32, identity: Params,
+                       nonce: UInt32, randField: UInt32, packedRand: UInt32,
+                       processNonce: String, processStarted: Int64,
+                       layout: Int) -> String {
+        let ohg = layout == layoutOpenEmulator
+        let magicBytes = ohg ? ohgMagic : magic
+        let key = ohg ? ohgSignKey : signKey
+        let licenseText = ohg ? ohgLicense : license
+        let flags = ohg ? ohgFlags : veyraFlags
+        let query = url.components(separatedBy: "?").dropFirst()
+            .joined(separator: "?")
+        let queryHash = sm3(Array(query.utf8))
+        let bodyHash = body == nil ? HGBytes(repeating: 0, count: 16) : hgMD5(body!)
+        let digest = ohg
+            ? openDigest(querySm3: queryHash, bodyMd5: bodyHash, ts: ts)
+            : hashF13(query: queryHash, body: bodyHash, ts: ts)
+        let version = param(identity, "version_name")
+        let deviceId = param(identity, "device_id")
+        let deviceType = param(identity, "device_type")
+        let osVersion = param(identity, "os_version")
+        let channel = param(identity, "channel")
+        var brand = param(identity, "device_brand")
+        if brand.isEmpty { brand = "HONOR" }
+        let deviceToken = "A" + processNonce
+        let envLaunch = Int64(100 + Int(nonce % 21))
+        let envPid = Int64(10001 + Int(packedRand % 2000))
+
+        var deviceInfo = Proto()
+        deviceInfo.sint(1, 1); deviceInfo.sint(2, 2)
+        deviceInfo.text(3, "8662"); deviceInfo.text(4, deviceId)
+        deviceInfo.text(5, deviceToken); deviceInfo.text(6, "!noperm!")
+        deviceInfo.sint(7, -888888); deviceInfo.sint(8, -888888)
+        deviceInfo.sint(9, 3); deviceInfo.sint(10, -888888)
+        deviceInfo.text(11, "!notset!")
+        deviceInfo.text(12, "Asia/Shanghai,8"); deviceInfo.text(13, "zh_CN")
+        deviceInfo.sint(14, 4)
+        for tag in 16...21 { deviceInfo.f32(tag, 0) }
+        deviceInfo.text(22, osVersion)
+        deviceInfo.sint(23, 41); deviceInfo.sint(24, 36)
+        deviceInfo.sint(25, processStarted)
+        deviceInfo.sint(26, processStarted)
+        deviceInfo.sint(27, processStarted)
+        deviceInfo.sint(28, Int64(Date().timeIntervalSince1970 * 1000))
+        deviceInfo.sint(29, -1)
+        deviceInfo.text(30, deviceType); deviceInfo.text(31, brand)
+        deviceInfo.text(32, deviceType); deviceInfo.text(33, deviceType)
+        deviceInfo.text(34, brand); deviceInfo.text(35, brand)
+        deviceInfo.text(36, brand); deviceInfo.sint(38, 31)
+
+        let env: HGBytes
+        if ohg {
+            env = openEmulatorEnv(ts: ts, deviceId: deviceId,
+                                  launchMillis: processStarted)
+        } else {
+            var e = Proto()
+            e.sint(1, envLaunch); e.sint(2, 247235599); e.sint(3, 247235596)
+            e.sint(5, 7)
+            e.text(6, "v04.10.03.04-bugfix"); e.sint(7, envPid)
+            e.text(8, channel)
+            e.bytes(12, deviceInfo.done())
+            var inner = Proto()
+            inner.sint(1, Int64(ts)); inner.sint(2, -2); inner.sint(4, 200)
+            e.bytes(13, inner.done())
+            e.text(14, version)
+            env = e.done()
+        }
+        var counters = Proto()
+        if ohg {
+            counters.sint(1, 694367); counters.sint(2, 694367)
+            counters.sint(3, 694367); counters.sint(5, 694367)
+        } else {
+            counters.sint(1, 305); counters.sint(2, 4)
+            counters.sint(3, 694367); counters.sint(5, 1621072674)
+        }
+        var message = Proto()
+        message.bytes(1, magicBytes)
+        message.sint(2, 5)
+        message.sint(3, Int64(randField))
+        message.text(4, "8662"); message.text(5, deviceId)
+        message.text(6, licenseText)
+        message.text(7, ohg ? "" : version)
+        message.text(8, "v04.10.03-ml-android")
+        message.sint(9, 0x040a0300)
+        message.bytes(10, flags)
+        message.sint(12, Int64(ts))
+        message.bytes(13, digest)
+        message.bytes(14, Array(queryHash[0..<6]))
+        message.bytes(15, counters.done())
+        message.text(16, ohg ? "" : deviceToken)
+        message.sint(17, Int64(ts))
+        message.text(20, "none")
+        message.sint(21, ohg ? ohgStatus : 312)
+        message.bytes(23, env)
+        message.text(24, ohg ? ohgJSON : veyraJSON)
+
+        let keyHash = sm3(key + hgLE32(nonce) + key)
+        let high = (nonce >> 16) & 255
+        let mixed = ((high << 11) | (nonce >> 24)) ^ (high >> 5) ^ high
+        let seed = hgLE32(~mixed)
+        var transformed = Array((flags + xmxor(data: message.done(),
+                                               key: keyHash)).reversed())
+        for i in 0..<transformed.count {
+            transformed[i] ^= seed[(~i) & 3]
+        }
+        let check: UInt32 = 0x18000001
+            | (UInt32(queryHash[0] & 63) << 14)
+            | (UInt32(digest[0] & 63) << 8)
+        let packed: HGBytes = [0xca] + hgLE32(packedRand) + hgLE32(check)
+            + transformed
+            + [UInt8((nonce >> 16) & 255), UInt8((nonce >> 24) & 255)]
+        let cipherKey = hgMD5(Array(key[0..<16]))
+        let cipherIv = hgMD5(Array(key[16..<32]))
+        let encrypted = Cipher(key: cipherKey, ts: ts)
+            .encrypt(source: packed, iv: cipherIv)
+        var prefix = hgLE32(5) + magicBytes
+        let tsBytes = hgLE32(UInt32(bitPattern: ts))
+        for i in 0..<prefix.count { prefix[i] ^= tsBytes[i & 3] }
+        let out = prefix
+            + [UInt8(nonce & 255), UInt8((nonce >> 8) & 255), 0, 1]
+            + encrypted
+        return Data(out).base64EncodedString()
+    }
+
+    // MARK: gorgon（非播放接口签名）
+    static func gorgon(query: String, body: HGBytes?, ts: Int32,
+                       random: Int) -> String {
+        let queryDigest = hgMD5(Array(query.utf8))
+        let bodyDigest = body == nil ? HGBytes(repeating: 0, count: 16) : hgMD5(body!)
+        var input = HGBytes(repeating: 0, count: 20)
+        input.replaceSubrange(0..<4, with: queryDigest[0..<4])
+        input.replaceSubrange(4..<8, with: bodyDigest[0..<4])
+        input.replaceSubrange(12..<16, with: hgLE32(67503104))
+        input.replaceSubrange(16..<20, with: hgBE32(UInt32(bitPattern: ts)))
+        let key = [0x4a, 0x40, 0x16, (random >> 8) & 255,
+                   0x47, 0x6c, 1, random & 255]
+        var state = Array(0..<256)
+        var j = 0
+        for i in 0..<256 {
+            j = (j + state[i] + key[i % 8]) & 255
+            state.swapAt(i, j)
+        }
+        j = 0
+        var out = HGBytes(repeating: 0, count: input.count)
+        for n in 0..<input.count {
+            let i = n + 1
+            j = (j + state[i]) & 255
+            let y = state[j & 255]
+            state[i] = y
+            out[n] = input[n] ^ UInt8(state[(y + y) & 255] & 255)
+        }
+        func reverse8(_ v: UInt8) -> UInt8 {
+            var r: UInt8 = 0
+            var x = v
+            for _ in 0..<8 {
+                r = (r << 1) | (x & 1)
+                x >>= 1
+            }
+            return r
+        }
+        for i in 0..<out.count {
+            let value = ((out[i] >> 4) | (out[i] << 4)) & 255
+            let next = out[i + 1 < out.count ? i + 1 : 0]
+            out[i] = ~(reverse8(next ^ value) ^ 20)
+        }
+        return "8404"
+            + hgHexText([UInt8(random & 255), UInt8((random >> 8) & 255),
+                         0x40, 1])
+            + hgHexText(out)
+    }
+
+    // MARK: query 编码 / 签名入口
+    /// Java URLEncoder.encode 后 +→%20、%7E→~ 的等价实现。
+    static func encode(_ value: String) -> String {
+        var out = ""
+        for byte in Array(value.utf8) {
+            let c = byte
+            if (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a)
+                || (c >= 0x30 && c <= 0x39)
+                || c == 0x2d || c == 0x2e || c == 0x2a || c == 0x5f
+                || c == 0x7e {
+                out.append(Character(UnicodeScalar(c)))
+            } else if c == 0x20 {
+                out += "%20"
+            } else {
+                out += String(format: "%%%02X", c)
+            }
+        }
+        return out
+    }
+    static func encodeQuery(_ values: Params) -> String {
+        values.map { encode($0.0) + "=" + encode($0.1) }.joined(separator: "&")
+    }
+
+    struct Signed {
+        var url: String
+        var headers: [(String, String)]
+    }
+
+    /// 读接口全套签名（详情/搜索/相关同族）。rand 可注入以便离线对拍。
+    static func sign(base: String, values: Params, body: HGBytes?,
+                     nowMs: Int64,
+                     rand: () -> UInt32 = hgRandom32) -> Signed? {
+        let ts = Int32(nowMs / 1000)
+        for offset in 0...127 {
+            let ticket = nowMs + Int64(offset)
+            var all = values
+            setParam(&all, "ts", String(ts))
+            setParam(&all, "_rticket", String(ticket))
+            let query = encodeQuery(all)
+            if branch(query: query, body: body, ts: ts) != 0 { continue }
+            let url = base + "?" + query
+            var headers: [(String, String)] = [
+                ("User-Agent", appUA),
+                ("Accept", "application/json; charset=utf-8,application/x-protobuf"),
+                ("x-ss-req-ticket", String(ticket)),
+                ("x-tt-request-tag", "t=0;n=0"),
+                ("passport-sdk-version", "50561"),
+                ("sdk-version", "2"),
+                ("x-xs-from-web", "0"),
+                ("x-khronos", String(ts)),
+                ("x-ladon", Data(hgBE32(UInt32(bitPattern: ts)))
+                    .base64EncodedString()),
+                ("x-argus", Data(hgLE32(UInt32(bitPattern: ts)))
+                    .base64EncodedString()),
+                ("x-gorgon", gorgon(query: query, body: body, ts: ts,
+                                    random: Int(rand() & 0xffff))),
+                ("x-helios", helios(ts: ts, random: rand())),
+                ("x-medusa", medusa(url: url, body: body, ts: ts,
+                                    identity: device, nonce: rand(),
+                                    randField: rand(), packedRand: rand(),
+                                    processNonce: processNonce,
+                                    processStarted: processStarted,
+                                    layout: layoutVeyra)),
+                ("x-tt-dt", "")]
+            if let body {
+                headers.append(("Content-Type",
+                                "application/json; charset=UTF-8"))
+                headers.append(("x-vc-bdturing-sdk-version", "3.7.2.cn"))
+                headers.append(("x-ss-stub",
+                                hgHexText(hgMD5(body)).uppercased()))
+            }
+            return Signed(url: url, headers: headers)
+        }
+        return nil
+    }
+
+    /// 播放签名（模拟器布局默认；详情第二轮也用它）。
+    static func signPlayback(base: String, values: Params, body: HGBytes?,
+                             nowMs: Int64, layout: Int = layoutOpenEmulator,
+                             rand: () -> UInt32 = hgRandom32) -> Signed? {
+        let ts = Int32(nowMs / 1000)
+        let chosenLayout = layout == layoutVeyra ? layoutVeyra : layoutOpenEmulator
+        for offset in 0...1023 {
+            let ticket = nowMs + Int64(offset)
+            var all = values
+            setParam(&all, "_rticket", String(ticket))
+            let query = encodeQuery(all)
+            if chosenLayout == layoutOpenEmulator {
+                if !openDigestSupported(query: query, body: body, ts: ts) {
+                    continue
+                }
+            } else if branch(query: query, body: body, ts: ts) != 0 {
+                continue
+            }
+            let url = base + "?" + query
+            let headers: [(String, String)] = [
+                ("x-khronos", String(ts)),
+                ("x-helios", helios(
+                    ts: ts, random: rand(),
+                    license: chosenLayout == layoutOpenEmulator
+                        ? ohgLicense : license)),
+                ("x-medusa", medusa(url: url, body: body, ts: ts,
+                                    identity: all, nonce: rand(),
+                                    randField: rand(), packedRand: rand(),
+                                    processNonce: processNonce,
+                                    processStarted: processStarted,
+                                    layout: chosenLayout))]
+            return Signed(url: url, headers: headers)
+        }
+        return nil
+    }
+}
+
+// MARK: - 本地直连（身份 / 详情 / 取流）
+
+struct HGDevice {
+    var deviceId: String
+    var iid: String
+    var cdid: String
+}
+
+struct HGDetail {
+    var title: String = ""
+    var cover: String = ""
+    var intro: String = ""
+    var label: String = ""
+    var episodeCnt: Int = 0
+    var vids: [String] = []
+    var titles: [String] = []
+    var album: Bool = false
+}
+
+struct HGStream {
+    var url: String
+    var key: HGBytes?
+    var quality: String
+    var vid: String
+}
+
+enum HongguoLocal {
+    static let hosts = [
+        "https://api5-normal-sinfonlinea.fqnovel.com",
+        "https://api5-normal-sinfonlineb.fqnovel.com",
+        "https://api5-normal-sinfonlinec.fqnovel.com"]
+    private static let playerPath = "/novel/player/multi_video_model/player/v1"
+    private static let tabPath = "/reading/bookapi/video_tab/multi_video_model/v1/"
+    private static let detailPath = "/novel/player/video_detail/v1/"
+    private static let albumPath = "/novel/player/album_detail/v1/"
+    private static let playbackUA = "com.phoenix.read/74532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
+    private static let tabUA = "com.phoenix.read/73932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
+    private static let detailUA = "com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)"
+    private static let registerUA = "com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
+    private static let versionName = "7.4.5.32"
+    private static let modelLevel = 4
+    private static let playerLevel = 1
+    private static let identityTTLms: Double = 7 * 24 * 3600 * 1000
+
+    /// 最近一次详情/取流实际走的路径，只给链路诊断显示。
+    static var lastMode = "未请求"
+
+    private static var cachedDevice: HGDevice? = nil
+    private static var cachedAt: Double = 0
+    private static var consecutiveEmpty = 0
+    private static var primaryEmptyAt: Double = 0
+    private static let lock = NSLock()
+
+    private static func nowMs() -> Int64 {
+        Int64(Date().timeIntervalSince1970 * 1000)
+    }
+    private static func isNumericId(_ s: String) -> Bool {
+        !s.isEmpty && s.count <= 30 && s.allSatisfy { $0.isNumber }
+            && s.contains(where: { $0 != "0" })
+    }
+
+    // MARK: 身份（落盘复用 7 天）
+    private static func loadIdentity() -> HGDevice? {
+        let d = UserDefaults.standard
+        let deviceId = d.string(forKey: "hongguoDeviceId") ?? ""
+        let iid = d.string(forKey: "hongguoIid") ?? ""
+        let cdid = d.string(forKey: "hongguoCdid") ?? ""
+        let savedAt = d.double(forKey: "hongguoIdentitySavedAt")
+        guard isNumericId(deviceId), isNumericId(iid),
+              Date().timeIntervalSince1970 * 1000 - savedAt < identityTTLms
+        else { return nil }
+        cachedAt = savedAt
+        return HGDevice(deviceId: deviceId, iid: iid,
+                        cdid: cdid.isEmpty ? randomHexUpper(32) : cdid)
+    }
+    private static func persist(_ device: HGDevice) {
+        cachedDevice = device
+        cachedAt = Date().timeIntervalSince1970 * 1000
+        let d = UserDefaults.standard
+        d.set(device.deviceId, forKey: "hongguoDeviceId")
+        d.set(device.iid, forKey: "hongguoIid")
+        d.set(device.cdid, forKey: "hongguoCdid")
+        d.set(cachedAt, forKey: "hongguoIdentitySavedAt")
+    }
+    /// 身份被上游判死时清掉落盘，下一次重新注册（安卓 dropIdentityForRetry）。
+    static func dropIdentity() {
+        lock.lock(); defer { lock.unlock() }
+        cachedDevice = nil
+        cachedAt = 0
+        let d = UserDefaults.standard
+        for key in ["hongguoDeviceId", "hongguoIid", "hongguoCdid",
+                    "hongguoIdentitySavedAt"] {
+            d.removeObject(forKey: key)
+        }
+    }
+    private static func randomHexUpper(_ count: Int) -> String {
+        (0..<count).map { _ in String(format: "%X", hgRandom32() & 15) }
+            .joined()
+    }
+    private static func randomDeviceId() -> String {
+        // 1e18 + rand%8e18（桌面 randomDeviceId 同款），注册失败时的兜底身份
+        let v = UInt64(1_000_000_000_000_000_000)
+            + UInt64(hgRandom32() & 0x7fffffff) % 8_000_000_000_000_000_000
+        return String(v)
+    }
+
+    /// 现用身份：缓存/落盘未过期直接用，否则注册一台并落盘；注册失败退回随机
+    /// 身份（分集读接口仍可能过，播放失败再回退后端，与桌面 ensureIdentity 同口径）。
+    static func identity() async -> HGDevice {
+        lock.lock()
+        if let cached = cachedDevice,
+           Date().timeIntervalSince1970 * 1000 - cachedAt < identityTTLms {
+            lock.unlock()
+            return cached
+        }
+        if let loaded = loadIdentity() {
+            cachedDevice = loaded
+            lock.unlock()
+            return loaded
+        }
+        lock.unlock()
+        if let registered = await registerDevice() {
+            lock.lock(); persist(registered); lock.unlock()
+            return registered
+        }
+        let fallback = HGDevice(deviceId: randomDeviceId(),
+                                iid: randomDeviceId(),
+                                cdid: randomHexUpper(32))
+        lock.lock()
+        cachedDevice = fallback
+        cachedAt = Date().timeIntervalSince1970 * 1000
+        lock.unlock()
+        return fallback
+    }
+
+    /// 注册匿名设备（log.snssdk.com device_register，明文 JSON 版与桌面
+    /// hongguo-app.registerDevice 逐项一致，2026-12-18 实测注册身份可出 1080p）。
+    private static func registerDevice() async -> HGDevice? {
+        let openudid = (0..<16).map { _ in
+            String(format: "%x", hgRandom32() & 15)
+        }.joined()
+        let cdid = randomHexUpper(32)
+        let now = nowMs()
+        let header: [String: Any] = [
+            "display_name": "红果免费短剧", "aid": 8662,
+            "app_version": "7.3.5.32", "version_code": 73532,
+            "manifest_version_code": 73532, "update_version_code": 73532,
+            "channel": "update_64", "package": "com.phoenix.read",
+            "app_language": "zh", "os": "Android", "os_version": "16",
+            "os_api": 36, "device_model": "25053RT47C",
+            "device_brand": "Redmi", "device_manufacturer": "Xiaomi",
+            "cpu_abi": "arm64-v8a", "density_dpi": 520,
+            "display_density": "xxhdpi", "resolution": "2772x1280",
+            "language": "zh", "timezone": 8, "access": "wifi",
+            "openudid": openudid, "clientudid": randomHexUpper(32),
+            "cdid": cdid, "region": "CN", "tz_name": "Asia/Shanghai",
+            "tz_offset": 28800, "sim_region": "cn",
+            "device_platform": "android", "not_request_sender": 0,
+            "is_system_app": 0, "sdk_flavor": "china", "rom": "OS2.0",
+            "rom_version": "BP2A.250605.031.A3"]
+        let payload: [String: Any] = ["magic_tag": "ss_app_log",
+                                      "header": header, "_gen_time": now]
+        guard let body = try? JSONSerialization.data(withJSONObject: payload)
+        else { return nil }
+        let fixed: [(String, String)] = [
+            ("ac", "wifi"), ("aid", "8662"), ("app_name", "novelread"),
+            ("channel", "update_64"), ("device_brand", "Redmi"),
+            ("device_platform", "android"), ("device_type", "25053RT47C"),
+            ("dpi", "520"), ("language", "zh"),
+            ("manifest_version_code", "73532"), ("os", "android"),
+            ("os_api", "36"), ("os_version", "16"),
+            ("resolution", "1280*2772"), ("ssmix", "a"),
+            ("update_version_code", "73532"), ("version_code", "73532"),
+            ("version_name", "7.3.5.32")]
+        var query = fixed.map { "\($0.0)=\(goEscape($0.1))" }
+        query.append("req_id=\(randomHexUpper(32))")
+        query.append("_rticket=\(now)")
+        query.sort()
+        let url = "https://log.snssdk.com/service/2/device_register/?"
+            + query.joined(separator: "&")
+        guard let text = await httpText(
+            url: url, method: "POST",
+            headers: [("User-Agent", registerUA),
+                      ("Content-Type", "application/json; charset=utf-8"),
+                      ("Accept", "application/json")],
+            body: body, timeout: 20) else { return nil }
+        // 19 位 id 超 Double 精度，用正则从原文提取，绝不经 NSNumber。
+        func extract(_ names: [String]) -> String {
+            for name in names {
+                let pattern = "\"\(name)\"\\s*:\\s*\"?([0-9]{1,32})\"?"
+                if let re = try? NSRegularExpression(pattern: pattern),
+                   let m = re.firstMatch(
+                       in: text,
+                       range: NSRange(text.startIndex..., in: text)),
+                   let r = Range(m.range(at: 1), in: text) {
+                    let v = String(text[r])
+                    if isNumericId(v) { return v }
+                }
+            }
+            return ""
+        }
+        let deviceId = extract(["device_id_str", "device_id"])
+        let iid = extract(["install_id_str", "install_id"])
+        guard !deviceId.isEmpty, !iid.isEmpty else { return nil }
+        return HGDevice(deviceId: deviceId, iid: iid, cdid: cdid)
+    }
+
+    /// Go url.QueryEscape：字母数字 -_.~ 保留，空格→+，其余 %XX 大写。
+    static func goEscape(_ s: String) -> String {
+        var out = ""
+        for byte in Array(s.utf8) {
+            let c = byte
+            if (c >= 0x41 && c <= 0x5a) || (c >= 0x61 && c <= 0x7a)
+                || (c >= 0x30 && c <= 0x39)
+                || c == 0x2d || c == 0x5f || c == 0x2e || c == 0x7e {
+                out.append(Character(UnicodeScalar(c)))
+            } else if c == 0x20 {
+                out += "+"
+            } else {
+                out += String(format: "%%%02X", c)
+            }
+        }
+        return out
+    }
+
+    // MARK: HTTP
+    /// 发请求返回正文；非 2xx / 空正文（风控形态 200+0B）返回 nil。
+    private static func httpText(url: String, method: String,
+                                 headers: [(String, String)],
+                                 body: Data?,
+                                 timeout: TimeInterval) async -> String? {
+        guard let u = URL(string: url) else { return nil }
+        var req = URLRequest(url: u, timeoutInterval: timeout)
+        req.httpMethod = method
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        req.httpBody = body
+        // 不手动设 Accept-Encoding，URLSession 才会自动解 gzip。
+        guard let (data, resp) = try? await URLSession.shared.data(for: req)
+        else { return nil }
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard status >= 200, status < 300, !data.isEmpty else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+    private static func parseJSON(_ text: String?) -> [String: Any]? {
+        guard let text, let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data),
+              let dict = obj as? [String: Any] else { return nil }
+        return dict
+    }
+    /// JSON 值转 id 字符串：字符串原样，数字走 NSNumber（vid 在响应里是字符串，
+    /// 数字形态只作兜底；19 位数字经 Double 会丢精度，故优先字符串字段）。
+    private static func idString(_ value: Any?) -> String {
+        if let s = value as? String { return s }
+        if let n = value as? NSNumber { return n.stringValue }
+        return ""
+    }
+
+    /// gzip 封装（stored 块）：Foundation 无 gzip 压缩，播放正文只有几百字节，
+    /// stored 块是合法 gzip，上游照常解压；签名/stub 按封装后的字节算，与安卓一致。
+    static func gzipStored(_ data: HGBytes) -> HGBytes {
+        var out: HGBytes = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255]
+        var at = 0
+        repeat {
+            let take = min(65535, data.count - at)
+            let last = at + take >= data.count
+            out.append(last ? 1 : 0)
+            out.append(UInt8(take & 255))
+            out.append(UInt8((take >> 8) & 255))
+            let nlen = ~take & 0xffff
+            out.append(UInt8(nlen & 255))
+            out.append(UInt8((nlen >> 8) & 255))
+            out.append(contentsOf: data[at..<(at + take)])
+            at += take
+        } while at < data.count
+        out.append(contentsOf: hgLE32(crc32(data)))
+        out.append(contentsOf: hgLE32(UInt32(data.count)))
+        return out
+    }
+    private static func crc32(_ data: HGBytes) -> UInt32 {
+        var crc: UInt32 = 0xffffffff
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xedb88320 : crc >> 1
+            }
+        }
+        return crc ^ 0xffffffff
+    }
+
+    // MARK: 参数集
+    private static func detailValues(_ device: HGDevice) -> HongguoV5.Params {
+        var values = HongguoV5.device
+        for key in ["version_code", "manifest_version_code",
+                    "update_version_code", "pv_player"] {
+            HongguoV5.setParam(&values, key, "72232")
+        }
+        HongguoV5.setParam(&values, "version_name", "7.2.2.32")
+        HongguoV5.setParam(&values, "iid", device.iid)
+        HongguoV5.setParam(&values, "device_id", device.deviceId)
+        return values
+    }
+    private static func playerQuery(_ device: HGDevice,
+                                    now: Int64) -> HongguoV5.Params {
+        [("device_platform", "android"), ("os", "android"), ("ssmix", "a"),
+         ("_rticket", String(now)), ("cdid", device.cdid),
+         ("channel", "update_64"), ("aid", "8662"),
+         ("app_name", "novelread"), ("version_code", "74532"),
+         ("version_name", versionName), ("manifest_version_code", "74532"),
+         ("update_version_code", "74532"), ("resolution", "1280*2772"),
+         ("dpi", "520"), ("device_type", "25053RT47C"),
+         ("device_brand", "Redmi"), ("language", "zh"), ("os_api", "36"),
+         ("os_version", "16"), ("ac", "wifi"), ("host_abi", "arm64-v8a"),
+         ("dragon_device_type", "phone"), ("pv_player", "74532"),
+         ("compliance_status", "0"), ("need_personal_recommend", "1"),
+         ("player_so_load", "1"), ("is_android_pad_screen", "0"),
+         ("iid", device.iid), ("device_id", device.deviceId)]
+    }
+    private static func tabQuery(_ device: HGDevice, vid: String,
+                                 now: Int64) -> HongguoV5.Params {
+        [("aid", "8662"), ("app_name", "novelread"),
+         ("version_code", "74532"), ("version_name", versionName),
+         ("channel", "update_64"), ("device_platform", "android"),
+         ("device_type", "25053RT47C"), ("device_brand", "Redmi"),
+         ("os_version", "16"), ("os_api", "36"),
+         ("update_version_code", "74532"), ("iid", device.iid),
+         ("cdid", device.cdid), ("device_id", device.deviceId),
+         ("video_id", vid), ("video_id_type", "0"),
+         ("device_level", String(playerLevel)),
+         ("need_all_video_definition", "1"), ("need_mp4_align", "0"),
+         ("use_os_player", "0"), ("video_platform", "1024"),
+         ("source", "0"), ("from_video_id", ""),
+         ("_rticket", String(now))]
+    }
+}
+
+extension HongguoLocal {
+    // MARK: 详情分集（video_detail / album_detail）
+    /// 本地详情：签名两轮 → 丢身份重注册再两轮 → 无签名旧路径（安卓 post 同序）。
+    /// 返回 nil 表示本地拿不到，调用方回退后端。
+    static func detail(seriesId: String) async -> HGDetail? {
+        guard isNumericId(seriesId) else { return nil }
+        if let got = await detailOnce(seriesId: seriesId) { return got }
+        // 两轮签名全空：落盘身份可能已被上游判死，换新身份再试一轮。
+        dropIdentity()
+        if let got = await detailOnce(seriesId: seriesId) { return got }
+        return await detailPlain(seriesId: seriesId)
+    }
+    private static func detailOnce(seriesId: String) async -> HGDetail? {
+        let device = await identity()
+        let payload = Array("{\"series_id\":\"\(seriesId)\"}".utf8)
+        if let json = await postSigned(path: detailPath, payload: payload,
+                                       device: device),
+           let detail = parseDetail(json) {
+            if !detail.vids.isEmpty { return detail }
+            // 分集为空可能是 UGC 合集（video_detail 只是空壳），再问 album_detail。
+            if let album = await albumDetail(albumId: seriesId, device: device) {
+                return album
+            }
+            // 待播剧：有标题/标签但还没分集，原样返回让上层显示待播，不必问后端。
+            if !detail.title.isEmpty || !detail.label.isEmpty {
+                return detail
+            }
+            return nil
+        }
+        return await albumDetail(albumId: seriesId, device: device)
+    }
+    private static func parseDetail(_ json: [String: Any]) -> HGDetail? {
+        guard let data = json["data"] as? [String: Any],
+              let video = data["video_data"] as? [String: Any] else { return nil }
+        var detail = HGDetail()
+        detail.title = video["series_title"] as? String ?? ""
+        detail.cover = (video["series_cover"] as? String)
+            ?? (video["cover_url"] as? String) ?? ""
+        detail.intro = (video["series_intro"] as? String)
+            ?? (video["video_desc"] as? String) ?? ""
+        detail.label = video["episode_right_text"] as? String ?? ""
+        detail.episodeCnt = (video["episode_cnt"] as? NSNumber)?.intValue ?? 0
+        if let list = video["video_list"] as? [Any] {
+            for item in list {
+                guard let row = item as? [String: Any] else { continue }
+                let vid = idString(row["vid"])
+                if !vid.isEmpty { detail.vids.append(vid) }
+            }
+        }
+        if detail.episodeCnt == 0 { detail.episodeCnt = detail.vids.count }
+        return detail
+    }
+    private static func albumDetail(albumId: String,
+                                    device: HGDevice) async -> HGDetail? {
+        let payload = Array(
+            "{\"album_id\":\"\(albumId)\",\"need_video_detail_info\":true,"
+            .appending("\"series_ids\":[],\"biz_param\":{\"video_platform\":3}}")
+            .utf8)
+        guard let json = await postSigned(path: albumPath, payload: payload,
+                                          device: device),
+              let data = json["data"] as? [String: Any],
+              let album = data["album_data"] as? [String: Any],
+              let list = album["video_detail_list"] as? [Any],
+              !list.isEmpty else { return nil }
+        let details = data["video_detail_data"] as? [String: Any] ?? [:]
+        var detail = HGDetail()
+        detail.album = true
+        detail.title = album["title"] as? String ?? ""
+        detail.cover = album["cover"] as? String ?? ""
+        detail.intro = album["intro"] as? String ?? ""
+        for item in list {
+            guard let row = item as? [String: Any] else { continue }
+            var sid = row["series_id_str"] as? String ?? ""
+            if sid.isEmpty { sid = idString(row["series_id"]) }
+            var vid = ""
+            if let one = details[sid] as? [String: Any],
+               let video = one["video_data"] as? [String: Any],
+               let wl = video["video_list"] as? [Any],
+               let first = wl.first as? [String: Any] {
+                vid = idString(first["vid"])
+            }
+            if vid.isEmpty { vid = sid }
+            if vid.isEmpty { continue }
+            detail.vids.append(vid)
+            detail.titles.append(row["series_title"] as? String ?? "")
+        }
+        if detail.vids.isEmpty { return nil }
+        detail.episodeCnt = detail.vids.count
+        detail.label = labelWithEpisodeCount(album["episode_entrance_text"])
+        if detail.label.isEmpty {
+            detail.label = labelWithEpisodeCount(album["sub_title_list"])
+        }
+        if detail.label.isEmpty { detail.label = "共 \(detail.vids.count) 集" }
+        return detail
+    }
+    private static func labelWithEpisodeCount(_ value: Any?) -> String {
+        guard let list = value as? [Any] else { return "" }
+        for item in list {
+            if let text = item as? String, text.contains("集") { return text }
+        }
+        return ""
+    }
+
+    /// 签名 POST：第一轮全套签名（sign）三域名，第二轮模拟器布局（signPlayback）三域名。
+    private static func postSigned(path: String, payload: HGBytes,
+                                   device: HGDevice) async -> [String: Any]? {
+        let values = detailValues(device)
+        let now = nowMs()
+        for host in hosts {
+            guard let signed = HongguoV5.sign(base: host + path, values: values,
+                                              body: payload, nowMs: now)
+            else { continue }
+            var headers = signed.headers
+            headers.append(("User-Agent", detailUA))
+            headers.append(("Accept", "application/json"))
+            headers.append(("Content-Type", "application/json; charset=UTF-8"))
+            headers.append(("x-ss-stub",
+                            hgHexText(hgMD5(payload)).uppercased()))
+            if let text = await httpText(url: signed.url, method: "POST",
+                                         headers: headers,
+                                         body: Data(payload), timeout: 20),
+               let json = parseJSON(text) {
+                lastMode = "v5 全套签名 · \(shortHost(host))"
+                return json
+            }
+        }
+        for host in hosts {
+            guard let signed = HongguoV5.signPlayback(
+                base: host + path, values: values, body: payload, nowMs: now)
+            else { continue }
+            var headers = signed.headers
+            headers.append(("User-Agent", HongguoV5.appUA))
+            headers.append(("Accept", "application/json"))
+            headers.append(("Content-Type", "application/json; charset=UTF-8"))
+            headers.append(("x-ss-stub",
+                            hgHexText(hgMD5(payload)).uppercased()))
+            headers.append(("sdk-version", "2"))
+            headers.append(("x-xs-from-web", "0"))
+            if let text = await httpText(url: signed.url, method: "POST",
+                                         headers: headers,
+                                         body: Data(payload), timeout: 20),
+               let json = parseJSON(text) {
+                lastMode = "v5 模拟器布局签名 · \(shortHost(host))"
+                return json
+            }
+        }
+        lastMode = "v5 签名三域名均无正文"
+        return nil
+    }
+    private static func shortHost(_ host: String) -> String {
+        guard let at = host.range(of: "sinfonline") else { return host }
+        return String(host[at.upperBound...])
+            .replacingOccurrences(of: ".fqnovel.com", with: "")
+    }
+
+    /// 旧无签名读接口（固定设备参数），签名全空时的最后兜底（安卓 postPlain）。
+    private static func detailPlain(seriesId: String) async -> HGDetail? {
+        var params: [(String, String)] = [
+            ("klink_egdi", "AAI29o4dI-eMiO73_SRSbZ_0By1v3fUSriNeu8-L951MoXhWT88pzj5B"),
+            ("iid", "3788260546453235"), ("device_id", "538083340353620"),
+            ("ac", "wifi"), ("channel", "oppo_8662_64"), ("aid", "8662"),
+            ("app_name", "novelread"), ("version_code", "71532"),
+            ("version_name", "7.1.5.32"), ("device_platform", "android"),
+            ("os", "android"), ("ssmix", "a"), ("device_type", "SM-N9860"),
+            ("device_brand", "Samsung"), ("language", "zh"), ("os_api", "28"),
+            ("os_version", "9"), ("manifest_version_code", "71532"),
+            ("resolution", "900*1600"), ("dpi", "320"),
+            ("update_version_code", "71532"), ("host_abi", "arm64-v8a"),
+            ("dragon_device_type", "pad"), ("pv_player", "71532"),
+            ("compliance_status", "0"), ("need_personal_recommend", "1"),
+            ("player_so_load", "1"), ("is_android_pad_screen", "0"),
+            ("rom_version", "PQ3A.190705.10241111+release-keys"),
+            ("cdid", "b4f93387-5319-4134-aab9-2cd4e9279b8f"),
+            ("_rticket", String(nowMs()))]
+        params.sort { $0.0 < $1.0 }
+        let query = params.map { "\(goEscape($0.0))=\(goEscape($0.1))" }
+            .joined(separator: "&")
+        let payload = Array("{\"series_id\":\"\(seriesId)\"}".utf8)
+        guard let text = await httpText(
+            url: hosts[1] + detailPath + "?" + query, method: "POST",
+            headers: [("User-Agent", detailUA),
+                      ("Accept", "application/json"),
+                      ("Content-Type", "application/json; charset=utf-8")],
+            body: Data(payload), timeout: 20),
+            let json = parseJSON(text),
+            let detail = parseDetail(json), !detail.vids.isEmpty
+        else { return nil }
+        lastMode = "无签名（旧路径）"
+        return detail
+    }
+
+    // MARK: 取流（multi_video_model / video_tab）
+    /// 本地取流：主接口 → video_tab → b 域主接口，同一身份重试一轮；
+    /// 连续三轮全空丢身份（安卓 HongguoDirect.fetch 同序）。quality 为
+    /// "auto" 或档位数字串（360/480/720/1080），本地按档选片源。
+    static func play(vid: String, album: Bool,
+                     quality: String) async -> HGStream? {
+        guard isNumericId(vid) else { return nil }
+        let device = await identity()
+        for attempt in 0..<2 {
+            let preferTab = Date().timeIntervalSince1970 * 1000
+                - primaryEmptyAt < 90_000
+            var info: HGStream? = nil
+            if !preferTab {
+                info = await fetchModel(host: hosts[0], vid: vid,
+                                        device: device, album: album,
+                                        quality: quality)
+                if info == nil {
+                    primaryEmptyAt = Date().timeIntervalSince1970 * 1000
+                }
+            }
+            if info == nil {
+                info = await fetchTab(vid: vid, device: device,
+                                      quality: quality)
+            }
+            if info == nil && preferTab {
+                info = await fetchModel(host: hosts[0], vid: vid,
+                                        device: device, album: album,
+                                        quality: quality)
+            }
+            if info == nil {
+                info = await fetchModel(host: hosts[1], vid: vid,
+                                        device: device, album: album,
+                                        quality: quality)
+            }
+            if let info {
+                consecutiveEmpty = 0
+                return info
+            }
+            if attempt == 0 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+        consecutiveEmpty += 1
+        if consecutiveEmpty >= 3 {
+            consecutiveEmpty = 0
+            dropIdentity()
+        }
+        lastMode = "本地取流三层均为空片源"
+        return nil
+    }
+
+    private static func fetchModel(host: String, vid: String,
+                                   device: HGDevice, album: Bool,
+                                   quality: String) async -> HGStream? {
+        let now = nowMs()
+        let values = playerQuery(device, now: now)
+        let group = album ? "1001" : "1004"
+        let payload = "{\"biz_param\":{\"detail_page_version\":0,"
+            + "\"device_level\":\(modelLevel),"
+            + "\"disable_digg_stat\":false,\"disable_video_relate_book\":false,"
+            + "\"need_all_video_definition\":true,\"need_mp4_align\":false,"
+            + "\"use_os_player\":false,\"use_server_dns\":false,"
+            + "\"video_platform\":1024},"
+            + "\"mixed_video_id_map\":{\"\(group)\":[\"\(vid)\"]},"
+            + "\"dr_scene\":\"player\"}"
+        let body = gzipStored(Array(payload.utf8))
+        guard let signed = HongguoV5.signPlayback(
+            base: host + playerPath, values: values, body: body, nowMs: now)
+        else { return nil }
+        var headers = signed.headers
+        headers.append(("User-Agent", playbackUA))
+        headers.append(("x-ss-dp", "8662"))
+        headers.append(("Accept",
+                        "application/json; charset=utf-8,application/x-protobuf"))
+        headers.append(("Content-Type", "application/json; charset=utf-8"))
+        headers.append(("Content-Encoding", "gzip"))
+        headers.append(("x-ss-stub", hgHexText(hgMD5(body)).uppercased()))
+        headers.append(("lc", "101"))
+        headers.append(("x-reading-request",
+                        "\(now)-\(hgRandom32() % 1_000_000_000)"))
+        headers.append(("x-xs-from-web", "0"))
+        guard let text = await httpText(url: signed.url, method: "POST",
+                                        headers: headers, body: Data(body),
+                                        timeout: 20) else { return nil }
+        let info = await parsePlay(text, vid: vid, quality: quality)
+        if info != nil { lastMode = "v5 主接口 · \(shortHost(host))" }
+        return info
+    }
+
+    private static func fetchTab(vid: String, device: HGDevice,
+                                 quality: String) async -> HGStream? {
+        let now = nowMs()
+        let values = tabQuery(device, vid: vid, now: now)
+        guard let signed = HongguoV5.signPlayback(
+            base: hosts[0] + tabPath, values: values,
+            body: HGBytes(), nowMs: now) else { return nil }
+        // video_tab 是 GET，绝不能带 POST 专用头（x-ss-stub/Content-Type 等），
+        // signPlayback 本来就不生成这些头，这里只补 UA/Accept。
+        var headers = signed.headers
+        headers.append(("User-Agent", tabUA))
+        headers.append(("Accept", "application/json; charset=utf-8"))
+        headers.append(("Accept-Language", "zh-CN,zh;q=0.9"))
+        guard let text = await httpText(url: signed.url, method: "GET",
+                                        headers: headers, body: nil,
+                                        timeout: 20) else { return nil }
+        let info = await parsePlay(text, vid: vid, quality: quality)
+        if info != nil { lastMode = "v5 video_tab" }
+        return info
+    }
+
+    /// 解析 multi_video_model 响应并按画质选档。auto=最高档；指定档位时
+    /// 精确命中优先，没有则取不高于目标的最高档，再没有取最低档。
+    private static func parsePlay(_ text: String, vid: String,
+                                  quality: String) async -> HGStream? {
+        guard let json = parseJSON(text) else { return nil }
+        let code = (json["code"] as? NSNumber)?.intValue
+            ?? (json["Code"] as? NSNumber)?.intValue ?? 0
+        guard code == 0, let data = json["data"] as? [String: Any]
+        else { return nil }
+        var entries = data["1004"] as? [String: Any]
+        if entries == nil { entries = data["1001"] as? [String: Any] }
+        if entries == nil { entries = data["video_model_data"] as? [String: Any] }
+        if entries == nil { entries = data }
+        guard let entries else { return nil }
+        var entry = entries[vid] as? [String: Any]
+        if entry == nil {
+            // 有些响应按唯一 key 挂，vid 找不到时取第一个对象（桌面同口径）。
+            for key in entries.keys.sorted() {
+                if let row = entries[key] as? [String: Any],
+                   row["video_model"] != nil {
+                    entry = row
+                    break
+                }
+            }
+        }
+        guard let entry, let model = asObject(entry["video_model"])
+        else { return nil }
+        var source = model
+        if !hasInlineList(model) {
+            let fallback = model["fallback_api"] as? String ?? ""
+            if fallback.isEmpty { return nil }
+            guard let outerText = await httpText(
+                url: fallback, method: "GET",
+                headers: [("User-Agent", playbackUA)], body: nil,
+                timeout: 20),
+                let outer = parseJSON(outerText),
+                let info = outer["video_info"] as? [String: Any],
+                ((outer["Code"] as? NSNumber)?.intValue ?? 0) == 0,
+                ((info["Code"] as? NSNumber)?.intValue ?? 0) == 0,
+                let inner = info["data"] as? [String: Any]
+            else { return nil }
+            source = inner
+        }
+        var seed: HGBytes? = nil
+        let seedText = (model["key_seed"] as? String)
+            ?? (source["key_seed"] as? String) ?? ""
+        if !seedText.isEmpty, let raw = Data(base64Encoded: seedText) {
+            seed = Array(raw)
+        }
+        var rows: [[String: Any]] = []
+        if let list = source["video_list"] as? [Any] {
+            rows = list.compactMap { $0 as? [String: Any] }
+        } else if let map = source["video_list"] as? [String: Any] {
+            rows = map.values.compactMap { $0 as? [String: Any] }
+        }
+        if rows.isEmpty { return nil }
+        struct Candidate {
+            var row: [String: Any]
+            var height: Int
+            var h264: Bool
+        }
+        var candidates: [Candidate] = []
+        for row in rows {
+            let meta = row["video_meta"] as? [String: Any]
+            let codec = ((row["codec_type"] as? String)
+                ?? (meta?["codec_type"] as? String) ?? "").lowercased()
+            if codec.contains("bytevc2") || codec.contains("h266")
+                || codec.contains("vvc") { continue }
+            var height = (meta?["vheight"] as? NSNumber)?.intValue ?? 0
+            if height <= 0 {
+                height = (meta?["vwidth"] as? NSNumber)?.intValue ?? 0
+            }
+            if height <= 0 {
+                height = (row["vheight"] as? NSNumber)?.intValue
+                    ?? (row["height"] as? NSNumber)?.intValue ?? 0
+            }
+            if height <= 0 {
+                height = qualityNumber(
+                    (meta?["definition"] as? String)
+                    ?? (row["definition"] as? String) ?? "")
+            }
+            candidates.append(Candidate(
+                row: row, height: height,
+                h264: codec == "h264" || codec == "avc" || codec == "avc1"))
+        }
+        if candidates.isEmpty { return nil }
+        let target = quality == "auto" ? 0 : (Int(quality) ?? 0)
+        let sorted = candidates.sorted {
+            if $0.height != $1.height { return $0.height > $1.height }
+            return $0.h264 && !$1.h264
+        }
+        let best: Candidate
+        if target <= 0 {
+            best = sorted[0]
+        } else if let exact = sorted.first(where: { $0.height == target }) {
+            best = exact
+        } else if let under = sorted.first(where: { $0.height < target }) {
+            best = under
+        } else {
+            best = sorted[sorted.count - 1]
+        }
+        guard var url = firstUrl(best.row) else { return nil }
+        if let seed, let decrypted = decryptUrl(url, seed: seed) {
+            url = decrypted
+        }
+        var spade = best.row["spade_a"] as? String ?? ""
+        if spade.isEmpty,
+           let encrypt = best.row["encrypt_info"] as? [String: Any] {
+            spade = encrypt["spade_a"] as? String ?? ""
+        }
+        var key: HGBytes? = nil
+        if !spade.isEmpty { key = deriveKey(spade) }
+        let meta = best.row["video_meta"] as? [String: Any]
+        var qualityText = (meta?["definition"] as? String)
+            ?? (best.row["definition"] as? String) ?? ""
+        let number = qualityText.filter { $0.isNumber }
+        qualityText = number.isEmpty
+            ? String((meta?["vheight"] as? NSNumber)?.intValue ?? best.height)
+            : number
+        return HGStream(url: url, key: key, quality: qualityText, vid: vid)
+    }
+    private static func hasInlineList(_ model: [String: Any]) -> Bool {
+        if let list = model["video_list"] as? [Any] { return !list.isEmpty }
+        if let map = model["video_list"] as? [String: Any] {
+            return !map.isEmpty
+        }
+        return false
+    }
+    private static func asObject(_ value: Any?) -> [String: Any]? {
+        if let dict = value as? [String: Any] { return dict }
+        if let text = value as? String {
+            let trimmed = text.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("{"), let json = parseJSON(trimmed) {
+                return json
+            }
+            if let raw = Data(base64Encoded: trimmed),
+               let decoded = String(data: raw, encoding: .utf8) {
+                return parseJSON(decoded)
+            }
+        }
+        return nil
+    }
+    private static func firstUrl(_ row: [String: Any]) -> String? {
+        let main = row["main_url"] as? String ?? ""
+        if main.hasPrefix("http") { return main }
+        if !main.isEmpty, let raw = Data(base64Encoded: main),
+           let decoded = String(data: raw, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespaces),
+           decoded.hasPrefix("http") {
+            return decoded
+        }
+        let backup = row["backup_url"] as? String ?? ""
+        if backup.hasPrefix("http") { return backup }
+        if let list = row["backup_url_list"] as? [Any] {
+            for item in list {
+                if let s = item as? String, s.hasPrefix("http") { return s }
+            }
+        }
+        return nil
+    }
+    /// definition 文案/宽度归一到档位数字（桌面 qualityNumber 同表）。
+    static func qualityNumber(_ value: String) -> Int {
+        for tier in [2160, 1440, 1080, 720, 576, 540, 480, 360] {
+            if value.contains(String(tier)) { return tier }
+        }
+        let map = [1920: 1080, 1280: 720, 1024: 576, 854: 480, 640: 360]
+        if let n = Int(value.filter { $0.isNumber }) {
+            return map[n] ?? n
+        }
+        return 0
+    }
+
+    // MARK: spade_a → CENC key / key_seed 解 URL
+    /// 与桌面 deriveKey / 安卓 MediaCrypto.deriveKey 同算法：新算法优先，旧算法兜底。
+    static func deriveKey(_ value: String) -> HGBytes? {
+        let s = value.trimmingCharacters(in: .whitespaces)
+        guard !s.isEmpty, s.count <= 1024,
+              let rawData = Data(base64Encoded: s) else { return nil }
+        let raw = Array(rawData)
+        guard raw.count >= 3 else { return nil }
+        func popcount(_ v: Int) -> Int { v.nonzeroBitCount }
+        // 新算法
+        let tagLength = Int(raw[0] ^ raw[1] ^ raw[2]) - 48
+        let contentLength = raw.count - tagLength - 1
+        if tagLength >= 1, contentLength >= 33, contentLength < raw.count {
+            let seed = raw[raw.count - tagLength - 2]
+                ^ raw[raw.count - tagLength - 1]
+            let tag = (0..<tagLength).map {
+                raw[raw.count - tagLength + $0] ^ seed
+            }
+            let tagStr = String(bytes: tag, encoding: .utf8) ?? ""
+            if tagStr != "app_v2" && tagStr != "web_v2" {
+                var decoded = HGBytes(repeating: 0, count: contentLength)
+                var prevEven = 250, prevOdd = 85
+                for idx in 0..<contentLength {
+                    let cur = Int(raw[1 + idx])
+                    let prev = idx & 1 == 0 ? prevEven : prevOdd
+                    if idx & 1 == 0 { prevEven = cur } else { prevOdd = cur }
+                    decoded[idx] = UInt8(
+                        ((prev ^ cur) - 21 - popcount(idx)) & 255)
+                }
+                let c0 = Int(decoded[0])
+                let padding: Int? = (0x30...0x39).contains(c0) ? c0 - 0x30
+                    : (0x61...0x7a).contains(c0) ? c0 - 0x61 + 10 : nil
+                if let padding, contentLength - padding - 1 == 32,
+                   let hexKey = String(bytes: Array(decoded[1..<33]),
+                                       encoding: .ascii) {
+                    let key = hgHex(hexKey)
+                    if key.count == 16 { return key }
+                }
+            }
+        }
+        // 旧算法兜底
+        let length = min(raw.count - Int(raw[0] ^ raw[1] ^ raw[2]) + 47,
+                         raw.count - 1)
+        guard length >= 33 else { return nil }
+        var work = Array(raw[1..<(1 + length)])
+        var a = 85, b = 246
+        for i in 0..<work.count {
+            let old = Int(work[i])
+            let previous = i & 1 != 0 ? a : b
+            if i & 1 != 0 { a = old } else { b = old }
+            work[i] = UInt8((-21 - popcount(i) + (previous ^ old)) & 255)
+        }
+        guard let hexKey = String(bytes: Array(work[1..<33]),
+                                  encoding: .ascii) else { return nil }
+        let key = hgHex(hexKey)
+        return key.count == 16 ? key : nil
+    }
+
+    /// key_seed 加密的 main_url 解密（安卓 MediaCrypto.decryptUrl 同算法）。
+    static func decryptUrl(_ value: String, seed: HGBytes) -> String? {
+        guard let rawData = Data(base64Encoded: value) else { return nil }
+        let raw = Array(rawData)
+        guard raw.count >= 20, raw[0] == 0xa8, raw[2] == 1, raw[3] == 0
+        else { return nil }
+        let constants = hgHex(
+            "4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524"
+            + "f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58")
+        let h = hgSHA512(hgSHA512(seed) + constants)
+        let cipherLen = (raw.count - 4) / 16 * 16
+        var bytes = HGAES.cbcDecrypt(key: Array(h[0..<16]),
+                                     iv: Array(h[16..<32]),
+                                     data: Array(raw[4..<(4 + cipherLen)]))
+        if let last = bytes.last {
+            let padding = Int(last)
+            if padding >= 1, padding <= 16, padding <= bytes.count {
+                bytes.removeLast(padding)
+            }
+        }
+        while bytes.last == 0 { bytes.removeLast() }
+        return String(bytes: bytes, encoding: .utf8)
+    }
+}
+
+// MARK: - CENC 解密（third_party MediaCrypto 同算法）
+
+enum HGMediaCrypto {
+    struct Sample {
+        var start: Int64
+        var end: Int64
+        var iv: HGBytes
+        var encryptedOffset: Int64 = 0
+    }
+    struct Prepared {
+        var header: HGBytes
+        var samples: [Sample]
+    }
+    private struct Box {
+        var start: Int
+        var end: Int
+        var body: Int
+        var type: String
+    }
+    private static func u32(_ d: HGBytes, _ at: Int) -> Int64 {
+        Int64(UInt32(bitPattern: hgI32BE(d, at)))
+    }
+    private static func i64(_ d: HGBytes, _ at: Int) -> Int64 {
+        var v: UInt64 = 0
+        for i in 0..<8 { v = (v << 8) | UInt64(d[at + i]) }
+        return Int64(bitPattern: v)
+    }
+    private static func box(_ data: HGBytes, _ at: Int,
+                            _ limit: Int) -> Box? {
+        if at < 0 || at + 8 > limit { return nil }
+        var size = u32(data, at)
+        var header = 8
+        if size == 1 {
+            if at + 16 > limit { return nil }
+            size = i64(data, at + 8)
+            header = 16
+        }
+        if size == 0 { size = Int64(limit - at) }
+        if size < Int64(header) || size > Int64(limit - at) { return nil }
+        let type = String(bytes: Array(data[(at + 4)..<(at + 8)]),
+                          encoding: .ascii) ?? ""
+        return Box(start: at, end: at + Int(size), body: at + header,
+                   type: type)
+    }
+    private static func find(_ data: HGBytes, _ type: String,
+                             _ start: Int, _ limit: Int) -> Box? {
+        guard start <= limit - 8 else { return nil }
+        let first = Array(type.utf8)[0]
+        for at in start...(limit - 8) where data[at + 4] == first {
+            if let b = box(data, at, limit), b.type == type { return b }
+        }
+        return nil
+    }
+    /// ftyp+moov 头部总长；索引不在文件开头直接抛错（上层回退后端）。
+    static func headerEnd(first: HGBytes, total: Int64) throws -> Int {
+        func typeAt(_ at: Int) -> String {
+            String(bytes: Array(first[(at + 4)..<(at + 8)]),
+                   encoding: .ascii) ?? ""
+        }
+        guard first.count >= 16, typeAt(0) == "ftyp" else {
+            throw APIError(message: "不支持的视频容器")
+        }
+        let ftyp = u32(first, 0)
+        guard ftyp >= 8, ftyp + 8 <= Int64(first.count),
+              typeAt(Int(ftyp)) == "moov" else {
+            throw APIError(message: "视频索引不在文件开头")
+        }
+        let size = u32(first, Int(ftyp))
+        let end = ftyp + size
+        guard size >= 8, end <= total, end <= 8 * 1024 * 1024 else {
+            throw APIError(message: "视频索引大小异常")
+        }
+        return Int(end)
+    }
+    static func prepare(data: HGBytes, key: HGBytes?) throws -> Prepared {
+        guard key != nil else { return Prepared(header: data, samples: []) }
+        guard let moov = box(data, Int(u32(data, 0)), data.count),
+              moov.type == "moov" else {
+            throw APIError(message: "视频索引不完整")
+        }
+        var samples: [Sample] = []
+        var header = data
+        var cursor = moov.body
+        while cursor < moov.end {
+            guard let track = box(data, cursor, moov.end) else {
+                throw APIError(message: "视频轨道格式异常")
+            }
+            cursor = track.end
+            if track.type != "trak" { continue }
+            guard let stbl = find(data, "stbl", track.body, track.end),
+                  let saiz = find(data, "saiz", stbl.body, stbl.end)
+            else { continue }
+            guard let saio = find(data, "saio", stbl.body, stbl.end) else {
+                throw APIError(message: "视频加密索引缺失")
+            }
+            guard let stsz = find(data, "stsz", stbl.body, stbl.end) else {
+                throw APIError(message: "样本索引缺失")
+            }
+            guard let stsc = find(data, "stsc", stbl.body, stbl.end) else {
+                throw APIError(message: "块索引缺失")
+            }
+            guard let chunks = find(data, "stco", stbl.body, stbl.end)
+                    ?? find(data, "co64", stbl.body, stbl.end) else {
+                throw APIError(message: "块偏移缺失")
+            }
+            func count(_ at: Int, _ limit: Int) throws -> Int {
+                guard at + 4 <= limit else {
+                    throw APIError(message: "索引越界")
+                }
+                let v = u32(data, at)
+                guard v <= 200000 else {
+                    throw APIError(message: "索引数量过大")
+                }
+                return Int(v)
+            }
+            let n = try count(stsz.body + 8, stsz.end)
+            let defaultSize = u32(data, stsz.body + 4)
+            if defaultSize == 0, stsz.body + 12 + n * 4 > stsz.end {
+                throw APIError(message: "样本索引截断")
+            }
+            let sizes: [Int64] = (0..<n).map {
+                defaultSize > 0 ? defaultSize
+                    : u32(data, stsz.body + 12 + $0 * 4)
+            }
+            let chunkCount = try count(chunks.body + 4, chunks.end)
+            let width = chunks.type == "co64" ? 8 : 4
+            if chunks.body + 8 + chunkCount * width > chunks.end {
+                throw APIError(message: "块偏移截断")
+            }
+            let offsets: [Int64] = (0..<chunkCount).map {
+                width == 8 ? i64(data, chunks.body + 8 + $0 * width)
+                    : u32(data, chunks.body + 8 + $0 * width)
+            }
+            let entryCount = try count(stsc.body + 4, stsc.end)
+            if stsc.body + 8 + entryCount * 12 > stsc.end || entryCount == 0 {
+                throw APIError(message: "块索引截断")
+            }
+            let entries: [(Int64, Int64)] = (0..<entryCount).map {
+                (u32(data, stsc.body + 8 + $0 * 12),
+                 u32(data, stsc.body + 12 + $0 * 12))
+            }
+            let sizeBase = saiz.body + 4
+                + (hgI32BE(data, saiz.body) & 1 != 0 ? 8 : 0)
+            if sizeBase + 5 > saiz.end {
+                throw APIError(message: "辅助索引截断")
+            }
+            let auxDefault = Int(data[sizeBase])
+            let auxCount = try count(sizeBase + 1, saiz.end)
+            if auxCount != n
+                || (auxDefault == 0 && sizeBase + 5 + n > saiz.end) {
+                throw APIError(message: "辅助索引数量不一致")
+            }
+            let auxSizes: [Int] = (0..<n).map {
+                auxDefault > 0 ? auxDefault : Int(data[sizeBase + 5 + $0])
+            }
+            let offsetBase = saio.body + 4
+                + (hgI32BE(data, saio.body) & 1 != 0 ? 8 : 0)
+            let offsetWidth = data[saio.body] == 1 ? 8 : 4
+            if try count(offsetBase, saio.end) != 1
+                || offsetBase + 4 + offsetWidth > saio.end {
+                throw APIError(message: "不支持的辅助索引布局")
+            }
+            var aux = offsetWidth == 8
+                ? i64(data, offsetBase + 4) : u32(data, offsetBase + 4)
+            let auxEnd = aux + Int64(auxSizes.reduce(0, +))
+            if aux < 0 || auxEnd > Int64(data.count) {
+                throw APIError(message: "辅助数据超出索引范围")
+            }
+            var sampleIndex = 0
+            var entry = 0
+            for chunk in 0..<offsets.count {
+                while entry + 1 < entries.count,
+                      entries[entry + 1].0 <= Int64(chunk + 1) {
+                    entry += 1
+                }
+                let perChunk = entries[entry].1
+                if perChunk > Int64(n - sampleIndex)
+                    || entries[entry].0 > Int64(chunk + 1) {
+                    throw APIError(message: "样本与块数量不一致")
+                }
+                var position = offsets[chunk]
+                for _ in 0..<perChunk {
+                    let length = sizes[sampleIndex]
+                    let auxSize = auxSizes[sampleIndex]
+                    if position < 0 || length <= 0 || auxSize < 8 {
+                        throw APIError(message: "样本索引异常")
+                    }
+                    let iv = Array(data[Int(aux)..<(Int(aux) + 8)])
+                        + HGBytes(repeating: 0, count: 8)
+                    if auxSize == 8 {
+                        samples.append(Sample(start: position,
+                                              end: position + length,
+                                              iv: iv))
+                    } else {
+                        if auxSize < 10 {
+                            throw APIError(message: "不支持的加密样本格式")
+                        }
+                        let subs = (Int(data[Int(aux) + 8]) << 8)
+                            | Int(data[Int(aux) + 9])
+                        if auxSize != 10 + subs * 6 {
+                            throw APIError(message: "加密子样本索引异常")
+                        }
+                        var offset = position
+                        var encrypted: Int64 = 0
+                        for sub in 0..<subs {
+                            let at = Int(aux) + 10 + sub * 6
+                            let clear = Int64(
+                                (Int(data[at]) << 8) | Int(data[at + 1]))
+                            let size = u32(data, at + 2)
+                            offset += clear
+                            if offset + size > position + length {
+                                throw APIError(message: "加密子样本越界")
+                            }
+                            if size > 0 {
+                                samples.append(Sample(
+                                    start: offset, end: offset + size,
+                                    iv: iv, encryptedOffset: encrypted))
+                            }
+                            encrypted += size
+                            offset += size
+                        }
+                        if offset != position + length {
+                            throw APIError(message: "加密子样本长度异常")
+                        }
+                    }
+                    position += length
+                    aux += Int64(auxSize)
+                    sampleIndex += 1
+                }
+            }
+            if sampleIndex != n {
+                throw APIError(message: "视频样本不完整")
+            }
+            // 保留 frma 里的原始编码（avc1/hev1），encv/enca 改回原名，
+            // sinf 整盒改 free 并清零，AVPlayer 才认这是明文流。
+            var at = stbl.body
+            while at + 8 <= stbl.end {
+                guard let sinf = find(data, "sinf", at, stbl.end) else { break }
+                guard let frma = find(data, "frma", sinf.body, sinf.end),
+                      frma.body + 4 <= frma.end else {
+                    throw APIError(message: "原始编码格式缺失")
+                }
+                let original = Array(data[frma.body..<(frma.body + 4)])
+                var entryAt = sinf.start - 1
+                while entryAt >= stbl.body {
+                    let type = String(
+                        bytes: Array(data[entryAt..<(entryAt + 4)]),
+                        encoding: .ascii) ?? ""
+                    if type == "encv" || type == "enca" {
+                        header.replaceSubrange(entryAt..<(entryAt + 4),
+                                               with: original)
+                        break
+                    }
+                    entryAt -= 1
+                }
+                header.replaceSubrange((sinf.start + 4)..<(sinf.start + 8),
+                                       with: Array("free".utf8))
+                for i in sinf.body..<sinf.end { header[i] = 0 }
+                at = sinf.end
+            }
+        }
+        if samples.isEmpty {
+            throw APIError(message: "视频加密索引不可用")
+        }
+        let sorted = samples.sorted { $0.start < $1.start }
+        for i in 0..<(sorted.count - 1) where sorted[i].end > sorted[i + 1].start {
+            throw APIError(message: "视频样本重叠")
+        }
+        return Prepared(header: header, samples: sorted)
+    }
+
+    /// 解密一段已拉取的字节（start 为其在文件中的偏移）。
+    static func decrypt(data: HGBytes, start: Int64, key: HGBytes?,
+                        prepared: Prepared) -> HGBytes {
+        var result = data
+        let end = start + Int64(data.count)
+        if start < Int64(prepared.header.count) {
+            let from = Int(start)
+            let to = Int(min(end, Int64(prepared.header.count)))
+            if to > from {
+                result.replaceSubrange(
+                    0..<(to - from),
+                    with: prepared.header[from..<to])
+            }
+        }
+        guard let key else { return result }
+        let samples = prepared.samples
+        var low = 0, high = samples.count
+        while low < high {
+            let middle = (low + high) / 2
+            if samples[middle].end <= start { low = middle + 1 }
+            else { high = middle }
+        }
+        var i = low
+        while i < samples.count {
+            let sample = samples[i]
+            if sample.start >= end { break }
+            let begin = max(start, sample.start)
+            let stop = min(end, sample.end)
+            if begin < stop {
+                let relative = begin - sample.start + sample.encryptedOffset
+                let skip = Int(relative % 16)
+                var counter = sample.iv
+                var carry = UInt64(relative / 16)
+                var idx = 15
+                while carry > 0, idx >= 0 {
+                    let sum = UInt64(counter[idx]) + (carry & 255)
+                    counter[idx] = UInt8(sum & 255)
+                    carry = (carry >> 8) + (sum >> 8)
+                    idx -= 1
+                }
+                let slice = Array(result[Int(begin - start)..<Int(stop - start)])
+                let decrypted = HGAES.ctr(
+                    key: key, iv: counter,
+                    data: HGBytes(repeating: 0, count: skip) + slice)
+                result.replaceSubrange(
+                    Int(begin - start)..<Int(stop - start),
+                    with: decrypted[skip...])
+            }
+            i += 1
+        }
+        return result
+    }
+}
+
+#if canImport(AVFoundation)
+// MARK: - 本地直链播放（AVAssetResourceLoader 边下边解）
+
+/// 把 CENC 加密直链包装成本地 scheme，AVPlayer 按 Range 拉取时逐段解密。
+/// 取流后先 prepare（拉头部解析 moov）验证可用，失败上层回退后端，
+/// 不会把播不了的地址塞给播放器才报错。
+final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
+    static let scheme = "veyra-local"
+    private static let videoUA = "com.phoenix.read/71332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
+
+    private let stream: HGStream
+    private let prepared: HGMediaCrypto.Prepared
+    private let total: Int64
+    private let headerRaw: HGBytes
+    private let queue = DispatchQueue(label: "veyra.hongguo.loader")
+    private let stateLock = NSLock()
+    private var cancelled: Set<ObjectIdentifier> = []
+    private var cacheStart: Int64 = -1
+    private var cacheData: HGBytes = []
+
+    private init(stream: HGStream, prepared: HGMediaCrypto.Prepared,
+                 total: Int64, headerRaw: HGBytes) {
+        self.stream = stream
+        self.prepared = prepared
+        self.total = total
+        self.headerRaw = headerRaw
+    }
+
+    // 注册表保活 loader（resourceLoader.delegate 是弱引用）。
+    private static var registry: [String: HongguoStreamLoader] = [:]
+    private static var registryOrder: [String] = []
+    private static let registryLock = NSLock()
+
+    /// 验证直链可播并返回播放 URL；明文流直接返回 https 直链。
+    static func prepare(stream: HGStream) async throws -> URL {
+        guard let key = stream.key else {
+            guard let url = URL(string: stream.url) else {
+                throw APIError(message: "播放地址无效")
+            }
+            return url
+        }
+        let first = try await rangeFetch(url: stream.url, start: 0,
+                                         end: 256 * 1024 - 1)
+        let total = first.total
+        guard total > 0 else { throw APIError(message: "视频大小未知") }
+        let headerEnd = try HGMediaCrypto.headerEnd(first: first.bytes,
+                                                    total: total)
+        var header = first.bytes
+        if headerEnd > header.count {
+            let rest = try await rangeFetch(
+                url: stream.url, start: Int64(header.count),
+                end: Int64(headerEnd) - 1)
+            header.append(contentsOf: rest.bytes)
+        }
+        header = Array(header[0..<headerEnd])
+        let prepared = try HGMediaCrypto.prepare(data: header, key: key)
+        if prepared.samples.contains(where: { $0.end > total }) {
+            throw APIError(message: "视频样本超出资源大小")
+        }
+        let loader = HongguoStreamLoader(stream: stream, prepared: prepared,
+                                         total: total, headerRaw: header)
+        let token = UUID().uuidString
+        registryLock.lock()
+        registry[token] = loader
+        registryOrder.append(token)
+        while registryOrder.count > 32 {
+            registry.removeValue(forKey: registryOrder.removeFirst())
+        }
+        registryLock.unlock()
+        guard let url = URL(string: "\(scheme)://stream/\(token).mp4")
+        else { throw APIError(message: "播放地址无效") }
+        return url
+    }
+
+    /// 播放器建 asset 的统一入口：本地 scheme 挂解密 loader，其余原样。
+    static func makeAsset(url: URL) -> AVURLAsset {
+        let asset = AVURLAsset(url: url)
+        if url.scheme == scheme {
+            let token = url.deletingPathExtension().lastPathComponent
+            registryLock.lock()
+            let loader = registry[token]
+            registryLock.unlock()
+            if let loader {
+                asset.resourceLoader.setDelegate(loader, queue: loader.queue)
+            }
+        }
+        return asset
+    }
+
+    private static func rangeFetch(url: String, start: Int64,
+                                   end: Int64) async throws
+        -> (bytes: HGBytes, total: Int64) {
+        guard let u = URL(string: url) else {
+            throw APIError(message: "播放地址无效")
+        }
+        var req = URLRequest(url: u, timeoutInterval: 20)
+        req.setValue(videoUA, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://novel.snssdk.com/", forHTTPHeaderField: "Referer")
+        req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
+        req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let http = resp as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        if status == 206 {
+            var total: Int64 = 0
+            if let range = http?.value(forHTTPHeaderField: "Content-Range"),
+               let slash = range.lastIndex(of: "/") {
+                total = Int64(range[range.index(after: slash)...]) ?? 0
+            }
+            return (Array(data), total)
+        }
+        if status == 200 {
+            // 服务器忽略 Range 整段返回：切出需要的部分。
+            let total = Int64(data.count)
+            let from = Int(min(start, total))
+            let to = Int(min(end + 1, total))
+            return (Array(data[from..<to]), total)
+        }
+        throw APIError(message: "视频服务器错误 HTTP \(status)")
+    }
+
+    // MARK: AVAssetResourceLoaderDelegate
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        shouldWaitForLoadingOfRequestedResource
+            loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
+        if let info = loadingRequest.contentInformationRequest {
+            info.contentType = "public.mpeg-4"
+            info.contentLength = total
+            info.isByteRangeAccessSupported = true
+        }
+        guard let dataRequest = loadingRequest.dataRequest else {
+            loadingRequest.finishLoading()
+            return true
+        }
+        let start = dataRequest.requestedOffset
+        let length: Int64 = dataRequest.requestsAllDataToEndOfResource
+            ? total - start : Int64(dataRequest.requestedLength)
+        let id = ObjectIdentifier(loadingRequest)
+        Task {
+            do {
+                var offset = start
+                var remaining = length
+                while remaining > 0 {
+                    if isCancelled(id) { return }
+                    let take = min(remaining, 1024 * 1024)
+                    let chunk = try await decryptedRange(
+                        start: offset, length: take)
+                    if chunk.isEmpty { break }
+                    dataRequest.respond(with: Data(chunk))
+                    offset += Int64(chunk.count)
+                    remaining -= Int64(chunk.count)
+                    if Int64(chunk.count) < take { break }
+                }
+                loadingRequest.finishLoading()
+            } catch {
+                loadingRequest.finishLoading(with: error)
+            }
+        }
+        return true
+    }
+    func resourceLoader(
+        _ resourceLoader: AVAssetResourceLoader,
+        didCancel loadingRequest: AVAssetResourceLoadingRequest) {
+        stateLock.lock()
+        cancelled.insert(ObjectIdentifier(loadingRequest))
+        stateLock.unlock()
+    }
+    private func isCancelled(_ id: ObjectIdentifier) -> Bool {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return cancelled.contains(id)
+    }
+
+    /// 拉一段并解密；头部命中内存，顺序读命中上一段窗口缓存。
+    private func decryptedRange(start: Int64,
+                                length: Int64) async throws -> HGBytes {
+        let end = min(total, start + length)
+        if start >= end { return [] }
+        stateLock.lock()
+        var cached: HGBytes? = nil
+        if cacheStart >= 0, start >= cacheStart,
+           end <= cacheStart + Int64(cacheData.count) {
+            cached = Array(cacheData[Int(start - cacheStart)..<Int(end - cacheStart)])
+        }
+        stateLock.unlock()
+        if let cached { return cached }
+        var raw: HGBytes
+        if end <= Int64(headerRaw.count) {
+            raw = Array(headerRaw[Int(start)..<Int(end)])
+        } else if start < Int64(headerRaw.count) {
+            let rest = try await Self.rangeFetch(
+                url: stream.url, start: Int64(headerRaw.count),
+                end: end - 1)
+            raw = Array(headerRaw[Int(start)...]) + rest.bytes
+        } else {
+            raw = try await Self.rangeFetch(url: stream.url, start: start,
+                                            end: end - 1).bytes
+        }
+        if Int64(raw.count) > end - start {
+            raw = Array(raw[0..<Int(end - start)])
+        }
+        let decrypted = HGMediaCrypto.decrypt(data: raw, start: start,
+                                              key: stream.key,
+                                              prepared: prepared)
+        stateLock.lock()
+        cacheStart = start
+        cacheData = decrypted
+        stateLock.unlock()
+        return decrypted
+    }
+}
+#endif

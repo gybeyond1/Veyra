@@ -572,7 +572,7 @@ final class PlayerController: ObservableObject {
         // 画面后到（进度走一半才出画且从头播、进度错位就是这么来的）。
         // 只用 play() 起播，倍速等真正 playing 后再套（见下方观察者）。
         player.automaticallyWaitsToMinimizeStalling = true
-        let asset = AVURLAsset(url: url)
+        let asset = HongguoStreamLoader.makeAsset(url: url)
         let playerItem = AVPlayerItem(asset: asset)
         player.replaceCurrentItem(with: playerItem)
         installObservers()

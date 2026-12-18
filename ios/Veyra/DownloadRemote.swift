@@ -748,7 +748,7 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
                 url = try Self.hongguoStreamURL(backend: app.backend, item: item,
                                                 episode: episode, album: album)
             } else {
-                url = try await app.streamURL(item: item, episode: episode, album: album)
+                url = try await app.streamURL(item: item, episode: episode, album: album, forDownload: true)
             }
             let id = "\(source)|\(site)|\(item.id)|\(episode.number)"
             if let existing = downloads.first(where: { $0.id == id }) {
@@ -807,6 +807,7 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
         }
         query.append("episode=\(episode.number)")
         if album { query.append("album=1") }
+        query.append("quality=\(UserDefaults.standard.string(forKey: "hongguoQuality") ?? "auto")")
         guard let url = URL(string: "\(backend)/api/web/hongguo/stream?\(query.joined(separator: "&"))")
         else { throw APIError(message: "播放地址无效") }
         return url

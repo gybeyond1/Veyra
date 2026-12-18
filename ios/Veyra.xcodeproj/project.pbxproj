@@ -12,6 +12,7 @@
 		A10000000000000000000003 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* LaunchScreen.storyboard */; };
 		A10000000000000000000011 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000011 /* Models.swift */; };
 		A10000000000000000000012 /* API.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* API.swift */; };
+		A10000000000000000000019 /* HongguoLocal.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000019 /* HongguoLocal.swift */; };
 		A10000000000000000000013 /* Views.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013 /* Views.swift */; };
 		A10000000000000000000014 /* DetailPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014 /* DetailPlayer.swift */; };
 		A10000000000000000000015 /* LibrarySettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000015 /* LibrarySettings.swift */; };
@@ -28,6 +29,7 @@
 		A20000000000000000000005 /* Veyra.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Veyra.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A20000000000000000000011 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
 		A20000000000000000000012 /* API.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = API.swift; sourceTree = "<group>"; };
+		A20000000000000000000019 /* HongguoLocal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HongguoLocal.swift; sourceTree = "<group>"; };
 		A20000000000000000000013 /* Views.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Views.swift; sourceTree = "<group>"; };
 		A20000000000000000000014 /* DetailPlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DetailPlayer.swift; sourceTree = "<group>"; };
 		A20000000000000000000015 /* LibrarySettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySettings.swift; sourceTree = "<group>"; };
@@ -66,6 +68,7 @@
 				A20000000000000000000014 /* DetailPlayer.swift */,
 				A20000000000000000000013 /* Views.swift */,
 				A20000000000000000000012 /* API.swift */,
+				A20000000000000000000019 /* HongguoLocal.swift */,
 				A20000000000000000000011 /* Models.swift */,
 				A20000000000000000000002 /* Assets.xcassets */,
 				A20000000000000000000003 /* LaunchScreen.storyboard */,
@@ -160,6 +163,7 @@
 				A10000000000000000000014 /* DetailPlayer.swift in Sources */,
 				A10000000000000000000013 /* Views.swift in Sources */,
 				A10000000000000000000012 /* API.swift in Sources */,
+				A10000000000000000000019 /* HongguoLocal.swift in Sources */,
 				A10000000000000000000011 /* Models.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

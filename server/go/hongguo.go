@@ -1061,20 +1061,55 @@ func relatedWorks(sid string) []map[string]any {
 }
 
 // ---------- 取流 ----------
-func fetchFromHGFetch(episodeID string, album bool) (map[string]any, error) {
-	u := fmt.Sprintf("%s/play?episode=%s&album=%d", strings.TrimRight(cfg.HGFetchURL, "/"), url.QueryEscape(episodeID), boolInt(album))
-	fr, err := curlFetch(u, fetchOptions{Timeout: 30 * time.Second, MaxBytes: 1 << 20})
-	if err != nil {
-		return nil, err
+
+// normalizeQuality 归一画质参数：auto（默认，最高档）/ 360 / 480 / 720 / 1080。
+// 接受带 p 后缀的写法（720p），其余一律按 auto，不让非法值打挂取流。
+func normalizeQuality(raw string) string {
+	q := strings.ToLower(strings.TrimSpace(raw))
+	q = strings.TrimSuffix(q, "p")
+	switch q {
+	case "360", "480", "720", "1080":
+		return q
+	default:
+		return "auto"
 	}
-	root, perr := hgParseJSONBytes(fr.Body)
-	if perr != nil {
-		return nil, fmt.Errorf("取流返回格式错误: %s", truncate(string(fr.Body), 100))
+}
+
+func fetchFromHGFetch(episodeID string, album bool, quality string) (map[string]any, error) {
+	quality = normalizeQuality(quality)
+	// 画质透传给取流 signer：auto 不带参数（与旧行为逐字一致）；
+	// 指定档位时先按档位数字传，signer 若按 definition 命名（720p）认档并报错，
+	// 再换 720p 形式重试一次。无该档时 signer 就近回退（不高于所选的最高档，
+	// 没有则最低档），回退规则与各客户端本地选档一致。
+	forms := []string{""}
+	if quality != "auto" {
+		forms = []string{quality, quality + "p"}
 	}
-	if msg := asString(root["error"]); msg != "" {
-		return nil, fmt.Errorf("%s", msg)
+	var lastErr error
+	for _, form := range forms {
+		u := fmt.Sprintf("%s/play?episode=%s&album=%d", strings.TrimRight(cfg.HGFetchURL, "/"), url.QueryEscape(episodeID), boolInt(album))
+		if form != "" {
+			u += "&quality=" + url.QueryEscape(form)
+		}
+		fr, err := curlFetch(u, fetchOptions{Timeout: 30 * time.Second, MaxBytes: 1 << 20})
+		if err != nil {
+			return nil, err
+		}
+		root, perr := hgParseJSONBytes(fr.Body)
+		if perr != nil {
+			return nil, fmt.Errorf("取流返回格式错误: %s", truncate(string(fr.Body), 100))
+		}
+		if msg := asString(root["error"]); msg != "" {
+			lastErr = fmt.Errorf("%s", msg)
+			// 只有「档位不认」类错误才换一种写法重试，其余错误直接报
+			if form == "" || !strings.Contains(strings.ToLower(msg), "quality") {
+				return nil, lastErr
+			}
+			continue
+		}
+		return root, nil
 	}
-	return root, nil
+	return nil, lastErr
 }
 
 func boolInt(b bool) int {
@@ -1206,9 +1241,10 @@ func handlePlayDirect(c *Ctx) {
 		return
 	}
 	album = album || isAlbumVid(epID) // 详情走过 album_detail 的直接按合集语义取
-	got, err := fetchFromHGFetch(epID, album)
+	reqQuality := normalizeQuality(c.query("quality"))
+	got, err := fetchFromHGFetch(epID, album, reqQuality)
 	if err != nil && !album {
-		got, err = fetchFromHGFetch(epID, true) // 合集语义兜底
+		got, err = fetchFromHGFetch(epID, true, reqQuality) // 合集语义兜底
 		if err == nil {
 			markAlbumVids([]string{epID}) // 命中后登记，下次一步到位
 		}
@@ -1251,10 +1287,13 @@ func handleStream(c *Ctx) {
 		jsonErr(c, 400, "缺少 vid（或 series + episode）")
 		return
 	}
+	quality := normalizeQuality(c.query("quality"))
 	keyPart := vid
 	if keyPart == "" {
 		keyPart = series + "-" + episode
 	}
+	// 转封装缓存按画质分开：切了画质不能复用旧档位的文件
+	keyPart += "-" + quality
 	re := regexp.MustCompile(`[^a-zA-Z0-9_-]`)
 	streamDir := filepath.Join(os.TempDir(), "veyra-stream")
 	_ = os.MkdirAll(streamDir, 0o755)
@@ -1269,9 +1308,9 @@ func handleStream(c *Ctx) {
 		return
 	}
 	album = album || isAlbumVid(epID)
-	got, err := fetchFromHGFetch(epID, album)
+	got, err := fetchFromHGFetch(epID, album, quality)
 	if err != nil && !album {
-		got, err = fetchFromHGFetch(epID, true)
+		got, err = fetchFromHGFetch(epID, true, quality)
 		if err == nil {
 			markAlbumVids([]string{epID})
 		}

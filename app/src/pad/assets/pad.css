@@ -852,3 +852,8 @@ html[data-binge-boot] #scroll{visibility:hidden}
   #search-form,#source-capsule,#my-btn,#binge-btn,.cat-trigger,.binge-card{
     -webkit-backdrop-filter:none;backdrop-filter:none;background:rgba(14,18,24,.94)}
 }
+
+/* 取址方式画质档位 */
+.quality-chips{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
+.quality-chip{min-height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--line,rgba(127,127,127,.35));background:transparent;color:var(--text);font-size:13.5px;cursor:pointer}
+.quality-chip.active{background:rgba(18,184,166,.14);color:var(--teal);border-color:var(--teal);font-weight:600}
