@@ -3336,7 +3336,7 @@ public final class PlayerActivity extends Activity {
         if (!controlsShown) showControlsTransition();
         else controls.setVisibility(View.VISIBLE);
         updateTitleVisibility();
-        if (centerToggle != null && loading.getVisibility() != View.VISIBLE && player != null && !player.isPlaying()) {
+        if (!padMode && centerToggle != null && loading.getVisibility() != View.VISIBLE && player != null && !player.isPlaying()) {
             centerToggle.setVisibility(View.VISIBLE);
             handler.removeCallbacks(hideCenterToggle);
             handler.postDelayed(hideCenterToggle, 3000);
