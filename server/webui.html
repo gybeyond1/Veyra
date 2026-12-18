@@ -1207,6 +1207,29 @@ html[data-binge-boot] #scroll{visibility:hidden}
   .admin-top .spacer{flex:1 0 100%;height:0}
   #admin-refresh{margin-left:auto}
 }
+
+/* ===== 管理页抽屉导航（桌面/窄屏同口径：顶栏汉堡开左侧抽屉，亮色不变） ===== */
+#admin-app .admin-shell{display:block;max-width:1180px}
+#admin-app .admin-menu-btn{flex:none;width:44px;height:44px;border-radius:11px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;background:#fff;border:1px solid #d4d4d1;cursor:pointer}
+#admin-app .admin-menu-btn i{display:block;width:18px;height:2px;border-radius:2px;background:#3f3f3e}
+#admin-app .admin-current{color:#0b877b;background:rgba(15,157,143,.12);border:1px solid rgba(15,157,143,.35);border-radius:999px;padding:3px 12px;font-size:13px;white-space:nowrap;flex:none}
+#admin-app .admin-drawer-scrim{position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(20,24,40,.38);opacity:0;pointer-events:none;transition:opacity .22s;z-index:40}
+#admin-app.drawer-open .admin-drawer-scrim{opacity:1;pointer-events:auto}
+#admin-app .admin-nav{position:fixed;top:0;left:0;bottom:0;width:min(280px,82vw);z-index:41;background:#f7f7f5;border-right:1px solid #e2e4df;box-shadow:12px 0 32px rgba(20,24,40,.16);padding:18px 14px calc(18px + env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:6px;overflow-y:auto;transform:translateX(-105%);transition:transform .24s ease}
+#admin-app.drawer-open .admin-nav{transform:translateX(0)}
+#admin-app .admin-drawer-head{display:flex;align-items:center;gap:10px;padding:2px 6px 14px;margin-bottom:8px;border-bottom:1px solid #e2e4df}
+#admin-app .admin-drawer-head img{height:28px;border-radius:8px}
+#admin-app .admin-drawer-head b{font-size:15px;flex:1}
+#admin-app .admin-drawer-close{flex:none;width:40px;height:40px;border-radius:10px;background:#fff;border:1px solid #d4d4d1;color:#3f3f3e;font-size:16px;cursor:pointer}
+#admin-app .admin-nav button{flex:none;width:100%;min-height:48px;padding:0 16px;text-align:left;border-radius:11px;font-size:15px;white-space:normal;background:transparent;border:1px solid transparent}
+#admin-app .admin-nav button.active{background:rgba(15,157,143,.12);color:#0b877b;border-color:rgba(15,157,143,.35);font-weight:600}
+@media (max-width:820px){
+  #admin-app .admin-shell{padding:16px 14px 48px}
+  #admin-app .admin-nav{flex-direction:column;overflow-y:auto;overflow-x:hidden;position:fixed;gap:6px;padding:18px 14px calc(18px + env(safe-area-inset-bottom))}
+  #admin-app .admin-nav button{white-space:normal;flex:none;min-height:48px;padding:0 16px;text-align:left;border-radius:11px;font-size:15px;background:transparent;border:1px solid transparent}
+  #admin-app .admin-nav button.active{background:rgba(15,157,143,.12);border-color:rgba(15,157,143,.35)}
+  #admin-app .admin-current{display:none}
+}
 /* ===== 头像首字占位（归一化+原图代理都失败时，尺寸对齐各处 img） ===== */
 .avatar-fallback{display:inline-grid;place-items:center;border-radius:50%;flex:none;
   background:var(--panel-2);color:var(--muted);font-weight:600}
@@ -4606,20 +4629,30 @@ function renderAdmin(user) {
     ['downloads', '下载总览'], ['settings', '系统设置'], ['otp', '动态码'],
     ['diagnose', '私密源诊断'], ['update', '更新包']
   ];
-  host.innerHTML = '<div class="admin-top"><img src="/logo.png" alt="Veyra"><h1>Veyra 后台管理</h1>'
+  const currentLabel = (sections.find(([k]) => k === adminSection) || sections[0])[1];
+  host.classList.remove('drawer-open');
+  host.innerHTML = '<div class="admin-top">'
+    + '<button type="button" class="admin-menu-btn" id="admin-menu" aria-label="打开管理菜单" aria-expanded="false"><i></i><i></i><i></i></button>'
+    + '<img src="/logo.png" alt="Veyra"><h1>Veyra 后台管理</h1>'
+    + '<span class="admin-current">' + esc(currentLabel) + '</span>'
     + '<span class="admin-who">' + esc(adminUser ? adminUser.username + ' · 管理员' : '管理员') + '</span>'
     + '<span class="spacer"></span>'
     + '<button type="button" class="dl-btn" id="admin-refresh">刷新</button>'
     + '<button type="button" class="btn-danger" id="admin-logout" style="min-height:44px">退出管理</button></div>'
+    + '<div class="admin-drawer-scrim" id="admin-drawer-scrim"></div>'
     + '<div class="admin-shell"><nav class="admin-nav" aria-label="管理导航">'
+    + '<div class="admin-drawer-head"><img src="/logo.png" alt="Veyra"><b>后台管理</b>'
+    + '<button type="button" class="admin-drawer-close" id="admin-drawer-close" aria-label="关闭管理菜单">✕</button></div>'
     + sections.map(([k, label]) => '<button type="button" data-admin-section="' + k + '" class="' + (adminSection === k ? 'active' : '') + '">' + label + '</button>').join('')
     + '</nav><main class="admin-main" id="admin-main"></main></div>';
-  bindHScroll($('.admin-nav', host));
-  // 窄屏横滑导航：把当前板块胶囊滚进视野（靠后的板块不藏在横滑区外）
-  if (window.matchMedia('(max-width:820px)').matches) {
-    const activeBtn = $('.admin-nav button.active', host);
-    if (activeBtn) activeBtn.scrollIntoView({ block: 'nearest', inline: 'center' });
-  }
+  const setDrawer = open => {
+    host.classList.toggle('drawer-open', open);
+    $('#admin-menu', host).setAttribute('aria-expanded', String(open));
+  };
+  $('#admin-menu', host).onclick = () => setDrawer(!host.classList.contains('drawer-open'));
+  $('#admin-drawer-close', host).onclick = () => setDrawer(false);
+  $('#admin-drawer-scrim', host).onclick = () => setDrawer(false);
+  host.onkeydown = e => { if (e.key === 'Escape') setDrawer(false); };
   $$('[data-admin-section]', host).forEach(b => b.onclick = () => { adminSection = b.dataset.adminSection; renderAdmin(); });
   $('#admin-logout', host).onclick = logoutAdmin;
   $('#admin-refresh', host).onclick = () => renderAdmin();
