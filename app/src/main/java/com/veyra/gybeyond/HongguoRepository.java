@@ -238,6 +238,14 @@ final class HongguoRepository {
      * App 详情接口（video_detail）不走网页，返回同样的分集列表，用它兜底至少能进页面、能播。
      * 代价是封面/简介/相关推荐这些只有网页版才有的东西会缺，所以只作为兜底。
      */
+
+    /** 网页详情分集可能是 v1_ 预览令牌（非数字 vid，取流报「分集编号无效」）：
+     *  只有集数>3 且 vid 全数字才算可用全集，否则继续问 App/后端。 */
+    private static boolean usableDetail(Detail d) {
+        if (d == null || d.getEpisodes().size() <= 3) return false;
+        for (String vid : d.getEpisodes()) if (vid == null || !vid.matches("[0-9]{1,30}")) return false;
+        return true;
+    }
     private Detail loadDetail(String id) throws Exception {
         Detail cached = details.get(id);
         if (cached != null) return cached;
@@ -253,7 +261,7 @@ final class HongguoRepository {
                下面按「App 详情 → 后端详情」接着问。 */
             note.append("网页 404");
         }
-        if (detail == null || detail.getEpisodes().size() <= 3) {
+        if (!usableDetail(detail)) {
             Detail local = detailFromApp(id);
             note.append(" · 本地 ").append(local == null ? "取不到" : local.getEpisodes().size() + " 集");
             /* 把「分集列表」这一层到底走的哪条签名链写进空态：以前只写「取不到」，
@@ -261,15 +269,15 @@ final class HongguoRepository {
             if (local == null || local.getEpisodes().isEmpty()) {
                 note.append("（").append(HongguoAppApi.lastMode).append("）");
             }
-            if (local != null && (detail == null || local.getEpisodes().size() > detail.getEpisodes().size())) detail = local;
+            if (local != null && (usableDetail(local) || detail == null || local.getEpisodes().size() > detail.getEpisodes().size())) detail = local;
             else if (detail == null) detail = local;
         }
-        if (detail == null || detail.getEpisodes().size() <= 3) {
+        if (!usableDetail(detail)) {
             /* 手机直连红果读接口被风控时（200 + 空正文），video_detail 和 album 都是空，
                但 NAS 后端走的是自己的出口，还能拿到分集：拿它兜住「详情打不开」。 */
             Detail remote = detailFromServer(id);
             note.append(" · 后端 ").append(remote == null ? "未启用/取不到" : remote.getEpisodes().size() + " 集");
-            if (remote != null && (detail == null || remote.getEpisodes().size() > detail.getEpisodes().size())) detail = remote;
+            if (remote != null && (usableDetail(remote) || detail == null || remote.getEpisodes().size() > detail.getEpisodes().size())) detail = remote;
             else if (detail == null) detail = pendingDetail(id);
         }
         detailNotes.put(id, note.toString());
