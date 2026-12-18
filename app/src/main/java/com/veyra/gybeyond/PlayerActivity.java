@@ -804,15 +804,15 @@ public final class PlayerActivity extends Activity {
     }
 
     private boolean edgeGestureStart(float y) {
-        int top = dp(64);
-        int bottom = dp(88);
+        int top = padMode ? dp(20) : dp(64);
+        int bottom = padMode ? dp(20) : dp(88);
         if (Build.VERSION.SDK_INT >= 30) {
             WindowInsets insets = root.getRootWindowInsets();
             if (insets != null) {
                 android.graphics.Insets gestures = insets.getInsets(WindowInsets.Type.systemGestures());
                 android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
-                top = Math.max(top, Math.max(gestures.top, bars.top) + dp(24));
-                bottom = Math.max(bottom, Math.max(gestures.bottom, bars.bottom) + dp(24));
+                top = Math.max(top, Math.max(gestures.top, bars.top) + dp(padMode ? 4 : 24));
+                bottom = Math.max(bottom, Math.max(gestures.bottom, bars.bottom) + dp(padMode ? 4 : 24));
             }
         }
         return y < top || y > root.getHeight() - bottom;
