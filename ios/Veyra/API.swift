@@ -67,6 +67,18 @@ final class AppState: ObservableObject {
     @Published var sites: [SourceSite] = PrivateSites.all
     /// 切源/切网络模式代次：各列表页据此清残留并重拉，防旧源数据串台。
     @Published var sourceEpoch: Int = 0
+    /// 我的页当前子页 id（history/bookmarks/reservations/downloads），
+    /// LibraryView 维护；壳层横滑据此判断先切子页还是溢出跨底栏。
+    var libraryTabId: String = "history"
+    /// 跨底栏进我的页时要落的子页（相邻子页：前进落第一格、后退落最后一格），
+    /// 壳层切 dock 前写入，LibraryView 出现时消费一次。
+    @Published var libraryEntryTab: String? = nil
+    /// 当前源下我的页子页顺序（私密无预约）
+    var libraryTabIds: [String] {
+        source == "hongguo"
+            ? ["history", "bookmarks", "reservations", "downloads"]
+            : ["history", "bookmarks", "downloads"]
+    }
     @Published var bootState: BootState = .checking
     @Published var kickMessage: String? = nil
     @Published var toast: String? = nil
@@ -96,6 +108,50 @@ final class AppState: ObservableObject {
     func privateSite(for item: Item? = nil) -> String {
         if let item, PrivateSites.known(item.site) { return item.site }
         return PrivateSites.normalize(source)
+    }
+
+    // 片单只看当前源（安卓 inCurrentSite 同口径）：公开只认没记私密 site 的
+    // 记录；私密只认 site 精确等于当前源，且封面域名推断的源不冲突。
+    // 没带 site 的老记录谁都认不出来源——宁可不显示也不能串源。
+    static func coverSiteOf(_ cover: String) -> String {
+        let v = cover.lowercased()
+        if v.isEmpty { return "" }
+        let table: [(String, String)] = [
+            ("dsd.com.se", "dsd"), ("huangju.net", "huangju"),
+            ("huangguoai.io", "huangguoai"), ("huangguodrama.io", "huangguoai"),
+            ("jinguoduanju.app", "jinguoduanju"), ("jgdj.app", "jinguoduanju"),
+            ("zdmhyg.cn", "cloudfront"), ("lkkwip.cn", "cloudfront"),
+            ("dr6skssi3nxbk.cloudfront.net", "cloudfront"),
+            ("d2pypzndaqisk.cloudfront.net", "cloudfront")]
+        for (domain, site) in table where v.contains(domain) { return site }
+        return ""
+    }
+    func inCurrentSite(_ entry: JSONDict) -> Bool {
+        let site = entry.str("site")
+        if source == "hongguo" { return site.isEmpty }
+        guard site == source else { return false }
+        let owner = Self.coverSiteOf(entry.str("cover"))
+        return owner.isEmpty || owner == site
+    }
+    /// 按指定大源过滤（src 与当前源不一致时只分公开/私密，不按具体私密源）
+    func inSite(_ entry: JSONDict, src: String) -> Bool {
+        if src == libSource { return inCurrentSite(entry) }
+        return src == "hongguo" ? entry.str("site").isEmpty
+            : !entry.str("site").isEmpty
+    }
+    /// 远端下载任务（后端不记 site）：记了 site 按当前源过滤，没记的靠
+    /// source 大源 + 封面域名推断，推断得出且不符才藏（安卓 inCurrentSiteRemote
+    /// + inCurrentSite 封面兜底合并口径）。
+    func downloadInCurrentSite(_ task: DownloadTaskInfo) -> Bool {
+        let taskSource = task.source.isEmpty ? "hongguo" : task.source
+        if source == "hongguo" {
+            return taskSource == "hongguo" && task.site.isEmpty
+                && Self.coverSiteOf(task.cover).isEmpty
+        }
+        guard taskSource == "huangguo" else { return false }
+        if !task.site.isEmpty { return task.site == source }
+        let owner = Self.coverSiteOf(task.cover)
+        return owner.isEmpty || owner == source
     }
 
     func showToast(_ msg: String) {
@@ -344,9 +400,14 @@ final class AppState: ObservableObject {
         if target == source { return }
         source = target
         if target != "hongguo" { Store.source = target }
+        // 切源清旧卡：端侧缓存全清 + 代次作废在飞请求（各列表页据此清残留
+        // 重拉）+ 片单/预约按新源重拉，旧源卡不残留一帧。
         sourceEpoch += 1
         PrivateCache.shared.clear()
-        Task { await refreshLibrary(libSource) }
+        Task {
+            await refreshLibrary(libSource)
+            await loadReservations()
+        }
     }
 
     func wallPage(kind: String, slug: String, page: Int) async throws -> (items: [Item], next: Int?) {
@@ -452,46 +513,88 @@ final class AppState: ObservableObject {
         var album: Bool
         var unavailable: Bool
     }
+    /// 全集防线（安卓 usableDetail 同口径）：集数 >3 且 vid 全数字才算可用
+    /// 全集；≤3 集或 vid 非数字（v1_ 预览令牌）视为网页预览，继续走全集链
+    /// 问下一层，绝不把预览当全集落页（「只有 3 集」反复复发的根因口）。
+    static func usableEpisodes(_ eps: [Episode]) -> Bool {
+        eps.count > 3 && eps.allSatisfy {
+            !$0.vid.isEmpty && $0.vid.count <= 30
+                && $0.vid.allSatisfy { $0.isNumber }
+        }
+    }
+    static func isNumericVid(_ vid: String) -> Bool {
+        !vid.isEmpty && vid.count <= 30 && vid.allSatisfy { $0.isNumber }
+            && vid.contains { $0 != "0" }
+    }
+    private func localDetailData(_ item: Item) async -> DetailData? {
+        guard let local = await HongguoLocal.detail(seriesId: item.id)
+        else { return nil }
+        var it = item
+        if !local.title.isEmpty { it.title = local.title }
+        if it.cover.isEmpty { it.cover = local.cover }
+        if it.description.isEmpty { it.description = local.intro }
+        if !local.label.isEmpty { it.badge = local.label }
+        if local.episodeCnt > 0 { it.episodeCount = local.episodeCnt }
+        let eps = local.vids.enumerated().map {
+            Episode(number: $0.offset + 1, vid: $0.element)
+        }
+        return DetailData(item: it, episodes: eps, album: local.album,
+                          unavailable: eps.isEmpty)
+    }
+    private func backendDetailData(_ item: Item) async throws -> DetailData {
+        let d = try await request("/api/web/hongguo/detail?id=\(item.id)",
+                                  auth: false, timeout: 45)
+        let raw = d.dict("raw")
+        let sd = raw.dict("detail_page").dict("seriesDetail")
+        var it = item
+        if !sd.str("series_name").isEmpty { it.title = sd.str("series_name") }
+        if it.cover.isEmpty { it.cover = sd.str("series_cover") }
+        if it.description.isEmpty { it.description = sd.str("series_intro") }
+        let vids = (d["vids"] as? [Any] ?? []).map { "\($0)" }
+        var rawEps = raw.dict("detail_page").arr("episode_list")
+        if rawEps.isEmpty { rawEps = raw.arr("episode_list") }
+        // raw episode_list 只是网页前 3 集预览，vids 是后端补齐的全集：
+        // 取较长者，全集优先（旧逻辑优先 rawEps 把全集丢了，只剩 3 集）
+        let eps: [Episode] = vids.count >= rawEps.count
+            ? vids.enumerated().map { Episode(number: $0.offset + 1, vid: $0.element) }
+            : rawEps.enumerated().map { idx, ep in
+                Episode(number: ep.int("number") > 0 ? ep.int("number")
+                        : ep.int("index") > 0 ? ep.int("index") : idx + 1,
+                        vid: idx < vids.count ? vids[idx]
+                             : ep.str("vid").isEmpty ? ep.str("id") : ep.str("vid"))
+              }
+        if eps.count > it.episodeCount { it.episodeCount = eps.count }
+        return DetailData(item: it, episodes: eps,
+                          album: d.bool("album"),
+                          unavailable: d.bool("unavailable") && eps.isEmpty)
+    }
     func detail(_ item: Item) async throws -> DetailData {
         if source == "hongguo" {
-            // 本地优先：先本地签名直连拿分集，拿不到再回退后端（关后端也能进详情）。
-            if localFirst, let local = await HongguoLocal.detail(seriesId: item.id) {
-                var it = item
-                if !local.title.isEmpty { it.title = local.title }
-                if it.cover.isEmpty { it.cover = local.cover }
-                if it.description.isEmpty { it.description = local.intro }
-                if !local.label.isEmpty { it.badge = local.label }
-                if local.episodeCnt > 0 { it.episodeCount = local.episodeCnt }
-                let eps = local.vids.enumerated().map {
-                    Episode(number: $0.offset + 1, vid: $0.element)
+            // 取址链（安卓 loadDetail 同序）：本地优先=本地→后端，后端优先=
+            // 后端→本地；一层结果不可用（≤3 集/非数字 vid）就继续问下一层，
+            // 两层都不可用取集数较长者（真 ≤3 集的剧不被防线误杀，关后端时
+            // 本地预览也照常落页而不是报错）。本地身份判死清身份重注册在
+            // HongguoLocal.detail 内部（两轮签名全空→dropIdentity→重注册）。
+            var best: DetailData? = nil
+            var backendError: Error? = nil
+            let layers: [Bool] = localFirst ? [true, false] : [false, true]
+            for isLocal in layers {
+                let candidate: DetailData?
+                if isLocal {
+                    candidate = await localDetailData(item)
+                } else {
+                    do { candidate = try await backendDetailData(item) }
+                    catch { backendError = error; candidate = nil }
                 }
-                return DetailData(item: it, episodes: eps, album: local.album,
-                                  unavailable: eps.isEmpty)
+                guard let candidate else { continue }
+                if Self.usableEpisodes(candidate.episodes) { return candidate }
+                if best == nil
+                    || candidate.episodes.count > (best?.episodes.count ?? 0) {
+                    best = candidate
+                }
             }
-            let d = try await request("/api/web/hongguo/detail?id=\(item.id)",
-                                      auth: false, timeout: 45)
-            let raw = d.dict("raw")
-            let sd = raw.dict("detail_page").dict("seriesDetail")
-            var it = item
-            if !sd.str("series_name").isEmpty { it.title = sd.str("series_name") }
-            if it.cover.isEmpty { it.cover = sd.str("series_cover") }
-            if it.description.isEmpty { it.description = sd.str("series_intro") }
-            let vids = (d["vids"] as? [Any] ?? []).map { "\($0)" }
-            var rawEps = raw.dict("detail_page").arr("episode_list")
-            if rawEps.isEmpty { rawEps = raw.arr("episode_list") }
-            // raw episode_list 只是网页前 3 集预览，vids 是后端补齐的全集：
-            // 取较长者，全集优先（旧逻辑优先 rawEps 把全集丢了，只剩 3 集）
-            let eps: [Episode] = vids.count >= rawEps.count
-                ? vids.enumerated().map { Episode(number: $0.offset + 1, vid: $0.element) }
-                : rawEps.enumerated().map { idx, ep in
-                    Episode(number: ep.int("number") > 0 ? ep.int("number")
-                            : ep.int("index") > 0 ? ep.int("index") : idx + 1,
-                            vid: idx < vids.count ? vids[idx]
-                                 : ep.str("vid").isEmpty ? ep.str("id") : ep.str("vid"))
-                  }
-            return DetailData(item: it, episodes: eps,
-                              album: d.bool("album"),
-                              unavailable: d.bool("unavailable") && eps.isEmpty)
+            if let best { return best }
+            throw backendError ?? APIError(message: "详情加载失败")
         }
         let site = privateSite(for: item)
         if privateNetMode != 3 {
@@ -565,11 +668,27 @@ final class AppState: ObservableObject {
         UserDefaults.standard.set(quality, forKey: "hongguoQuality")
     }
     var qualityLabel: String {
-        quality == "auto" ? "自动最高" : "\(quality)p"
+        quality == "auto" ? "自动最高" : quality
     }
     var routeSummary: String {
-        (localFirst ? "本地优先 · 关掉后端也能播" : "后端取流")
-            + " · 画质 \(qualityLabel)"
+        (localFirst ? "本地优先 · 关掉后端也能播" : "后端优先 · 拿不到再走本地")
+            + " · 画质\(qualityLabel)"
+    }
+    /// 私密网络摘要（安卓 proxySummaryText：仅直连/仅代理/走后端转发
+    /// + 不可用标记 + 代理地址）
+    var proxySummary: String {
+        let names = [1: "仅直连", 2: "仅代理", 3: "走后端转发"]
+        var m = names[proxyMode] ?? "走后端转发"
+        if proxyMode == 3 && !canUseBackendForward { m += " · 当前账号不可用" }
+        return proxyAddress.isEmpty ? m : "\(m) · \(proxyAddress)"
+    }
+    /// 本机合并成品只看当前源（旧存档无源标记按公开处理）
+    func localDownloadsInCurrentSite() -> [LocalDownload] {
+        Self.loadLocalDownloads().filter { entry in
+            let src = entry.source ?? "hongguo"
+            if source == "hongguo" { return src == "hongguo" }
+            return src == "huangguo" && (entry.site ?? "") == source
+        }
     }
 
     // MARK: 取流（红果本地优先；私密按三态：直连/代理端侧、转发后端）
@@ -578,17 +697,17 @@ final class AppState: ObservableObject {
     func streamURL(item: Item, episode: Episode, album: Bool,
                    forDownload: Bool = false) async throws -> URL {
         if source == "hongguo" {
+            // vid 非数字（网页预览令牌）/为空：先走全集链补真 vid，
+            // 绝不把预览令牌送去取流（上游报「分集编号无效」）。
+            var vid = Self.isNumericVid(episode.vid) ? episode.vid : ""
+            var isAlbum = album
+            if vid.isEmpty, let local = await HongguoLocal.detail(seriesId: item.id),
+               episode.number >= 1, episode.number <= local.vids.count,
+               Self.isNumericVid(local.vids[episode.number - 1]) {
+                isAlbum = local.album
+                vid = local.vids[episode.number - 1]
+            }
             if localFirst && !forDownload {
-                var vid = episode.vid
-                var isAlbum = album
-                if vid.isEmpty,
-                   let local = await HongguoLocal.detail(seriesId: item.id) {
-                    isAlbum = local.album
-                    if episode.number >= 1,
-                       episode.number <= local.vids.count {
-                        vid = local.vids[episode.number - 1]
-                    }
-                }
                 if !vid.isEmpty,
                    let stream = await HongguoLocal.play(
                        vid: vid, album: isAlbum, quality: quality),
@@ -599,13 +718,13 @@ final class AppState: ObservableObject {
                 // 本地三层全空或直链不可播：回退后端，画质参数一并传过去。
             }
             var q: [String] = []
-            if !episode.vid.isEmpty { q.append("vid=\(episode.vid)") }
+            if !vid.isEmpty { q.append("vid=\(vid)") }
             q.append("series=\(item.id)")
             if !item.title.isEmpty {
                 q.append("title=\(item.title.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? "")")
             }
             q.append("episode=\(episode.number)")
-            if album { q.append("album=1") }
+            if isAlbum { q.append("album=1") }
             q.append("quality=\(quality)")
             guard let url = URL(string: "\(backend)/api/web/hongguo/stream?\(q.joined(separator: "&"))")
             else { throw APIError(message: "播放地址无效") }
@@ -669,6 +788,7 @@ final class AppState: ObservableObject {
     func bookmarks(_ src: String) -> [Item] {
         let b = (library[src] ?? [:]).dict("bookmarks")
         return b.values.compactMap { $0 as? JSONDict }
+            .filter { inSite($0, src: src) }
             .sorted { $0.dbl("updatedAt") > $1.dbl("updatedAt") }
             .map { Item($0, site: $0.str("site")) }
     }
@@ -677,11 +797,14 @@ final class AppState: ObservableObject {
         var h = p.dict("history")
         if h.isEmpty { h = p.dict("progress") }
         return h.values.compactMap { $0 as? JSONDict }
+            .filter { inSite($0, src: src) }
             .sorted { $0.dbl("updatedAt") > $1.dbl("updatedAt") }
             .map { (Item($0, site: $0.str("site")), ProgressInfo($0)) }
     }
     func isBookmarked(_ id: String) -> Bool {
-        (library[libSource] ?? [:]).dict("bookmarks")[id] != nil
+        guard let entry = (library[libSource] ?? [:]).dict("bookmarks")[id]
+                as? JSONDict else { return false }
+        return inCurrentSite(entry)
     }
     func toggleBookmark(_ item: Item) async -> Bool {
         let src = libSource
@@ -689,14 +812,17 @@ final class AppState: ObservableObject {
         var p = library[src] ?? [:]
         var b = p.dict("bookmarks")
         let on: Bool
-        if b[item.id] != nil {
+        // 同 id 撞上别的源的收藏不算本源已收藏（五源 id 会撞），
+        // 只有本源条目才走取消；覆盖写入时 site 记当前源。
+        if let existing = b[item.id] as? JSONDict, inCurrentSite(existing) {
             b.removeValue(forKey: item.id); on = false
         } else {
             let now = Date().timeIntervalSince1970 * 1000
             b[item.id] = ["id": item.id, "title": item.title,
                           "cover": Self.normalizeCover(item.cover),
                           "description": item.description,
-                          "site": item.site, "addedAt": now, "updatedAt": now] as JSONDict
+                          "site": source == "hongguo" ? "" : privateSite(for: item),
+                          "addedAt": now, "updatedAt": now] as JSONDict
             on = true
         }
         p["bookmarks"] = b
@@ -709,7 +835,7 @@ final class AppState: ObservableObject {
         let p = library[libSource] ?? [:]
         var h = p.dict("history")
         if h.isEmpty { h = p.dict("progress") }
-        guard let d = h[id] as? JSONDict else { return nil }
+        guard let d = h[id] as? JSONDict, inCurrentSite(d) else { return nil }
         return ProgressInfo(d)
     }
     func recordProgress(item: Item, episode: Int, positionMs: Double,
@@ -719,12 +845,16 @@ final class AppState: ObservableObject {
         var p = library[src] ?? [:]
         var h = p.dict("history")
         if h.isEmpty { h = p.dict("progress") }
-        var prev = h[item.id] as? JSONDict ?? [:]
+        // 同 id 别的源的进度不继承（封面/集数会串），从空白条目写起
+        var prev: JSONDict = [:]
+        if let existing = h[item.id] as? JSONDict, inCurrentSite(existing) {
+            prev = existing
+        }
         let now = Date().timeIntervalSince1970 * 1000
         prev["id"] = item.id
         prev["title"] = item.title
         if !item.cover.isEmpty { prev["cover"] = Self.normalizeCover(item.cover) }
-        prev["site"] = item.site
+        prev["site"] = source == "hongguo" ? "" : privateSite(for: item)
         prev["episode"] = episode
         prev["position"] = positionMs
         prev["duration"] = durationMs
@@ -739,11 +869,24 @@ final class AppState: ObservableObject {
         await saveLibrary(src)
     }
     func clearLibrary(favorites: Bool) async {
+        // 只清当前源的条目，别的私密源历史/收藏原样保留（按源隔离）
         let src = libSource
         await refreshLibrary(src)
         var p = library[src] ?? [:]
-        if favorites { p["bookmarks"] = JSONDict() }
-        else { p["history"] = JSONDict(); p.removeValue(forKey: "progress") }
+        func cleared(_ dict: JSONDict) -> JSONDict {
+            dict.filter { _, v in
+                guard let entry = v as? JSONDict else { return true }
+                return !inCurrentSite(entry)
+            }
+        }
+        if favorites {
+            p["bookmarks"] = cleared(p.dict("bookmarks"))
+        } else {
+            p["history"] = cleared(p.dict("history"))
+            if p["progress"] != nil {
+                p["progress"] = cleared(p.dict("progress"))
+            }
+        }
         library[src] = p
         await saveLibrary(src)
         objectWillChange.send()
@@ -807,17 +950,24 @@ final class AppState: ObservableObject {
     func dispatchDownload(item: Item, episodes: [Int]) async throws -> String {
         let d = try await request("/api/download/dispatch", method: "POST", body: [
             "source": libSource, "title": item.title, "seriesId": item.id,
+            "site": source == "hongguo" ? "" : privateSite(for: item),
             "cover": item.cover, "episodes": episodes,
             "target": ["kind": "nas"],
         ], timeout: 45)
         return d.str("message").isEmpty ? "下载任务已创建" : d.str("message")
     }
     func downloadTasks() async throws -> [DownloadTaskInfo] {
+        // 只看当前源：公开不串私密任务，私密五源互不串（封面域名兜底推断）
         let d = try await request("/api/download/tasks")
         return d.arr("tasks").map(DownloadTaskInfo.init)
+            .filter { downloadInCurrentSite($0) }
     }
     func mergeTask(_ id: String) async throws {
         _ = try await request("/api/download/merge", method: "POST", body: ["id": id])
+    }
+    func retryFailedTask(_ id: String) async throws {
+        _ = try await request("/api/download/retry-failed", method: "POST",
+                              body: ["id": id])
     }
     func deleteTask(_ id: String) async throws {
         _ = try await request("/api/download/tasks/\(id)", method: "DELETE")
@@ -844,7 +994,11 @@ final class AppState: ObservableObject {
         var list = Self.loadLocalDownloads()
         list.removeAll { $0.id == task.id }
         let entry = LocalDownload(id: task.id, title: task.title, fileName: fileName,
-                                  addedAt: Date().timeIntervalSince1970)
+                                  addedAt: Date().timeIntervalSince1970,
+                                  source: task.source.isEmpty ? libSource : task.source,
+                                  site: task.site.isEmpty
+                                      ? (source == "hongguo" ? "" : source)
+                                      : task.site)
         list.insert(entry, at: 0)
         Self.saveLocalDownloads(list)
         return entry
@@ -878,18 +1032,25 @@ final class AppState: ObservableObject {
     // MARK: 代理三态 / 搜索历史 / 预约提醒 / 头像 / 本机二维码登录
     func setProxy(mode: Int, address: String) {
         let wanted = min(max(mode, 1), 3)
+        let nextMode: Int
         if wanted == 3 && !canUseBackendForward {
-            showToast("后端转发仅管理员与特权组可用，已保持直连")
-            proxyMode = 1
+            showToast("走后端转发仅管理员与特权组可用，请联系管理员开通")
+            nextMode = 1
         } else {
-            proxyMode = wanted
+            nextMode = wanted
         }
-        proxyAddress = address.trimmingCharacters(in: .whitespaces)
+        let nextAddress = address.trimmingCharacters(in: .whitespaces)
+        let changed = nextMode != proxyMode || nextAddress != proxyAddress
+        proxyMode = nextMode
+        proxyAddress = nextAddress
         UserDefaults.standard.set(proxyMode, forKey: "huangguoMode")
         UserDefaults.standard.set(proxyAddress, forKey: "huangguoProxy")
-        // 切模式立即生效：清端侧缓存并通知列表页重拉，不留旧通道数据
-        sourceEpoch += 1
-        PrivateCache.shared.clear()
+        // 切模式立即生效：清端侧缓存并通知列表页重拉，不留旧通道数据；
+        // 没变化（重复保存）不触发全页重拉。
+        if changed {
+            sourceEpoch += 1
+            PrivateCache.shared.clear()
+        }
     }
     func testProxy() async -> String {
         // 本机经配置代理实测（不经后端、不限管理员）

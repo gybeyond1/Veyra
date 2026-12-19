@@ -179,17 +179,50 @@ struct DownloadTaskInfo: Identifiable, Hashable {
     var detail: String
     var doneCount: Int
     var totalCount: Int
-    var source: String
+    var source: String // hongguo / huangguo（后端不记私密 site，靠封面域名推断）
+    var site: String
+    var seriesId: String
+    var cover: String
+    var error: String
+    var failedEpisodes: [Int]
+    var output: String
     var createdAt: Double
+    var isActive: Bool {
+        ["queued", "downloading", "merging", "running", "pulling"].contains(status)
+    }
+    // 安卓 downloadStatusText（NAS 任务口径）
     var statusText: String {
-        ["queued": "排队中", "downloading": "下载中", "merging": "合并中",
-         "ready": "待合并", "done": "已完成", "failed": "失败"][status] ?? status
+        switch status {
+        case "queued": return "排队中"
+        case "merging": return "合并中"
+        case "ready":
+            return failedEpisodes.isEmpty ? "已下载 · 待合并"
+                : "已下载 · 失败\(failedEpisodes.count)集"
+        case "done": return "已下载 · 已合并"
+        case "failed":
+            return failedEpisodes.isEmpty ? "失败"
+                : "失败 · 可重试\(failedEpisodes.count)集"
+        case "canceled": return "已取消"
+        case "downloading", "running", "pulling":
+            if let r = detail.range(of: "第\\s*(\\d+)\\s*/\\s*(\\d+)",
+                                    options: .regularExpression) {
+                let nums = detail[r].filter { $0.isNumber || $0 == "/" }
+                return "下载中 \(nums)"
+            }
+            return "下载中"
+        default: return status
+        }
     }
     init(_ d: JSONDict) {
         id = d.str("id"); title = d.str("title"); status = d.str("status")
         percent = d.dbl("percent"); detail = d.str("detail")
         doneCount = d.int("doneCount"); totalCount = d.int("totalCount")
-        source = d.str("source"); createdAt = d.dbl("createdAt")
+        source = d.str("source"); site = d.str("site")
+        seriesId = d.str("seriesId"); cover = d.str("cover")
+        error = d.str("error"); output = d.str("output")
+        failedEpisodes = d.arr("failedEpisodes").map { $0.int("index") }
+            .filter { $0 > 0 }
+        createdAt = d.dbl("createdAt")
     }
 }
 
@@ -198,6 +231,9 @@ struct LocalDownload: Identifiable, Hashable, Codable {
     var title: String
     var fileName: String
     var addedAt: Double
+    // 按源隔离（旧存档无此字段，解码为 nil 按公开处理）
+    var source: String? = nil // hongguo / huangguo
+    var site: String? = nil // 私密源 id，公开为空
 }
 
 struct ProgressInfo {

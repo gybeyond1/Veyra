@@ -156,29 +156,80 @@ struct HomeTagLabel: View {
     }
 }
 
-// segmented（高51 圆角19 内距4，选中金底）
+// segmented（高51 圆角19 内距4）：安卓 seg-glass 玻璃透镜——选中不是金底，
+// 是一枚玻璃气泡（top5/高-10/左右各内缩4/圆角15，白11%底+高光边+投影），
+// 选中字 var(--text) 粗体、未选中 var(--muted) 恒定不变淡。
+// progress 非空时气泡位置由外部同一 q 线性插值驱动（我的页整页横滑同进度、
+// 无弹簧不回弹；q 过半目标变深、出发格回未选中色，避免两格同黑）。
+// onSelect 非空时点击交给外部（我的页点击也走整页横滑轨道）。
 struct SegmentedTabs: View {
     var dark: Bool
     var titles: [String]
     @Binding var index: Int
+    var progress: (from: Int, to: Int, q: Double)? = nil
+    var onSelect: ((Int) -> Void)? = nil
+
+    private func textColor(_ i: Int) -> Color {
+        if let p = progress {
+            if p.q > 0.5 { return i == p.to ? T.text(dark) : T.muted(dark) }
+            return i == p.from ? T.text(dark) : T.muted(dark)
+        }
+        return i == index ? T.text(dark) : T.muted(dark)
+    }
+
     var body: some View {
-        HStack(spacing: 3) {
-            ForEach(titles.indices, id: \.self) { i in
-                Button {
-                    withAnimation(.easeOut(duration: 0.14)) { index = i }
-                } label: {
-                    Text(titles[i])
-                        .font(.system(size: 14, weight: .bold))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(index == i ? T.accent : Color.clear)
-                        .foregroundColor(index == i ? T.accentInk : T.muted(dark))
-                        .clipShape(RoundedRectangle(cornerRadius: 15))
-                        .contentShape(Rectangle())
+        GeometryReader { geo in
+            let count = max(1, titles.count)
+            let cellW = (geo.size.width - 8 - CGFloat(count - 1) * 3) / CGFloat(count)
+            let blobW = max(0, cellW - 8)
+            let pos: Double = {
+                if let p = progress {
+                    return Double(p.from) + Double(p.to - p.from) * min(1, max(0, p.q))
                 }
-                .buttonStyle(.plain)
+                return Double(min(max(index, 0), count - 1))
+            }()
+            ZStack(alignment: .topLeading) {
+                // 玻璃气泡（.seg-blob b 同配方近似）
+                RoundedRectangle(cornerRadius: 15)
+                    .fill(dark ? T.hex(0x22282B).opacity(0.12)
+                          : Color(red: 1, green: 252 / 255, blue: 244 / 255).opacity(0.11))
+                    .background(.ultraThinMaterial.opacity(dark ? 0.35 : 0.25))
+                    .clipShape(RoundedRectangle(cornerRadius: 15))
+                    .overlay(RoundedRectangle(cornerRadius: 15)
+                        .stroke(LinearGradient(
+                            colors: [Color.white.opacity(dark ? 0.34 : 0.72),
+                                     Color.white.opacity(dark ? 0.12 : 0.22)],
+                            startPoint: .top, endPoint: .bottom), lineWidth: 1))
+                    .shadow(color: Color(red: 8 / 255, green: 14 / 255, blue: 24 / 255)
+                                .opacity(dark ? 0.16 : 0.14),
+                            radius: 13, x: 0, y: 10)
+                    .frame(width: blobW, height: 41)
+                    .offset(x: 4 + CGFloat(pos) * (cellW + 3) + 4, y: 5)
+                HStack(spacing: 3) {
+                    ForEach(titles.indices, id: \.self) { i in
+                        Button {
+                            if let onSelect {
+                                onSelect(i)
+                            } else if index != i {
+                                withAnimation(.spring(response: 0.46,
+                                                      dampingFraction: 0.72)) {
+                                    index = i
+                                }
+                            }
+                        } label: {
+                            Text(titles[i])
+                                .font(.system(size: 14, weight: .bold))
+                                .lineLimit(1)
+                                .frame(width: cellW, height: 43)
+                                .foregroundColor(textColor(i))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(4)
             }
         }
-        .padding(4)
         .frame(height: 51)
         .background(T.surface(dark))
         .clipShape(RoundedRectangle(cornerRadius: 19))

@@ -1,9 +1,11 @@
 import SwiftUI
 import Network
 
-// 安卓手机端 UI 还原：Sunny 浅色默认、顶栏头像+搜索、玻璃 dock
+// 安卓手机端 UI 还原：Sunny 浅色默认、顶栏头像+搜索、悬浮玻璃 dock
 // （首页/剧场/漫剧/我的，私密模式只剩首页/我的）、hero、继续观看、
-// 标签胶囊、三列海报墙、搜索联想面板。参数见 Theme.swift 注释。
+// 双板块 3×2、三列海报墙、搜索联想面板。参数见 Theme.swift 注释。
+// 返回拓扑对齐安卓：深页侧滑回上一级，只有底栏根页不退（iOS 本就不能
+// 退桌面）；fullScreenCover/sheet/搜索层/登录表单靠左缘手势逐层退。
 
 struct RootView: View {
     @EnvironmentObject var app: AppState
@@ -29,7 +31,7 @@ struct RootView: View {
                 VStack {
                     Spacer()
                     AndroidToast(dark: appearance.value.dark, text: toast)
-                        .padding(.bottom, 96)
+                        .padding(.bottom, 88)
                 }
                 .allowsHitTesting(false)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -52,7 +54,88 @@ struct RootView: View {
             get: { deviceLink.pendingCast },
             set: { if $0 == nil { deviceLink.clearCast() } })) { command in
             CastReceiverView(command: command)
+                .edgeSwipeBack { deviceLink.clearCast() }
         }
+    }
+}
+
+
+// MARK: 侧滑返回
+// 根因：根页与播放页都 navigationBarHidden(true)，UIKit 在导航栏隐藏时
+// 会把 interactivePopGestureRecognizer 的内部 delegate 判死，左缘滑动
+// 不再 pop（详情/列表/播放全中招）。这里把 delegate 换成自己的：栈深
+// >1 才允许开始，根页不开始（不退出、不误触整页横滑）。configurator
+// 挂在壳层背景里常驻，push 后根视图仍在栈里，delegate 不会被回收；
+// 每次壳层 update 都重钉一次，防 SwiftUI 切栏显隐时把 delegate 还原。
+struct InteractivePopEnabler: UIViewControllerRepresentable {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        weak var nav: UINavigationController?
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            (nav?.viewControllers.count ?? 0) > 1
+        }
+        // 与页面内横滚/拖动手势不互斥时系统边缘手势本就优先；这里明确
+        // 不与其它 pan 同时识别，避免 pop 到一半页面还在横滚/切 tab。
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            false
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIViewController(context: Context) -> UIViewController {
+        let vc = UIViewController()
+        vc.view.isUserInteractionEnabled = false
+        return vc
+    }
+    func updateUIViewController(_ vc: UIViewController, context: Context) {
+        // update 时 vc 未必已挂进导航栈，延一帧再钉
+        DispatchQueue.main.async {
+            guard let nav = vc.navigationController,
+                  let pop = nav.interactivePopGestureRecognizer else { return }
+            context.coordinator.nav = nav
+            pop.isEnabled = true
+            pop.delegate = context.coordinator
+        }
+    }
+}
+
+// 左缘返回手势（fullScreenCover / sheet / 搜索层 / 登录表单用；这些层
+// 没有导航栈，系统左缘手势不会自己 dismiss）。只认屏幕左缘 24pt 内
+// 起手、横向主导的滑动，与整页横滑（起手 >24pt）、banner 横滑、竖向
+// 滚动互不抢：simultaneous 挂载，方向不对直接不触发。
+struct EdgeSwipeBack: ViewModifier {
+    var action: () -> Void
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(
+            DragGesture(minimumDistance: 12, coordinateSpace: .global)
+                .onEnded { v in
+                    let dx = v.translation.width, dy = v.translation.height
+                    guard v.startLocation.x <= 24, dx > 64,
+                          abs(dy) < dx * 0.6 else { return }
+                    action()
+                })
+    }
+}
+extension View {
+    func edgeSwipeBack(_ action: @escaping () -> Void) -> some View {
+        modifier(EdgeSwipeBack(action: action))
+    }
+}
+
+// 整页横滑让位区（安卓 SWIPE_IGNORE）：hero/hero-dots/segmented 等
+// 自带横滑语义的区域把自己的全局 frame 报上来，壳层横滑起手落在
+// 里面就不切 tab。frame 随滚动实时更新，hero 滚出屏后自动失效。
+struct SwipeIgnoreFrameKey: PreferenceKey {
+    static var defaultValue: [CGRect] = []
+    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+extension View {
+    func swipeIgnoreRegion() -> some View {
+        background(GeometryReader { geo in
+            Color.clear.preference(key: SwipeIgnoreFrameKey.self,
+                                   value: [geo.frame(in: .global)])
+        })
     }
 }
 
@@ -172,7 +255,6 @@ struct LoginView: View {
     @State private var notice: String? = nil
     @FocusState private var focus: Field?
     enum Field { case server, username, password, code }
-    @State private var showScanner = false
     @State private var stage: Stage = .landing
     @State private var qrImage: UIImage? = nil
     @State private var qrNote = ""
@@ -201,7 +283,7 @@ struct LoginView: View {
                         .frame(maxWidth: .infinity).padding(.bottom, 8)
                 }
                 fieldLabel("服务器地址")
-                AndroidField(dark: false, placeholder: "192.168.1.10:8765（可不写 http）",
+                AndroidField(dark: false, placeholder: "https://你的后端地址:端口（可不写 http）",
                              text: $server, keyboard: .URL, auth: true,
                              submitLabel: .next, onSubmit: { testServer() })
                     .focused($focus, equals: .server).padding(.bottom, 11)
@@ -231,7 +313,8 @@ struct LoginView: View {
                         .padding(.bottom, 12)
                 }
                 Button { submit() } label: {
-                    Text(busy ? "处理中…" : (mode == .login ? "登录" : "注册"))
+                    Text(busy ? (mode == .login ? "正在登录…" : "正在注册…")
+                              : (mode == .login ? "登录" : "注册并登录"))
                         .frame(maxWidth: .infinity).frame(height: 42)
                         .background(T.hex(0x12B8A6)).foregroundColor(.white)
                         .font(.system(size: 14, weight: .bold))
@@ -242,7 +325,7 @@ struct LoginView: View {
                 .disabled(busy)
                 .opacity(busy ? 0.55 : 1)
                 if mode == .login {
-                    Button { mode = .register; error = nil } label: {
+                    Button { mode = .register; error = nil; code = "" } label: {
                         Text("还没有账号？注册").underline()
                             .frame(maxWidth: .infinity).frame(height: 32)
                             .contentShape(Rectangle())
@@ -268,14 +351,11 @@ struct LoginView: View {
             }
             }
         }
+        .edgeSwipeBack {
+            if stage == .form { stage = .landing; error = nil; focus = nil }
+        }
         .onAppear { startLanQr() }
         .onDisappear { qrTask?.cancel(); lanHost.stop() }
-        .sheet(isPresented: $showScanner) {
-            QRScannerView { payload in
-                showScanner = false
-                handleScan(payload)
-            }
-        }
     }
 
 
@@ -311,7 +391,7 @@ struct LoginView: View {
             }
             VStack(spacing: 10) {
                 authButton("登录") { mode = .login; stage = .form; error = nil }
-                authButton("注册") { mode = .register; stage = .form; error = nil }
+                authButton("注册") { mode = .register; stage = .form; error = nil; code = "" }
             }.padding(.top, 12)
             authFooter
         }
@@ -414,6 +494,14 @@ struct LoginView: View {
         if password.isEmpty {
             error = "先填密码"; focus = .password; return
         }
+        let name = username.trimmingCharacters(in: .whitespaces)
+        if name.count < 3 || name.count > 24 {
+            error = "账号需 3–24 位字母、数字或下划线"; focus = .username; return
+        }
+        if mode == .register
+            && !(code.count == 6 && code.allSatisfy({ $0.isNumber })) {
+            error = "注册需要管理员提供的 6 位动态码"; focus = .code; return
+        }
         busy = true; error = nil; notice = nil
         Task {
             do {
@@ -434,38 +522,6 @@ struct LoginView: View {
         }
     }
 
-    private func handleScan(_ payload: String) {
-        // 安卓 QrLink：http://host:port/web-login?t=&k=login&c= 或老 veyra://tv-login?h=&p=&t=&c=
-        guard let comps = URLComponents(string: payload) else {
-            error = "不是 Veyra 登录二维码"; return
-        }
-        let q = Dictionary(uniqueKeysWithValues:
-            (comps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
-        let host = comps.scheme == "veyra" ? q["h"] : comps.host
-        let port = comps.scheme == "veyra" ? q["p"] : comps.port.map(String.init)
-        guard let host, let port, let t = q["t"], let c = q["c"] else {
-            error = "不是 Veyra 登录二维码"; return
-        }
-        guard !app.token.isEmpty, let me = app.user else {
-            error = "先在本机登录账号，再扫码给电视/网页登录"; return
-        }
-        let scheme = comps.scheme == "veyra" ? "http" : (comps.scheme ?? "http")
-        guard let url = URL(string: "\(scheme)://\(host):\(port)/login?t=\(t)") else { return }
-        var req = URLRequest(url: url, timeoutInterval: 10)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "code": c, "token": app.token, "server": app.backend,
-            "user": ["id": me.id, "username": me.username, "role": me.role,
-                     "avatar": me.avatar, "huangguoUnlocked": me.huangguoUnlocked],
-        ])
-        URLSession.shared.dataTask(with: req) { _, resp, err in
-            DispatchQueue.main.async {
-                let ok = err == nil && (resp as? HTTPURLResponse)?.statusCode == 200
-                app.showToast(ok ? "已确认扫码登录" : "扫码登录失败，检查是否同一后端")
-            }
-        }.resume()
-    }
 }
 
 
@@ -617,94 +673,296 @@ final class LanLoginHost: ObservableObject {
     }
 }
 
-// MARK: 壳层（顶栏 + dock + 页面横滑切换 + 搜索联想覆盖层）
+// MARK: 壳层（顶栏 + dock + 页面横滑切换 + 搜索）
+// 对齐安卓：底栏页常驻保活（切 tab 不销毁滚动/数据）、整页横滑切 tab
+// 但 hero/segmented 等自带横滑区让位（SWIPE_IGNORE）、搜索结果是整页
+// 路由（不是浮层）、头像点头像进设置/长按切源下拉。
 struct ShellView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
     @State private var tab = 0
+    @State private var tabDirection = 1
     @State private var showSettings = false
     @State private var showScanner = false
     @State private var showBinge = false
     @State private var query = ""
     @State private var suggestions: [Item] = []
     @State private var results: [Item]? = nil
-    @State private var searching = false
+    @State private var searchLoading = false
     @State private var suggestTask: Task<Void, Never>? = nil
     @State private var resultFilter = "全部"
     @FocusState private var searchFocused: Bool
+    @State private var swipeIgnoreFrames: [CGRect] = []
+    @State private var swipeStartAt: Date? = nil
+    // 切源（头像长按下拉）：未解锁先验动态码，再 18+ 确认 → intro → 切源
+    @State private var unlockTarget: String? = nil
+    @State private var unlockCode = ""
+    @State private var showAgeGate = false
+    @State private var showIntro = false
+    @State private var pendingPrivate: String? = nil
+    @State private var tagTarget: TagTarget? = nil
+    struct TagTarget: Identifiable {
+        var title: String
+        var slug: String // 空 = 全部类型页
+        var id: String { slug + "|" + title }
+    }
 
     private var dark: Bool { appearance.value.dark }
     private var isPrivate: Bool { app.source != "hongguo" }
     private var dockItems: [(icon: String, title: String)] {
         isPrivate
-            ? [("house", "首页"), ("person.crop.circle", "我的")]
+            ? [("house", "首页"), ("person", "我的")]
             : [("house", "首页"), ("clapperboard", "剧场"),
-               ("sparkles", "漫剧"), ("person.crop.circle", "我的")]
+               ("sparkles", "漫剧"), ("person", "我的")]
+    }
+    private var effectiveTab: Int { min(max(tab, 0), dockItems.count - 1) }
+    private var suggestVisible: Bool {
+        results == nil && !searchLoading
+            && (!suggestions.isEmpty
+                || (searchFocused
+                    && query.trimmingCharacters(in: .whitespaces).isEmpty
+                    && !app.searchHistory.isEmpty))
     }
 
     var body: some View {
         NavigationView {
-            ZStack(alignment: .bottom) {
-                T.bg(dark).ignoresSafeArea()
-                // 页面横滑：按 tab 方向滑入（安卓 View Transition 整页左右滑动近似）
-                Group {
-                    switch tab {
-                    case 0: HomeView()
-                    case 1: isPrivate ? AnyView(LibraryView())
-                                       : AnyView(TheaterView(kind: "short", title: "剧场"))
-                    case 2: TheaterView(kind: "comic", title: "漫剧")
-                    default: LibraryView()
+            GeometryReader { geo in
+                ZStack(alignment: .bottom) {
+                    T.bg(dark).ignoresSafeArea()
+                    pageStack(width: geo.size.width)
+                    if searchLoading || results != nil {
+                        searchPage
                     }
-                }
-                .id(tab)
-                .transition(.asymmetric(
-                    insertion: .move(edge: .trailing).combined(with: .opacity),
-                    removal: .move(edge: .leading).combined(with: .opacity)))
-                .padding(.top, 58)
-                .padding(.bottom, 92)
-                .simultaneousGesture(DragGesture(minimumDistance: 40).onEnded { v in
-                    guard results == nil, !searchFocused else { return }
-                    let dx = v.translation.width, dy = v.translation.height
-                    guard abs(dx) > abs(dy) * 1.8,
-                          abs(dx) > UIScreen.main.bounds.width * 0.22 else { return }
-                    let maxTab = dockItems.count - 1
-                    withAnimation(.easeInOut(duration: 0.32)) {
-                        tab = min(max(tab + (dx < 0 ? 1 : -1), 0), maxTab)
+                    topBar
+                    if suggestVisible {
+                        searchOverlay
                     }
-                })
-                topBar
-                if searchFocused || results != nil || !suggestions.isEmpty {
-                    searchOverlay
+                    if effectiveTab == 0 && !isPrivate && results == nil
+                        && !searchLoading {
+                        bingeFab
+                    }
+                    if let alert = app.reservationAlerts.first {
+                        reservationBubble(alert)
+                    }
+                    // dock 贴屏幕底（安卓 bottom:12+safe；当前 safe 区内
+                    // 再垫 12 会悬在 home indicator 上方 46pt，像没适配）
+                    VStack {
+                        Spacer()
+                        AndroidDock(
+                            dark: dark, items: dockItems,
+                            index: Binding(
+                                get: { effectiveTab },
+                                set: { next in
+                                    tabDirection = next >= effectiveTab ? 1 : -1
+                                    withAnimation(.easeInOut(duration: 0.32)) {
+                                        tab = next
+                                    }
+                                }),
+                            showText: appearance.value.navText,
+                            safeBottom: geo.safeAreaInsets.bottom)
+                    }
+                    .ignoresSafeArea(.container, edges: .bottom)
+                    tagLink
                 }
-                if tab == 0 && !isPrivate && results == nil {
-                    bingeFab
-                }
-                if let alert = app.reservationAlerts.first {
-                    reservationBubble(alert)
-                }
-                DockBar(dark: dark, items: dockItems, index: $tab,
-                        showText: appearance.value.navText)
             }
+            .background(InteractivePopEnabler())
             .navigationBarHidden(true)
-            .sheet(isPresented: $showSettings) { SettingsView() }
+            .onPreferenceChange(SwipeIgnoreFrameKey.self) { frames in
+                // hero 滚动时 frame 逐帧变，全存会让壳层跟着逐帧重绘；
+                // 移动超过 24pt 才更新，命中判定同步外扩 24pt 补偿
+                let stale = frames.count != swipeIgnoreFrames.count
+                    || zip(frames, swipeIgnoreFrames).contains {
+                        abs($0.origin.x - $1.origin.x) > 24
+                            || abs($0.origin.y - $1.origin.y) > 24
+                            || abs($0.width - $1.width) > 24
+                            || abs($0.height - $1.height) > 24
+                    }
+                if stale { swipeIgnoreFrames = frames }
+            }
+            .sheet(isPresented: $showSettings) {
+                SettingsView().edgeSwipeBack { showSettings = false }
+            }
             .sheet(isPresented: $showScanner) {
                 QRScannerView { payload in
                     showScanner = false
                     scanLogin(payload)
                 }
+                .edgeSwipeBack { showScanner = false }
             }
             .fullScreenCover(isPresented: $showBinge) {
-                BingeView()
+                BingeView().edgeSwipeBack { showBinge = false }
+            }
+            .fullScreenCover(isPresented: $showAgeGate) {
+                AgeGateView {
+                    showAgeGate = false
+                    showIntro = true
+                } onExit: {
+                    showAgeGate = false
+                    pendingPrivate = nil
+                }
+                .edgeSwipeBack {
+                    showAgeGate = false
+                    pendingPrivate = nil
+                }
+            }
+            .fullScreenCover(isPresented: $showIntro) {
+                PrivateIntroView {
+                    showIntro = false
+                    if let target = pendingPrivate {
+                        pendingPrivate = nil
+                        applySource(target)
+                    }
+                }
+                .edgeSwipeBack {
+                    // intro 中途侧滑 = 取消切源，不落到私密源
+                    showIntro = false
+                    pendingPrivate = nil
+                }
+            }
+            .alert("验证动态码", isPresented: Binding(
+                get: { unlockTarget != nil },
+                set: { if !$0 { unlockTarget = nil } })) {
+                TextField("6 位动态码", text: $unlockCode)
+                    .keyboardType(.numberPad)
+                Button("取消", role: .cancel) { unlockTarget = nil }
+                Button("进入") {
+                    let target = unlockTarget
+                    unlockTarget = nil
+                    Task {
+                        do {
+                            try await app.unlockPrivate(code: unlockCode)
+                            unlockCode = ""
+                            if let target { enterPrivate(target) }
+                        } catch {
+                            app.showToast(error.localizedDescription)
+                        }
+                    }
+                }
+            } message: {
+                Text("动态码每 30 秒更换，从后端状态页获取")
             }
             .onChange(of: app.sourceEpoch) { _ in
                 // 切源/切网络模式：搜索联想与结果全清，不留上一源残留
                 if isPrivate && tab > 1 { tab = 1 }
                 clearSearch()
             }
+            .onChange(of: searchFocused) { focused in
+                if focused && results == nil
+                    && !query.trimmingCharacters(in: .whitespaces).isEmpty {
+                    onQuery(query)
+                }
+            }
         }
         .navigationViewStyle(.stack)
     }
 
+    // 底栏页常驻：offset 平移切换，滚动位置/已加载数据/hero 页码都保活
+    // （旧版 switch+id 每切一次整页销毁重拉）。私密模式不挂剧场/漫剧。
+    private func pageStack(width: CGFloat) -> some View {
+        ZStack {
+            page(0, width: width) { HomeView(isActive: effectiveTab == 0) }
+            if !isPrivate {
+                page(1, width: width) { TheaterView(kind: "short", title: "剧场") }
+                page(2, width: width) { TheaterView(kind: "comic", title: "漫剧") }
+            }
+            page(isPrivate ? 1 : 3, width: width) { LibraryView() }
+        }
+        .padding(.top, 58)
+        .padding(.bottom, 76)
+        .animation(appearance.value.motion
+                   ? .easeInOut(duration: 0.32) : nil, value: effectiveTab)
+        .simultaneousGesture(tabSwipeGesture(width: width))
+    }
+
+    private func page<Content: View>(_ index: Int, width: CGFloat,
+                                     @ViewBuilder content: () -> Content) -> some View {
+        content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .offset(x: CGFloat(index - effectiveTab) * width)
+            .allowsHitTesting(index == effectiveTab
+                              && results == nil && !searchLoading)
+            .accessibilityHidden(index != effectiveTab)
+    }
+
+    // 整页横滑（安卓全局滑动 v3 口径）：10px 轴锁定、|dx|≥|dy|×1.3、
+    // 过屏宽 22% 或快速甩动（>0.45px/ms 且 ≥40px）才切、900ms 内。
+    // 起手在 hero/segmented 让位区、屏幕左右缘 24pt（系统返回区）、
+    // 搜索层打开时一律不切 —— banner 上滑只翻 banner，不滑底栏。
+    private func tabSwipeGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .onChanged { _ in
+                if swipeStartAt == nil { swipeStartAt = Date() }
+            }
+            .onEnded { v in
+                let started = swipeStartAt
+                swipeStartAt = nil
+                guard results == nil, !searchLoading, !searchFocused,
+                      suggestions.isEmpty else { return }
+                let start = v.startLocation
+                guard start.x > 24, start.x < width - 24 else { return }
+                guard !swipeIgnoreFrames.contains(where: {
+                    $0.insetBy(dx: -24, dy: -24).contains(start)
+                }) else { return }
+                let dx = v.translation.width, dy = v.translation.height
+                guard abs(dx) >= abs(dy) * 1.3 else { return }
+                let elapsed = started.map {
+                    Date().timeIntervalSince($0) * 1000
+                } ?? 9999
+                let fling = elapsed > 0 && abs(dx) / elapsed > 0.45
+                    && abs(dx) >= 40
+                guard elapsed <= 900,
+                      abs(dx) >= width * 0.22 || fling else { return }
+                let target = min(max(effectiveTab + (dx < 0 ? 1 : -1), 0),
+                                 dockItems.count - 1)
+                guard target != effectiveTab else { return }
+                tabDirection = dx < 0 ? 1 : -1
+                withAnimation(.easeInOut(duration: 0.32)) { tab = target }
+            }
+    }
+
+    private var tagLink: some View {
+        NavigationLink(
+            destination: Group {
+                if let target = tagTarget, !target.slug.isEmpty {
+                    ListPageView(title: target.title, kind: "genre",
+                                 slug: target.slug)
+                } else {
+                    TagsPageView()
+                }
+            },
+            isActive: Binding(get: { tagTarget != nil },
+                              set: { if !$0 { tagTarget = nil } })) {
+            EmptyView()
+        }
+        .hidden()
+    }
+
+    // 切源：红果直切；私密先解锁（动态码）→ 18+ → intro → 切
+    private func pickSource(_ id: String) {
+        guard id != app.source else { return }
+        if id == "hongguo" {
+            applySource(id)
+        } else if !app.privateUnlocked {
+            unlockTarget = id
+        } else {
+            enterPrivate(id)
+        }
+    }
+    private func enterPrivate(_ target: String) {
+        pendingPrivate = target
+        if UserDefaults.standard.bool(forKey: "ageConfirmed") {
+            showIntro = true
+        } else {
+            showAgeGate = true
+        }
+    }
+    private func applySource(_ id: String) {
+        app.switchSource(id)
+        tab = 0
+        let name = id == "hongguo" ? "红果"
+            : (app.sites.first { $0.id == id }?.name ?? id)
+        app.showToast("已切换到 \(name)")
+    }
 
     // 预约上线气泡（右上，7s 自动消失，多条排队）
     private func reservationBubble(_ item: Item) -> some View {
@@ -750,41 +1008,14 @@ struct ShellView: View {
         }
     }
 
-    // 顶栏高58：头像38（金描边）+ 搜索框高43圆角15 + 扫码
+    // 顶栏高58：头像38（金描边，点头像进设置、长按切源下拉）+
+    // 搜索框高43圆角15 + 扫码。搜索结果页头像藏起、搜索框占满
+    // （安卓 data-route=search 时 .account-avatar 不显示）。
     private var topBar: some View {
         VStack {
             HStack(spacing: 12) {
-                Button { showSettings = true } label: {
-                    ZStack {
-                        Circle().fill(T.hex(0xE5DDCA))
-                        if let avatar = app.user?.avatar, !avatar.isEmpty,
-                           let url = URL(string: avatar.hasPrefix("http")
-                                         ? avatar : app.backend + avatar) {
-                            CachedCoverImage(url: url)
-                        } else { avatarFallback }
-                    }
-                    .frame(width: 38, height: 38)
-                    .clipShape(Circle())
-                    .overlay(Circle().stroke(T.accent, lineWidth: 2).padding(-2))
-                    // 角色徽标（安卓 .account-role-badge：头像底部居中压边，
-                    // 9px 字、底色按角色、1.5px 页面底色描边）
-                    .overlay(alignment: .bottom) {
-                        if let user = app.user {
-                            Text(user.roleText)
-                                .font(.system(size: 9))
-                                .lineLimit(1)
-                                .padding(.horizontal, 5).padding(.vertical, 3)
-                                .background(user.role == "admin" ? T.hex(0xB3332A)
-                                            : user.role == "vip" ? T.hex(0xC08A2E)
-                                            : T.hex(0x6B6457))
-                                .foregroundColor(.white)
-                                .clipShape(RoundedRectangle(cornerRadius: 7))
-                                .overlay(RoundedRectangle(cornerRadius: 7)
-                                    .stroke(T.bg(dark), lineWidth: 1.5))
-                                .offset(y: 6)
-                        }
-                    }
-                    .contentShape(Circle())
+                if results == nil && !searchLoading {
+                    avatarButton
                 }
                 HStack(spacing: 9) {
                     Image(systemName: "magnifyingglass")
@@ -823,6 +1054,60 @@ struct ShellView: View {
         }
     }
 
+    private var avatarButton: some View {
+        Button { showSettings = true } label: {
+            ZStack {
+                Circle().fill(T.hex(0xE5DDCA))
+                if let avatar = app.user?.avatar, !avatar.isEmpty,
+                   let url = URL(string: avatar.hasPrefix("http")
+                                 ? avatar : app.backend + avatar) {
+                    CachedCoverImage(url: url)
+                } else { avatarFallback }
+            }
+            .frame(width: 38, height: 38)
+            .clipShape(Circle())
+            .overlay(Circle().stroke(T.accent, lineWidth: 2).padding(-2))
+            // 角色徽标（安卓 .account-role-badge：头像底部居中压边，
+            // 9px 字、底色按角色、1.5px 页面底色描边）
+            .overlay(alignment: .bottom) {
+                if let user = app.user {
+                    Text(user.roleText)
+                        .font(.system(size: 9))
+                        .lineLimit(1)
+                        .padding(.horizontal, 5).padding(.vertical, 3)
+                        .background(user.role == "admin" ? T.hex(0xB3332A)
+                                    : user.role == "vip" ? T.hex(0xC08A2E)
+                                    : T.hex(0x6B6457))
+                        .foregroundColor(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 7))
+                        .overlay(RoundedRectangle(cornerRadius: 7)
+                            .stroke(T.bg(dark), lineWidth: 1.5))
+                        .offset(y: 6)
+                }
+            }
+            .contentShape(Circle())
+        }
+        .accessibilityLabel("打开账号与设置，长按切换内容源")
+        .contextMenu {
+            Button {
+                pickSource("hongguo")
+            } label: {
+                Label("红果（公开）",
+                      systemImage: app.source == "hongguo"
+                          ? "checkmark" : "globe")
+            }
+            ForEach(app.sites) { site in
+                Button {
+                    pickSource(site.id)
+                } label: {
+                    Label(site.name,
+                          systemImage: app.source == site.id
+                              ? "checkmark" : "lock")
+                }
+            }
+        }
+    }
+
     private var avatarFallback: some View {
         Image(systemName: "person.fill")
             .foregroundColor(T.hex(0x8F8065))
@@ -842,56 +1127,102 @@ struct ShellView: View {
                         .contentShape(Circle())
                 }
                 .padding(.trailing, 16)
-                .padding(.bottom, 96)
+                .padding(.bottom, 64)
             }
         }
     }
 
-    // 搜索联想面板（top58 左右18 圆角16 玻璃，300ms 防抖，点联想直达详情）
+    // 搜索结果整页（安卓 renderSearch：h1 + query·N部 + 筛选行 + 三列
+    // 平铺墙；侧滑返回上一页，dock 常驻）。加载中是「正在搜索…」页。
+    private var searchPage: some View {
+        Group {
+            if searchLoading {
+                VStack(spacing: 14) {
+                    ProgressView().tint(T.muted(dark)).scaleEffect(1.3)
+                    Text("正在搜索…").font(.system(size: 20, weight: .bold))
+                        .foregroundColor(T.text(dark))
+                    Text(query).font(.system(size: 13))
+                        .foregroundColor(T.muted(dark))
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.top, 58)
+            } else if let results {
+                let shown = filteredResults(results)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text("搜索结果")
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundColor(T.text(dark))
+                        Text("\(query) · \(shown.count) 部作品")
+                            .font(.system(size: 12))
+                            .foregroundColor(T.muted(dark))
+                            .padding(.top, 5)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 7) {
+                                ForEach(isPrivate
+                                        ? ["全部", "成人短剧", "成人漫剧",
+                                           "AI换脸", "AI魔改"]
+                                        : ["全部", "短剧", "漫剧"],
+                                        id: \.self) { f in
+                                    Button { resultFilter = f } label: {
+                                        Text(f).font(.system(size: 12))
+                                            .padding(.horizontal, 12)
+                                            .frame(height: 32)
+                                            .background(resultFilter == f
+                                                        ? T.accent
+                                                        : T.surface(dark))
+                                            .foregroundColor(resultFilter == f
+                                                             ? T.accentInk
+                                                             : T.text(dark))
+                                            .clipShape(RoundedRectangle(
+                                                cornerRadius: 18))
+                                            .overlay(RoundedRectangle(
+                                                cornerRadius: 18)
+                                                .stroke(T.line(dark),
+                                                        lineWidth: resultFilter == f ? 0 : 1))
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                        }
+                        .swipeIgnoreRegion()
+                        .padding(.top, 18).padding(.bottom, 3)
+                        if shown.isEmpty {
+                            Text("没有找到匹配的影片")
+                                .font(.system(size: 13))
+                                .foregroundColor(T.muted(dark))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 48)
+                        } else {
+                            WallGrid(items: shown)
+                                .padding(.horizontal, -18)
+                                .padding(.top, 15)
+                        }
+                    }
+                    .padding(.horizontal, 17)
+                    .padding(.top, 20).padding(.bottom, 20)
+                }
+                .padding(.top, 58)
+                .padding(.bottom, 76)
+            }
+        }
+        .background(T.bg(dark).ignoresSafeArea())
+        .edgeSwipeBack { clearSearch() }
+    }
+
+    // 搜索联想/历史面板（top58 左右18 圆角16 玻璃，300ms 防抖；
+    // 无联想/无历史时整块不出现，安卓 hideSearchSuggest 同口径）
     private var searchOverlay: some View {
         VStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    if let results {
-                        HStack {
-                            Text("“\(query)” \(results.count) 部")
-                                .font(.system(size: 15, weight: .bold))
-                                .foregroundColor(T.text(dark))
-                            Spacer()
-                            Button { clearSearch() } label: {
-                                Text("清除").font(.system(size: 13))
-                                    .padding(.horizontal, 8).frame(height: 32)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain).foregroundColor(T.accent2)
-                        }
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 8) {
-                                ForEach(isPrivate
-                                        ? ["全部", "成人短剧", "成人漫剧", "AI换脸", "AI魔改"]
-                                        : ["全部", "短剧", "漫剧"], id: \.self) { f in
-                                    TagChip(dark: dark, title: f, active: resultFilter == f) {
-                                        resultFilter = f
-                                    }
-                                }
-                            }.padding(.horizontal, 14)
-                        }.frame(height: 42)
-                        if filteredResults(results).isEmpty {
-                            Text("没有找到匹配的影片")
-                                .foregroundColor(T.muted(dark))
-                                .frame(maxWidth: .infinity).padding(.vertical, 36)
-                        } else {
-                            WallGrid(items: filteredResults(results))
-                        }
-                    } else if searching && suggestions.isEmpty {
-                        ProgressView().tint(T.muted(dark))
-                            .frame(maxWidth: .infinity).padding(.vertical, 36)
-                    } else if !suggestions.isEmpty {
+                    if !suggestions.isEmpty {
                         Text("联想结果")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundColor(T.muted(dark))
-                            .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
+                            .padding(.horizontal, 14).padding(.top, 10)
+                            .padding(.bottom, 6)
                         // 联想行（安卓 .search-suggest-card：34 方图圆角8 +
                         // 13px 标题两行 + 右侧集数 10px muted，截 8 条）
                         ForEach(Array(suggestions.prefix(8))) { item in
@@ -903,9 +1234,11 @@ struct ShellView: View {
                                     Text(item.title)
                                         .font(.system(size: 13))
                                         .foregroundColor(T.text(dark)).lineLimit(2)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .frame(maxWidth: .infinity,
+                                               alignment: .leading)
                                     if !item.badge.isEmpty {
-                                        Text(item.badge).font(.system(size: 10))
+                                        Text(item.badge)
+                                            .font(.system(size: 10))
                                             .foregroundColor(T.muted(dark))
                                             .lineLimit(1)
                                     } else if item.episodeCount > 0 {
@@ -924,9 +1257,10 @@ struct ShellView: View {
                             .buttonStyle(.plain)
                             .simultaneousGesture(TapGesture().onEnded {
                                 searchFocused = false
+                                suggestions = []
                             })
                         }
-                    } else if query.isEmpty && !app.searchHistory.isEmpty {
+                    } else {
                         HStack {
                             Text("搜索历史").font(.system(size: 11, weight: .bold))
                                 .foregroundColor(T.muted(dark))
@@ -938,21 +1272,28 @@ struct ShellView: View {
                             }
                             .buttonStyle(.plain).foregroundColor(T.muted(dark))
                         }
-                        .padding(.horizontal, 14).padding(.top, 10).padding(.bottom, 6)
+                        .padding(.horizontal, 14).padding(.top, 10)
+                        .padding(.bottom, 6)
                         ForEach(app.searchHistory, id: \.self) { h in
                             HStack(spacing: 10) {
                                 Image(systemName: "clock")
-                                    .font(.system(size: 13)).foregroundColor(T.muted(dark))
-                                Button { query = h; Task { await doSearch() } } label: {
+                                    .font(.system(size: 13))
+                                    .foregroundColor(T.muted(dark))
+                                Button {
+                                    query = h
+                                    Task { await doSearch() }
+                                } label: {
                                     Text(h).font(.system(size: 13))
                                         .foregroundColor(T.text(dark)).lineLimit(1)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .frame(maxWidth: .infinity,
+                                               alignment: .leading)
                                         .frame(height: 32)
                                         .contentShape(Rectangle())
                                 }
                                 .buttonStyle(.plain)
                                 Button { app.removeSearchHistory(h) } label: {
-                                    Image(systemName: "xmark").font(.system(size: 11))
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 11))
                                         .foregroundColor(T.muted(dark))
                                         .frame(width: 36, height: 36)
                                         .contentShape(Rectangle())
@@ -960,10 +1301,6 @@ struct ShellView: View {
                             }
                             .padding(.horizontal, 14).padding(.vertical, 8)
                         }
-                    } else {
-                        Text("搜剧名、拼音首字母都可以，#标签 直达分类")
-                            .foregroundColor(T.muted(dark))
-                            .frame(maxWidth: .infinity).padding(.vertical, 36)
                     }
                 }
                 .padding(.bottom, 14)
@@ -975,75 +1312,264 @@ struct ShellView: View {
             Spacer()
         }
         .background(Color.black.opacity(0.18).ignoresSafeArea()
-            .onTapGesture { searchFocused = false; if results == nil { clearSearch() } })
+            .onTapGesture {
+                searchFocused = false
+                suggestions = []
+            })
+        .edgeSwipeBack {
+            searchFocused = false
+            suggestions = []
+        }
     }
 
     private func onQuery(_ q: String) {
-        results = nil
         suggestTask?.cancel()
         let trimmed = q.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { suggestions = []; return }
         suggestTask = Task {
             try? await Task.sleep(nanoseconds: 300_000_000)
             if Task.isCancelled { return }
-            searching = true
             let epoch = app.sourceEpoch
             let items = await app.suggest(trimmed)
             if !Task.isCancelled && epoch == app.sourceEpoch {
                 suggestions = items
             }
-            searching = false
         }
     }
     private func filteredResults(_ items: [Item]) -> [Item] {
+        // 安卓 renderSearch 私密筛选：category 优先，无则按标题判
+        func isAI(_ t: String, _ word: String) -> Bool {
+            t.range(of: "AI\\s*\(word)", options: .regularExpression) != nil
+        }
         switch resultFilter {
         case "短剧": return items.filter { !$0.isComic }
         case "漫剧": return items.filter { $0.isComic }
         case "全部": return items
-        default: return items.filter { $0.badge.contains(resultFilter) || $0.title.contains(resultFilter) }
+        case "AI换脸":
+            return items.filter { isAI($0.title, "换脸") || isAI($0.badge, "换脸") }
+        case "AI魔改":
+            return items.filter { isAI($0.title, "魔改") || isAI($0.badge, "魔改") }
+        case "成人漫剧":
+            return items.filter { $0.isComic || $0.title.contains("漫剧") }
+        default: // 成人短剧
+            return items.filter {
+                !isAI($0.title, "换脸") && !isAI($0.title, "魔改")
+                    && !$0.title.contains("漫剧") && !$0.isComic
+            }
         }
     }
     private func doSearch() async {
         let q = query.trimmingCharacters(in: .whitespaces)
         if q.isEmpty { return }
+        searchFocused = false
+        suggestions = []
+        suggestTask?.cancel()
+        // #标签直达分类（安卓 goTagQuery）：空名进全部类型，查无此签提示
+        if q.hasPrefix("#") || q.hasPrefix("＃") {
+            let name = q.dropFirst()
+                .trimmingCharacters(in: .whitespaces)
+            if name.isEmpty {
+                tagTarget = TagTarget(title: "全部类型", slug: "")
+                return
+            }
+            let tags = await app.tags()
+            let match = tags.first {
+                $0.name.lowercased() == name.lowercased()
+                    || "\($0.group == "comic" ? "漫剧" : "短剧")·\($0.name)"
+                        .lowercased() == name.lowercased()
+            }
+            if let match {
+                query = "#\(match.group == "comic" ? "漫剧" : "短剧")·\(match.name)"
+                tagTarget = TagTarget(title: match.name, slug: match.slug)
+            } else {
+                app.showToast("没有找到这个标签")
+            }
+            return
+        }
         let epoch = app.sourceEpoch
-        searching = true; suggestions = []; resultFilter = "全部"
+        searchLoading = true
+        results = nil
+        resultFilter = "全部"
         app.addSearchHistory(q)
         do {
-            let found = try await app.search(q.hasPrefix("#") ? String(q.dropFirst()) : q)
+            let found = try await app.search(q)
             // 搜索途中切了源/模式：旧源结果不许落到新源界面
             if epoch == app.sourceEpoch { results = found }
         } catch {
-            if epoch == app.sourceEpoch { app.showToast(error.localizedDescription) }
+            if epoch == app.sourceEpoch {
+                app.showToast(error.localizedDescription)
+            }
         }
-        if epoch == app.sourceEpoch { searching = false }
+        if epoch == app.sourceEpoch { searchLoading = false }
     }
     private func clearSearch() {
         suggestTask?.cancel()
-        query = ""; suggestions = []; results = nil; searching = false
+        query = ""
+        suggestions = []
+        results = nil
+        searchLoading = false
         searchFocused = false
     }
+    // 扫码给电视/网页登录：http://host:port/web-login?t=&k=login&c= 与
+    // 老 veyra://tv-login?h=&p=&t=&c= 两式都认（带 user 一起推，扫码端不用再回后端查账号）
     private func scanLogin(_ payload: String) {
-        guard let comps = URLComponents(string: payload), comps.scheme == "veyra" else {
+        guard let comps = URLComponents(string: payload) else {
             app.showToast("不是 Veyra 登录二维码"); return
         }
         let q = Dictionary(uniqueKeysWithValues:
             (comps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
-        guard let h = q["h"], let t = q["t"], let c = q["c"],
-              let url = URL(string: "\(q["s"] ?? "http")://\(h):\(q["p"] ?? "8888")/login?t=\(t)")
-        else { app.showToast("二维码内容不完整"); return }
+        let host = comps.scheme == "veyra" ? q["h"] : comps.host
+        let port = comps.scheme == "veyra" ? q["p"] : comps.port.map(String.init)
+        guard let host, let port, let t = q["t"], let c = q["c"] else {
+            app.showToast("不是 Veyra 登录二维码"); return
+        }
+        guard let me = app.user, !app.token.isEmpty else {
+            app.showToast("先在本机登录账号，再扫码给电视/网页登录"); return
+        }
+        let scheme = comps.scheme == "veyra" ? "http" : (comps.scheme ?? "http")
+        guard let url = URL(string: "\(scheme)://\(host):\(port)/login?t=\(t)")
+        else { return }
         var req = URLRequest(url: url, timeoutInterval: 10)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try? JSONSerialization.data(withJSONObject: [
             "code": c, "token": app.token, "server": app.backend,
+            "user": ["id": me.id, "username": me.username, "role": me.role,
+                     "avatar": me.avatar,
+                     "huangguoUnlocked": me.huangguoUnlocked],
         ])
         URLSession.shared.dataTask(with: req) { _, resp, err in
             DispatchQueue.main.async {
-                let ok = err == nil && (resp as? HTTPURLResponse)?.statusCode == 200
-                app.showToast(ok ? "已确认扫码登录" : "扫码登录失败，检查是否同一后端")
+                let ok = err == nil
+                    && (resp as? HTTPURLResponse)?.statusCode == 200
+                app.showToast(ok ? "已确认扫码登录"
+                                 : "扫码登录失败，检查是否同一后端")
             }
         }.resume()
+    }
+}
+
+// MARK: 底栏 dock（安卓 #dock 定版参数）
+// 高64 圆角22 左右边距14 内距5、按钮高49、图标19+文字10、选中玻璃
+// 透镜（白6%底+高光描边、圆角17、高54）滑动跟随、按住拖动透镜撑大
+// （左右各扩8/上下溢出）且其它项变淡、松手落位。私密两项透镜占半宽。
+// Theme.swift 的 DockBar 是旧形态（透镜不滑动、安全区没适配），壳层改
+// 用这份；DockBar 本体待 Theme 归属批次清理。
+struct AndroidDock: View {
+    var dark: Bool
+    var items: [(icon: String, title: String)]
+    @Binding var index: Int
+    var showText: Bool = true
+    var safeBottom: CGFloat = 0
+    @State private var dragX: CGFloat? = nil
+    @State private var bounce: Int? = nil
+
+    var body: some View {
+        GeometryReader { geo in
+            let inner = geo.size.width - 10 // 内距 5×2
+            let cell = inner / CGFloat(max(items.count, 1))
+            let active = dragX.map {
+                min(max(Int($0 / cell), 0), items.count - 1)
+            } ?? index
+            ZStack(alignment: .topLeading) {
+                // 透镜：拖动时中心跟手指并撑大，平时滑到选中格
+                RoundedRectangle(cornerRadius: dragX == nil ? 17 : 22)
+                    .fill(Color.white.opacity(dark ? 0.10 : 0.06))
+                    .overlay(RoundedRectangle(
+                        cornerRadius: dragX == nil ? 17 : 22)
+                        .stroke(LinearGradient(
+                            colors: [Color.white.opacity(dark ? 0.42 : 0.65),
+                                     Color.white.opacity(dark ? 0.14 : 0.25)],
+                            startPoint: .top, endPoint: .bottom),
+                                lineWidth: 1))
+                    .frame(width: cell + (dragX == nil ? 0 : 16),
+                           height: 54 + (dragX == nil ? 0 : 22))
+                    .offset(x: lensX(cell: cell, inner: inner)
+                                - (dragX == nil ? 0 : 8),
+                            y: 5 - (dragX == nil ? 0 : 12))
+                HStack(spacing: 0) {
+                    ForEach(items.indices, id: \.self) { i in
+                        VStack(spacing: 3) {
+                            Image(systemName: items[i].icon)
+                                .font(.system(size: 19,
+                                              weight: active == i
+                                                  ? .bold : .regular))
+                                .scaleEffect(bounce == i ? 1.18 : 1)
+                            if showText {
+                                Text(items[i].title)
+                                    .font(.system(size: 10,
+                                                  weight: active == i
+                                                      ? .bold : .regular))
+                            }
+                        }
+                        .frame(width: cell, height: 49)
+                        .foregroundColor(color(active: active == i))
+                        .opacity(dragX != nil && active != i ? 0.62 : 1)
+                        .contentShape(Rectangle())
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(items[i].title)
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { index = i }
+                    }
+                }
+                .frame(height: 64)
+                .padding(.horizontal, 5)
+            }
+            .frame(height: 64)
+            // 玻璃做背景不做 modifier：modifier 的 clipShape 会把拖动时
+            // 撑出 dock 的透镜裁掉（安卓透镜上下溢出）
+            .background(RoundedRectangle(cornerRadius: 22)
+                .fill(Color.clear)
+                .glassPanel(dark: dark, radius: 22))
+            .contentShape(RoundedRectangle(cornerRadius: 22))
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { v in
+                    // 5pt 内算点按不进拖动态，避免透镜抖一下
+                    if abs(v.translation.width) > 5 || dragX != nil {
+                        dragX = min(max(v.location.x - 5, 0), inner)
+                    }
+                }
+                .onEnded { v in
+                    let x = min(max(v.location.x - 5, 0), inner - 1)
+                    let target = min(max(Int(x / cell), 0),
+                                     items.count - 1)
+                    if target == index && dragX == nil {
+                        // 点当前项：图标弹一下（安卓双击回顶的回顶部分
+                        // 需各页 ScrollView 配合，见报告缺口）
+                        withAnimation(.spring(response: 0.22,
+                                              dampingFraction: 0.45)) {
+                            bounce = target
+                        }
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 0.22) {
+                            withAnimation { bounce = nil }
+                        }
+                    }
+                    withAnimation(.spring(response: 0.46,
+                                          dampingFraction: 0.72)) {
+                        index = target
+                        dragX = nil
+                    }
+                })
+        }
+        .frame(height: 64)
+        .padding(.horizontal, 14)
+        .padding(.bottom, safeBottom > 0 ? 18 : 12)
+    }
+
+    private func lensX(cell: CGFloat, inner: CGFloat) -> CGFloat {
+        if let dragX {
+            return min(max(dragX - cell / 2, 0), inner - cell) + 5
+        }
+        return CGFloat(index) * cell + 5
+    }
+    private func color(active: Bool) -> Color {
+        if dragX != nil && active {
+            return dark ? T.accent : T.accentInk
+        }
+        return active
+            ? (dark ? T.accent : T.hex(0x20180A))
+            : (dark ? T.hex(0xD9D2C3) : T.hex(0x4F4B42))
     }
 }
 
@@ -1180,14 +1706,6 @@ struct CoverImage: View {
                     .foregroundColor(T.hex(0x7A5500))
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                     .padding(5)
-            } else if !item.badge.isEmpty {
-                Text(item.badge)
-                    .font(.system(size: 11, weight: .bold))
-                    .padding(.horizontal, 5).padding(.vertical, 3)
-                    .background(Color.black.opacity(0.55))
-                    .foregroundColor(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                    .padding(5)
             }
         }
         .aspectRatio(square ? 1.0 : 114.0 / 153.0, contentMode: .fit)
@@ -1199,36 +1717,49 @@ struct CoverImage: View {
 struct ItemCard: View {
     @EnvironmentObject var appearance: AppearanceStore
     let item: Item
-    var sub: String = ""
+    // nil = 按安卓 itemCard 自动取 film-info（待上线/集数标签/题材/打开
+    // 详情）；传空串则不显示副行
+    var sub: String? = nil
+    private var info: String {
+        if let sub { return sub }
+        if item.upcoming { return "待上线" }
+        if !item.badge.isEmpty { return item.badge }
+        if !item.tags.isEmpty {
+            return item.tags.prefix(2).joined(separator: " · ")
+        }
+        return "打开详情"
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             CoverImage(item: item)
             Text(item.title)
                 .font(.system(size: 12, weight: .bold))
                 .foregroundColor(T.text(appearance.value.dark))
-                .lineLimit(2)
+                .lineLimit(3)
                 .lineSpacing(4.2)
                 .multilineTextAlignment(.leading)
                 .frame(minHeight: 32.4, alignment: .topLeading)
                 .padding(.top, 8)
-            if !sub.isEmpty {
-                Text(sub).font(.system(size: 11))
-                    .foregroundColor(T.muted(appearance.value.dark)).lineLimit(1)
+            if !info.isEmpty {
+                Text(info).font(.system(size: 10))
+                    .foregroundColor(T.muted(appearance.value.dark))
+                    .lineLimit(1)
+                    .padding(.top, 4)
             }
         }
         .contentShape(Rectangle())
     }
 }
 
-// 三列墙（安卓 home film-row grid 3列 列距10 行距18 边距18）
+// 三列墙（安卓 .search-grid：3列 列距9 行距17 边距18）
 struct WallGrid: View {
     let items: [Item]
-    var subOf: (Item) -> String = { _ in "" }
+    var subOf: (Item) -> String? = { _ in nil }
     var onReachEnd: (() -> Void)? = nil
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 9), count: 3)
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 18) {
+        LazyVGrid(columns: columns, spacing: 17) {
             ForEach(items) { item in
                 NavigationLink(destination: DetailView(item: item)) {
                     ItemCard(item: item, sub: subOf(item))
@@ -1257,49 +1788,73 @@ struct SectionHeading: View {
     }
 }
 
-// MARK: 首页（安卓 renderHome：hero + 标签条 + 继续观看 + 板块横滚；
-// 无切源行、无全部/短剧/漫剧筛选、无下方无限墙，切源走设置页）
+// MARK: 首页（安卓 renderHome：hero 轮播 + 圆点 + 继续观看 + 双板块
+// 3×2 六格（5 剧 + 更多瓦片）；无分类胶囊行（已删）、无切源行、
+// 无下方无限墙。私密双板块 = 源站前两个分类，标题/更多按分类走）
 struct HomeView: View {
+    var isActive: Bool = true
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
     @State private var loading = false
     @State private var error: String? = nil
     @State private var privateCats: [(id: String, name: String)] = []
-    @State private var unlockTarget: String? = nil
-    @State private var unlockCode = ""
-    @State private var showAgeGate = false
-    @State private var pendingPrivate: String? = nil
     @State private var slides: [Item] = []
     @State private var recommend: [Item] = []
     @State private var newest: [Item] = []
     @State private var heroIndex = 0
     @State private var loadGeneration = 0
+    // 继续观看直达续播（安卓 resumeFromHome：先取详情再进播放器，
+    // 不是只进详情页）；取不到详情才退回详情页
+    @State private var resume: ResumeTarget? = nil
+    @State private var resumeDetail: Item? = nil
+    @State private var resuming = false
+    struct ResumeTarget: Identifiable {
+        var item: Item
+        var episodes: [Episode]
+        var album: Bool
+        var episode: Int
+        var resumeSec: Double
+        var id: String { item.id }
+    }
 
     private var dark: Bool { appearance.value.dark }
+    private var isPrivate: Bool { app.source != "hongguo" }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
                 if !slides.isEmpty { heroCarousel }
-                tagRow
                 continueSection
                 if !recommend.isEmpty {
-                        sectionRow(title: app.source == "hongguo" ? "精选推荐" : "热门推荐",
-                                   items: recommend,
-                                   moreKind: app.source == "hongguo" ? "short" : "private-home")
+                    sectionGrid(
+                        title: isPrivate
+                            ? (privateCats.first?.name ?? "热门推荐")
+                            : "精选推荐",
+                        items: recommend,
+                        moreKind: isPrivate ? "private-cat" : "short",
+                        moreSlug: isPrivate
+                            ? (privateCats.first?.id ?? "") : "")
                     if !newest.isEmpty {
-                        sectionRow(title: app.source == "hongguo" ? "热门漫剧" : "最新上架",
-                                   items: newest,
-                                   moreKind: app.source == "hongguo" ? "comic" : "private-cat",
-                                   moreSlug: app.source == "hongguo" ? "" : "new")
+                        sectionGrid(
+                            title: isPrivate
+                                ? (privateCats.dropFirst().first?.name
+                                   ?? "最新上架")
+                                : "热门漫剧",
+                            items: newest,
+                            moreKind: isPrivate ? "private-cat" : "comic",
+                            moreSlug: isPrivate
+                                ? (privateCats.dropFirst().first?.id ?? "new")
+                                : "")
                     }
                 }
-                if let error, slides.isEmpty && recommend.isEmpty && newest.isEmpty {
+                if let error, slides.isEmpty && recommend.isEmpty
+                    && newest.isEmpty {
                     VStack(spacing: 10) {
                         Text(error).foregroundColor(T.muted(dark))
                             .multilineTextAlignment(.center)
                         Button { Task { await reload() } } label: {
-                            Text("重试").padding(.horizontal, 16).frame(height: 36)
+                            Text("重试").padding(.horizontal, 16)
+                                .frame(height: 36)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).foregroundColor(T.accent2)
@@ -1312,35 +1867,7 @@ struct HomeView: View {
             .padding(.bottom, 20)
         }
         .background(T.bg(dark))
-        .alert("验证动态码", isPresented: Binding(
-            get: { unlockTarget != nil },
-            set: { if !$0 { unlockTarget = nil } })) {
-            TextField("6 位动态码", text: $unlockCode).keyboardType(.numberPad)
-            Button("取消", role: .cancel) { unlockTarget = nil }
-            Button("进入") {
-                let target = unlockTarget
-                unlockTarget = nil
-                Task {
-                    do {
-                        try await app.unlockPrivate(code: unlockCode)
-                        unlockCode = ""
-                        if let target { enterPrivate(target) }
-                    } catch { app.showToast(error.localizedDescription) }
-                }
-            }
-        } message: {
-            Text("动态码每 30 秒更换，从后端状态页获取")
-        }
-        .fullScreenCover(isPresented: $showIntro) { introCover }
-        .fullScreenCover(isPresented: $showAgeGate) {
-            AgeGateView {
-                showAgeGate = false
-                showIntro = true
-            } onExit: {
-                showAgeGate = false
-                pendingPrivate = nil
-            }
-        }
+        .background(resumeLinks)
         .task {
             if slides.isEmpty && recommend.isEmpty { await reload() }
             await app.refreshLibrary(app.libSource)
@@ -1352,30 +1879,38 @@ struct HomeView: View {
         }
     }
 
-    // 私密进入：18+ 确认（首次）→ 全屏视频过渡 → 切源（安卓顺序）
-    private func enterPrivate(_ target: String) {
-        if !UserDefaults.standard.bool(forKey: "ageConfirmed") {
-            pendingPrivate = target
-            showAgeGate = true
-        } else {
-            pendingPrivate = target
-            showIntro = true
-        }
-    }
-    @State private var showIntro = false
-    // intro 覆盖层挂在 body 的 fullScreenCover 链上（见下方 modifier 注入点）
-    var introCover: some View {
-        PrivateIntroView {
-            showIntro = false
-            if let target = pendingPrivate {
-                pendingPrivate = nil
-                app.switchSource(target)
+    private var resumeLinks: some View {
+        Group {
+            NavigationLink(
+                destination: Group {
+                    if let resume {
+                        PlayerView(item: resume.item,
+                                   episodes: resume.episodes,
+                                   album: resume.album,
+                                   startEpisode: resume.episode,
+                                   resumeSec: resume.resumeSec)
+                    }
+                },
+                isActive: Binding(get: { resume != nil },
+                                  set: { if !$0 { resume = nil } })) {
+                EmptyView()
+            }
+            NavigationLink(
+                destination: Group {
+                    if let resumeDetail {
+                        DetailView(item: resumeDetail)
+                    }
+                },
+                isActive: Binding(get: { resumeDetail != nil },
+                                  set: { if !$0 { resumeDetail = nil } })) {
+                EmptyView()
             }
         }
+        .hidden()
     }
 
-    // hero 高250 圆角15 边距16，左文案右封面渐隐
-    private func heroView(_ item: Item) -> some View {
+    // hero 高250 圆角15 边距16，左文案右封面渐隐，序号在右下角内
+    private func heroView(_ item: Item, index: Int) -> some View {
         NavigationLink(destination: DetailView(item: item)) {
             ZStack(alignment: .bottomLeading) {
                 T.hex(dark ? 0x49332F : 0xB5A08B)
@@ -1400,10 +1935,13 @@ struct HomeView: View {
                         .lineLimit(2)
                         .frame(maxWidth: 170, alignment: .leading)
                         .padding(.top, 6).padding(.bottom, 8)
-                    if !item.description.isEmpty {
-                        Text(item.description)
+                    let desc = item.description.isEmpty
+                        ? item.badge : item.description
+                    if !desc.isEmpty {
+                        Text(desc)
                             .font(.system(size: 11))
-                            .foregroundColor(dark ? T.hex(0xF0E9DD) : T.hex(0x302720))
+                            .foregroundColor(dark ? T.hex(0xF0E9DD)
+                                                  : T.hex(0x302720))
                             .lineLimit(2)
                             .frame(maxWidth: 170, alignment: .leading)
                             .padding(.bottom, 17)
@@ -1417,6 +1955,16 @@ struct HomeView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 9))
                 }
                 .padding(.leading, 17).padding(.bottom, 17)
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(String(format: "%02d", index + 1))
+                        .font(.system(size: 18, weight: .bold))
+                    Text("/ \(String(format: "%02d", slides.count))")
+                        .font(.system(size: 10))
+                }
+                .foregroundColor(.white)
+                .shadow(color: .black.opacity(0.8), radius: 3, y: 1)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.trailing, 17).padding(.bottom, 19)
             }
             .frame(height: 250)
             .clipShape(RoundedRectangle(cornerRadius: 15))
@@ -1426,13 +1974,21 @@ struct HomeView: View {
         .buttonStyle(.plain)
     }
 
+    // 继续观看（安卓 continue-card：已看到第X集·共Y集 / 上次看到 mm:ss
+    // / 右侧奶油色续播胶囊；点卡直达续播，看完则进详情）
     private var continueSection: some View {
         let rows = app.historyItems(app.libSource)
         return Group {
             if let first = rows.first {
+                let p = first.progress
+                let total = first.item.episodeCount
+                let finished = p.completed && total > 0 && p.episode >= total
+                let sec = Int(p.positionMs / 1000)
                 VStack(spacing: 0) {
                     SectionHeading(title: "继续观看")
-                    NavigationLink(destination: DetailView(item: first.item)) {
+                    Button {
+                        Task { await resumeFromHome(first.item, p) }
+                    } label: {
                         HStack(spacing: 10) {
                             CoverImage(item: first.item)
                                 .frame(width: 50, height: 66)
@@ -1441,15 +1997,35 @@ struct HomeView: View {
                                 Text(first.item.title)
                                     .font(.system(size: 14, weight: .bold))
                                     .foregroundColor(T.text(dark)).lineLimit(1)
-                                Text(first.progress.completed
-                                     ? "已看完"
-                                     : "继续观看 · 第 \(first.progress.episode) 集")
-                                    .font(.system(size: 12))
+                                Text("已看到第 \(p.episode) 集"
+                                     + (total > 0 ? " · 共 \(total) 集" : ""))
+                                    .font(.system(size: 11))
+                                    .foregroundColor(T.muted(dark))
+                                Text(finished ? "全剧已看完"
+                                     : p.completed ? "本集已看完，接着看下一集"
+                                     : String(format: "上次看到 %02d:%02d",
+                                              sec / 60, sec % 60))
+                                    .font(.system(size: 10))
                                     .foregroundColor(T.muted(dark))
                             }
                             Spacer()
-                            Image(systemName: "play.circle.fill")
-                                .font(.system(size: 26)).foregroundColor(T.accent)
+                            HStack(spacing: 5) {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 11))
+                                Text(resuming ? "打开中"
+                                     : finished ? "详情"
+                                     : p.completed ? "继续看" : "续播")
+                                    .font(.system(size: 12, weight: .bold))
+                            }
+                            .padding(.horizontal, 12).frame(minHeight: 32)
+                            .background(dark ? T.hex(0x302A1E)
+                                             : T.hex(0xFFF6DC))
+                            .foregroundColor(dark ? T.hex(0xF5E8C9)
+                                                  : T.hex(0x493A1D))
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(
+                                dark ? T.hex(0x665638) : T.hex(0xF0DFB4),
+                                lineWidth: 1))
                         }
                         .padding(.horizontal, 12).padding(.vertical, 9)
                         .background(T.surface(dark))
@@ -1458,51 +2034,38 @@ struct HomeView: View {
                         .padding(.horizontal, 18)
                     }
                     .buttonStyle(.plain)
+                    .disabled(resuming)
                 }
                 .padding(.top, 18).padding(.bottom, 6)
             }
         }
     }
 
-    // 标签条（安卓 homeTagBar）：「全部类型」+ 固定 8 标签奶油色，
-    // 点进列表页（ListPageView kind=genre）；私密源为源站分类，同样进列表页
-    private static let homeTags: [(slug: String, name: String)] = [
-        ("short:romance", "爱情"), ("short:period", "年代"),
-        ("short:comeback", "逆袭"), ("short:suspense", "悬疑"),
-        ("comic:creative", "脑洞"), ("comic:fantasy", "玄幻"),
-        ("comic:apocalypse", "末世"), ("comic:adventure", "冒险"),
-    ]
-    private var tagRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                if app.source == "hongguo" {
-                    NavigationLink(destination: TagsPageView()) {
-                        HomeTagLabel(dark: dark, title: "全部类型", allTags: true)
-                    }
-                    .buttonStyle(.plain)
-                    ForEach(Self.homeTags, id: \.slug) { tag in
-                        NavigationLink(destination: ListPageView(
-                            title: tag.name, kind: "genre", slug: tag.slug)) {
-                            HomeTagLabel(dark: dark, title: tag.name)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                } else {
-                    ForEach(privateCats, id: \.id) { cat in
-                        NavigationLink(destination: ListPageView(
-                            title: cat.name,
-                            kind: cat.id.isEmpty ? "private-home" : "private-cat",
-                            slug: cat.id)) {
-                            HomeTagLabel(dark: dark, title: cat.name)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
+    private func resumeFromHome(_ item: Item, _ p: ProgressInfo) async {
+        guard !resuming else { return }
+        let total = item.episodeCount
+        if p.completed && total > 0 && p.episode >= total {
+            resumeDetail = item
+            return
         }
-        .frame(height: 42)
-        .padding(.vertical, 4)
+        resuming = true
+        let epoch = app.sourceEpoch
+        let episode = max(1, p.episode) + (p.completed ? 1 : 0)
+        do {
+            let detail = try await app.detail(item)
+            guard epoch == app.sourceEpoch else { resuming = false; return }
+            if detail.episodes.contains(where: { $0.number == episode }) {
+                resume = ResumeTarget(
+                    item: detail.item, episodes: detail.episodes,
+                    album: detail.album, episode: episode,
+                    resumeSec: p.completed ? 0 : p.positionMs / 1000)
+            } else {
+                resumeDetail = item
+            }
+        } catch {
+            if epoch == app.sourceEpoch { resumeDetail = item }
+        }
+        resuming = false
     }
 
     private func reload() async {
@@ -1511,94 +2074,144 @@ struct HomeView: View {
         let epoch = app.sourceEpoch
         loading = true; error = nil
         slides = []; recommend = []; newest = [] // 切源不留上一源的板块
-        if app.source != "hongguo" { privateCats = [] }
+        if isPrivate { privateCats = [] }
         do {
             async let sectionsTask = app.homeSections()
             async let catsTask: [(id: String, name: String)] =
-                app.source == "hongguo" ? [] : app.privateCategories()
+                isPrivate ? app.privateCategories() : []
             let sec = try await sectionsTask
             let cats = await catsTask
             // 快速连切时旧请求后到：代次对不上直接丢弃，不覆盖新源
-            guard generation == loadGeneration && epoch == app.sourceEpoch else { return }
-            slides = sec.slides; recommend = sec.recommend; newest = sec.newest
+            guard generation == loadGeneration
+                    && epoch == app.sourceEpoch else { return }
+            slides = sec.slides; recommend = sec.recommend
+            newest = sec.newest
             privateCats = cats
             heroIndex = 0
         } catch let e {
-            guard generation == loadGeneration && epoch == app.sourceEpoch else { return }
+            guard generation == loadGeneration
+                    && epoch == app.sourceEpoch else { return }
             error = e.localizedDescription
-            if app.source != "hongguo" {
+            if isPrivate {
                 privateCats = await app.privateCategories()
             }
         }
         if generation == loadGeneration { loading = false }
     }
-    // hero 轮播：3s 自动切、圆点+序号（安卓 hero 250 + 顶部边距 4）
+
+    // hero 轮播：3s 自动切（手动滑后重新计时）、圆点居中（安卓
+    // .hero-dots 高29 居中，序号在 hero 内右下）。整块是整页横滑
+    // 让位区：在 banner 上滑只翻 banner，不切 tab/底栏。
     private var heroCarousel: some View {
         VStack(spacing: 0) {
             TabView(selection: $heroIndex) {
                 ForEach(Array(slides.enumerated()), id: \.element.id) { i, item in
-                    heroView(item).tag(i)
+                    heroView(item, index: i).tag(i)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .frame(height: 254)
             HStack(spacing: 5) {
                 ForEach(slides.indices, id: \.self) { i in
-                    Capsule().fill(i == heroIndex ? T.accent : T.muted(dark).opacity(0.4))
+                    Capsule()
+                        .fill(i == heroIndex
+                              ? T.accent : T.muted(dark).opacity(0.6))
                         .frame(width: i == heroIndex ? 20 : 5, height: 5)
                         .padding(.horizontal, 4).padding(.vertical, 12)
                         .contentShape(Rectangle())
-                        .onTapGesture { withAnimation { heroIndex = i } }
+                        .onTapGesture {
+                            withAnimation { heroIndex = i }
+                        }
                 }
-                Spacer()
-                Text(String(format: "%02d / %02d", heroIndex + 1, slides.count))
-                    .font(.system(size: 10)).foregroundColor(T.muted(dark))
             }
-            .padding(.horizontal, 18).frame(height: 29)
+            .frame(maxWidth: .infinity)
+            .frame(height: 29)
         }
-        .task(id: slides.count) {
-            while !Task.isCancelled && slides.count > 1 {
-                try? await Task.sleep(nanoseconds: 3_000_000_000)
+        .swipeIgnoreRegion()
+        .task(id: "\(heroIndex)-\(isActive)") {
+            guard isActive, slides.count > 1 else { return }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled && slides.count > 1 {
                 withAnimation(.easeInOut(duration: 0.33)) {
                     heroIndex = (heroIndex + 1) % slides.count
                 }
             }
         }
     }
-    private func sectionRow(title: String, items: [Item], moreKind: String,
-                            moreSlug: String = "") -> some View {
+
+    // 板块 3×2：前 5 格剧 + 第 6 格更多瓦片（安卓 section()；
+    // 标题行不再带「更多」按钮）
+    private func sectionGrid(title: String, items: [Item],
+                             moreKind: String, moreSlug: String) -> some View {
         VStack(spacing: 0) {
-            HStack {
-                Text(title).font(.system(size: 20, weight: .bold))
-                    .foregroundColor(T.text(dark))
-                Spacer()
-                NavigationLink(destination: ListPageView(title: title, kind: moreKind, slug: moreSlug)) {
-                    HStack(spacing: 2) {
-                        Text("更多").font(.system(size: 11))
-                        Image(systemName: "chevron.right").font(.system(size: 11))
+            SectionHeading(title: title)
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible(), spacing: 10),
+                               count: 3),
+                alignment: .leading, spacing: 18) {
+                ForEach(items.prefix(5)) { item in
+                    NavigationLink(destination: DetailView(item: item)) {
+                        ItemCard(item: item)
                     }
-                    .foregroundColor(T.muted(dark))
-                    .padding(.horizontal, 8).frame(height: 36)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                 }
+                NavigationLink(destination: ListPageView(
+                    title: title, kind: moreKind, slug: moreSlug)) {
+                    moreTile(items: items)
+                }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 18).padding(.bottom, 13)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 10) {
-                    ForEach(items.prefix(18)) { item in
-                        NavigationLink(destination: DetailView(item: item)) {
-                            // 定宽 114（安卓 .film-card；不定宽时封面
-                            // maxWidth 会把横滚卡撑成巨卡）
-                            ItemCard(item: item)
-                                .frame(width: 114, alignment: .leading)
-                        }.buttonStyle(.plain)
-                    }
-                }.padding(.horizontal, 18).padding(.bottom, 5)
-            }
+            .padding(.horizontal, 18)
         }
         .padding(.top, 18).padding(.bottom, 11)
     }
 
+    // 更多瓦片：本板块封面模糊打底 + 暗纱 + 「更多推荐 →」，
+    // 下方「查看全部 / 打开完整列表」（安卓 .more-tile）
+    private func moreTile(items: [Item]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+                T.surface(dark)
+                if let first = items.first {
+                    let urls = app.coverURLs(first)
+                    if !urls.isEmpty {
+                        CachedCoverImage(urls: urls)
+                            .scaleEffect(1.16)
+                            .blur(radius: 13)
+                            .saturation(1.45)
+                            .brightness(-0.05)
+                    }
+                }
+                LinearGradient(
+                    colors: [Color.black.opacity(0.06),
+                             Color.black.opacity(0.34)],
+                    startPoint: .top, endPoint: .bottom)
+                HStack(spacing: 3) {
+                    Text("更多推荐")
+                        .font(.system(size: 12.5, weight: .bold))
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 11, weight: .bold))
+                }
+                .foregroundColor(.white)
+                .shadow(color: .black.opacity(0.55), radius: 4, y: 2)
+            }
+            .aspectRatio(114.0 / 153.0, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.white.opacity(0.18), lineWidth: 1))
+            Text("查看全部")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundColor(T.text(dark))
+                .lineLimit(1)
+                .frame(minHeight: 32.4, alignment: .topLeading)
+                .padding(.top, 8)
+            Text("打开完整列表")
+                .font(.system(size: 10))
+                .foregroundColor(T.muted(dark)).lineLimit(1)
+                .padding(.top, 4)
+        }
+        .contentShape(Rectangle())
+    }
 }
 
 // 18+ 确认（安卓 age-panel）
@@ -1646,9 +2259,10 @@ struct AgeGateView: View {
 }
 
 // MARK: 剧场 / 漫剧（安卓分类页：无大标题/题材行，SegmentedTabs 双榜
-// 热播榜+真人榜 / 漫剧榜+AI榜 + 瀑布墙。注：现有 wallPage 接口只有
-// type=short/comic 两档、没有真人榜/AI榜的 rank 参数，两档暂同走
-// kind 数据，真分榜需 API.swift 加 rank 参数后在此切换）
+// 热播榜+真人榜 / 漫剧榜+AI榜 + 瀑布墙。注：wallPage/后端 category
+// 接口只有 type=short/comic 两档（short=精选、comic=hot-comic-drama），
+// 表达不了 hot-drama/hot-real-drama/hot-ai-drama 三榜，第二档暂同走
+// kind 数据——真分榜需 API/后端加 rank 参数，见报告缺口，不造假数据）
 struct TheaterView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
@@ -1659,6 +2273,7 @@ struct TheaterView: View {
     @State private var nextPage: Int? = 1
     @State private var loading = false
     @State private var error: String? = nil
+    @State private var generation = 0
 
     private var dark: Bool { appearance.value.dark }
     private var rankTitles: [String] {
@@ -1669,8 +2284,9 @@ struct TheaterView: View {
         ScrollView {
             VStack(spacing: 0) {
                 SegmentedTabs(dark: dark, titles: rankTitles, index: $rank)
+                    .swipeIgnoreRegion()
                     .padding(.horizontal, 17)
-                    .padding(.top, 14).padding(.bottom, 15)
+                    .padding(.top, 12).padding(.bottom, 19)
                 if let error, items.isEmpty {
                     VStack(spacing: 10) {
                         Text(error).foregroundColor(T.muted(dark))
@@ -1688,10 +2304,15 @@ struct TheaterView: View {
                     .padding(.horizontal, 18).padding(.top, 60)
                 } else if items.isEmpty && loading {
                     ProgressView().tint(T.muted(dark)).padding(.top, 60)
+                } else if items.isEmpty {
+                    Text("这个分类下暂无作品")
+                        .font(.system(size: 13)).foregroundColor(T.muted(dark))
+                        .padding(.top, 60)
                 } else {
                     WallGrid(items: items) { Task { await loadMore() } }
                     if loading {
-                        ProgressView().tint(T.muted(dark)).padding(.vertical, 12)
+                        ProgressView().tint(T.muted(dark))
+                            .padding(.vertical, 12)
                     } else if error != nil {
                         Button { Task { await loadMore() } } label: {
                             Text("加载失败，点击重试")
@@ -1701,9 +2322,10 @@ struct TheaterView: View {
                         }
                         .buttonStyle(.plain).foregroundColor(T.accent2)
                         .padding(.vertical, 12)
-                    } else if nextPage == nil && !items.isEmpty {
+                    } else if nextPage == nil {
                         Text("已经到底了").font(.system(size: 11))
-                            .foregroundColor(T.muted(dark)).padding(.vertical, 12)
+                            .foregroundColor(T.muted(dark))
+                            .padding(.vertical, 12)
                     }
                 }
             }
@@ -1712,33 +2334,52 @@ struct TheaterView: View {
         .background(T.bg(dark))
         .task { if items.isEmpty { await reload() } }
         .onChange(of: rank) { _ in Task { await reload() } }
-        .onChange(of: app.sourceEpoch) { _ in Task { await reload() } }
+        .onChange(of: app.sourceEpoch) { _ in
+            items = [] // 切源旧榜全清，不残留一帧
+            Task { await reload() }
+        }
     }
 
+    // 代次守卫：切榜/切源时在飞的旧请求回来直接丢弃，不追加、不清
+    // 新请求的 loading（旧版 loading 卡住时切榜永远不加载）
     private func reload() async {
-        items = []; nextPage = 1; error = nil
-        await loadMore()
+        generation += 1
+        nextPage = 1
+        error = nil
+        await load(page: 1, gen: generation)
     }
     private func loadMore() async {
-        guard !loading, let next = nextPage else { return }
+        guard !loading, let next = nextPage, next > 1 else { return }
+        await load(page: next, gen: generation)
+    }
+    private func load(page: Int, gen: Int) async {
         let epoch = app.sourceEpoch
         loading = true
         do {
-            let result = try await app.wallPage(kind: kind, slug: "", page: next)
-            guard epoch == app.sourceEpoch else { loading = false; return }
-            var seen = Set(items.map { $0.id })
-            for it in result.items where seen.insert(it.id).inserted { items.append(it) }
+            let result = try await app.wallPage(kind: kind, slug: "",
+                                                page: page)
+            guard gen == generation, epoch == app.sourceEpoch else { return }
+            if page == 1 {
+                items = result.items
+            } else {
+                var seen = Set(items.map { $0.id })
+                for it in result.items where seen.insert(it.id).inserted {
+                    items.append(it)
+                }
+            }
             nextPage = result.next
             error = nil
         } catch let e {
-            if epoch == app.sourceEpoch { error = e.localizedDescription }
+            guard gen == generation, epoch == app.sourceEpoch else { return }
+            error = e.localizedDescription
             // 不清 nextPage：重试按钮靠它续拉同一页
         }
-        loading = false
+        if gen == generation { loading = false }
     }
 }
 
-// MARK: 列表页（更多/标签/分类：标题+计数+三列网格分页）
+// MARK: 列表页（更多/标签/分类：安卓 listing 只剩三列海报墙，无大
+// 标题/计数/返回钮，返回靠侧滑；导航栏藏起，pop 靠 InteractivePopEnabler）
 struct ListPageView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
@@ -1749,22 +2390,16 @@ struct ListPageView: View {
     @State private var nextPage: Int? = 1
     @State private var loading = false
     @State private var error: String? = nil
+    @State private var generation = 0
     private var dark: Bool { appearance.value.dark }
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                HStack {
-                    Text(title).font(.system(size: 22, weight: .bold))
-                        .foregroundColor(T.text(dark))
-                    Text("\(items.count) 部").font(.system(size: 12))
-                        .foregroundColor(T.muted(dark))
-                    Spacer()
-                }.padding(.horizontal, 18).padding(.vertical, 10)
                 if let error, items.isEmpty {
                     VStack(spacing: 10) {
                         Text(error).foregroundColor(T.muted(dark))
                             .multilineTextAlignment(.center)
-                        Button { Task { await loadMore() } } label: {
+                        Button { Task { await reload() } } label: {
                             Text("加载失败，点击重试")
                                 .font(.system(size: 13, weight: .bold))
                                 .padding(.horizontal, 16).frame(height: 38)
@@ -1777,78 +2412,125 @@ struct ListPageView: View {
                     .padding(.horizontal, 18).padding(.top, 60)
                 } else if items.isEmpty && loading {
                     ProgressView().tint(T.muted(dark)).padding(.top, 60)
+                } else if items.isEmpty {
+                    Text("这个标签下暂无作品")
+                        .font(.system(size: 13)).foregroundColor(T.muted(dark))
+                        .padding(.top, 60)
                 } else {
                     WallGrid(items: items) { Task { await loadMore() } }
-                    if loading { ProgressView().tint(T.muted(dark)).padding(.vertical, 12) }
-                    else if error != nil {
+                    if loading {
+                        ProgressView().tint(T.muted(dark))
+                            .padding(.vertical, 12)
+                    } else if error != nil {
                         Button { Task { await loadMore() } } label: {
-                            Text("加载失败，点击重试").font(.system(size: 13))
+                            Text("加载失败，点击重试")
+                                .font(.system(size: 13))
                                 .padding(.horizontal, 16).frame(height: 38)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain).foregroundColor(T.accent2)
                         .padding(.vertical, 12)
-                    }
-                    else if nextPage == nil && !items.isEmpty {
+                    } else if nextPage == nil {
                         Text("已经到底了").font(.system(size: 11))
-                            .foregroundColor(T.muted(dark)).padding(.vertical, 12)
+                            .foregroundColor(T.muted(dark))
+                            .padding(.vertical, 12)
                     }
                 }
-            }.padding(.bottom, 20)
+            }
+            .padding(.top, 12)
+            .padding(.bottom, 20)
         }
         .background(T.bg(dark))
-        .navigationBarTitleDisplayMode(.inline)
-        .task { if items.isEmpty { await loadMore() } }
+        .navigationTitle(title)
+        .navigationBarHidden(true)
+        .task { if items.isEmpty { await reload() } }
         .onChange(of: app.sourceEpoch) { _ in
             // 列表页打开时切源/切模式：旧源列表全清重拉，不残留不追加
-            items = []; nextPage = 1; error = nil; loading = false
-            Task { await loadMore() }
+            items = []
+            Task { await reload() }
         }
     }
+    private func reload() async {
+        generation += 1
+        nextPage = 1
+        error = nil
+        await load(page: 1, gen: generation)
+    }
     private func loadMore() async {
-        guard !loading, let next = nextPage else { return }
+        guard !loading, let next = nextPage, next > 1 else { return }
+        await load(page: next, gen: generation)
+    }
+    private func load(page: Int, gen: Int) async {
         let epoch = app.sourceEpoch
         loading = true
         do {
-            let result = try await app.wallPage(kind: kind, slug: slug, page: next)
-            guard epoch == app.sourceEpoch else { loading = false; return }
-            var seen = Set(items.map { $0.id })
-            for it in result.items where seen.insert(it.id).inserted { items.append(it) }
+            let result = try await app.wallPage(kind: kind, slug: slug,
+                                                page: page)
+            guard gen == generation, epoch == app.sourceEpoch else { return }
+            if page == 1 {
+                items = result.items
+            } else {
+                var seen = Set(items.map { $0.id })
+                for it in result.items where seen.insert(it.id).inserted {
+                    items.append(it)
+                }
+            }
             nextPage = result.next
             error = nil
         } catch let e {
-            if epoch == app.sourceEpoch { error = e.localizedDescription }
-            // 不清 nextPage：重试按钮靠它续拉同一页
+            guard gen == generation, epoch == app.sourceEpoch else { return }
+            error = e.localizedDescription
         }
-        loading = false
+        if gen == generation { loading = false }
     }
 }
 
-// MARK: 全部类型（短剧类型/漫剧类型两组，4 列胶囊网格）
+// MARK: 全部类型（安卓 tags 页：页内标题+计数+说明，短剧/漫剧两组
+// 4 列胶囊网格；返回靠侧滑）
 struct TagsPageView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
     @State private var tags: [CategoryTag] = []
+    @State private var loaded = false
     private var dark: Bool { appearance.value.dark }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                ForEach([("short", "短剧类型"), ("comic", "漫剧类型")], id: \.0) { group, name in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("全部类型").font(.system(size: 22, weight: .bold))
+                        .foregroundColor(T.text(dark))
+                    Text("\(tags.count) 个大类")
+                        .font(.system(size: 12))
+                        .foregroundColor(T.muted(dark))
+                }
+                Text("按短剧、漫剧大类，发现相关作品")
+                    .font(.system(size: 12)).foregroundColor(T.muted(dark))
+                ForEach([("short", "短剧类型"), ("comic", "漫剧类型")],
+                        id: \.0) { group, name in
                     let rows = tags.filter { $0.group == group }
                     if !rows.isEmpty {
                         Text(name).font(.system(size: 17, weight: .bold))
                             .foregroundColor(T.text(dark))
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
-                                  spacing: 8) {
+                        LazyVGrid(
+                            columns: Array(
+                                repeating: GridItem(.flexible(), spacing: 8),
+                                count: 4),
+                            spacing: 8) {
                             ForEach(rows) { tag in
                                 NavigationLink(destination: ListPageView(
-                                    title: tag.name, kind: "genre", slug: tag.slug)) {
+                                    title: tag.name, kind: "genre",
+                                    slug: tag.slug)) {
                                     Text(tag.name).font(.system(size: 12))
-                                        .foregroundColor(T.text(dark)).lineLimit(1)
-                                        .frame(maxWidth: .infinity).frame(minHeight: 43)
+                                        .foregroundColor(T.text(dark))
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.8)
+                                        .frame(maxWidth: .infinity)
+                                        .frame(minHeight: 43)
                                         .background(T.surface(dark))
-                                        .clipShape(RoundedRectangle(cornerRadius: 22))
-                                        .overlay(RoundedRectangle(cornerRadius: 22)
+                                        .clipShape(RoundedRectangle(
+                                            cornerRadius: 22))
+                                        .overlay(RoundedRectangle(
+                                            cornerRadius: 22)
                                             .stroke(T.line(dark), lineWidth: 1))
                                         .contentShape(Rectangle())
                                 }.buttonStyle(.plain)
@@ -1856,12 +2538,33 @@ struct TagsPageView: View {
                         }
                     }
                 }
-                if tags.isEmpty { ProgressView().tint(T.muted(dark)) }
+                if tags.isEmpty && !loaded {
+                    ProgressView().tint(T.muted(dark))
+                        .frame(maxWidth: .infinity).padding(.top, 40)
+                } else if tags.isEmpty {
+                    VStack(spacing: 10) {
+                        Text("标签暂时无法加载")
+                            .font(.system(size: 13))
+                            .foregroundColor(T.muted(dark))
+                        Button { Task { await load() } } label: {
+                            Text("重试").padding(.horizontal, 16)
+                                .frame(height: 36)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain).foregroundColor(T.accent2)
+                    }
+                    .frame(maxWidth: .infinity).padding(.top, 40)
+                }
             }.padding(18)
         }
         .background(T.bg(dark))
         .navigationTitle("全部类型")
-        .navigationBarTitleDisplayMode(.inline)
-        .task { if tags.isEmpty { tags = await app.tags() } }
+        .navigationBarHidden(true)
+        .task { if tags.isEmpty { await load() } }
+    }
+    private func load() async {
+        loaded = false
+        tags = await app.tags()
+        loaded = true
     }
 }

@@ -205,6 +205,7 @@ struct DanmakuItem: Identifiable {
 @MainActor
 final class DanmakuController: ObservableObject {
     @Published private(set) var laidOut: [DanmakuItem] = []
+    private(set) var maxDurationMS: Double = DanmakuOverlayView.travelMS
     @Published private(set) var isPlaying = false
 
     private var items: [DanmakuItem] = []
@@ -345,7 +346,7 @@ final class DanmakuController: ObservableObject {
     /// 全轨忙或同屏超上限就丢弃，绝不硬塞重叠。
     private func relayout() {
         guard let settings else { laidOut = items; return }
-        let font = UIFont.systemFont(ofSize: CGFloat(settings.fontSize), weight: .semibold)
+        let font = UIFont.systemFont(ofSize: CGFloat(settings.fontSize), weight: .bold)
         let speed = viewportWidth / DanmakuOverlayView.travelMS // pt/ms
         let maxOnScreen = max(12, laneCount * 3)
         var laneLast: [DanmakuItem?] = Array(repeating: nil, count: laneCount)
@@ -383,6 +384,8 @@ final class DanmakuController: ObservableObject {
             activeExitAt.append(item.timeMS + item.durationMS)
             out.append(item)
         }
+        maxDurationMS = max(DanmakuOverlayView.travelMS,
+                            out.map { $0.durationMS }.max() ?? 0)
         laidOut = out
     }
 }
@@ -491,7 +494,7 @@ struct DanmakuOverlayView: View {
             var lo = 0
             var hi = items.count - 1
             var start = items.count
-            let from = nowMS - Self.travelMS * 2.5
+            let from = nowMS - controller.maxDurationMS
             while lo <= hi {
                 let mid = (lo + hi) / 2
                 if items[mid].timeMS >= from {
@@ -509,10 +512,11 @@ struct DanmakuOverlayView: View {
                 let x = canvasSize.width - canvasSize.width / CGFloat(Self.travelMS) * CGFloat(elapsed)
                 let y = areaTop + CGFloat(item.lane) * laneHeight + laneHeight / 2
                 let text = Text(item.text)
-                    .font(.system(size: fontSize, weight: .semibold))
-                // 四向细描边代替单向偏移影：边缘利落不糊（旧版只偏右下 1pt）
+                    .font(.system(size: fontSize, weight: .bold))
+                // 四向细描边（安卓 stroke 约字号 7.5%、保底 1.2，描边不跟填充一起淡）
                 let cx = x + item.textWidth / 2
-                for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                let o = Double(max(1.2, fontSize * 0.075))
+                for (dx, dy) in [(-o, 0.0), (o, 0.0), (0.0, -o), (0.0, o)] {
                     context.draw(
                         text.foregroundColor(Color.black.opacity(max(alpha, 0.92))),
                         at: CGPoint(x: cx + CGFloat(dx), y: y + CGFloat(dy)))
@@ -869,18 +873,16 @@ enum CastService {
     }
 
     // 停止投屏：后端没有 stop 指令，电视/电脑端只处理 cast/download，
-    // 远端只能在设备上手动停。本机侧能做的是清投屏态并恢复本机播放，
-    // CastPanelView 的「停止投屏」即此语义，UI 上已如实标注。
+    // 远端只能在设备上手动停；安卓也不给停止入口，投出即关面板。
 }
 
 /// 投屏设备面板，安卓形态（右下角 286 宽深棕黑圆角 + 金描边、设备行 48 高、
-/// 点空白收起）。与安卓一处不同：安卓投完立刻关面板，这里投完切到
-/// 「已投到 X」态给停止入口（任务要求），停止仅清本机状态（见 CastService 注）。
+/// 点空白收起、投完立刻关面板；找设备/失败/无设备只 toast 不开面板）。
 /// 集成：
 ///   if showCast { CastPanelView(item: item, episode: epNumber,
 ///       positionSec: controller.positionSec, durationSec: controller.durationSec,
 ///       isPresented: $showCast, onCast: { _ in controller.player.pause() }) }
-/// onCast 里暂停本机（安卓：声音只从电视出）；onStopLocal 里可恢复播放。
+/// onCast 里暂停本机（安卓：声音只从电视出）。
 struct CastPanelView: View {
     @EnvironmentObject var app: AppState
     let item: Item
@@ -892,20 +894,21 @@ struct CastPanelView: View {
     var onStopLocal: (() -> Void)? = nil
 
     @State private var devices: [CastDevice] = []
-    @State private var loading = true
-    @State private var error: String? = nil
     @State private var sendingId: String? = nil
-    @State private var casted: CastDevice? = nil
 
     var body: some View {
+        // 安卓形态：找设备期间只有 toast，找不到/失败也只 toast 不开面板；
+        // 找到在线设备才弹右下 286 面板，投出即关面板并暂停本机。
         ZStack(alignment: .bottomTrailing) {
-            Color.black.opacity(0.25)
-                .ignoresSafeArea()
-                .onTapGesture { isPresented = false }
-            panel
-                .frame(width: 286)
-                .padding(.trailing, 13)
-                .padding(.bottom, 88)
+            if !devices.isEmpty {
+                Color.black.opacity(0.25)
+                    .ignoresSafeArea()
+                    .onTapGesture { isPresented = false }
+                panel
+                    .frame(width: 286)
+                    .padding(.trailing, 13)
+                    .padding(.bottom, 88)
+            }
         }
         .task { await load() }
     }
@@ -916,107 +919,42 @@ struct CastPanelView: View {
                 .font(.system(size: 20, weight: .bold))
                 .foregroundColor(.white)
                 .frame(height: 36)
-            if let casted {
-                Text("已投到 \(casted.name) · 第 \(episode) 集")
-                    .font(.system(size: 13))
-                    .foregroundColor(PlayerPanelColor.subText)
-                    .padding(.top, 2)
-                Text("后端没有停止指令，电视端需手动停止；这里停止只恢复本机。")
-                    .font(.system(size: 11))
-                    .foregroundColor(PlayerPanelColor.muted)
-                    .padding(.top, 6)
-                HStack(spacing: 8) {
-                    Button {
-                        self.casted = nil
-                        onStopLocal?()
-                        app.showToast("已停止投屏（本机）")
-                        isPresented = false
-                    } label: {
-                        Text("停止投屏")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(.black)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 40)
-                            .background(PlayerPanelColor.yellow)
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    Button { isPresented = false } label: {
-                        Text("关闭")
-                            .font(.system(size: 13))
-                            .foregroundColor(.white)
-                            .frame(width: 72, height: 40)
+            Text("同一账号下 \(devices.count) 台在线，选一台开始播")
+                .font(.system(size: 12))
+                .foregroundColor(PlayerPanelColor.subText)
+                .frame(height: 30)
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 8) {
+                    ForEach(devices) { device in
+                        Button {
+                            send(device)
+                        } label: {
+                            HStack {
+                                Text(device.name)
+                                    .font(.system(size: 14))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                Spacer()
+                                if sendingId == device.id {
+                                    ProgressView().tint(.white)
+                                } else {
+                                    Text(device.tagText)
+                                        .font(.system(size: 11))
+                                        .foregroundColor(PlayerPanelColor.muted)
+                                }
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(height: 48)
                             .background(PlayerPanelColor.row)
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                             .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.top, 12)
-            } else if loading {
-                HStack(spacing: 8) {
-                    ProgressView().tint(.white)
-                    Text("正在找同一账号的电视…")
-                        .font(.system(size: 12))
-                        .foregroundColor(PlayerPanelColor.subText)
-                }
-                .frame(height: 44)
-            } else if let error {
-                Text(error)
-                    .font(.system(size: 12))
-                    .foregroundColor(PlayerPanelColor.subText)
-                    .padding(.vertical, 8)
-                Button { Task { await load() } } label: {
-                    Text("重试").font(.system(size: 13))
-                        .padding(.horizontal, 12).frame(height: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundColor(PlayerPanelColor.yellow)
-            } else if devices.isEmpty {
-                Text("没有在线的电视/电脑：确认设备已打开并登录同一账号")
-                    .font(.system(size: 12))
-                    .foregroundColor(PlayerPanelColor.subText)
-                    .padding(.vertical, 8)
-            } else {
-                Text("同一账号下 \(devices.count) 台在线，选一台开始播")
-                    .font(.system(size: 12))
-                    .foregroundColor(PlayerPanelColor.subText)
-                    .frame(height: 30)
-                ScrollView(showsIndicators: false) {
-                    VStack(spacing: 8) {
-                        ForEach(devices) { device in
-                            Button {
-                                send(device)
-                            } label: {
-                                HStack {
-                                    Text(device.name)
-                                        .font(.system(size: 14))
-                                        .foregroundColor(.white)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    if sendingId == device.id {
-                                        ProgressView().tint(.white)
-                                    } else {
-                                        Text(device.tagText)
-                                            .font(.system(size: 11))
-                                            .foregroundColor(PlayerPanelColor.muted)
-                                    }
-                                }
-                                .padding(.horizontal, 12)
-                                .frame(height: 48)
-                                .background(PlayerPanelColor.row)
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(sendingId != nil)
                         }
+                        .buttonStyle(.plain)
+                        .disabled(sendingId != nil)
                     }
                 }
-                .frame(height: CGFloat(min(devices.count, 4)) * 56)
             }
+            .frame(height: CGFloat(min(devices.count, 4)) * 56)
         }
         .padding(.horizontal, 18)
         .padding(.top, 18)
@@ -1029,14 +967,17 @@ struct CastPanelView: View {
     }
 
     private func load() async {
-        loading = true
-        error = nil
+        app.showToast("正在找同一账号的电视…")
         do {
             devices = try await CastService.devices(app: app)
+            if devices.isEmpty {
+                app.showToast("没有在线的电视/电脑：确认设备已打开并登录同一账号")
+                isPresented = false
+            }
         } catch {
-            self.error = error.localizedDescription
+            app.showToast("读取设备失败：\(error.localizedDescription)")
+            isPresented = false
         }
-        loading = false
     }
 
     private func send(_ device: CastDevice) {
@@ -1048,9 +989,9 @@ struct CastPanelView: View {
                                            episode: episode,
                                            positionSec: positionSec,
                                            durationSec: durationSec)
-                casted = device
                 app.showToast("已投到 \(device.name) · 第 \(episode) 集")
                 onCast?(device)
+                isPresented = false
             } catch {
                 app.showToast(error.localizedDescription)
             }
@@ -1121,7 +1062,7 @@ struct PlayerLayerView: UIViewRepresentable {
 /// 「查看详情」「观看全集」两钮）、右下切换悬浮钮退出；安卓刷剧没有
 /// 点赞/收藏/评论侧栏，这里默认也不做——onBookmark/onComment 传了才在
 /// 卡片按钮行多出对应入口（收藏走 app.toggleBookmark 多端同步）。
-/// 底栏 dock 是首页全局底栏的一部分，由集成方在外层保留，这里不复刻。
+/// 底栏 dock 在本视图内复刻（iOS 刷剧是 fullScreenCover，外层底栏不在场）。
 ///
 /// 数据：initialItems 传首页剧单则直接用（安卓 pool 入参）；不传则自拉
 /// 随机池（题材抽样，见文件头注释），接近池尾自动补拉。私密源退回
@@ -1134,6 +1075,7 @@ struct PlayerLayerView: UIViewRepresentable {
 /// 需要接管跳转时传 onOpenDetail/onOpenFull/onExit。
 struct BingeView: View {
     @EnvironmentObject var app: AppState
+    @EnvironmentObject var appearance: AppearanceStore
     @Environment(\.presentationMode) var presentationMode
 
     var initialItems: [Item] = []
@@ -1151,6 +1093,10 @@ struct BingeView: View {
     @State private var dragY: CGFloat = 0
     @State private var animating = false
     @State private var gravity: AVLayerVideoGravity = .resizeAspectFill
+    @State private var videoLandscape = false
+    @State private var lastDragAt: Date? = nil
+    @State private var lastDragY: CGFloat = 0
+    @State private var dragVelocity: CGFloat = 0
     @State private var bookmarked = false
     @State private var showDetailSheet = false
     @State private var showFullSheet = false
@@ -1201,10 +1147,10 @@ struct BingeView: View {
                     Text(message)
                         .font(.system(size: 13))
                         .foregroundColor(.white.opacity(0.8))
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .background(Color.black.opacity(0.55))
-                        .clipShape(Capsule())
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 24).padding(.vertical, 12)
                 }
+                bingeDock
                 exitFab
             }
             .contentShape(Rectangle())
@@ -1260,48 +1206,39 @@ struct BingeView: View {
             Color.black
             let posterURLs = app.coverURLs(item)
             if !posterURLs.isEmpty {
+                // 横屏视频 FIT 留黑边：海报模糊暗化垫底填边（安卓 applyPosterMode）
                 CachedCoverImage(urls: posterURLs)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
+                    .blur(radius: isCurrent && videoLandscape ? 24 : 0)
+                    .brightness(isCurrent && videoLandscape ? -0.25 : 0)
                     .ignoresSafeArea()
             }
             if isCurrent {
                 PlayerLayerView(player: playerBox.player, gravity: gravity)
                     .ignoresSafeArea()
                 infoCard(item: item)
-            } else {
-                // 过渡页只露海报 + 标题，滑定后才起播（安卓 incoming 页同）
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(item.title)
-                        .font(.system(size: 18, weight: .bold))
-                        .foregroundColor(.white)
-                        .shadow(radius: 4)
-                    if !item.description.isEmpty {
-                        Text(item.description)
-                            .font(.system(size: 12))
-                            .foregroundColor(.white.opacity(0.85))
-                            .lineLimit(2)
-                            .shadow(radius: 4)
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.bottom, 110)
             }
+            // 邻页只有海报（安卓 neighbor），信息卡滑定后才随当前页出现
         }
     }
 
+    /// 信息卡同安卓 .binge-card：margin 14/76/92、padding 14/15、圆角 10、
+    /// 与底栏同材质玻璃，标题 16 粗、简介 12 两行、按钮行 gap9。
     private func infoCard(item: Item) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let dark = appearance.value.dark
+        return VStack(alignment: .leading, spacing: 0) {
             Text(detail?.item.title ?? item.title)
-                .font(.system(size: 18, weight: .bold))
-                .foregroundColor(.white)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(T.text(dark))
                 .lineLimit(1)
             Text(cardDescription(item))
                 .font(.system(size: 12))
-                .foregroundColor(.white.opacity(0.75))
+                .foregroundColor(T.text(dark).opacity(0.7))
                 .lineLimit(2)
-                .padding(.top, 6)
-            HStack(spacing: 10) {
+                .lineSpacing(6)
+                .padding(.top, 4)
+            HStack(spacing: 9) {
                 pillButton("查看详情", primary: false) { openDetail() }
                 pillButton("观看全集", primary: true) { openFull(episode: 1) }
                 if onBookmark != nil {
@@ -1319,17 +1256,54 @@ struct BingeView: View {
                 }
                 Spacer()
             }
-            .padding(.top, 12)
+            .padding(.top, 11)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 15)
         .padding(.vertical, 14)
-        .background(Color.white.opacity(0.08))
-        .clipShape(RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20)
-            .stroke(Color.white.opacity(0.14), lineWidth: 1))
+        .glassPanel(dark: dark, radius: 10)
         .padding(.leading, 14)
-        .padding(.trailing, 76) // 给右下切换钮留位（安卓 card rightMargin 76）
-        .padding(.bottom, 90)   // 落在底栏之上（安卓 bottomMargin 90）
+        .padding(.trailing, 76)
+        .padding(.bottom, 92)
+    }
+
+    /// 刷剧底栏（安卓 BingeActivity buildDock / 首页全局底栏同形态）：
+    /// 高 64、边距 14/12、圆角 22 玻璃，首页态高亮。点任一 tab 退出刷剧
+    /// 回传统首页（iOS 壳层无 tab 回调，目标 tab 待父级接线，见报告）。
+    private var bingeDock: some View {
+        let dark = appearance.value.dark
+        let tabs = [("house", "首页"), ("clapperboard", "剧场"),
+                    ("sparkles", "AI"), ("person", "我的")]
+        return VStack {
+            Spacer()
+            HStack(spacing: 0) {
+                ForEach(tabs.indices, id: \.self) { i in
+                    Button { exit() } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: tabs[i].0)
+                                .font(.system(size: 19, weight: i == 0 ? .bold : .regular))
+                                .frame(height: 22)
+                            Text(tabs[i].1)
+                                .font(.system(size: 11, weight: i == 0 ? .bold : .regular))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 54)
+                        .background(i == 0 ? Color.white.opacity(dark ? 0.10 : 0.06)
+                                           : Color.clear)
+                        .foregroundColor(i == 0
+                                         ? (dark ? T.hex(0xE8C879) : T.hex(0x20180A))
+                                         : (dark ? T.hex(0xD9D2C3) : T.hex(0x4F4B42)))
+                        .clipShape(RoundedRectangle(cornerRadius: 17))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 5)
+            .frame(height: 64)
+            .glassPanel(dark: dark, radius: 22)
+            .padding(.horizontal, 14)
+            .padding(.bottom, 12)
+        }
     }
 
     private func cardDescription(_ item: Item) -> String {
@@ -1341,13 +1315,16 @@ struct BingeView: View {
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(text)
-                .font(.system(size: 13, weight: primary ? .semibold : .regular))
-                .foregroundColor(primary ? Color(red: 0.133, green: 0.122, blue: 0.09) : .white)
-                .padding(.horizontal, 18)
-                .frame(height: 38)
-                .background(primary ? Color(red: 1, green: 0.788, blue: 0.243)
-                                    : Color.white.opacity(0.14))
-                .clipShape(RoundedRectangle(cornerRadius: 11))
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(primary ? T.accentInk : T.text(appearance.value.dark))
+                .padding(.horizontal, 15)
+                .padding(.vertical, 8)
+                .background(primary ? T.accent
+                                    : T.surface(appearance.value.dark).opacity(0.46))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8)
+                    .stroke(primary ? Color.clear
+                            : T.text(appearance.value.dark).opacity(0.14), lineWidth: 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1380,12 +1357,12 @@ struct BingeView: View {
                 Spacer()
                 Button { exit() } label: {
                     Image(systemName: "arrow.left.arrow.right")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundColor(.white)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(appearance.value.dark
+                                         ? T.hex(0xE8C879) : T.hex(0x20180A))
                         .frame(width: 52, height: 52)
-                        .background(Color.white.opacity(0.12))
+                        .glassPanel(dark: appearance.value.dark, radius: 26)
                         .clipShape(Circle())
-                        .overlay(Circle().stroke(Color.white.opacity(0.16), lineWidth: 1))
                         .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
@@ -1401,38 +1378,52 @@ struct BingeView: View {
         DragGesture(minimumDistance: 14)
             .onChanged { value in
                 guard !animating, current != nil else { return }
-                var offset = value.translation.height
-                if (index == 0 && offset > 0) || (index >= pool.count - 1 && offset < 0) {
-                    offset *= 0.35
+                // 1:1 跟手、边界不阻尼（安卓 BingeEngine.dragMove）
+                dragY = min(max(-height, value.translation.height), height)
+                let now = Date()
+                if let lastDragAt {
+                    let dt = now.timeIntervalSince(lastDragAt)
+                    if dt > 0.001 {
+                        dragVelocity = (value.translation.height - lastDragY) / CGFloat(dt)
+                    }
                 }
-                dragY = offset
+                lastDragAt = now
+                lastDragY = value.translation.height
             }
             .onEnded { value in
                 guard !animating else { return }
+                lastDragAt = nil
                 let dy = dragY
-                if dy < -120, index < pool.count - 1 {
-                    advance(1, height: height)
-                } else if dy > 120, index > 0 {
-                    advance(-1, height: height)
+                let direction = dy < 0 ? 1 : -1
+                // 慢滑过 max(64, 屏高10%) 切；快滑速度>780 且位移>14 切
+                let far = abs(dy) > max(64, height * 0.10)
+                let fling = abs(dragVelocity) > 780 && abs(dy) > 14
+                    && (dragVelocity < 0) == (dy < 0)
+                dragVelocity = 0
+                if (far || fling), pool.indices.contains(index + direction) {
+                    advance(direction, height: height, moved: abs(dy))
                 } else {
-                    withAnimation(.easeOut(duration: 0.22)) { dragY = 0 }
+                    withAnimation(.easeOut(duration: 0.18)) { dragY = 0 }
                 }
             }
     }
 
-    private func advance(_ direction: Int, height: CGFloat) {
+    private func advance(_ direction: Int, height: CGFloat, moved: CGFloat = 0) {
         let target = index + direction
         guard pool.indices.contains(target) else {
-            withAnimation(.easeOut(duration: 0.22)) { dragY = 0 }
+            withAnimation(.easeOut(duration: 0.18)) { dragY = 0 }
             return
         }
         saveProgress()
         animating = true
-        playerBox.player.pause()
-        withAnimation(.easeInOut(duration: 0.3)) {
+        // 时长按剩余距离收 140~260ms（安卓 dragEnd）
+        let duration = max(0.14, min(0.26,
+            0.26 * Double(max(0.25, 1 - moved / max(1, height)))))
+        withAnimation(.easeOut(duration: duration)) {
             dragY = direction > 0 ? -height : height
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration) {
+            playerBox.player.pause()
             index = target
             dragY = 0
             animating = false
@@ -1540,7 +1531,7 @@ struct BingeView: View {
         let token = loadToken
         detail = detailCache[item.id]
         bookmarked = app.isBookmarked(item.id)
-        message = detail == nil ? "正在取流…" : nil
+        message = nil // 加载中只露海报+简介「正在加载…」，不弹取流提示
         do {
             let loaded: AppState.DetailData
             if let cached = detailCache[item.id] {
@@ -1565,7 +1556,7 @@ struct BingeView: View {
             prefetchNext()
         } catch {
             guard token == loadToken else { return }
-            message = error.localizedDescription
+            message = "加载失败: \(error.localizedDescription)\n上滑换一部"
         }
     }
 
@@ -1590,6 +1581,8 @@ struct BingeView: View {
         let next: AVLayerVideoGravity = size.height >= size.width
             ? .resizeAspectFill : .resizeAspect
         if next != gravity { gravity = next }
+        let landscape = size.width > size.height
+        if landscape != videoLandscape { videoLandscape = landscape }
     }
 
     private func episodeEnded() {
@@ -1867,6 +1860,14 @@ struct PlayerGestureLayerView: View {
     var onStepEpisode: (Int) -> Void = { _ in } // +1 下一集 / -1 上一集
     var onDoubleTapSeek: ((Double) -> Void)? = nil // ±10 秒，传了才启用
     var onRateLocked: ((Bool) -> Void)? = nil
+    /// 切集预览海报（无 standby 首帧时安卓用当前帧/海报顶上，这里用封面）
+    var previewURLs: [URL] = []
+    var videoAspect: CGFloat = 9.0 / 16.0
+    /// 外部托管锁定态（倍速槽显「锁」、选倍速解锁）；不传走内部状态
+    var speedLockedBinding: Binding<Bool>? = nil
+    /// 媒体层跟手位移（offset, 是否动画）：常驻背景不动、预览不拼接
+    var onVerticalDrag: ((CGFloat, Bool) -> Void)? = nil
+    var onHoldStart: (() -> Void)? = nil
 
     private enum Mode { case idle, pending, horizontal, vertical, hold, edge }
     @State private var mode: Mode = .idle
@@ -1875,7 +1876,14 @@ struct PlayerGestureLayerView: View {
     @State private var seekTargetSec: Double = 0
     @State private var dragY: CGFloat = 0
     @State private var holdToggled = false
-    @State private var speedLocked = false
+    @State private var speedLockedInternal = false
+    private var speedLocked: Bool {
+        get { speedLockedBinding?.wrappedValue ?? speedLockedInternal }
+        nonmutating set {
+            if let speedLockedBinding { speedLockedBinding.wrappedValue = newValue }
+            else { speedLockedInternal = newValue }
+        }
+    }
     @State private var lastTapAt: Date = .distantPast
     @State private var lastTapPoint: CGPoint = .zero
     @State private var singleTapTask: Task<Void, Never>? = nil
@@ -1887,18 +1895,28 @@ struct PlayerGestureLayerView: View {
     @State private var edgeIsBrightness = true
     @State private var edgeStartValue: Double = 0
     @State private var hintText: String? = nil
+    @State private var previewTranslation: CGFloat? = nil
+    @State private var switching = false
 
     var body: some View {
         GeometryReader { geo in
             ZStack {
+                // 切集预览：从底边（下一集）/顶边（上一集）升起，顶边升到
+                // 屏幕中点钳制停住，中间隔常驻背景不与当前视频拼接
+                if let previewTranslation, !previewURLs.isEmpty {
+                    let contentH = min(geo.size.height,
+                                       geo.size.width / max(0.2, videoAspect))
+                    CachedCoverImage(urls: previewURLs)
+                        .frame(width: geo.size.width, height: contentH)
+                        .clipped()
+                        .offset(y: previewTranslation)
+                        .allowsHitTesting(false)
+                }
                 Color.clear
                     .contentShape(Rectangle())
                     .gesture(dragGesture(size: geo.size))
                 if mode == .horizontal {
-                    seekBubble
-                }
-                if mode == .vertical, let hintText {
-                    hintPill(hintText, topInset: geo.safeAreaInsets.top)
+                    seekBubble(size: geo.size)
                 }
                 if mode == .hold {
                     VStack {
@@ -1922,30 +1940,40 @@ struct PlayerGestureLayerView: View {
         }
     }
 
-    private var seekBubble: some View {
-        VStack(spacing: 4) {
-            if showSeekThumbnail, let seekThumbnail {
-                Image(uiImage: seekThumbnail)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 150, height: 84)
-                    .clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 8))
+    /// seek 气泡（安卓 buildSeekPreview 手机形态）：136x105（横屏 160x112），
+    /// 只显目标时间，横向跟随进度比例、纵向贴控件条上方。
+    private func seekBubble(size: CGSize) -> some View {
+        let landscape = size.width > size.height
+        let w: CGFloat = landscape ? 160 : 136
+        let h: CGFloat = landscape ? 112 : 105
+        let fraction = durationSec > 0 ? seekTargetSec / durationSec : 0
+        return VStack(spacing: 0) {
+            ZStack {
+                T.hex(0x151719)
+                if showSeekThumbnail, let seekThumbnail {
+                    Image(uiImage: seekThumbnail)
+                        .resizable().scaledToFill()
+                        .clipped()
+                } else {
+                    Text("暂无法预览").font(.system(size: 11))
+                        .foregroundColor(T.hex(0xD4D0C6))
+                }
             }
-            Text("\(PlayerExtrasFormat.time(seekTargetSec)) / \(PlayerExtrasFormat.time(durationSec))")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(.white)
-            let delta = seekTargetSec - seekStartSec
-            Text((delta >= 0 ? "+" : "") + "\(Int(delta.rounded())) 秒")
-                .font(.system(size: 11))
-                .foregroundColor(PlayerPanelColor.subText)
+            Text(PlayerExtrasFormat.time(seekTargetSec))
+                .font(.system(size: 12)).foregroundColor(.white)
+                .frame(height: 22)
         }
-        .padding(8)
-        .background(Color(red: 0.133, green: 0.145, blue: 0.157).opacity(0.95))
+        .padding(.horizontal, 5).padding(.top, 5).padding(.bottom, 3)
+        .frame(width: w, height: h)
+        .background(T.hex(0x222528).opacity(0.95))
         .clipShape(RoundedRectangle(cornerRadius: 11))
         .overlay(RoundedRectangle(cornerRadius: 11)
-            .stroke(Color(red: 0.553, green: 0.478, blue: 0.306), lineWidth: 1))
+            .stroke(T.hex(0x8D7A4E), lineWidth: 1))
         .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
+        .position(x: min(max(w / 2 + 8, size.width * CGFloat(fraction)),
+                         max(w / 2 + 8, size.width - w / 2 - 8)),
+                  y: max(72 + h / 2, size.height - 105 - h / 2 - 12))
+        .allowsHitTesting(false)
     }
 
     private func hintPill(_ text: String, topInset: CGFloat = 0) -> some View {
@@ -2008,12 +2036,16 @@ struct PlayerGestureLayerView: View {
                         + Double(dx / max(1, size.width)) * range), durationSec)
                     updateThumbnail()
                 case .vertical:
-                    dragY = dy
-                    updateStepHint(height: size.height)
+                    dragY = min(max(-size.height, dy), size.height)
+                    onVerticalDrag?(dragY, false)
+                    let direction = dragY < 0 ? 1 : -1
+                    previewTranslation = canStep(direction)
+                        ? incomingTranslation(direction: direction, drag: dragY, size: size)
+                        : nil
                 case .hold:
                     if !holdToggled, dy > 64, player.timeControlStatus == .playing {
                         holdToggled = true
-                        speedLocked.toggle()
+                        speedLocked = !speedLocked
                         applyRate(speedLocked ? 2 : baseRate)
                         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                         onRateLocked?(speedLocked)
@@ -2046,9 +2078,30 @@ struct PlayerGestureLayerView: View {
                 case .vertical:
                     let threshold = max(76, size.height * 0.12)
                     let direction = dragY < 0 ? 1 : -1
-                    if abs(dragY) > threshold {
-                        if canStep(direction) {
+                    if abs(dragY) > threshold && canStep(direction) {
+                        // 吸附切集动画 260ms：媒体滑出、预览滑到 0 后才换集
+                        switching = true
+                        withAnimation(.easeOut(duration: 0.26)) {
+                            previewTranslation = 0
+                        }
+                        onVerticalDrag?(direction > 0 ? -size.height : size.height, true)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) {
                             onStepEpisode(direction)
+                            previewTranslation = nil
+                            onVerticalDrag?(0, false)
+                            switching = false
+                        }
+                    } else {
+                        if abs(dragY) > 76 && !canStep(direction) {
+                            onStepEpisode(direction) // 到头 toast 由集成方出
+                        }
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            previewTranslation = incomingTranslation(
+                                direction: direction, drag: 0, size: size)
+                        }
+                        onVerticalDrag?(0, true)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                            previewTranslation = nil
                         }
                     }
                     dragY = 0
@@ -2066,9 +2119,21 @@ struct PlayerGestureLayerView: View {
             }
     }
 
+    /// 预览位移映射（安卓 incomingDragTranslation）：起点屏幕外、跟手、
+    /// 内容顶/底边到屏幕中点钳制停住。
+    private func incomingTranslation(direction: Int, drag: CGFloat,
+                                     size: CGSize) -> CGFloat {
+        let contentH = min(size.height, size.width / max(0.2, videoAspect))
+        let rest = (size.height + contentH) / 2
+        let translation = (direction > 0 ? rest : -rest) + drag
+        let clamp = contentH / 2
+        return direction > 0 ? max(translation, clamp) : min(translation, -clamp)
+    }
+
     private func begin(value: DragGesture.Value, size: CGSize) {
-        // 顶/底边缘留给系统手势（安卓 edgeGestureStart）
-        if value.startLocation.y < 20 || value.startLocation.y > size.height - 20 {
+        if switching { mode = .idle; return }
+        // 顶/底边缘留给系统手势（安卓 edgeGestureStart 手机 64/88）
+        if value.startLocation.y < 64 || value.startLocation.y > size.height - 88 {
             mode = .idle
             return
         }
@@ -2091,6 +2156,7 @@ struct PlayerGestureLayerView: View {
             if player.timeControlStatus == .playing, !speedLocked {
                 applyRate(2)
             }
+            onHoldStart?()
         }
     }
 
