@@ -2132,8 +2132,11 @@ struct PlayerGestureLayerView: View {
 
     private func begin(value: DragGesture.Value, size: CGSize) {
         if switching { mode = .idle; return }
-        // 顶/底边缘留给系统手势（安卓 edgeGestureStart 手机 64/88）
-        if value.startLocation.y < 64 || value.startLocation.y > size.height - 88 {
+        // 顶/底边缘留给系统手势（安卓 edgeGestureStart 手机 64/88）；
+        // 左缘 24pt 留给逐层返回（播放页左缘条/刷剧 edgeSwipeBack），
+        // 不在这里起 seek/切集，否则侧滑返回被手势层吞掉退不回上一页。
+        if value.startLocation.y < 64 || value.startLocation.y > size.height - 88
+            || value.startLocation.x <= 24 {
             mode = .idle
             return
         }

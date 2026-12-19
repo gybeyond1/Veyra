@@ -73,34 +73,290 @@ enum Theme {
     static let gold = T.accent
 }
 
-// 玻璃面板：安卓液态玻璃近似 = 近透明底（surface 4%，同安卓搜索框
-// color-mix(surface 4%, transparent)）+ 低不透明度材质 + 高光边 + 投影。
-// 顺序：后写的 background 在更底层，材质垫底、4% 底色盖在其上。
+// 液态玻璃底（安卓 #dock / #dock-blob b / .seg-blob b 同一配方）：
+// surface 4%（透镜 6%/气泡 11%）+ backdrop blur(2.2px) saturate(.85) +
+// border text 9% + inset 0 1px 0 白 .28（透镜 .62/气泡 .72）+ 四边 1.5px
+// 渐变高光描边（左上最亮）+ 0 10px 26px 投影，折射只发生在距边 18px 内。
+// iOS 26 用系统 glassEffect（真折射/高光/交互形变）；低版本用满不透明度
+// ultraThinMaterial 打底——旧版 .opacity(0.32~0.45) 把材质本身冲没了，
+// 只剩一层灰雾，这正是真机「没有液态玻璃效果」的根因之一。材质之上叠
+// 近透明 tint + 顶部镜面 sheen + 内描边高光/底部内阴影模拟透镜厚度。
+// 前提：玻璃下方必须有真实内容可透（壳层页面已延伸到 dock/顶栏之下）。
+struct LiquidGlassBackground: View {
+    var dark: Bool
+    var radius: CGFloat = 22
+    var tintOpacity: Double = 0.04   // 安卓 dock 4% / 透镜 6% / 气泡 11%
+    var highlight: Double = 0.28     // 安卓 inset 高光 dock .28/透镜 .62/气泡 .72
+    var interactive: Bool = false
+    var liquid: Bool = true          // 外观「液态玻璃」关 = 安卓 data-glass=off 实底
+    var shadow: Bool = true          // GlassPanel 裁圆角后另加影，避免影被 clip 掉
+
+    var body: some View {
+        Group {
+            if !liquid {
+                RoundedRectangle(cornerRadius: radius)
+                    .fill(T.surface(dark))
+                    .overlay(RoundedRectangle(cornerRadius: radius)
+                        .stroke(T.line(dark), lineWidth: 1))
+                    .shadow(color: Color(red: 8 / 255, green: 14 / 255,
+                                          blue: 24 / 255).opacity(shadow ? 0.12 : 0),
+                            radius: 13, x: 0, y: 10)
+            } else if #available(iOS 26.0, *) {
+                // 系统液态玻璃：tint 只给安卓同款近透明底色，折射/边缘
+                // 高光/按压形变由系统做，不再叠自绘描边免得双层边。
+                Color.clear
+                    .glassEffect(
+                        Glass.regular
+                            .tint((dark ? T.hex(0x22282B)
+                                         : T.hex(0xFFFCF4))
+                                      .opacity(tintOpacity + 0.06))
+                            .interactive(interactive),
+                        in: RoundedRectangle(cornerRadius: radius))
+                    .shadow(color: Color(red: 8 / 255, green: 14 / 255,
+                                          blue: 24 / 255).opacity(shadow ? 0.12 : 0),
+                            radius: 13, x: 0, y: 10)
+            } else {
+                fallback
+            }
+        }
+    }
+
+    private var fallback: some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        return ZStack {
+            shape.fill(.ultraThinMaterial)
+            // 安卓 4%/6%/11% 近透明底色（浅 rgba(255,252,244,x) /
+            // 深 rgba(34,40,43,x)）
+            shape.fill((dark ? T.hex(0x22282B) : T.hex(0xFFFCF4))
+                .opacity(tintOpacity))
+            // 镜面 sheen：顶部亮带渐隐 + 底部微暗，模拟厚玻璃折射面
+            shape.fill(LinearGradient(
+                stops: [
+                    .init(color: Color.white.opacity(highlight * 0.55),
+                          location: 0),
+                    .init(color: Color.white.opacity(0.04), location: 0.42),
+                    .init(color: Color.clear, location: 0.62),
+                    .init(color: Color.black.opacity(dark ? 0.10 : 0.045),
+                          location: 1),
+                ], startPoint: .top, endPoint: .bottom))
+            // 底部内阴影（透镜下缘厚度）：描边内缩 + 模糊，只露下半
+            shape.stroke(Color.black.opacity(dark ? 0.22 : 0.10),
+                         lineWidth: 2)
+                .blur(radius: 2)
+                .clipShape(shape)
+                .offset(y: 1.5)
+            // 四边高光描边：上 .54→.14 / 左 .34 / 右 .30 / 下 .20（浅色），
+            // 用对角渐变描边近似 135° 打光（深色整体减半）
+            shape.stroke(LinearGradient(
+                colors: [Color.white.opacity(dark ? 0.34 : 0.54),
+                         Color.white.opacity(dark ? 0.18 : 0.30),
+                         Color.white.opacity(dark ? 0.08 : 0.16)],
+                startPoint: .topLeading, endPoint: .bottomTrailing),
+                lineWidth: 1)
+            // 顶部 1px 内高光线（inset 0 1px 0）
+            shape.stroke(Color.white.opacity(highlight), lineWidth: 1)
+                .padding(0.5)
+                .mask(LinearGradient(colors: [.white, .clear],
+                                     startPoint: .top, endPoint: .center))
+            // border: text 9%
+            shape.stroke(T.text(dark).opacity(0.09), lineWidth: 1)
+        }
+        .shadow(color: Color(red: 8 / 255, green: 14 / 255, blue: 24 / 255)
+                    .opacity(shadow ? (dark ? 0.28 : 0.12) : 0),
+                radius: 13, x: 0, y: 10)
+    }
+}
+
+// 玻璃面板：内容裁圆角 + LiquidGlassBackground 打底，投影在 clip 之后加
+// （旧版 clipShape 在 shadow 之前，影子被裁没）。
 struct GlassPanel: ViewModifier {
     var dark: Bool
     var radius: CGFloat = 24
+    var liquid: Bool = true
     func body(content: Content) -> some View {
         content
-            .background(T.surface(dark).opacity(0.04))
-            .background(.ultraThinMaterial.opacity(dark ? 0.45 : 0.32))
+            .background(LiquidGlassBackground(dark: dark, radius: radius,
+                                              liquid: liquid, shadow: false))
             .clipShape(RoundedRectangle(cornerRadius: radius))
-            .overlay(RoundedRectangle(cornerRadius: radius)
-                .stroke(LinearGradient(
-                    colors: [Color.white.opacity(dark ? 0.34 : 0.54),
-                             Color.white.opacity(dark ? 0.10 : 0.20)],
-                    startPoint: .top, endPoint: .bottom), lineWidth: 1))
-            .shadow(color: Color.black.opacity(dark ? 0.35 : 0.10),
-                    radius: 12, x: 0, y: 10)
+            .shadow(color: Color(red: 8 / 255, green: 14 / 255,
+                                  blue: 24 / 255)
+                        .opacity(dark ? 0.28 : 0.12),
+                    radius: 13, x: 0, y: 10)
     }
 }
 
 extension View {
-    func glassPanel(dark: Bool, radius: CGFloat = 24) -> some View {
-        modifier(GlassPanel(dark: dark, radius: radius))
+    func glassPanel(dark: Bool, radius: CGFloat = 24,
+                    liquid: Bool = true) -> some View {
+        modifier(GlassPanel(dark: dark, radius: radius, liquid: liquid))
+    }
+    // 横滑中锁纵滚（部署目标 iOS15，scrollDisabled 需 iOS16 守卫）
+    @ViewBuilder func scrollLock(_ locked: Bool) -> some View {
+        if #available(iOS 16.0, *) {
+            self.scrollDisabled(locked)
+        } else {
+            self
+        }
     }
     // 安卓 sheet 形态：底部抽屉大圆角 + 抓手
     func androidSheet(dark: Bool) -> some View {
         self.background(T.bg(dark).ignoresSafeArea())
+    }
+}
+
+// MARK: 整页横滑连续位置（底栏页 / 我的子项 / 剧场榜单共用）
+// pos 是分数下标（0=第一页，0.5=两页各露一半），页面 offset 与底栏透镜/
+// 分段气泡都由同一个 pos 驱动，物理上同进度、无渐隐、无弹簧回弹
+// （安卓 swipeLayTrack + DockGlass.progress / seg.progress 同 q）。
+// 性能关键：pos 只发布给真正读它的子视图（轨道、dock、分段栏各自
+// @ObservedObject 本模型），父视图（壳层/我的页）只持有普通引用不订阅，
+// 拖动每帧不会触发整页 body 重算、列表/图片不重建。旧版 anim 元组是
+// 我的页 @State，每帧整页重绘 + pane 高度 preference 回写再重绘一轮，
+// 这是子项切换卡顿不跟手的根因。
+final class SwipePosModel: ObservableObject {
+    @Published var pos: Double = 0
+    var from: Int = 0   // 本次滑动出发格（非发布：pos 变化时读者顺带读到）
+    var to: Int = 0     // 本次滑动目标格
+    var jump: Bool = false  // 跨多格点击：只出发/目标两页对滑（拖动时为假）
+    var q: Double {     // from→to 进度 0...1
+        guard to != from else { return 0 }
+        return min(1, max(0, (pos - Double(from)) / Double(to - from)))
+    }
+    // 拖动中直接赋值（无动画事务，手指位移即位置）；松手吸附走 animate。
+    func drag(to value: Double) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { pos = value }
+    }
+    // 吸附：安卓 swipeCloseTrack .2s cubic-bezier(.22,.61,.36,1)，
+    // 点击切页 VT 320ms cubic-bezier(.32,.72,0,1)，子项 easeOutCubic
+    // 300ms——都无过冲。时长按剩余进度缩放，松手从当前 q 继续不重置。
+    func settle(to target: Int, duration: Double, motion: Bool = true) {
+        from = Int(pos.rounded())
+        to = target
+        guard motion, duration > 0.01 else { drag(to: Double(target)); return }
+        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: duration)) {
+            pos = Double(target)
+        }
+    }
+}
+
+// 双页轨道（安卓 libSetup/libApply + swipeOpenTrack inline）：当前页与
+// 目标页各占一整宽并排，offset 按 pos 平移，裁剪容器只露相邻两页对应
+// 部分。panes 由父视图在 pair 变化时一次性建好传入（AnyView 恒定），
+// 本视图每帧只改 offset/height 两个渲染属性，不重建列表与图片。
+// 手势：14pt 轴锁定 |dx|>|dy|×1.4，位移即 pos；松手 q>22% 或预测
+// 位移>60% 屏宽提交，否则滑回（安卓 librarySwipeEnd 口径）。
+struct SwipeTrack: View {
+    @ObservedObject var model: SwipePosModel
+    var current: Int
+    var pair: (from: Int, to: Int)? = nil
+    var panes: [Int: AnyView]
+    var heights: [Int: CGFloat]? = nil   // 我的页容器高度按 q 插值（libApply）
+    var defaultHeight: CGFloat = 320
+    var keepAlive: Bool = false          // 全部 pane 常驻（剧场双榜保滚动位置）
+    var onBegin: (Int) -> Bool           // 目标下标 -> 是否接管（父视图建 pair）
+    var onEnd: (Bool, Int) -> Void       // (提交?, 目标下标)
+    @State private var dragDest: Int? = nil
+    @State private var dragDead = false
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let activePair = pair ?? (current, current)
+            let dir = activePair.to >= activePair.from ? 1 : -1
+            let left = dir > 0 ? activePair.from : activePair.to
+            let right = dir > 0 ? activePair.to : activePair.from
+            let q = pair == nil ? 0 : model.q
+            Group {
+                if keepAlive {
+                    ZStack(alignment: .topLeading) {
+                        ForEach(panes.keys.sorted(), id: \.self) { i in
+                            pane(i)
+                                .frame(width: width, alignment: .top)
+                                .offset(x: CGFloat(Double(i) - model.pos)
+                                            * width)
+                                .opacity(abs(Double(i) - model.pos) < 1.01
+                                         ? 1 : 0)
+                                .allowsHitTesting(pair == nil && i == current)
+                        }
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 0) {
+                        pane(left).frame(width: width, alignment: .top)
+                        if pair != nil {
+                            pane(right).frame(width: width, alignment: .top)
+                        }
+                    }
+                    .offset(x: pair == nil ? 0
+                            : (dir > 0 ? -CGFloat(q) * width
+                                       : -CGFloat(1 - q) * width))
+                }
+            }
+            .frame(width: width, height: trackHeight(pair: activePair, q: q),
+                   alignment: .topLeading)
+            .clipped()
+            .contentShape(Rectangle())
+            .simultaneousGesture(swipeGesture(width: width))
+        }
+        .frame(height: trackHeight(pair: pair ?? (current, current),
+                                   q: pair == nil ? 0 : model.q))
+    }
+
+    private func trackHeight(pair: (from: Int, to: Int), q: Double) -> CGFloat {
+        guard let heights else { return defaultHeight }
+        let hFrom = heights[pair.from] ?? defaultHeight
+        guard pair.from != pair.to else { return hFrom }
+        let hTo = heights[pair.to] ?? hFrom
+        return hFrom + (hTo - hFrom) * CGFloat(q)
+    }
+
+    private func pane(_ index: Int) -> some View {
+        // keepAlive 的 pane 自带 ScrollView，fixedSize 会把滚动区撑成
+        // 内容全高、懒加载失效；双页轨道的 pane 才需要固有高度
+        Group {
+            if keepAlive {
+                panes[index] ?? AnyView(Color.clear)
+            } else {
+                (panes[index] ?? AnyView(Color.clear))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private func swipeGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 14)
+            .onChanged { value in
+                if dragDead { return }
+                if dragDest == nil {
+                    guard pair == nil else { dragDead = true; return }
+                    let dx = value.translation.width
+                    let dy = value.translation.height
+                    guard abs(dx) > abs(dy) * 1.4 else {
+                        if abs(dy) > 24 { dragDead = true }
+                        return
+                    }
+                    let dest = current + (dx < 0 ? 1 : -1)
+                    guard onBegin(dest) else { dragDead = true; return }
+                    dragDest = dest
+                }
+                guard let dest = dragDest else { return }
+                // 位移即进度：pos 在 current→dest 之间线性跟手，夹取不越界
+                let raw = Double(current)
+                    - Double(value.translation.width / max(1, width))
+                model.drag(to: min(max(raw, Double(min(current, dest))),
+                                   Double(max(current, dest))))
+            }
+            .onEnded { value in
+                defer { dragDead = false }
+                guard let dest = dragDest else { return }
+                dragDest = nil
+                let predicted = value.predictedEndTranslation.width
+                let commit = model.q > 0.22
+                    || (dest > current ? predicted < -width * 0.6
+                                       : predicted > width * 0.6)
+                onEnd(commit, dest)
+            }
     }
 }
 
@@ -159,22 +415,39 @@ struct HomeTagLabel: View {
 // segmented（高51 圆角19 内距4）：安卓 seg-glass 玻璃透镜——选中不是金底，
 // 是一枚玻璃气泡（top5/高-10/左右各内缩4/圆角15，白11%底+高光边+投影），
 // 选中字 var(--text) 粗体、未选中 var(--muted) 恒定不变淡。
-// progress 非空时气泡位置由外部同一 q 线性插值驱动（我的页整页横滑同进度、
-// 无弹簧不回弹；q 过半目标变深、出发格回未选中色，避免两格同黑）。
-// onSelect 非空时点击交给外部（我的页点击也走整页横滑轨道）。
+// pos 非空时气泡位置由外部 SwipePosModel 同一进度驱动（内容整页横滑
+// 同 q、无弹簧不回弹；pos 过半目标变深、出发格回未选中色）。
+// draggable = 安卓 seg-glass 本体手势（剧场榜单）：按住拖动气泡跟手、
+// 松手落最近格；我的页分段栏禁用（data-seg-no-gesture），只认点击与
+// 内容横滑。onSelect 非空时点击/拖放都交给外部走整页横滑轨道。
 struct SegmentedTabs: View {
     var dark: Bool
     var titles: [String]
     @Binding var index: Int
-    var progress: (from: Int, to: Int, q: Double)? = nil
+    var pos: Double? = nil
     var onSelect: ((Int) -> Void)? = nil
+    var draggable: Bool = false
+    var liquid: Bool = true
+    // 拖动直接写外部模型 pos：气泡与内容轨道同一进度，松手吸附从
+    // 当前 pos 继续，不先跳回出发格再滑（安卓 seg follow 同理）
+    var model: SwipePosModel? = nil
+    var onDragBegin: ((Int) -> Bool)? = nil
+    @State private var dragBegan = false
 
+    private var bubblePos: Double { pos ?? Double(index) }
     private func textColor(_ i: Int) -> Color {
-        if let p = progress {
-            if p.q > 0.5 { return i == p.to ? T.text(dark) : T.muted(dark) }
-            return i == p.from ? T.text(dark) : T.muted(dark)
+        i == Int(bubblePos.rounded()) ? T.text(dark) : T.muted(dark)
+    }
+    private func select(_ i: Int) {
+        if let onSelect {
+            onSelect(i)
+        } else if index != i {
+            // 安卓 .seg-blob transition .46s；内容轨道在时由 pos 驱动，
+            // 这里只剩无轨道场景，仍用无过冲曲线不用弹簧回弹
+            withAnimation(.timingCurve(0.32, 0.72, 0, 1, duration: 0.32)) {
+                index = i
+            }
         }
-        return i == index ? T.text(dark) : T.muted(dark)
     }
 
     var body: some View {
@@ -182,41 +455,20 @@ struct SegmentedTabs: View {
             let count = max(1, titles.count)
             let cellW = (geo.size.width - 8 - CGFloat(count - 1) * 3) / CGFloat(count)
             let blobW = max(0, cellW - 8)
-            let pos: Double = {
-                if let p = progress {
-                    return Double(p.from) + Double(p.to - p.from) * min(1, max(0, p.q))
-                }
-                return Double(min(max(index, 0), count - 1))
-            }()
+            let pos = min(max(bubblePos, 0), Double(count - 1))
             ZStack(alignment: .topLeading) {
-                // 玻璃气泡（.seg-blob b 同配方近似）
-                RoundedRectangle(cornerRadius: 15)
-                    .fill(dark ? T.hex(0x22282B).opacity(0.12)
-                          : Color(red: 1, green: 252 / 255, blue: 244 / 255).opacity(0.11))
-                    .background(.ultraThinMaterial.opacity(dark ? 0.35 : 0.25))
-                    .clipShape(RoundedRectangle(cornerRadius: 15))
-                    .overlay(RoundedRectangle(cornerRadius: 15)
-                        .stroke(LinearGradient(
-                            colors: [Color.white.opacity(dark ? 0.34 : 0.72),
-                                     Color.white.opacity(dark ? 0.12 : 0.22)],
-                            startPoint: .top, endPoint: .bottom), lineWidth: 1))
-                    .shadow(color: Color(red: 8 / 255, green: 14 / 255, blue: 24 / 255)
-                                .opacity(dark ? 0.16 : 0.14),
-                            radius: 13, x: 0, y: 10)
+                // 玻璃气泡（.seg-blob b：白11%底 + inset 高光 .72 + 投影；
+                // 尺寸恒定只做位移，拖动不撑大——安卓删掉 dragging 撑大）
+                LiquidGlassBackground(dark: dark, radius: 15,
+                                      tintOpacity: dark ? 0.12 : 0.11,
+                                      highlight: dark ? 0.34 : 0.72,
+                                      interactive: draggable,
+                                      liquid: liquid)
                     .frame(width: blobW, height: 41)
                     .offset(x: 4 + CGFloat(pos) * (cellW + 3) + 4, y: 5)
                 HStack(spacing: 3) {
                     ForEach(titles.indices, id: \.self) { i in
-                        Button {
-                            if let onSelect {
-                                onSelect(i)
-                            } else if index != i {
-                                withAnimation(.spring(response: 0.46,
-                                                      dampingFraction: 0.72)) {
-                                    index = i
-                                }
-                            }
-                        } label: {
+                        Button { select(i) } label: {
                             Text(titles[i])
                                 .font(.system(size: 14, weight: .bold))
                                 .lineLimit(1)
@@ -229,12 +481,42 @@ struct SegmentedTabs: View {
                 }
                 .padding(4)
             }
+            .contentShape(RoundedRectangle(cornerRadius: 19))
+            .gesture(dragGesture(cellW: cellW, count: count),
+                     including: draggable ? .all : .none)
         }
         .frame(height: 51)
         .background(T.surface(dark))
         .clipShape(RoundedRectangle(cornerRadius: 19))
         .overlay(RoundedRectangle(cornerRadius: 19)
             .stroke(T.line(dark), lineWidth: 1))
+    }
+
+    // seg-glass 拖动：超过 7pt 才进拖动态（否则是点击），气泡中心跟手
+    // 夹取在栏内，松手落最近格走 select（内容轨道同进度滑动）。
+    private func dragGesture(cellW: CGFloat, count: Int) -> some Gesture {
+        DragGesture(minimumDistance: 7)
+            .onChanged { v in
+                let x = v.location.x - 4
+                let raw = min(max(Double(x / (cellW + 3)) - 0.5, 0),
+                              Double(count - 1))
+                if !dragBegan {
+                    let dest = raw >= Double(index)
+                        ? min(index + 1, count - 1) : max(index - 1, 0)
+                    guard dest != index, onDragBegin?(dest) ?? true else {
+                        return
+                    }
+                    dragBegan = true
+                }
+                model?.drag(to: raw)
+            }
+            .onEnded { _ in
+                guard dragBegan else { return }
+                dragBegan = false
+                let target = min(max(Int((model?.pos ?? Double(index))
+                                            .rounded()), 0), count - 1)
+                select(target)
+            }
     }
 }
 
@@ -247,11 +529,12 @@ struct DockBar: View {
     var items: [(icon: String, title: String)]
     @Binding var index: Int
     var showText: Bool = true
+    var liquid: Bool = true
     var body: some View {
         HStack(spacing: 0) {
             ForEach(items.indices, id: \.self) { i in
                 Button {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.72)) {
+                    withAnimation(.timingCurve(0.32, 0.72, 0, 1, duration: 0.32)) {
                         index = i
                     }
                 } label: {
@@ -266,22 +549,18 @@ struct DockBar: View {
                     }
                     .frame(maxWidth: .infinity)
                     .frame(height: 49)
-                    .background((dragIndex ?? index) == i
-                                ? Color.white.opacity(dark ? 0.10 : 0.06)
-                                : Color.clear)
+                    .background(Group {
+                        if (dragIndex ?? index) == i {
+                            LiquidGlassBackground(
+                                dark: dark, radius: 17,
+                                tintOpacity: 0.06,
+                                highlight: dark ? 0.30 : 0.62,
+                                liquid: liquid, shadow: false)
+                        }
+                    })
                     .foregroundColor((dragIndex ?? index) == i
                                      ? (dark ? T.accent : T.hex(0x20180A))
                                      : (dark ? T.hex(0xD9D2C3) : T.hex(0x4F4B42)))
-                    .clipShape(RoundedRectangle(cornerRadius: 17))
-                    .overlay(RoundedRectangle(cornerRadius: 17)
-                        .stroke((dragIndex ?? index) == i
-                                ? LinearGradient(
-                                    colors: [Color.white.opacity(dark ? 0.42 : 0.65),
-                                             Color.white.opacity(dark ? 0.14 : 0.25)],
-                                    startPoint: .top, endPoint: .bottom)
-                                : LinearGradient(colors: [.clear, .clear],
-                                                 startPoint: .top, endPoint: .bottom),
-                                lineWidth: 1))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -289,7 +568,7 @@ struct DockBar: View {
         }
         .padding(.horizontal, 5)
         .frame(height: 64)
-        .glassPanel(dark: dark, radius: 22)
+        .glassPanel(dark: dark, radius: 22, liquid: liquid)
         .padding(.horizontal, 14)
         .padding(.bottom, 12)
         .gesture(DragGesture(minimumDistance: 12).onChanged { v in
@@ -297,7 +576,7 @@ struct DockBar: View {
             let idx = Int((v.location.x / max(1, w)) * CGFloat(items.count))
             dragIndex = min(max(idx, 0), items.count - 1)
         }.onEnded { _ in
-            if let d = dragIndex { withAnimation(.spring(response: 0.46, dampingFraction: 0.72)) { index = d } }
+            if let d = dragIndex { withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.2)) { index = d } }
             dragIndex = nil
         })
     }

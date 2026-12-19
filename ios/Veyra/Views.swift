@@ -681,7 +681,9 @@ struct ShellView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
     @State private var tab = 0
-    @State private var tabDirection = 1
+    // 页面连续位置模型：只持有引用不订阅，拖动每帧只刷新轨道与 dock
+    // 两个子视图，壳层 body 不跟着重算（见 Theme SwipePosModel）
+    @State private var pageModel = SwipePosModel()
     @State private var showSettings = false
     @State private var showScanner = false
     @State private var showBinge = false
@@ -693,7 +695,6 @@ struct ShellView: View {
     @State private var resultFilter = "全部"
     @FocusState private var searchFocused: Bool
     @State private var swipeIgnoreFrames: [CGRect] = []
-    @State private var swipeStartAt: Date? = nil
     // 切源（头像长按下拉）：未解锁先验动态码，再 18+ 确认 → intro → 切源
     @State private var unlockTarget: String? = nil
     @State private var unlockCode = ""
@@ -750,16 +751,13 @@ struct ShellView: View {
                         Spacer()
                         AndroidDock(
                             dark: dark, items: dockItems,
-                            index: Binding(
-                                get: { effectiveTab },
-                                set: { next in
-                                    tabDirection = next >= effectiveTab ? 1 : -1
-                                    withAnimation(.easeInOut(duration: 0.32)) {
-                                        tab = next
-                                    }
-                                }),
+                            index: effectiveTab, model: pageModel,
                             showText: appearance.value.navText,
-                            safeBottom: geo.safeAreaInsets.bottom)
+                            liquid: appearance.value.liquidGlass,
+                            safeBottom: geo.safeAreaInsets.bottom,
+                            onSelect: { next, settle in
+                                selectTab(next, settle: settle)
+                            })
                     }
                     .ignoresSafeArea(.container, edges: .bottom)
                     tagLink
@@ -844,6 +842,8 @@ struct ShellView: View {
             .onChange(of: app.sourceEpoch) { _ in
                 // 切源/切网络模式：搜索联想与结果全清，不留上一源残留
                 if isPrivate && tab > 1 { tab = 1 }
+                pageModel.from = tab; pageModel.to = tab
+                pageModel.drag(to: Double(tab))
                 clearSearch()
             }
             .onChange(of: searchFocused) { focused in
@@ -856,68 +856,45 @@ struct ShellView: View {
         .navigationViewStyle(.stack)
     }
 
-    // 底栏页常驻：offset 平移切换，滚动位置/已加载数据/hero 页码都保活
-    // （旧版 switch+id 每切一次整页销毁重拉）。私密模式不挂剧场/漫剧。
+    // 底栏页常驻保活（切 tab 不销毁滚动/数据）+ 整页横滑跟手轨道。
+    // 页面延伸到顶栏/dock 之下（各页内部留 58 顶/110 底内距），玻璃
+    // 才有真实内容可透可折射——旧版 pageStack 上下 padding 把内容截在
+    // dock 上方，dock 下方只有纯色底，玻璃效果自然看不见。
     private func pageStack(width: CGFloat) -> some View {
-        ZStack {
-            page(0, width: width) { HomeView(isActive: effectiveTab == 0) }
-            if !isPrivate {
-                page(1, width: width) { TheaterView(kind: "short", title: "剧场") }
-                page(2, width: width) { TheaterView(kind: "comic", title: "漫剧") }
-            }
-            page(isPrivate ? 1 : 3, width: width) { LibraryView() }
+        ShellPageTrack(
+            model: pageModel, tab: effectiveTab, count: dockItems.count,
+            isPrivate: isPrivate, width: width,
+            gestureEnabled: results == nil && !searchLoading
+                && !searchFocused && suggestions.isEmpty,
+            ignoreFrames: swipeIgnoreFrames,
+            onCommit: { target in selectTab(target, settle: true) })
+    }
+
+    // 切底栏页：页面与 dock 透镜共用 pageModel.pos 同一进度滑动。
+    // 点击 = 安卓 VT 320ms cubic-bezier(.32,.72,0,1)；拖放/横滑松手 =
+    // swipeCloseTrack 200ms×剩余进度 cubic-bezier(.22,.61,.36,1)。
+    // 都无过冲不回弹（旧版页面 easeInOut + 透镜弹簧两套动画打架）。
+    private func selectTab(_ next: Int, settle: Bool) {
+        let target = min(max(next, 0), dockItems.count - 1)
+        let from = tab
+        tab = target
+        guard appearance.value.motion else {
+            pageModel.from = target; pageModel.to = target
+            pageModel.jump = false
+            pageModel.drag(to: Double(target))
+            return
         }
-        .padding(.top, 58)
-        .padding(.bottom, 76)
-        .animation(appearance.value.motion
-                   ? .easeInOut(duration: 0.32) : nil, value: effectiveTab)
-        .simultaneousGesture(tabSwipeGesture(width: width))
-    }
-
-    private func page<Content: View>(_ index: Int, width: CGFloat,
-                                     @ViewBuilder content: () -> Content) -> some View {
-        content()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .offset(x: CGFloat(index - effectiveTab) * width)
-            .allowsHitTesting(index == effectiveTab
-                              && results == nil && !searchLoading)
-            .accessibilityHidden(index != effectiveTab)
-    }
-
-    // 整页横滑（安卓全局滑动 v3 口径）：10px 轴锁定、|dx|≥|dy|×1.3、
-    // 过屏宽 22% 或快速甩动（>0.45px/ms 且 ≥40px）才切、900ms 内。
-    // 起手在 hero/segmented 让位区、屏幕左右缘 24pt（系统返回区）、
-    // 搜索层打开时一律不切 —— banner 上滑只翻 banner，不滑底栏。
-    private func tabSwipeGesture(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 10, coordinateSpace: .global)
-            .onChanged { _ in
-                if swipeStartAt == nil { swipeStartAt = Date() }
-            }
-            .onEnded { v in
-                let started = swipeStartAt
-                swipeStartAt = nil
-                guard results == nil, !searchLoading, !searchFocused,
-                      suggestions.isEmpty else { return }
-                let start = v.startLocation
-                guard start.x > 24, start.x < width - 24 else { return }
-                guard !swipeIgnoreFrames.contains(where: {
-                    $0.insetBy(dx: -24, dy: -24).contains(start)
-                }) else { return }
-                let dx = v.translation.width, dy = v.translation.height
-                guard abs(dx) >= abs(dy) * 1.3 else { return }
-                let elapsed = started.map {
-                    Date().timeIntervalSince($0) * 1000
-                } ?? 9999
-                let fling = elapsed > 0 && abs(dx) / elapsed > 0.45
-                    && abs(dx) >= 40
-                guard elapsed <= 900,
-                      abs(dx) >= width * 0.22 || fling else { return }
-                let target = min(max(effectiveTab + (dx < 0 ? 1 : -1), 0),
-                                 dockItems.count - 1)
-                guard target != effectiveTab else { return }
-                tabDirection = dx < 0 ? 1 : -1
-                withAnimation(.easeInOut(duration: 0.32)) { tab = target }
-            }
+        pageModel.from = settle ? Int(pageModel.pos.rounded()) : from
+        pageModel.to = target
+        pageModel.jump = !settle && abs(target - from) > 1
+        let remaining = abs(Double(target) - pageModel.pos)
+        let duration = settle ? max(0.09, 0.2 * remaining)
+                              : 0.32 * min(1, remaining)
+        withAnimation(settle
+            ? .timingCurve(0.22, 0.61, 0.36, 1, duration: duration)
+            : .timingCurve(0.32, 0.72, 0, 1, duration: duration)) {
+            pageModel.pos = Double(target)
+        }
     }
 
     private var tagLink: some View {
@@ -959,6 +936,8 @@ struct ShellView: View {
     private func applySource(_ id: String) {
         app.switchSource(id)
         tab = 0
+        pageModel.from = 0; pageModel.to = 0
+        pageModel.drag(to: 0)
         let name = id == "hongguo" ? "红果"
             : (app.sites.first { $0.id == id }?.name ?? id)
         app.showToast("已切换到 \(name)")
@@ -994,7 +973,8 @@ struct ShellView: View {
                     }
                 }
                 .padding(14).frame(maxWidth: 320)
-                .glassPanel(dark: dark, radius: 16)
+                .glassPanel(dark: dark, radius: 16,
+                            liquid: appearance.value.liquidGlass)
                 .padding(.trailing, 12)
             }
             Spacer()
@@ -1046,7 +1026,8 @@ struct ShellView: View {
                 }
                 .padding(.horizontal, 13)
                 .frame(height: 43)
-                .glassPanel(dark: dark, radius: 15)
+                .glassPanel(dark: dark, radius: 15,
+                            liquid: appearance.value.liquidGlass)
             }
             .padding(.horizontal, 18)
             .padding(.top, 7).padding(.bottom, 8)
@@ -1123,7 +1104,8 @@ struct ShellView: View {
                         .font(.system(size: 19, weight: .semibold))
                         .frame(width: 52, height: 52)
                         .foregroundColor(T.text(dark))
-                        .glassPanel(dark: dark, radius: 26)
+                        .glassPanel(dark: dark, radius: 26,
+                                    liquid: appearance.value.liquidGlass)
                         .contentShape(Circle())
                 }
                 .padding(.trailing, 16)
@@ -1201,10 +1183,8 @@ struct ShellView: View {
                         }
                     }
                     .padding(.horizontal, 17)
-                    .padding(.top, 20).padding(.bottom, 20)
+                    .padding(.top, 78).padding(.bottom, 110)
                 }
-                .padding(.top, 58)
-                .padding(.bottom, 76)
             }
         }
         .background(T.bg(dark).ignoresSafeArea())
@@ -1449,44 +1429,175 @@ struct ShellView: View {
     }
 }
 
+// MARK: 底栏页轨道（整页横滑跟手）
+// 四页常驻保活（私密两页），offset 由 pageModel.pos 连续驱动：手指
+// 位移实时平移当前页与相邻页，dock 透镜读同一 pos 同步滑动。拖动
+// 每帧只重算本轨道（改 offset/opacity 渲染属性），各页 body 输入
+// 不变不重算、列表图片不重建；非相邻页 opacity 0 不参与合成。
+// 手势口径对齐安卓全局滑动 v3：10px 轴锁定、|dx|>=|dy|*1.3、
+// 过屏宽 22% 或快速甩动（>0.45px/ms 且 >=40px，900ms 内）提交，
+// 否则滑回；边界阻尼 dx*0.3。起手在 hero/segmented 让位区、屏幕
+// 左右缘 24pt（系统返回区）、搜索层打开时不切——banner 上滑只翻
+// banner，不滑底栏。
+struct ShellPageTrack: View {
+    @ObservedObject var model: SwipePosModel
+    var tab: Int
+    var count: Int
+    var isPrivate: Bool
+    var width: CGFloat
+    var gestureEnabled: Bool
+    var ignoreFrames: [CGRect]
+    var onCommit: (Int) -> Void
+    @State private var dragFrom: Int? = nil
+    @State private var dragDead = false
+    @State private var dragStartAt: Date? = nil
+
+    private var sliding: Bool { model.pos != Double(tab) }
+
+    var body: some View {
+        ZStack {
+            page(0) { HomeView(isActive: tab == 0, scrollLocked: sliding) }
+            if !isPrivate {
+                page(1) { TheaterView(kind: "short", title: "剧场",
+                                      scrollLocked: sliding) }
+                page(2) { TheaterView(kind: "comic", title: "漫剧",
+                                      scrollLocked: sliding) }
+            }
+            page(isPrivate ? 1 : 3) { LibraryView(scrollLocked: sliding) }
+        }
+        .simultaneousGesture(swipeGesture)
+    }
+
+    private func page<Content: View>(_ index: Int,
+                                     @ViewBuilder content: () -> Content)
+        -> some View {
+        content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .offset(x: offset(index))
+            .opacity(visible(index) ? 1 : 0)
+            .allowsHitTesting(index == tab && !sliding && gestureEnabled)
+            .accessibilityHidden(index != tab)
+    }
+
+    // 跨多格点击（0->3）：只让出发/目标两页对滑，中间页停在目标侧
+    // 屏外不横穿画面（安卓 VT 只有旧页出、新页入）；相邻滑动与拖动
+    // 按 pos 连续平移，中间页自然接续。
+    private func offset(_ index: Int) -> CGFloat {
+        let from = model.from, to = model.to
+        if model.jump && abs(to - from) > 1 {
+            let dir: CGFloat = to > from ? 1 : -1
+            if index == from { return -dir * CGFloat(model.q) * width }
+            if index == to { return dir * CGFloat(1 - model.q) * width }
+            return dir * width
+        }
+        return CGFloat(Double(index) - model.pos) * width
+    }
+    private func visible(_ index: Int) -> Bool {
+        if model.jump && abs(model.to - model.from) > 1 {
+            return index == model.from || index == model.to
+        }
+        // 静止时只渲染当前页，屏外页不参与合成（保活只保状态不保绘制）
+        if model.pos == Double(tab) { return index == tab }
+        return abs(Double(index) - model.pos) < 1.01
+    }
+
+    private var swipeGesture: some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .onChanged { v in
+                if dragDead { return }
+                if dragFrom == nil {
+                    guard gestureEnabled,
+                          model.pos == Double(tab) else {
+                        dragDead = true; return
+                    }
+                    let start = v.startLocation
+                    guard start.x > 24, start.x < width - 24,
+                          !ignoreFrames.contains(where: {
+                              $0.insetBy(dx: -24, dy: -24).contains(start)
+                          }) else { dragDead = true; return }
+                    let dx = v.translation.width, dy = v.translation.height
+                    guard abs(dx) >= abs(dy) * 1.3 else {
+                        if abs(dy) > 24 { dragDead = true }
+                        return
+                    }
+                    dragFrom = tab
+                    dragStartAt = Date()
+                    model.jump = false
+                    model.from = tab
+                    model.to = min(max(tab + (dx < 0 ? 1 : -1), 0),
+                                   count - 1)
+                }
+                guard let from = dragFrom else { return }
+                let dx = v.translation.width
+                model.to = min(max(from + (dx < 0 ? 1 : -1), 0), count - 1)
+                var pos = Double(from) - Double(dx / max(1, width))
+                // 边界阻尼（安卓无目标页时 scroll dx*0.3）
+                if pos < 0 { pos *= 0.3 }
+                if pos > Double(count - 1) {
+                    pos = Double(count - 1)
+                        + (pos - Double(count - 1)) * 0.3
+                }
+                model.drag(to: pos)
+            }
+            .onEnded { v in
+                defer { dragDead = false; dragStartAt = nil }
+                guard let from = dragFrom else { return }
+                dragFrom = nil
+                let dx = v.translation.width, dy = v.translation.height
+                let elapsed = dragStartAt.map {
+                    Date().timeIntervalSince($0) * 1000
+                } ?? 9999
+                let fling = elapsed > 0 && abs(dx) / elapsed > 0.45
+                    && abs(dx) >= 40
+                let commit = elapsed <= 900
+                    && abs(dx) >= abs(dy) * 1.3
+                    && (abs(dx) >= width * 0.22 || fling)
+                let target = commit
+                    ? min(max(from + (dx < 0 ? 1 : -1), 0), count - 1)
+                    : from
+                onCommit(target)
+            }
+    }
+}
+
 // MARK: 底栏 dock（安卓 #dock 定版参数）
 // 高64 圆角22 左右边距14 内距5、按钮高49、图标19+文字10、选中玻璃
-// 透镜（白6%底+高光描边、圆角17、高54）滑动跟随、按住拖动透镜撑大
-// （左右各扩8/上下溢出）且其它项变淡、松手落位。私密两项透镜占半宽。
-// Theme.swift 的 DockBar 是旧形态（透镜不滑动、安全区没适配），壳层改
-// 用这份；DockBar 本体待 Theme 归属批次清理。
+// 透镜（白6%底+高光描边、圆角17、高54、左右各内缩4）滑动跟随、按住
+// 拖动透镜撑大（左右各扩8/上下溢出）且其它项变淡、松手落位。透镜
+// 位置与页面共用 SwipePosModel.pos：内容横滑时透镜同进度跟手，拖
+// dock 时页面同进度跟手，点击两者同曲线滑动——不再各滑各的。
+// dock 本体与透镜都是 LiquidGlassBackground（iOS26 glassEffect /
+// 低版本满材质+高光描边），下方页面内容延伸到 dock 之下可透可折射。
 struct AndroidDock: View {
     var dark: Bool
     var items: [(icon: String, title: String)]
-    @Binding var index: Int
+    var index: Int
+    @ObservedObject var model: SwipePosModel
     var showText: Bool = true
+    var liquid: Bool = true
     var safeBottom: CGFloat = 0
-    @State private var dragX: CGFloat? = nil
+    var onSelect: (Int, Bool) -> Void   // (目标, 是否拖放吸附)
+    @State private var dragging = false
     @State private var bounce: Int? = nil
 
     var body: some View {
         GeometryReader { geo in
-            let inner = geo.size.width - 10 // 内距 5×2
+            let inner = geo.size.width - 10 // 内距 5x2
             let cell = inner / CGFloat(max(items.count, 1))
-            let active = dragX.map {
-                min(max(Int($0 / cell), 0), items.count - 1)
-            } ?? index
+            let pos = min(max(model.pos, 0), Double(items.count - 1))
+            let active = min(max(Int(pos.rounded()), 0), items.count - 1)
             ZStack(alignment: .topLeading) {
-                // 透镜：拖动时中心跟手指并撑大，平时滑到选中格
-                RoundedRectangle(cornerRadius: dragX == nil ? 17 : 22)
-                    .fill(Color.white.opacity(dark ? 0.10 : 0.06))
-                    .overlay(RoundedRectangle(
-                        cornerRadius: dragX == nil ? 17 : 22)
-                        .stroke(LinearGradient(
-                            colors: [Color.white.opacity(dark ? 0.42 : 0.65),
-                                     Color.white.opacity(dark ? 0.14 : 0.25)],
-                            startPoint: .top, endPoint: .bottom),
-                                lineWidth: 1))
-                    .frame(width: cell + (dragX == nil ? 0 : 16),
-                           height: 54 + (dragX == nil ? 0 : 22))
-                    .offset(x: lensX(cell: cell, inner: inner)
-                                - (dragX == nil ? 0 : 8),
-                            y: 5 - (dragX == nil ? 0 : 12))
+                // 透镜：中心跟 pos（拖动时即跟手指），拖动撑大溢出 dock
+                LiquidGlassBackground(dark: dark,
+                                      radius: dragging ? 22 : 17,
+                                      tintOpacity: 0.06,
+                                      highlight: dark ? 0.30 : 0.62,
+                                      interactive: true, liquid: liquid)
+                    .frame(width: cell - 8 + (dragging ? 16 : 0),
+                           height: 54 + (dragging ? 22 : 0))
+                    .offset(x: 5 + CGFloat(pos) * cell + 4
+                                - (dragging ? 8 : 0),
+                            y: 5 - (dragging ? 12 : 0))
                 HStack(spacing: 0) {
                     ForEach(items.indices, id: \.self) { i in
                         VStack(spacing: 3) {
@@ -1504,12 +1615,12 @@ struct AndroidDock: View {
                         }
                         .frame(width: cell, height: 49)
                         .foregroundColor(color(active: active == i))
-                        .opacity(dragX != nil && active != i ? 0.62 : 1)
+                        .opacity(dragging && active != i ? 0.62 : 1)
                         .contentShape(Rectangle())
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(items[i].title)
                         .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { index = i }
+                        .accessibilityAction { onSelect(i, false) }
                     }
                 }
                 .frame(height: 64)
@@ -1518,37 +1629,55 @@ struct AndroidDock: View {
             .frame(height: 64)
             // 玻璃做背景不做 modifier：modifier 的 clipShape 会把拖动时
             // 撑出 dock 的透镜裁掉（安卓透镜上下溢出）
-            .background(RoundedRectangle(cornerRadius: 22)
-                .fill(Color.clear)
-                .glassPanel(dark: dark, radius: 22))
+            .background(LiquidGlassBackground(dark: dark, radius: 22,
+                                              liquid: liquid))
             .contentShape(RoundedRectangle(cornerRadius: 22))
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { v in
-                    // 5pt 内算点按不进拖动态，避免透镜抖一下
-                    if abs(v.translation.width) > 5 || dragX != nil {
-                        dragX = min(max(v.location.x - 5, 0), inner)
+                    // 7pt 内算点按不进拖动态（安卓 DRAG_SLOP=7）
+                    guard abs(v.translation.width) > 7 || dragging else {
+                        return
                     }
+                    if !dragging {
+                        dragging = true
+                        model.jump = false
+                        model.from = index
+                    }
+                    // 透镜中心跟手指，页面 pos 同步跟手
+                    let raw = Double((v.location.x - 5) / cell) - 0.5
+                    let clamped = min(max(raw, 0),
+                                      Double(items.count - 1))
+                    model.to = min(max(Int(clamped.rounded()), 0),
+                                   items.count - 1)
+                    model.drag(to: clamped)
                 }
                 .onEnded { v in
-                    let x = min(max(v.location.x - 5, 0), inner - 1)
-                    let target = min(max(Int(x / cell), 0),
-                                     items.count - 1)
-                    if target == index && dragX == nil {
-                        // 点当前项：图标弹一下（安卓双击回顶的回顶部分
-                        // 需各页 ScrollView 配合，见报告缺口）
-                        withAnimation(.spring(response: 0.22,
-                                              dampingFraction: 0.45)) {
-                            bounce = target
+                    if dragging {
+                        dragging = false
+                        // 按预测落点吸附最近格（甩动可跨格）
+                        let predicted = Double(
+                            (v.predictedEndLocation.x - 5) / cell) - 0.5
+                        let target = min(max(Int(predicted.rounded()), 0),
+                                         items.count - 1)
+                        onSelect(target, true)
+                    } else {
+                        let x = min(max(v.location.x - 5, 0), inner - 1)
+                        let target = min(max(Int(x / cell), 0),
+                                         items.count - 1)
+                        if target == index {
+                            // 点当前项：图标弹一下（安卓双击回顶的回顶
+                            // 部分需各页 ScrollView 配合，见报告缺口）
+                            withAnimation(.spring(response: 0.22,
+                                                  dampingFraction: 0.45)) {
+                                bounce = target
+                            }
+                            DispatchQueue.main.asyncAfter(
+                                deadline: .now() + 0.22) {
+                                withAnimation { bounce = nil }
+                            }
+                        } else {
+                            onSelect(target, false)
                         }
-                        DispatchQueue.main.asyncAfter(
-                            deadline: .now() + 0.22) {
-                            withAnimation { bounce = nil }
-                        }
-                    }
-                    withAnimation(.spring(response: 0.46,
-                                          dampingFraction: 0.72)) {
-                        index = target
-                        dragX = nil
                     }
                 })
         }
@@ -1557,14 +1686,8 @@ struct AndroidDock: View {
         .padding(.bottom, safeBottom > 0 ? 18 : 12)
     }
 
-    private func lensX(cell: CGFloat, inner: CGFloat) -> CGFloat {
-        if let dragX {
-            return min(max(dragX - cell / 2, 0), inner - cell) + 5
-        }
-        return CGFloat(index) * cell + 5
-    }
     private func color(active: Bool) -> Color {
-        if dragX != nil && active {
+        if dragging && active {
             return dark ? T.accent : T.accentInk
         }
         return active
@@ -1793,6 +1916,7 @@ struct SectionHeading: View {
 // 无下方无限墙。私密双板块 = 源站前两个分类，标题/更多按分类走）
 struct HomeView: View {
     var isActive: Bool = true
+    var scrollLocked: Bool = false   // 整页横滑中锁纵滚（安卓 overflowY hidden）
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
     @State private var loading = false
@@ -1864,8 +1988,9 @@ struct HomeView: View {
                     ProgressView().tint(T.muted(dark)).padding(.top, 60)
                 }
             }
-            .padding(.bottom, 20)
+            .padding(.top, 58).padding(.bottom, 110)
         }
+        .scrollLock(scrollLocked)
         .background(T.bg(dark))
         .background(resumeLinks)
         .task {
@@ -2268,12 +2393,20 @@ struct TheaterView: View {
     @EnvironmentObject var appearance: AppearanceStore
     let kind: String // short / comic
     let title: String
-    @State private var items: [Item] = []
+    var scrollLocked: Bool = false
     @State private var rank = 0
-    @State private var nextPage: Int? = 1
-    @State private var loading = false
-    @State private var error: String? = nil
+    @State private var pair: (from: Int, to: Int)? = nil
+    @State private var pendingRank: Int? = nil
+    @State private var model = SwipePosModel()
+    // 双榜各自缓存+常驻保活（滚动位置/已加载页数不丢），另一榜预取
+    // 好再滑，滑动中不出现加载圈。旧版单 items 切榜整墙销毁重拉，
+    // 气泡弹簧滑、内容瞬切——就是「子项动画不是滑动」。
+    @State private var itemsByRank: [Int: [Item]] = [:]
+    @State private var nextByRank: [Int: Int] = [:]  // 0 = 已到底
+    @State private var loadingRanks: Set<Int> = []
+    @State private var errorByRank: [Int: String] = [:]
     @State private var generation = 0
+    @State private var settleSeq = 0
 
     private var dark: Bool { appearance.value.dark }
     private var rankTitles: [String] {
@@ -2281,21 +2414,68 @@ struct TheaterView: View {
     }
 
     var body: some View {
-        ScrollView {
+        GeometryReader { geo in
+            // 分段栏钉住（安卓滚动后 compact-tabs 吸顶同理），双榜墙
+            // 各自滚动、整页横滑跟手；墙延伸到 dock 之下透玻璃
+            let trackH = max(200, geo.size.height - 140)
             VStack(spacing: 0) {
-                SegmentedTabs(dark: dark, titles: rankTitles, index: $rank)
+                TheaterSegBar(model: model, dark: dark, titles: rankTitles,
+                              rank: rank,
+                              liquid: appearance.value.liquidGlass,
+                              onSelect: { selectRank($0) },
+                              onDragBegin: { beginRankDrag($0) })
                     .swipeIgnoreRegion()
                     .padding(.horizontal, 17)
-                    .padding(.top, 12).padding(.bottom, 19)
-                if let error, items.isEmpty {
+                    .padding(.top, 70).padding(.bottom, 19)
+                SwipeTrack(model: model, current: rank, pair: pair,
+                           panes: [0: AnyView(wallPane(0, height: trackH)),
+                                   1: AnyView(wallPane(1, height: trackH))],
+                           heights: [0: trackH, 1: trackH],
+                           defaultHeight: trackH, keepAlive: true,
+                           onBegin: { beginRankDrag($0) },
+                           onEnd: { commit, dest in
+                               settleRank(commit ? dest : rank)
+                           })
+                    // 子项横滑优先于壳层跨底栏（安卓 swipeSubTabs 先行；
+                    // 滑到头跨底栏需壳层协调，见报告缺口）
+                    .swipeIgnoreRegion()
+            }
+        }
+        .background(T.bg(dark))
+        .task {
+            if itemsByRank[rank] == nil {
+                await load(rank: rank, page: 1)
+                prefetchOther()
+            }
+        }
+        .onChange(of: app.sourceEpoch) { _ in
+            // 切源双榜全清，不残留一帧；轨道作废归位
+            itemsByRank = [:]; nextByRank = [:]; errorByRank = [:]
+            pair = nil; pendingRank = nil; settleSeq += 1
+            model.from = rank; model.to = rank
+            model.drag(to: Double(rank))
+            generation += 1
+            Task { await load(rank: rank, page: 1); prefetchOther() }
+        }
+    }
+
+    private func wallPane(_ r: Int, height: CGFloat) -> some View {
+        let items = itemsByRank[r] ?? []
+        let loading = loadingRanks.contains(r)
+        return ScrollView {
+            VStack(spacing: 0) {
+                if let error = errorByRank[r], items.isEmpty {
                     VStack(spacing: 10) {
                         Text(error).foregroundColor(T.muted(dark))
                             .multilineTextAlignment(.center)
-                        Button { Task { await reload() } } label: {
+                        Button {
+                            Task { await load(rank: r, page: 1) }
+                        } label: {
                             Text("加载失败，点击重试")
                                 .font(.system(size: 13, weight: .bold))
                                 .padding(.horizontal, 16).frame(height: 38)
-                                .background(T.accent).foregroundColor(T.accentInk)
+                                .background(T.accent)
+                                .foregroundColor(T.accentInk)
                                 .clipShape(RoundedRectangle(cornerRadius: 9))
                                 .contentShape(Rectangle())
                         }
@@ -2309,12 +2489,16 @@ struct TheaterView: View {
                         .font(.system(size: 13)).foregroundColor(T.muted(dark))
                         .padding(.top, 60)
                 } else {
-                    WallGrid(items: items) { Task { await loadMore() } }
+                    WallGrid(items: items) {
+                        Task { await loadMore(rank: r) }
+                    }
                     if loading {
                         ProgressView().tint(T.muted(dark))
                             .padding(.vertical, 12)
-                    } else if error != nil {
-                        Button { Task { await loadMore() } } label: {
+                    } else if errorByRank[r] != nil {
+                        Button {
+                            Task { await loadMore(rank: r) }
+                        } label: {
                             Text("加载失败，点击重试")
                                 .font(.system(size: 13))
                                 .padding(.horizontal, 16).frame(height: 38)
@@ -2322,59 +2506,129 @@ struct TheaterView: View {
                         }
                         .buttonStyle(.plain).foregroundColor(T.accent2)
                         .padding(.vertical, 12)
-                    } else if nextPage == nil {
+                    } else if nextByRank[r] == 0 {
                         Text("已经到底了").font(.system(size: 11))
                             .foregroundColor(T.muted(dark))
                             .padding(.vertical, 12)
                     }
                 }
             }
-            .padding(.bottom, 20)
+            .padding(.bottom, 110)
         }
-        .background(T.bg(dark))
-        .task { if items.isEmpty { await reload() } }
-        .onChange(of: rank) { _ in Task { await reload() } }
-        .onChange(of: app.sourceEpoch) { _ in
-            items = [] // 切源旧榜全清，不残留一帧
-            Task { await reload() }
+        .frame(height: height)
+        .scrollLock(scrollLocked || pair != nil)
+    }
+
+    // 点击/拖放分段：气泡与双榜墙同一 pos 整页滑动（安卓
+    // clickSubSwitch 300ms easeOutCubic；拖放从当前 pos 吸附）
+    private func selectRank(_ target: Int) {
+        if pair != nil { settleRank(target); return }
+        guard target != rank else { return }
+        pair = (rank, target)
+        model.from = rank; model.to = target
+        model.drag(to: Double(rank))
+        if itemsByRank[target] == nil {
+            Task { await load(rank: target, page: 1) }
+        }
+        settleRank(target, duration: 0.3)
+    }
+    private func beginRankDrag(_ dest: Int) -> Bool {
+        guard pair == nil, (0...1).contains(dest), dest != rank else {
+            return false
+        }
+        pair = (rank, dest)
+        model.from = rank; model.to = dest
+        model.drag(to: Double(rank))
+        if itemsByRank[dest] == nil {
+            Task { await load(rank: dest, page: 1) }
+        }
+        return true
+    }
+    private func settleRank(_ target: Int, duration: Double? = nil) {
+        guard pair != nil else { return }
+        settleSeq += 1
+        let seq = settleSeq
+        let remaining = abs(Double(target) - model.pos)
+        let dur = duration ?? max(0.09, 0.3 * remaining)
+        if appearance.value.motion {
+            withAnimation(.timingCurve(0.215, 0.61, 0.355, 1,
+                                       duration: dur)) {
+                model.pos = Double(target)
+            }
+        } else {
+            model.drag(to: Double(target))
+        }
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + (appearance.value.motion ? dur : 0)) {
+            guard seq == settleSeq else { return }
+            rank = target
+            pair = nil
+            if let pending = pendingRank {
+                pendingRank = nil
+                if pending != rank { selectRank(pending) }
+            }
         }
     }
 
-    // 代次守卫：切榜/切源时在飞的旧请求回来直接丢弃，不追加、不清
-    // 新请求的 loading（旧版 loading 卡住时切榜永远不加载）
-    private func reload() async {
-        generation += 1
-        nextPage = 1
-        error = nil
-        await load(page: 1, gen: generation)
+    private func prefetchOther() {
+        let other = 1 - rank
+        if itemsByRank[other] == nil {
+            Task { await load(rank: other, page: 1) }
+        }
     }
-    private func loadMore() async {
-        guard !loading, let next = nextPage, next > 1 else { return }
-        await load(page: next, gen: generation)
+    private func loadMore(rank r: Int) async {
+        guard !loadingRanks.contains(r),
+              let next = nextByRank[r], next > 1 else { return }
+        await load(rank: r, page: next)
     }
-    private func load(page: Int, gen: Int) async {
+    // 代次守卫：切源时在飞的旧请求回来直接丢弃，不追加、不清新状态
+    private func load(rank r: Int, page: Int) async {
+        let gen = generation
         let epoch = app.sourceEpoch
-        loading = true
+        loadingRanks.insert(r)
         do {
             let result = try await app.wallPage(kind: kind, slug: "",
                                                 page: page)
-            guard gen == generation, epoch == app.sourceEpoch else { return }
+            guard gen == generation, epoch == app.sourceEpoch else {
+                loadingRanks.remove(r); return
+            }
             if page == 1 {
-                items = result.items
+                itemsByRank[r] = result.items
             } else {
+                var items = itemsByRank[r] ?? []
                 var seen = Set(items.map { $0.id })
                 for it in result.items where seen.insert(it.id).inserted {
                     items.append(it)
                 }
+                itemsByRank[r] = items
             }
-            nextPage = result.next
-            error = nil
+            nextByRank[r] = result.next ?? 0
+            errorByRank[r] = nil
         } catch let e {
-            guard gen == generation, epoch == app.sourceEpoch else { return }
-            error = e.localizedDescription
-            // 不清 nextPage：重试按钮靠它续拉同一页
+            guard gen == generation, epoch == app.sourceEpoch else {
+                loadingRanks.remove(r); return
+            }
+            errorByRank[r] = e.localizedDescription
         }
-        if gen == generation { loading = false }
+        loadingRanks.remove(r)
+    }
+}
+
+// 剧场分段栏：单独订阅 pos，拖动/滑动每帧只刷新气泡不刷新双榜墙
+private struct TheaterSegBar: View {
+    @ObservedObject var model: SwipePosModel
+    var dark: Bool
+    var titles: [String]
+    var rank: Int
+    var liquid: Bool
+    var onSelect: (Int) -> Void
+    var onDragBegin: (Int) -> Bool
+    var body: some View {
+        SegmentedTabs(dark: dark, titles: titles,
+                      index: Binding(get: { rank }, set: { _ in }),
+                      pos: model.pos, onSelect: onSelect,
+                      draggable: true, liquid: liquid,
+                      model: model, onDragBegin: onDragBegin)
     }
 }
 

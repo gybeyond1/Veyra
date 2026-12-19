@@ -949,7 +949,9 @@ struct PlayerVC: UIViewControllerRepresentable {
         let vc = AVPlayerViewController()
         vc.player = player
         vc.allowsPictureInPicturePlayback = true
-        vc.canStartPictureInPictureAutomaticallyFromInline = true
+        // 安卓语义：PiP 只点画中画钮触发，不做 onUserLeaveHint 自动进；
+        // 这里 true 会让回桌面/侧滑离开时系统自动开小窗，必须关。
+        vc.canStartPictureInPictureAutomaticallyFromInline = false
         vc.showsPlaybackControls = true
         return vc
     }
@@ -962,6 +964,7 @@ struct PlayerVC: UIViewControllerRepresentable {
 final class PiPHelper: NSObject, AVPictureInPictureControllerDelegate {
     private var pip: AVPictureInPictureController? = nil
     private var restoring = false
+    private var suppressClose = false
     var onClose: (() -> Void)? = nil
 
     func attach(layer: AVPlayerLayer) {
@@ -969,11 +972,22 @@ final class PiPHelper: NSObject, AVPictureInPictureControllerDelegate {
               AVPictureInPictureController.isPictureInPictureSupported() else { return }
         pip = AVPictureInPictureController(playerLayer: layer)
         pip?.delegate = self
+        // 同 PlayerVC：回桌面/返回不自动 PiP，只有画中画钮 start() 才进
+        // （安卓 enterPip 注释同义）。不显式关，系统默认会在切后台时
+        // 自动开小窗，Gy 真机侧滑回桌面自动画中画即此。
+        pip?.canStartPictureInPictureAutomaticallyFromInline = false
     }
     func start() -> Bool {
         guard let pip, pip.isPictureInPicturePossible else { return false }
         pip.startPictureInPicture()
         return true
+    }
+    /// 用户主动退播放页时关掉小窗（停播不留悬浮窗）；这次 stop 不是
+    /// 叉小窗，抑制 onClose，避免与退页 dismiss 叠加把详情页也退掉。
+    func stopForExit() {
+        guard let pip, pip.isPictureInPictureActive else { return }
+        suppressClose = true
+        pip.stopPictureInPicture()
     }
     func pictureInPictureController(
         _ pictureInPictureController: AVPictureInPictureController,
@@ -986,8 +1000,84 @@ final class PiPHelper: NSObject, AVPictureInPictureControllerDelegate {
         _ pictureInPictureController: AVPictureInPictureController) {
         let wasRestoring = restoring
         restoring = false
+        if suppressClose {
+            suppressClose = false
+            return
+        }
         if !wasRestoring {
             DispatchQueue.main.async { [weak self] in self?.onClose?() }
+        }
+    }
+}
+
+/// 左缘侧滑返回条：UIKit pan 只认左缘 24pt 内起手、横向主导的滑动，
+/// 达阈值触发逐层返回。挂载期间关掉导航栈 interactivePop（本页在
+/// 栈顶时），防系统 pop 与自带手势叠加一次退两层；续作详情 push
+/// 到上层后恢复系统 pop 给详情页用，退栈时 dismantle 恢复。
+struct PlayerEdgeBackView: UIViewRepresentable {
+    var action: () -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var action: () -> Void = {}
+        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
+            guard pan.state == .ended, let view = pan.view else { return }
+            let dx = pan.translation(in: view).x
+            let dy = pan.translation(in: view).y
+            let vx = pan.velocity(in: view).x
+            if (dx > 56 || vx > 600), abs(dy) < max(dx, 1) * 0.6 {
+                action()
+            }
+        }
+        // 只让横向右滑开始识别；竖滑切集/横滑 seek 不从左缘起手
+        // （PlayerGestureLayerView 已忽略左缘起手），不抢其它手势。
+        func gestureRecognizerShouldBegin(
+            _ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let view = pan.view else { return false }
+            let v = pan.velocity(in: view)
+            return v.x > 0 && abs(v.x) > abs(v.y)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let pan = UIPanGestureRecognizer(
+            target: context.coordinator,
+            action: #selector(Coordinator.handlePan(_:)))
+        pan.delegate = context.coordinator
+        view.addGestureRecognizer(pan)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.action = action
+        // update 时未必已挂进导航栈，延一帧再钉 interactivePop 开关；
+        // 播放页 position 节拍会持续触发 update，栈顶变化很快被纠正。
+        DispatchQueue.main.async {
+            var host: UIViewController? = nil
+            var responder: UIResponder? = view
+            while let r = responder {
+                if let vc = r as? UIViewController { host = vc; break }
+                responder = r.next
+            }
+            guard let host, let nav = host.navigationController,
+                  let pop = nav.interactivePopGestureRecognizer else { return }
+            pop.isEnabled = nav.topViewController !== host
+        }
+    }
+
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        var responder: UIResponder? = view
+        while let r = responder {
+            if let vc = r as? UIViewController {
+                vc.navigationController?
+                    .interactivePopGestureRecognizer?.isEnabled = true
+                return
+            }
+            responder = r.next
         }
     }
 }
@@ -1013,6 +1103,9 @@ struct PlayerView: View {
     @State private var dragOffsetY: CGFloat = 0
     @State private var speedLocked = false
     @State private var sequelList = false
+    /// 全屏状态机（安卓 fullscreenMode）：全屏钮/返回/背景/方向锁全读它，
+    /// 不按屏幕当前横竖猜——手动转横屏不算全屏，退出全屏才回竖屏。
+    @State private var fullscreenMode = false
     enum Panel: Equatable { case episodes, speed, danmaku, comments, cast }
 
     init(item: Item, episodes: [Episode], album: Bool,
@@ -1086,10 +1179,9 @@ struct PlayerView: View {
         let full = CGSize(
             width: geo.size.width + geo.safeAreaInsets.leading + geo.safeAreaInsets.trailing,
             height: geo.size.height + geo.safeAreaInsets.top + geo.safeAreaInsets.bottom)
-        let landscapeScreen = full.width > full.height
         // 背景三态（安卓 updateBackdropVisibility 手机分支）：只有横屏视频
-        // 竖屏状态保留详情同参模糊背景；竖屏视频与横屏全屏一律纯黑。
-        let showBackdrop = isLandscapeVideo && !landscapeScreen
+        // 未全屏保留详情同参模糊背景；竖屏视频与横屏全屏一律纯黑。
+        let showBackdrop = isLandscapeVideo && !fullscreenMode
         ZStack {
             (showBackdrop ? DetailDark.bg : Color.black).ignoresSafeArea()
             if showBackdrop {
@@ -1185,11 +1277,33 @@ struct PlayerView: View {
             }
             panelOverlay
             if showSequel { sequelOverlay }
+            // 左缘侧滑返回（安卓逐层退）：播放页是 NavigationLink push，
+            // 但导航栏隐藏时系统 interactivePop 不可靠，且全屏手势层的
+            // DragGesture(minimumDistance:0) 铺满左缘抢手势，侧滑退不回
+            // 详情、只能回桌面。这里自带左缘条接管（同时关掉系统 pop
+            // 防双退），底部 120pt 让给进度条/控件条不挡 scrub 与首钮。
+            HStack(spacing: 0) {
+                PlayerEdgeBackView { handleBack() }
+                    .frame(width: 24)
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .padding(.bottom, 120)
+            .ignoresSafeArea()
         }
         }
         .navigationBarHidden(true)
         .onChange(of: panel) { if $0 == nil { pokeControls() } }
-        .statusBar(hidden: !showControls)
+        .onChange(of: controller.videoSize) { _ in
+            // 尺寸探到/切集换横竖后纠正方向锁（安卓 applyFullscreenOrientation
+            // 在尺寸变化时同调）：全屏+横屏视频锁横屏，全屏+竖屏视频交还系统。
+            if fullscreenMode { applyFullscreenOrientation() }
+        }
+        .statusBar(hidden: fullscreenMode || !showControls)
+        .onAppear {
+            // 从续作详情等上层页退回时恢复全屏方向锁
+            if fullscreenMode { applyFullscreenOrientation() }
+        }
         .task {
             let c = controller
             let pm = presentationMode
@@ -1228,6 +1342,14 @@ struct PlayerView: View {
         .onDisappear {
             controlsTask?.cancel()
             controller.stop()
+            // 退页交还方向：横屏中退回详情先请求转回竖屏再交还默认集，
+            // 不把横屏锁带给上一页（安卓 finish 后详情 UNSPECIFIED 同义）。
+            if UIScreen.main.bounds.width > UIScreen.main.bounds.height {
+                OrientationLock.request(.portrait)
+                OrientationLock.releaseToDefault(after: 0.6)
+            } else {
+                OrientationLock.releaseToDefault()
+            }
         }
     }
 
@@ -1269,7 +1391,6 @@ struct PlayerView: View {
     }
 
     private func bottomBar(size: CGSize, safeBottom: CGFloat) -> some View {
-        let landscapeScreen = size.width > size.height
         return VStack(spacing: 0) {
             // 纯图标胶囊（0x66292720 / 圆角26 / 描边 #796D53），无全宽渐变带；
             // 槽 37、倍速槽 64、图标 31，按钮少了整条居中收短
@@ -1322,9 +1443,12 @@ struct PlayerView: View {
                 barIcon("player_pip") {
                     if !pipHelper.start() { app.showToast("画中画暂不可用") }
                 }
-                // 竖屏视频藏全屏钮（横屏视频竖屏状态保留；已横屏留退出钮）
-                if landscapeScreen || !isPortraitVideo {
-                    barIcon(landscapeScreen ? "player_shrink" : "player_fullscreen") { rotate() }
+                // 竖屏视频藏全屏钮（安卓 fullscreenMode || videoLandscape；
+                // 尺寸未探到先保留，探到竖屏再藏；已全屏留退出钮）
+                if fullscreenMode || !isPortraitVideo {
+                    barIcon(fullscreenMode ? "player_shrink" : "player_fullscreen") {
+                        setFullscreen(!fullscreenMode)
+                    }
                 }
             }
             .padding(.horizontal, 8)
@@ -1644,11 +1768,51 @@ struct PlayerView: View {
             }
         }
     }
-    private func rotate() {
-        let isLandscape = UIScreen.main.bounds.width > UIScreen.main.bounds.height
-        let target: UIInterfaceOrientation = isLandscape ? .portrait : .landscapeRight
-        UIDevice.current.setValue(target.rawValue, forKey: "orientation")
-        UIViewController.attemptRotationToDeviceOrientation()
+    /// 全屏进/出（安卓 setFullscreenMode + applyFullscreenOrientation）：
+    /// 进全屏只有横屏视频锁横屏并请求旋转；退出锁竖屏请求转回，落定后
+    /// 交还默认方向集。旧 rotate() 的 UIDevice setValue orientation 在
+    /// 新 iOS 已无效且无方向锁配合，全屏钮点了毫无反应。
+    private func setFullscreen(_ enabled: Bool) {
+        guard fullscreenMode != enabled else { return }
+        fullscreenMode = enabled
+        if enabled {
+            applyFullscreenOrientation()
+        } else {
+            OrientationLock.request(.portrait)
+            OrientationLock.releaseToDefault(after: 0.6)
+        }
+        pokeControls()
+    }
+    private func applyFullscreenOrientation() {
+        guard fullscreenMode else { return }
+        if isPortraitVideo {
+            // 竖屏视频全屏不锁方向（安卓 UNSPECIFIED），背景纯黑
+            OrientationLock.releaseToDefault()
+        } else {
+            OrientationLock.request(.landscape)
+        }
+    }
+    /// 逐层返回（安卓 handlePlayerBack 手机分支）：续作浮层先关；
+    /// 全屏中关面板+退全屏一记完成；非全屏面板先关面板；否则退回
+    /// 上一页（详情/首页/刷剧）并停播、不进 PiP。只有根层才退出
+    /// 应用是 iOS 系统手势的事，本页永远只退一层。
+    private func handleBack() {
+        if showSequel {
+            showSequel = false
+            return
+        }
+        if panel != nil {
+            panel = nil
+            if fullscreenMode { setFullscreen(false) }
+            return
+        }
+        if fullscreenMode {
+            setFullscreen(false)
+            return
+        }
+        pipHelper.stopForExit()
+        controller.stop()
+        presentationMode.wrappedValue.dismiss()
     }
     private func step(_ delta: Int) {
         let target = controller.episode + delta
