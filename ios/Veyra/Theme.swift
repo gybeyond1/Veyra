@@ -101,21 +101,9 @@ struct LiquidGlassBackground: View {
                     .shadow(color: Color(red: 8 / 255, green: 14 / 255,
                                           blue: 24 / 255).opacity(shadow ? 0.12 : 0),
                             radius: 13, x: 0, y: 10)
-            } else if #available(iOS 26.0, *) {
-                // 系统液态玻璃：tint 只给安卓同款近透明底色，折射/边缘
-                // 高光/按压形变由系统做，不再叠自绘描边免得双层边。
-                Color.clear
-                    .glassEffect(
-                        Glass.regular
-                            .tint((dark ? T.hex(0x22282B)
-                                         : T.hex(0xFFFCF4))
-                                      .opacity(tintOpacity + 0.06))
-                            .interactive(interactive),
-                        in: RoundedRectangle(cornerRadius: radius))
-                    .shadow(color: Color(red: 8 / 255, green: 14 / 255,
-                                          blue: 24 / 255).opacity(shadow ? 0.12 : 0),
-                            radius: 13, x: 0, y: 10)
             } else {
+                // CI Xcode SDK 无 iOS 26 Glass 类型（编译期即报错），
+                // 统一走满材质 fallback 配方，不引用 glassEffect。
                 fallback
             }
         }
