@@ -1271,7 +1271,7 @@ struct BingeView: View {
     /// 回传统首页（iOS 壳层无 tab 回调，目标 tab 待父级接线，见报告）。
     private var bingeDock: some View {
         let dark = appearance.value.dark
-        let tabs = [("house", "首页"), ("clapperboard", "剧场"),
+        let tabs = [("house", "首页"), ("film", "剧场"),
                     ("sparkles", "AI"), ("person", "我的")]
         return VStack {
             Spacer()

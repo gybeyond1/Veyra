@@ -667,14 +667,12 @@ struct SettingsView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
     @Environment(\.presentationMode) var presentationMode
-    @State private var showAccount = false
-    @State private var showRoute = false
-    @State private var showProxy = false
-    @State private var showRemote = false
-    @State private var showAppearance = false
-    @State private var showAbout = false
-    @State private var showDevices = false
-    @State private var showBackend = false
+    // 单 item 呈现（同视图多 .sheet 只认一个，设置行点了没反应的根因）
+    enum SettingsSheet: Identifiable {
+        case account, route, proxy, remote, appearance, about, devices, backend
+        var id: Int { hashValue }
+    }
+    @State private var activeSheet: SettingsSheet? = nil
 
     private var dark: Bool { appearance.value.dark }
 
@@ -687,43 +685,46 @@ struct SettingsView: View {
                         .padding(.top, 12).padding(.bottom, 8)
                     settingsRow("账号管理",
                                 app.user?.username ?? "登录或注册账号") {
-                        showAccount = true
+                        activeSheet = .account
                     }
-                    settingsRow("取址方式", app.routeSummary) { showRoute = true }
+                    settingsRow("取址方式", app.routeSummary) { activeSheet = .route }
                     settingsRow("内容与网络",
                                 (app.source == "hongguo" ? "公开模式 · " : "私密模式 · ")
-                                + app.proxySummary) { showProxy = true }
+                                + app.proxySummary) { activeSheet = .proxy }
                     settingsRow("远程服务器", "SMB / WebDAV / FTP") {
-                        showRemote = true
+                        activeSheet = .remote
                     }
                     settingsRow("外观", appearance.summary) {
-                        showAppearance = true
+                        activeSheet = .appearance
                     }
                     settingsRow("关于 Veyra", "项目地址 · GPL-3.0 开源") {
-                        showAbout = true
+                        activeSheet = .about
                     }
-                    settingsRow("后端地址", app.backend) { showBackend = true }
+                    settingsRow("后端地址", app.backend) { activeSheet = .backend }
                     settingsRow("我的设备", "同账号设备与下载目标") {
-                        showDevices = true
+                        activeSheet = .devices
                     }
                 }
                 .padding(.horizontal, 17).padding(.bottom, 24)
             }
             .background(T.bg(dark))
             .navigationBarHidden(true)
-            .sheet(isPresented: $showAccount) {
-                AccountSettingsView(onLogout: {
-                    showAccount = false
-                    presentationMode.wrappedValue.dismiss()
-                })
+            .sheet(item: $activeSheet) { sheet in
+                switch sheet {
+                case .account:
+                    AccountSettingsView(onLogout: {
+                        activeSheet = nil
+                        presentationMode.wrappedValue.dismiss()
+                    })
+                case .route: RouteSettingsView()
+                case .proxy: PrivateNetworkView()
+                case .remote: RemoteServersView()
+                case .appearance: AppearanceView()
+                case .about: AboutView()
+                case .devices: DeviceListView()
+                case .backend: BackendSettingsView()
+                }
             }
-            .sheet(isPresented: $showRoute) { RouteSettingsView() }
-            .sheet(isPresented: $showProxy) { PrivateNetworkView() }
-            .sheet(isPresented: $showRemote) { RemoteServersView() }
-            .sheet(isPresented: $showAppearance) { AppearanceView() }
-            .sheet(isPresented: $showAbout) { AboutView() }
-            .sheet(isPresented: $showDevices) { DeviceListView() }
-            .sheet(isPresented: $showBackend) { BackendSettingsView() }
         }
         .navigationViewStyle(.stack)
     }
@@ -1418,7 +1419,7 @@ struct AppearanceView: View {
                 }
                 // 预览底栏（真实 dock 四项，选中首页）
                 DockBar(dark: dark,
-                        items: [("house", "首页"), ("clapperboard", "剧场"),
+                        items: [("house", "首页"), ("film", "剧场"),
                                 ("sparkles", "漫剧"), ("person.crop.circle", "我的")],
                         index: .constant(0),
                         showText: appearance.value.navText,

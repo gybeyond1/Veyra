@@ -1358,9 +1358,20 @@ struct PlayerView: View {
                                  safeBottom: CGFloat) -> some View {
         let title = titleLayout(size: size, safeTop: safeTop)
         return VStack(spacing: 0) {
-            // 顶栏：单行「剧名 · 第N集」16粗，无返回钮/时钟/副行（靠侧滑返回）；
+            // 顶栏：左上返回钮 + 单行「剧名 · 第N集」16粗。
+            // HIG：手势只能补充、不能替代可见导航——iOS 没有安卓的
+            // 系统返回，隐藏导航栏时左缘 pop 又不可靠，非全屏与全屏
+            // 都必须有可见返回钮（44pt 命中区，安全区内）。
             // 竖屏视频黑边够高时收进黑边（titleLayout），不压画面
-            HStack {
+            HStack(spacing: 2) {
+                Button { exitPlayer() } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 19, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回上一页")
                 Text("\(item.title) · 第 \(controller.episode) 集")
                     .font(.system(size: 16, weight: .bold))
                     .lineLimit(1)
@@ -1368,7 +1379,7 @@ struct PlayerView: View {
             }
             .foregroundColor(.white)
             .shadow(color: .black.opacity(0.8), radius: 3, y: 1)
-            .padding(.leading, 30).padding(.trailing, 16)
+            .padding(.leading, 8).padding(.trailing, 16)
             .frame(height: title.height, alignment: .center)
             .padding(.top, title.margin)
             Spacer()
@@ -1810,6 +1821,14 @@ struct PlayerView: View {
             setFullscreen(false)
             return
         }
+        exitPlayer()
+    }
+    /// 返回钮：无论全屏与否直接退回上一页停播（全屏的「回竖屏」
+    /// 是底栏 shrink 钮的职责，返回钮按 HIG 就是 retrace 一层）；
+    /// onDisappear 会请求转回竖屏并交还方向集。
+    private func exitPlayer() {
+        panel = nil
+        showSequel = false
         pipHelper.stopForExit()
         controller.stop()
         presentationMode.wrappedValue.dismiss()
@@ -1879,7 +1898,7 @@ struct LocalPlayerView: View {
                         Button { presentationMode.wrappedValue.dismiss() } label: {
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 18, weight: .semibold))
-                                .frame(width: 42, height: 42)
+                                .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)

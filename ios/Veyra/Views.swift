@@ -38,6 +38,7 @@ struct RootView: View {
             }
         }
         .environmentObject(appearance)
+        .background(KeyboardDismissInstaller())
         .preferredColorScheme(appearance.value.dark ? .dark : .light)
         .animation(appearance.value.motion ? .easeOut(duration: 0.22) : nil,
                    value: app.toast)
@@ -118,6 +119,55 @@ struct EdgeSwipeBack: ViewModifier {
 extension View {
     func edgeSwipeBack(_ action: @escaping () -> Void) -> some View {
         modifier(EdgeSwipeBack(action: action))
+    }
+}
+
+// 点输入框外收键盘（HIG/系统惯例：iOS 键盘不会自己消失，点框外、
+// 回车、滚动都应能收）。此前全 app 没有任何收键盘路径，搜索/登录
+// 输入法弹起就收不回去。window 级 tap：cancelsTouchesInView=false
+// 不吞按钮/滚动触摸，与其它手势同时识别；点在输入框本身不收
+// （hitTest 命中 UITextField/UITextView 时跳过，换框输入不受扰）。
+struct KeyboardDismissInstaller: UIViewRepresentable {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+            true
+        }
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldReceive touch: UITouch) -> Bool {
+            var v = touch.view
+            while let cur = v {
+                if cur is UITextField || cur is UITextView { return false }
+                v = cur.superview
+            }
+            return true
+        }
+        @objc func dismissKeyboard() {
+            UIApplication.shared.sendAction(
+                #selector(UIResponder.resignFirstResponder),
+                to: nil, from: nil, for: nil)
+        }
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.isUserInteractionEnabled = false
+        return v
+    }
+    func updateUIView(_ v: UIView, context: Context) {
+        DispatchQueue.main.async {
+            guard let window = v.window,
+                  !(window.gestureRecognizers ?? []).contains(where: {
+                      $0.name == "veyra.keyboardDismiss"
+                  }) else { return }
+            let tap = UITapGestureRecognizer(
+                target: context.coordinator,
+                action: #selector(Coordinator.dismissKeyboard))
+            tap.name = "veyra.keyboardDismiss"
+            tap.cancelsTouchesInView = false
+            tap.delegate = context.coordinator
+            window.addGestureRecognizer(tap)
+        }
     }
 }
 
@@ -684,9 +734,18 @@ struct ShellView: View {
     // 页面连续位置模型：只持有引用不订阅，拖动每帧只刷新轨道与 dock
     // 两个子视图，壳层 body 不跟着重算（见 Theme SwipePosModel）
     @State private var pageModel = SwipePosModel()
-    @State private var showSettings = false
-    @State private var showScanner = false
-    @State private var showBinge = false
+    // 呈现层单 item 枚举：同一视图挂多个 .sheet/.fullScreenCover 时
+    // SwiftUI 只认其中一个（点头像设置页打不开的根因），必须合并。
+    enum ShellSheet: Identifiable {
+        case settings, scanner
+        var id: Int { hashValue }
+    }
+    enum ShellCover: Identifiable {
+        case binge, ageGate, intro
+        var id: Int { hashValue }
+    }
+    @State private var activeSheet: ShellSheet? = nil
+    @State private var activeCover: ShellCover? = nil
     @State private var query = ""
     @State private var suggestions: [Item] = []
     @State private var results: [Item]? = nil
@@ -698,8 +757,6 @@ struct ShellView: View {
     // 切源（头像长按下拉）：未解锁先验动态码，再 18+ 确认 → intro → 切源
     @State private var unlockTarget: String? = nil
     @State private var unlockCode = ""
-    @State private var showAgeGate = false
-    @State private var showIntro = false
     @State private var pendingPrivate: String? = nil
     @State private var tagTarget: TagTarget? = nil
     struct TagTarget: Identifiable {
@@ -713,7 +770,7 @@ struct ShellView: View {
     private var dockItems: [(icon: String, title: String)] {
         isPrivate
             ? [("house", "首页"), ("person", "我的")]
-            : [("house", "首页"), ("clapperboard", "剧场"),
+            : [("house", "首页"), ("film", "剧场"),
                ("sparkles", "漫剧"), ("person", "我的")]
     }
     private var effectiveTab: Int { min(max(tab, 0), dockItems.count - 1) }
@@ -777,44 +834,46 @@ struct ShellView: View {
                     }
                 if stale { swipeIgnoreFrames = frames }
             }
-            .sheet(isPresented: $showSettings) {
-                SettingsView().edgeSwipeBack { showSettings = false }
-            }
-            .sheet(isPresented: $showScanner) {
-                QRScannerView { payload in
-                    showScanner = false
-                    scanLogin(payload)
-                }
-                .edgeSwipeBack { showScanner = false }
-            }
-            .fullScreenCover(isPresented: $showBinge) {
-                BingeView().edgeSwipeBack { showBinge = false }
-            }
-            .fullScreenCover(isPresented: $showAgeGate) {
-                AgeGateView {
-                    showAgeGate = false
-                    showIntro = true
-                } onExit: {
-                    showAgeGate = false
-                    pendingPrivate = nil
-                }
-                .edgeSwipeBack {
-                    showAgeGate = false
-                    pendingPrivate = nil
-                }
-            }
-            .fullScreenCover(isPresented: $showIntro) {
-                PrivateIntroView {
-                    showIntro = false
-                    if let target = pendingPrivate {
-                        pendingPrivate = nil
-                        applySource(target)
+            .sheet(item: $activeSheet) { sheet in
+                switch sheet {
+                case .settings:
+                    SettingsView().edgeSwipeBack { activeSheet = nil }
+                case .scanner:
+                    QRScannerView { payload in
+                        activeSheet = nil
+                        scanLogin(payload)
                     }
+                    .edgeSwipeBack { activeSheet = nil }
                 }
-                .edgeSwipeBack {
-                    // intro 中途侧滑 = 取消切源，不落到私密源
-                    showIntro = false
-                    pendingPrivate = nil
+            }
+            .fullScreenCover(item: $activeCover) { cover in
+                switch cover {
+                case .binge:
+                    BingeView().edgeSwipeBack { activeCover = nil }
+                case .ageGate:
+                    AgeGateView {
+                        activeCover = .intro
+                    } onExit: {
+                        activeCover = nil
+                        pendingPrivate = nil
+                    }
+                    .edgeSwipeBack {
+                        activeCover = nil
+                        pendingPrivate = nil
+                    }
+                case .intro:
+                    PrivateIntroView {
+                        activeCover = nil
+                        if let target = pendingPrivate {
+                            pendingPrivate = nil
+                            applySource(target)
+                        }
+                    }
+                    .edgeSwipeBack {
+                        // intro 中途侧滑 = 取消切源，不落到私密源
+                        activeCover = nil
+                        pendingPrivate = nil
+                    }
                 }
             }
             .alert("验证动态码", isPresented: Binding(
@@ -928,9 +987,9 @@ struct ShellView: View {
     private func enterPrivate(_ target: String) {
         pendingPrivate = target
         if UserDefaults.standard.bool(forKey: "ageConfirmed") {
-            showIntro = true
+            activeCover = .intro
         } else {
-            showAgeGate = true
+            activeCover = .ageGate
         }
     }
     private func applySource(_ id: String) {
@@ -1017,7 +1076,7 @@ struct ShellView: View {
                                 .contentShape(Rectangle())
                         }
                     }
-                    Button { showScanner = true } label: {
+                    Button { activeSheet = .scanner } label: {
                         Image(systemName: "qrcode.viewfinder")
                             .font(.system(size: 17)).foregroundColor(T.accent)
                             .frame(width: 32, height: 43)
@@ -1036,7 +1095,7 @@ struct ShellView: View {
     }
 
     private var avatarButton: some View {
-        Button { showSettings = true } label: {
+        Button { activeSheet = .settings } label: {
             ZStack {
                 Circle().fill(T.hex(0xE5DDCA))
                 if let avatar = app.user?.avatar, !avatar.isEmpty,
@@ -1066,8 +1125,10 @@ struct ShellView: View {
                         .offset(y: 6)
                 }
             }
-            .contentShape(Circle())
+            .frame(width: 44, height: 44) // HIG 最小命中区（视觉仍 38）
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .accessibilityLabel("打开账号与设置，长按切换内容源")
         .contextMenu {
             Button {
@@ -1099,7 +1160,7 @@ struct ShellView: View {
             Spacer()
             HStack {
                 Spacer()
-                Button { showBinge = true } label: {
+                Button { activeCover = .binge } label: {
                     Image(systemName: "arrow.left.arrow.right")
                         .font(.system(size: 19, weight: .semibold))
                         .frame(width: 52, height: 52)

@@ -20,16 +20,40 @@ enum OrientationLock {
             ? .all : [.portrait, .landscapeLeft, .landscapeRight]
     }
 
+    private static var activeScene: UIWindowScene? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        return scenes.first { $0.activationState == .foregroundActive }
+            ?? scenes.first
+    }
+
     /// 锁到 mask 并请求窗口转过去（全屏进横屏 / 退出回竖屏）。
+    /// 273 实测退出全屏点了没反应：只调 requestGeometryUpdate 不够——
+    /// 系统可能因根 VC 未刷新 supportedInterfaceOrientations 而拒绝
+    /// （errorHandler 此前没接，拒绝被静默吞掉），且 0.6s 后就把 mask
+    /// 交还默认集（含横屏），旋转还没落定系统就没理由再转回竖屏。
+    /// 这里：先通知根 VC 刷新方向集，请求被拒时重试一次；交还默认集
+    /// 改为等窗口真的回到竖屏再交还（见 releaseToDefault）。
     static func request(_ mask: UIInterfaceOrientationMask) {
         generation += 1
         self.mask = mask
+        apply(mask, retry: true)
+    }
+
+    private static func apply(_ mask: UIInterfaceOrientationMask,
+                              retry: Bool) {
         if #available(iOS 16.0, *) {
-            let scenes = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-            let scene = scenes.first { $0.activationState == .foregroundActive }
-                ?? scenes.first
-            scene?.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+            guard let scene = activeScene else { return }
+            scene.keyWindow?.rootViewController?
+                .setNeedsUpdateOfSupportedInterfaceOrientations()
+            scene.requestGeometryUpdate(
+                .iOS(interfaceOrientations: mask)) { _ in
+                // 被拒（方向集未刷新/转场中）：延一帧刷新后重试一次
+                guard retry else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                    if self.mask == mask { apply(mask, retry: false) }
+                }
+            }
         } else {
             let target: UIInterfaceOrientation =
                 mask == .landscape ? .landscapeRight : .portrait
@@ -38,8 +62,9 @@ enum OrientationLock {
         }
     }
 
-    /// 交还默认方向集（安卓退出全屏的 UNSPECIFIED）；after>0 时等旋转
-    /// 落定再交还，期间有新 request 则作废本次交还。
+    /// 交还默认方向集（安卓退出全屏的 UNSPECIFIED）；after>0 表示
+    /// 「正在请求转回竖屏」：轮询窗口方向，真的竖屏了才交还，
+    /// 最多等约 3s 兜底；期间有新 request 则作废本次交还。
     static func releaseToDefault(after delay: TimeInterval = 0) {
         generation += 1
         let token = generation
@@ -47,8 +72,21 @@ enum OrientationLock {
             mask = defaultMask
             return
         }
+        func poll(_ left: Int) {
+            guard generation == token else { return }
+            let portrait = activeScene?.interfaceOrientation.isPortrait
+                ?? (UIScreen.main.bounds.height
+                    >= UIScreen.main.bounds.width)
+            if portrait || left <= 0 {
+                mask = defaultMask
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                poll(left - 1)
+            }
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            if generation == token { mask = defaultMask }
+            poll(10)
         }
     }
 }
