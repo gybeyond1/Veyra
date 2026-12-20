@@ -228,6 +228,7 @@ final class DanmakuController: ObservableObject {
     private var episode: Episode? = nil
     private weak var player: AVPlayer? = nil
     private var timeObserver: Any? = nil
+    private var tickCount = 0
 
     /// 绑定播放器：0.5 秒节拍驱动「补拉下一段 + 播放态」。
     /// Overlay 的 onAppear/onDisappear 里成对调用 attach/detach。
@@ -242,6 +243,18 @@ final class DanmakuController: ObservableObject {
             if playing != self.isPlaying { self.isPlaying = playing }
             let pos = player.currentTime().seconds
             let dur = player.currentItem?.duration.seconds ?? 0
+            // 304 渲染心跳诊断（约 10 秒一条）：pos 与到期弹幕数，
+            // 数据到齐却到期=0 说明时间轴对不上，到期>0 画面仍无
+            // 说明绘制层问题。
+            self.tickCount += 1
+            if self.tickCount % 20 == 1 {
+                let nowMS = (pos.isFinite ? pos : 0) * 1000
+                let due = self.laidOut.filter {
+                    nowMS >= $0.timeMS && nowMS <= $0.timeMS + $0.durationMS
+                }.count
+                Diag.log("danmaku", "心跳 pos=\(Int(nowMS)) "
+                    + "playing=\(playing) laidOut=\(self.laidOut.count) 到期=\(due)")
+            }
             self.maybeFetch(positionSec: pos.isFinite ? pos : 0,
                             durationSec: dur.isFinite ? dur : 0)
         }
@@ -255,8 +268,22 @@ final class DanmakuController: ObservableObject {
         player = nil
     }
 
+    private var lastResetKey = ""
+    private var lastResetAt: Date? = nil
+
     /// 换集/开关打开时整段重置并拉第一段。私密源或无 vid 直接判无弹幕。
-    func reset(app: AppState, item: Item, episode: Episode, settings: DanmakuSettings) {
+    func reset(app: AppState, item: Item, episode: Episode,
+               settings: DanmakuSettings, force: Bool = false) {
+        // 304：同集短时重复 reset 去重（诊断第2集 1 秒内重置两次、
+        // 两次同段拉取互相作废）。开关手动打开走 force 不去重。
+        let key = item.id + "|" + episode.vid + "|" + String(episode.number)
+        if !force, key == lastResetKey, let lastResetAt,
+           Date().timeIntervalSince(lastResetAt) < 2, busy || loadedAny {
+            Diag.log("danmaku", "重复重置去重 集=\(episode.number)")
+            return
+        }
+        lastResetKey = key
+        lastResetAt = Date()
         self.app = app
         self.item = item
         self.episode = episode
@@ -454,6 +481,11 @@ final class DanmakuController: ObservableObject {
         maxDurationMS = max(DanmakuOverlayView.travelMS,
                             out.map { $0.durationMS }.max() ?? 0)
         laidOut = out
+        // 304 渲染诊断：数据到齐后排布剩多少、时间覆盖到哪，
+        // 与周期日志的 pos/到期数对照即可判定卡在排布还是绘制。
+        Diag.log("danmaku", "排布 raw=\(items.count) laidOut=\(out.count) "
+            + "车道=\(laneCount) 时间=\(Int(out.first?.timeMS ?? -1))"
+            + "-\(Int(out.last?.timeMS ?? -1))")
     }
 }
 
@@ -486,14 +518,13 @@ struct DanmakuOverlayView: View {
         Group {
             if settings.enabled {
                 GeometryReader { geo in
-                    Group {
-                        if controller.isPlaying {
-                            TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
-                                canvas(size: geo.size)
-                            }
-                        } else {
-                            canvas(size: geo.size)
-                        }
+                    // 304：恒定 TimelineView 驱动重绘，不再以 isPlaying
+                    // 为门。旧版 isPlaying 靠周期观察者翻转，观察者被
+                    // detach/未触发时 TimelineView 不存在，画布冻结在
+                    // 取数完成那一刻——诊断 items=90 到齐、画面无弹幕
+                    // 正是此形态。暂停时 currentTime 不动，画面自然静止。
+                    TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { _ in
+                        canvas(size: geo.size)
                     }
                     .onAppear {
                         lastHeight = geo.size.height
@@ -513,11 +544,15 @@ struct DanmakuOverlayView: View {
         }
         .onDisappear { controller.detach() }
         .onChange(of: episodeKey) { _ in
+            // 304：切集时重绑观察者，防 onDisappear detach 后无人重挂
+            controller.attach(player: player)
             controller.reset(app: app, item: item, episode: episode, settings: settings)
         }
         .onChange(of: settings.enabled) { on in
             if on {
-                controller.reset(app: app, item: item, episode: episode, settings: settings)
+                controller.attach(player: player)
+                controller.reset(app: app, item: item, episode: episode,
+                                 settings: settings, force: true)
             }
         }
         .onChange(of: settings.fontSize) { _ in
@@ -547,7 +582,8 @@ struct DanmakuOverlayView: View {
     private func canvas(size: CGSize) -> some View {
         let nowMS = max(0, player.currentTime().seconds) * 1000
         let items = controller.laidOut
-        let fontSize = CGFloat(settings.fontSize)
+        // 304：持久化异常值钳制，字号/透明度再小也不许画成不可见
+        let fontSize = max(12, CGFloat(settings.fontSize))
         let laneHeight = fontSize * 1.55
         var areaTop = size.height * settings.area.fractions.top
         if (settings.area == .top || settings.area == .full) && topInset > areaTop {
@@ -555,7 +591,7 @@ struct DanmakuOverlayView: View {
             areaTop = min(topInset,
                           max(areaTop, size.height * settings.area.fractions.bottom - laneHeight))
         }
-        let alpha = Double(settings.alphaPercent) / 100.0
+        let alpha = min(1, max(0.4, Double(settings.alphaPercent) / 100.0))
         return Canvas { context, canvasSize in
             // 二分定位到「刚进场」的第一条，避免每帧扫全集弹幕
             var lo = 0
