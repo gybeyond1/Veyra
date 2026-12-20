@@ -1317,7 +1317,9 @@ struct PlayerView: View {
         }
                 .navigationBarHidden(true)
         .background(TopInterceptInstaller { handleBack() })
-        .edgeSwipeBack(source: "播放") { handleBack() }
+        // 播放页系统 pop 恒关：top 拦截先关面板/续作再退页，
+        // 系统 pop 会绕过拦截且与自带机制双退
+        .edgeSwipeBack(source: "播放", systemPop: false) { handleBack() }
         .defersSystemEdges()
         .onChange(of: panel) { if $0 == nil { pokeControls() } }
         .onChange(of: controller.videoSize) { _ in

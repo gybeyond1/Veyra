@@ -814,12 +814,14 @@ struct SwipeTrack: View {
     var heights: [Int: CGFloat]? = nil   // 我的页容器高度按 q 插值（libApply）
     var defaultHeight: CGFloat = 320
     var keepAlive: Bool = false          // 全部 pane 常驻（剧场双榜保滚动位置）
+    var count: Int? = nil                // 总格数（首尾阻尼判定）
     var onBegin: (Int) -> Bool           // 目标下标 -> 是否接管（父视图建 pair）
     var onEnd: (Bool, Int) -> Void       // (提交?, 目标下标)
     var driverName: String = "track"     // window pan 驱动唯一名
     @Environment(\.swipeDriverEnabled) private var driverEnabled
     @State private var dragDest: Int? = nil
     @State private var dragDead = false
+    @State private var dragBoundary = false
 
     var body: some View {
         GeometryReader { geo in
@@ -849,7 +851,10 @@ struct SwipeTrack: View {
                             pane(right).frame(width: width, alignment: .top)
                         }
                     }
-                    .offset(x: pair == nil ? 0
+                    // pair 为空但 pos 被首尾阻尼推出界：单页橡皮筋
+                    // 位移（松手 SwipeTrack 内吸附回 current）
+                    .offset(x: pair == nil
+                            ? CGFloat(Double(current) - model.pos) * width
                             : (dir > 0 ? -CGFloat(q) * width
                                        : -CGFloat(1 - q) * width))
                 }
@@ -898,18 +903,51 @@ struct SwipeTrack: View {
         if dragDest == nil {
             guard pair == nil else { dragDead = true; return }
             let dest = current + (t.x < 0 ? 1 : -1)
-            guard onBegin(dest) else { dragDead = true; return }
-            dragDest = dest
+            // 首尾阻尼（293 规格核对补）：已在首/末格还往外滑，
+            // 不建 pair、不切页，pos 以 0.3 阻尼推出界露橡皮筋，
+            // 松手吸附回当前格，绝不越界切到不存在的页
+            if let count, dest < 0 || dest >= count {
+                dragDest = dest
+                dragBoundary = true
+            } else {
+                guard onBegin(dest) else { dragDead = true; return }
+                dragDest = dest
+            }
         }
         guard let dest = dragDest else { return }
         let raw = Double(current) - Double(t.x / max(1, width))
+        if dragBoundary, let count {
+            var pos = raw
+            if pos < 0 { pos *= 0.3 }
+            if pos > Double(count - 1) {
+                pos = Double(count - 1) + (pos - Double(count - 1)) * 0.3
+            }
+            // 反向拖回界内也只到当前格（本手势方向已定死）
+            pos = dest < current ? min(pos, Double(current))
+                                 : max(pos, Double(current))
+            model.drag(to: pos)
+            return
+        }
         model.drag(to: min(max(raw, Double(min(current, dest))),
                            Double(max(current, dest))))
+    }
+    private func settleBoundary() {
+        // 父视图 settle 守 pair 非空，边界回弹在轨道内完成：
+        // 同吸附曲线 0.2s 回当前格，指示器与页面同 pos 归位
+        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.2)) {
+            model.pos = Double(current)
+            model.bubblePos = Double(current)
+        }
     }
     private func panEnded(_ t: CGPoint, velocity: CGPoint, width: CGFloat) {
         defer { dragDead = false }
         guard let dest = dragDest else { return }
         dragDest = nil
+        if dragBoundary {
+            dragBoundary = false
+            settleBoundary()
+            return
+        }
         let predicted = t.x + velocity.x * 0.22
         let commit = model.q > 0.22
             || (dest > current ? predicted < -width * 0.6
@@ -920,6 +958,11 @@ struct SwipeTrack: View {
         dragDead = false
         guard let dest = dragDest else { return }
         dragDest = nil
+        if dragBoundary {
+            dragBoundary = false
+            settleBoundary()
+            return
+        }
         onEnd(false, dest)
     }
 }

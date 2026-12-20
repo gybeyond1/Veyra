@@ -57,6 +57,7 @@ struct LibraryView: View {
                     .padding(.top, 18).padding(.bottom, 17)
                 SwipeTrack(model: model, current: currentIndex, pair: pair,
                            panes: trackPanes, heights: trackHeights,
+                           count: tabs.count,
                            onBegin: { beginDrag(dest: $0) },
                            onEnd: { commit, dest in
                                settle(to: commit ? dest : currentIndex)

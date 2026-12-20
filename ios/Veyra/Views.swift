@@ -93,7 +93,12 @@ final class InteractivePopDelegate: NSObject, UIGestureRecognizerDelegate {
     }
     func gestureRecognizerShouldBegin(
         _ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        (nav(for: gestureRecognizer)?.viewControllers.count ?? 0) > 1
+        let deep = (nav(for: gestureRecognizer)?
+            .viewControllers.count ?? 0) > 1
+        // 系统 pop 真开始了就记时刻：自带 window pan/EdgeSwipeBack
+        // 松手走 claimBack 时据此让行，防同触摸双 pop（286 病灶）
+        if deep { EdgePopHandler.shared.noteSystemPopBegan() }
+        return deep
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith
@@ -140,10 +145,70 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
     private var lastClaimAt: Date = .distantPast
     private var lastEvent = "无"
     private weak var installedWindow: UIWindow?
+    private var systemPopBeganAt: Date? = nil
+    private var systemPopSummary = "系统pop未评估"
+    private var lastSystemPopSig = ""
+
+    func noteSystemPopBegan() {
+        systemPopBeganAt = Date()
+        note("系统interactivePop began，自带机制本触摸让行")
+    }
+
+    /// 深页启用系统双 pop（293，iOS 26 适配）：边缘
+    /// interactivePop（全版本）+ 内容区任意右滑
+    /// interactiveContentPop（iOS 26 新 API，非 27；可用性
+    /// 判断后才碰）。查实：导航栏隐藏时 iOS 26 两手势都被
+    /// UIKit 私有 delegate 在 shouldReceiveEvent 阶段判死，
+    /// 换 delegate 救不回（shouldBegin 根本不被问）；本 app
+    /// 深页全是自有标题/返回钮+navigationBarHidden(true)，
+    /// 改透明系统栏会占安全区顶移布局、冒双标题/双返回钮，
+    /// 无真机不盲改——保留隐藏栏，自带双侧边缘手势为主力
+    /// （292 自跟踪位移修后真生效，含系统没有的右缘），
+    /// 系统双手势照样启用：栏可见的栈/旧系统 delegate 复活
+    /// 时跟手 pop 生效，同触摸双退由 claimBack 系统让行门
+    /// + window pan 转场检查拦住。content pop 不换 delegate
+    /// （私有转场 delegate，换掉风险大于收益且救不回隐藏栏）。
+    /// 根页（栈深 1）两手势恒关，绝不退桌面/拖整场景；
+    /// allow=false 为播放页（top 拦截先关面板/续作，系统
+    /// pop 会绕过拦截，恒关只走自带机制）。
+    func applySystemPop(nav: UINavigationController?,
+                        allow: Bool, source: String) {
+        guard let nav else { return }
+        let depth = nav.viewControllers.count
+        let enabled = allow && depth > 1
+        let edge = nav.interactivePopGestureRecognizer
+        edge?.isEnabled = enabled
+        edge?.delegate = InteractivePopDelegate.shared
+        var contentDesc = "无(iOS<26)"
+        if #available(iOS 26.0, *) {
+            let content = nav.interactiveContentPopGestureRecognizer
+            content?.isEnabled = enabled
+            contentDesc = content == nil ? "nil"
+                : (content!.isEnabled ? "启用" : "禁用")
+        }
+        systemPopSummary = "系统pop edge="
+            + (edge == nil ? "nil" : (edge!.isEnabled ? "启用" : "禁用"))
+            + " content=" + contentDesc
+            + " 栈深=\(depth) 栏隐藏=\(nav.isNavigationBarHidden)"
+        // install/update 高频调用：状态签名变了才落 Diag，防刷爆环形日志
+        let sig = source + "|" + systemPopSummary + "|allow=\(allow)"
+        if sig != lastSystemPopSig {
+            lastSystemPopSig = sig
+            Diag.log("nav", "系统pop评估 来源=\(source) allow=\(allow) "
+                + systemPopSummary)
+        }
+    }
 
     /// 防双退门：0.4s 内只放行一次逐层退（转场本身约 0.35s，
     /// 连滑退两层不受影响的下限即此；双机制同触摸必被拦一）。
+    /// 系统 pop 已 began 的 1.5s 内自带机制一律让行（慢拖
+    /// 系统转场松手后 window pan 转场检查再兜一层）。
     func claimBack(source: String) -> Bool {
+        if let began = systemPopBeganAt,
+           Date().timeIntervalSince(began) < 1.5 {
+            note("逐层退去重 来源=\(source) failed 原因=系统pop已接管本触摸")
+            return false
+        }
         guard Date().timeIntervalSince(lastClaimAt) > 0.4 else {
             note("逐层退去重 来源=\(source) failed 原因=0.4s防双退")
             return false
@@ -191,7 +256,8 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
         return "侧滑最近=\(lastEvent) "
             + "windowPan=\(pan == nil ? "未挂" : (pan!.isEnabled ? "已挂启用" : "已挂禁用")) "
             + "播放拦截=\(interceptAction != nil ? "已注册" : "无") "
-            + "层动作=\(layers.filter { $0.vc != nil }.count)"
+            + "层动作=\(layers.filter { $0.vc != nil }.count) "
+            + systemPopSummary
     }
     private func note(_ msg: String) {
         lastEvent = msg
@@ -465,11 +531,12 @@ struct TopInterceptInstaller: UIViewControllerRepresentable {
 
 /// 层动作安装器（289）：EdgeSwipeBack 自动挂载，把本层逐层
 /// 退动作注册到 EdgePopHandler——window pan 在 sheet 遮罩区/
-/// 内容卡外起手时也能退本层；同时重钉 window pan 并关掉本层
-/// 导航栈的系统 interactivePop（不走 claimBack 防双退门，
-/// 与双机制同触摸会双 pop，恒关只留自带机制）。
+/// 内容卡外起手时也能退本层；同时重钉 window pan 并评估
+/// 本层导航栈的系统双 pop（293：深页启用、根页/播放页关，
+/// 见 EdgePopHandler.applySystemPop；286 的恒关已撤）。
 struct LayerBackInstaller: UIViewControllerRepresentable {
     var source: String
+    var systemPop: Bool = true
     var action: () -> Void
     final class VC: UIViewController {}
     func makeUIViewController(context: Context) -> VC {
@@ -484,8 +551,9 @@ struct LayerBackInstaller: UIViewControllerRepresentable {
         DispatchQueue.main.async { [weak vc] in
             guard let vc else { return }
             EdgePopHandler.shared.ensureInstalled(in: vc.view.window)
-            vc.navigationController?.interactivePopGestureRecognizer?
-                .isEnabled = false
+            EdgePopHandler.shared.applySystemPop(
+                nav: vc.navigationController,
+                allow: systemPop, source: source)
         }
     }
     static func dismantleUIViewController(_ vc: VC, coordinator: ()) {
@@ -533,13 +601,12 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
         func install() {
             guard let nav = navigationController else { return }
             EdgePopHandler.shared.ensureInstalled(in: nav.view.window)
-            // 系统 interactivePop 恒关：不走 claimBack 防双退门，
-            // 与自带双机制同触摸会双 pop 退两层/回桌面感（286
-            // 实证）；逐层退只走 window pan + EdgeSwipeBack。
-            nav.interactivePopGestureRecognizer?.isEnabled = false
-            Diag.log("nav", "enabler 栈深=\(nav.viewControllers.count) "
-                + "popEnabled=\(nav.interactivePopGestureRecognizer?.isEnabled ?? false) "
-                + EdgePopHandler.shared.diagSummary)
+            // 293：深页启用系统双 pop（edge+content），根页关；
+            // 286 恒关已撤，双退靠 claimBack 系统让行门拦。
+            // 隐藏栏下 iOS 26 系统手势仍被私有 delegate 判死，
+            // 自带双侧手势为主力，Diag 记录两 recognizer 状态。
+            EdgePopHandler.shared.applySystemPop(
+                nav: nav, allow: true, source: "enabler")
         }
     }
     func makeUIViewController(context: Context) -> EnablerVC {
@@ -566,10 +633,13 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
 /// 共用 claimBack 防双退，同触摸只退一层。
 struct EdgeSwipeBack: ViewModifier {
     var source: String = "sheet"
+    var systemPop: Bool = true
     var action: () -> Void
     func body(content: Content) -> some View {
         content
-            .background(LayerBackInstaller(source: source, action: action))
+            .background(LayerBackInstaller(source: source,
+                                           systemPop: systemPop,
+                                           action: action))
             .simultaneousGesture(
                 DragGesture(minimumDistance: 8, coordinateSpace: .global)
                     .onEnded { v in
@@ -608,8 +678,10 @@ struct EdgeSwipeBack: ViewModifier {
 }
 extension View {
     func edgeSwipeBack(source: String = "sheet",
+                       systemPop: Bool = true,
                        _ action: @escaping () -> Void) -> some View {
-        modifier(EdgeSwipeBack(source: source, action: action))
+        modifier(EdgeSwipeBack(source: source, systemPop: systemPop,
+                               action: action))
     }
 }
 
@@ -3051,6 +3123,7 @@ struct TheaterView: View {
                                    1: AnyView(wallPane(1, height: trackH))],
                            heights: [0: trackH, 1: trackH],
                            defaultHeight: trackH, keepAlive: true,
+                           count: 2,
                            onBegin: { beginRankDrag($0) },
                            onEnd: { commit, dest in
                                settleRank(commit ? dest : rank)
