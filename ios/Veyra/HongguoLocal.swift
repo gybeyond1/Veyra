@@ -4188,4 +4188,156 @@ extension HongguoLocal {
     }
 }
 
+
+extension HongguoLocal {
+    // MARK: 弹幕/评论本地直连（照安卓 HongguoApi.danmaku/comments+
+    // readComments 原样，不走后端；此前 iOS 自原生首发就走后端
+    // /api/web/hongguo/*，关后端即加载不出）
+    private static func readComments(episodeId: String,
+                                     payload: [String: Any],
+                                     source: Int,
+                                     channel: Int) async -> [String: Any]? {
+        guard let device = await identity(),
+              let bodyData = try? JSONSerialization.data(withJSONObject: payload)
+        else { return nil }
+        let body = [UInt8](bodyData)
+        var values = HongguoV5.device
+        for key in ["version_code", "manifest_version_code",
+                    "update_version_code", "pv_player"] {
+            HongguoV5.setParam(&values, key, "74332")
+        }
+        HongguoV5.setParam(&values, "version_name", "7.4.3.32")
+        HongguoV5.setParam(&values, "iid", device.iid)
+        HongguoV5.setParam(&values, "device_id", device.deviceId)
+        // signComments=真机布局 signPlayback（layoutVeyra）
+        guard let signed = HongguoV5.signPlayback(
+            base: "https://api5-normal-sinfonlineb.fqnovel.com"
+                + "/novel/commentapi/comment/list/\(episodeId)/v1/",
+            values: values, body: body, nowMs: nowMs(),
+            layout: HongguoV5.layoutVeyra) else { return nil }
+        var headers: [(String, String)] = [
+            ("User-Agent", "com.phoenix.read/74332 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)"),
+            ("Accept", "application/json"),
+            ("Content-Type", "application/json; charset=utf-8"),
+            ("Comment-Source", String(source)),
+            ("Server-Channel", String(channel)),
+            ("x-ss-stub", hgHexText(hgMD5(body)).uppercased())]
+        headers.append(contentsOf: signed.headers)
+        let text = await httpText(url: signed.url, method: "POST",
+                                  headers: headers, body: bodyData,
+                                  timeout: 15)
+        guard let json = parseJSON(text),
+              (json["code"] as? NSNumber)?.intValue == 0 else {
+            Diag.log("comment", "本地评论/弹幕无数据 \(lastHTTP) \(diagCode(text))")
+            return nil
+        }
+        return json
+    }
+
+    private static func commentRows(_ root: [String: Any])
+        -> (data: [String: Any], rows: [[String: Any]]) {
+        let data = root["data"] as? [String: Any] ?? [:]
+        let rows = (data["data_list"] as? [[String: Any]]) ?? []
+        return (data, rows)
+    }
+
+    static func danmaku(seriesId: String, episodeId: String,
+                        startMS: Int, durationMS: Int) async -> [String: Any]? {
+        let start = max(0, startMS)
+        let duration = durationMS <= start ? start + 60_000 : durationMS
+        let payload: [String: Any] = [
+            "comment_source": 601, "server_channel": 1000,
+            "group_id": episodeId, "group_type": 30,
+            "comment_type": 20, "sort": 1, "count": 90, "cursor": "",
+            "aid": 8662, "compliance_status": 0,
+            "business_param": ["book_id": seriesId,
+                               "start_offset_time": start,
+                               "playlet_item_duration": duration,
+                               "need_danmaku_guide_type": [1, 3, 4, 2]]]
+        guard let root = await readComments(episodeId: episodeId,
+                                            payload: payload,
+                                            source: 601, channel: 1000)
+        else { return nil }
+        let (data, rows) = commentRows(root)
+        let extra = data["extra"] as? [String: Any]
+        var next = (extra?["next_query_danmaku_list_time"] as? NSNumber)?
+            .intValue ?? duration
+        if next <= start { next = duration }
+        let end = min(next, duration)
+        var items: [[String: Any]] = []
+        var seen = Set<String>()
+        for wrapper in rows.prefix(300) {
+            guard let comment = wrapper["comment"] as? [String: Any],
+                  let common = comment["common"] as? [String: Any],
+                  let expand = comment["expand"] as? [String: Any],
+                  (common["status"] as? NSNumber)?.intValue == 1
+            else { continue }
+            let time = (expand["offset_time"] as? NSNumber)?.intValue ?? -1
+            if time < start || time >= end { continue }
+            let content = common["content"] as? [String: Any]
+            let text = ((content?["text"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let id = idString(comment["comment_id"])
+            if text.isEmpty || id.isEmpty || seen.contains(id) { continue }
+            seen.insert(id)
+            items.append(["id": id, "text": text, "timeMS": time])
+            if items.count >= 90 { break }
+        }
+        return ["items": items, "nextMS": end, "durationMS": duration]
+    }
+
+    static func comments(seriesId: String, episodeId: String,
+                         cursor: String) async -> [String: Any]? {
+        let payload: [String: Any] = [
+            "comment_source": 4, "server_channel": 18,
+            "group_id": episodeId, "group_type": 30,
+            "comment_type": 4, "sort": 1, "need_count": true,
+            "count": 20, "cursor": cursor, "aid": 8662,
+            "compliance_status": 0,
+            "business_param": ["book_id": seriesId, "req_type": 0]]
+        guard let root = await readComments(episodeId: episodeId,
+                                            payload: payload,
+                                            source: 4, channel: 18)
+        else { return nil }
+        let (data, rows) = commentRows(root)
+        let info = data["common_list_info"] as? [String: Any]
+        var items: [[String: Any]] = []
+        var seen = Set<String>()
+        for wrapper in rows.prefix(100) {
+            guard let comment = wrapper["comment"] as? [String: Any],
+                  let common = comment["common"] as? [String: Any],
+                  (common["status"] as? NSNumber)?.intValue == 1
+            else { continue }
+            let content = common["content"] as? [String: Any]
+            let text = ((content?["text"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let id = idString(comment["comment_id"])
+            if text.isEmpty || id.isEmpty || seen.contains(id) { continue }
+            seen.insert(id)
+            let user = common["user_info"] as? [String: Any]
+            let base = user?["base_info"] as? [String: Any]
+            var avatar = (base?["user_avatar"] as? String) ?? ""
+            if !avatar.hasPrefix("https://") { avatar = "" }
+            let stats = comment["statistics"] as? [String: Any]
+            let likes = (stats?["digg_count"] as? NSNumber)?.intValue
+                ?? (stats?["like_count"] as? NSNumber)?.intValue
+                ?? max(0, (common["digg_count"] as? NSNumber)?.intValue ?? 0)
+            items.append([
+                "id": id,
+                "author": (base?["user_name"] as? String) ?? "",
+                "avatar": avatar,
+                "content": String(text.prefix(2000)),
+                "created": (common["create_timestamp"] as? NSNumber)?
+                    .intValue ?? 0,
+                "likes": likes])
+        }
+        let next = (info?["cursor"] as? String) ?? ""
+        let more = ((info?["has_more"] as? NSNumber)?.boolValue ?? false)
+            && !next.isEmpty && next != cursor
+        return ["items": items, "nextCursor": more ? next : "",
+                "hasMore": more,
+                "total": (info?["total"] as? NSNumber)?.intValue ?? 0]
+    }
+}
+
 #endif

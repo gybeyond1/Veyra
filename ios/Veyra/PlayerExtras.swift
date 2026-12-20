@@ -306,12 +306,11 @@ final class DanmakuController: ObservableObject {
         guard let app, let item, let episode, !busy else { return }
         busy = true
         let myToken = token
-        let series = item.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? item.id
-        let ep = episode.vid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? episode.vid
-        let path = "/api/web/hongguo/danmaku?series=\(series)&episode=\(ep)"
-            + "&start=\(Int(startMS))&duration=\(Int(durationMS))"
         Task {
-            let result = try? await app.request(path, auth: false, timeout: 20)
+            // 本地直连弹幕（照安卓），不走后端
+            let result = await HongguoLocal.danmaku(
+                seriesId: item.id, episodeId: episode.vid,
+                startMS: Int(startMS), durationMS: Int(durationMS))
             guard myToken == token else { return }
             busy = false
             guard let result else {
@@ -787,16 +786,15 @@ struct CommentDrawerView: View {
         loading = true
         failed = false
         let requestCursor = cursor
-        let series = item.id.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? item.id
-        let ep = episode.vid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? episode.vid
-        var path = "/api/web/hongguo/comments?series=\(series)&episode=\(ep)"
-        if !requestCursor.isEmpty {
-            let c = requestCursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? requestCursor
-            path += "&cursor=\(c)"
-        }
         Task {
             do {
-                let d = try await app.request(path, auth: false, timeout: 20)
+                // 本地直连评论（照安卓），不走后端
+                guard let d = await HongguoLocal.comments(
+                    seriesId: item.id, episodeId: episode.vid,
+                    cursor: requestCursor) else {
+                    throw NSError(domain: "veyra", code: -1, userInfo: [
+                        NSLocalizedDescriptionKey: "评论加载失败"])
+                }
                 let page = d.arr("items").map(EpisodeComment.init)
                     .filter { !$0.id.isEmpty && !$0.content.isEmpty }
                 let known = Set(comments.map { $0.id })
@@ -1032,9 +1030,6 @@ struct AirPlayRoutePickerView: UIViewRepresentable {
 struct PlayerLayerView: UIViewRepresentable {
     let player: AVPlayer
     var gravity: AVLayerVideoGravity = .resizeAspectFill
-    /// false=画面外区域透明，露出下层背景（刷剧横屏动态模糊）；
-    /// 默认 true 黑底（播放页/片头原样）。
-    var opaqueBackground: Bool = true
     /// layer 就绪回调（画中画控制器绑 layer 用），刷剧等不需要时不传。
     var onLayer: ((AVPlayerLayer) -> Void)? = nil
 
@@ -1045,7 +1040,7 @@ struct PlayerLayerView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> LayerView {
         let view = LayerView()
-        applyBackground(view)
+        view.backgroundColor = .black
         view.playerLayer.player = player
         view.playerLayer.videoGravity = gravity
         if let onLayer {
@@ -1057,27 +1052,7 @@ struct PlayerLayerView: UIViewRepresentable {
     func updateUIView(_ view: LayerView, context: Context) {
         if view.playerLayer.player !== player { view.playerLayer.player = player }
         view.playerLayer.videoGravity = gravity
-        applyBackground(view)
     }
-
-    private func applyBackground(_ view: LayerView) {
-        view.backgroundColor = opaqueBackground ? .black : .clear
-        view.playerLayer.backgroundColor = opaqueBackground
-            ? UIColor.black.cgColor : UIColor.clear.cgColor
-    }
-}
-
-/// 系统毛玻璃层：模糊其下层内容（刷剧横屏时下层是同 player 的铺满
-/// 画面，随视频实时变色=动态模糊背景，安卓图二观感）。
-struct BackdropBlurView: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIVisualEffectView {
-        let view = UIVisualEffectView(
-            effect: UIBlurEffect(style: .systemThinMaterialDark))
-        view.isUserInteractionEnabled = false
-        return view
-    }
-
-    func updateUIView(_ view: UIVisualEffectView, context: Context) {}
 }
 
 /// 刷剧模式：竖屏全屏、上下滑换剧、自动播第 1 集（安卓 BingeActivity）。
@@ -1117,9 +1092,6 @@ struct BingeView: View {
     @State private var animating = false
     @State private var gravity: AVLayerVideoGravity = .resizeAspectFill
     @State private var videoLandscape = false
-    /// 本部视频尺寸是否已定版：定版前主画面隐藏只露海报，首帧即
-    /// 正确比例（竖屏铺满/横屏完整+动态模糊），不再播几秒才跳变。
-    @State private var videoSizeKnown = false
     @State private var lastDragAt: Date? = nil
     @State private var lastDragY: CGFloat = 0
     @State private var dragVelocity: CGFloat = 0
@@ -1246,25 +1218,8 @@ struct BingeView: View {
                     .ignoresSafeArea()
             }
             if isCurrent {
-                if videoLandscape {
-                    // 横屏动态模糊背景：同一 player 第二层铺满裁切，
-                    // 上盖系统毛玻璃实时模糊压暗（随画面变色，安卓
-                    // 图二观感）；海报模糊垫在更下层兜首帧前。
-                    PlayerLayerView(player: playerBox.player,
-                                    gravity: .resizeAspectFill,
-                                    opaqueBackground: false)
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                    BackdropBlurView()
-                        .ignoresSafeArea()
-                        .allowsHitTesting(false)
-                }
-                // 主画面层背景透明：横屏 FIT 上下边露动态模糊不露黑边；
-                // 尺寸定版前整层隐藏只露海报，首帧比例即定版不跳变。
-                PlayerLayerView(player: playerBox.player, gravity: gravity,
-                                opaqueBackground: false)
+                PlayerLayerView(player: playerBox.player, gravity: gravity)
                     .ignoresSafeArea()
-                    .opacity(videoSizeKnown ? 1 : 0)
                 infoCard(item: item)
             }
             // 邻页只有海报（安卓 neighbor），信息卡滑定后才随当前页出现
@@ -1518,14 +1473,6 @@ struct BingeView: View {
         playerBox.onEnded = {
             Task { @MainActor in self.episodeEnded() }
         }
-        // 尺寸在起播前/首帧前到达（presentationSize KVO + track 探
-        // 尺寸），当场定版式；不再等 5 秒进度节拍才纠正比例。
-        playerBox.onVideoSize = { size in
-            Task { @MainActor in self.applyVideoSize(size) }
-        }
-        playerBox.onVideoSizeUnknown = {
-            Task { @MainActor in self.videoSizeKnown = true }
-        }
         if !initialItems.isEmpty {
             pool = dedupe(initialItems)
         } else {
@@ -1680,11 +1627,6 @@ struct BingeView: View {
         guard let item = current else { return }
         loadToken += 1
         let token = loadToken
-        // 新一部先撤下旧画面定版：只露本部海报，尺寸到达再按
-        // 横竖定版式放行首帧（旧版沿用上一部 gravity 播几秒才纠正）。
-        videoSizeKnown = false
-        videoLandscape = false
-        gravity = .resizeAspectFill
         detail = detailCache[item.id]
         bookmarked = app.isBookmarked(item.id)
         message = nil // 加载中只露海报+简介「正在加载…」，不弹取流提示
@@ -1731,26 +1673,14 @@ struct BingeView: View {
         }
     }
 
-    /// 尺寸定版：竖屏（含方形）铺满裁切、横屏完整显示+动态模糊
-    /// 背景。起播前由 onVideoSize 调用，5 秒节拍只作兜底复核。
-    private func applyVideoSize(_ size: CGSize) {
-        guard size.width > 0, size.height > 0 else { return }
-        let landscape = size.width > size.height
-        let next: AVLayerVideoGravity = landscape
-            ? .resizeAspect : .resizeAspectFill
-        if next != gravity { gravity = next }
-        if landscape != videoLandscape { videoLandscape = landscape }
-        if !videoSizeKnown {
-            videoSizeKnown = true
-            Diag.log("feed", "刷剧视频尺寸 \(Int(size.width))x"
-                + "\(Int(size.height)) 横屏=\(landscape)")
-        }
-    }
-
     private func updateGravity() {
-        guard let size = playerBox.player.currentItem?.presentationSize
-        else { return }
-        applyVideoSize(size)
+        guard let size = playerBox.player.currentItem?.presentationSize,
+              size.width > 0, size.height > 0 else { return }
+        let next: AVLayerVideoGravity = size.height >= size.width
+            ? .resizeAspectFill : .resizeAspect
+        if next != gravity { gravity = next }
+        let landscape = size.width > size.height
+        if landscape != videoLandscape { videoLandscape = landscape }
     }
 
     private func episodeEnded() {
@@ -1814,10 +1744,6 @@ final class BingePlayerBox: ObservableObject {
     let player = AVPlayer()
     var onTick: ((Double, Double) -> Void)? = nil
     var onEnded: (() -> Void)? = nil
-    /// 视频尺寸到达（起播前/首帧前）：上层据此定版式再放行首帧。
-    var onVideoSize: ((CGSize) -> Void)? = nil
-    /// 就绪后尺寸仍迟迟不来：上层按默认竖屏填充放行，不藏死画面。
-    var onVideoSizeUnknown: (() -> Void)? = nil
     private var timeObserver: Any? = nil
     private var endObserver: NSObjectProtocol? = nil
 
@@ -1846,7 +1772,6 @@ final class BingePlayerBox: ObservableObject {
     }
 
     private var statusObservation: NSKeyValueObservation? = nil
-    private var presentationObservation: NSKeyValueObservation? = nil
     private var playGeneration = 0
 
     func play(url: URL, resumeSec: Double) {
@@ -1855,38 +1780,8 @@ final class BingePlayerBox: ObservableObject {
         // 与主播放器同口径：等 readyToPlay 再 seek+play()，就绪前不起播，
         // 避免缓冲期时钟空走、画面后到与进度错位；绝不直接设 rate。
         player.automaticallyWaitsToMinimizeStalling = true
-        let asset = HongguoStreamLoader.makeAsset(url: url)
-        let item = AVPlayerItem(asset: asset)
+        let item = AVPlayerItem(asset: HongguoStreamLoader.makeAsset(url: url))
         player.replaceCurrentItem(with: item)
-        // 尺寸双路探：presentationSize KVO（track 解析完即报，远早于
-        // 首帧）+ track naturalSize 异步探（主播放器同口径）。任一先到
-        // 先定版式，首帧即正确比例；旧版只在 5 秒进度节拍里读尺寸，
-        // 所以每部开头几秒比例都是上一部的/默认的，之后才跳变。
-        presentationObservation?.invalidate()
-        presentationObservation = item.observe(
-            \.presentationSize, options: [.initial, .new]
-        ) { [weak self] item, _ in
-            let size = item.presentationSize
-            guard size.width > 0, size.height > 0 else { return }
-            Task { @MainActor in
-                guard let self, generation == self.playGeneration
-                else { return }
-                self.onVideoSize?(size)
-            }
-        }
-        Task { @MainActor [weak self] in
-            guard let track = try? await asset
-                    .loadTracks(withMediaType: .video).first,
-                  let natural = try? await track.load(.naturalSize),
-                  let transform = try? await track.load(.preferredTransform),
-                  let self, generation == self.playGeneration
-            else { return }
-            let rect = CGRect(origin: .zero, size: natural)
-                .applying(transform)
-            let size = CGSize(width: abs(rect.width),
-                              height: abs(rect.height))
-            if size.width > 0, size.height > 0 { self.onVideoSize?(size) }
-        }
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
         }
@@ -1900,23 +1795,6 @@ final class BingePlayerBox: ObservableObject {
             Task { @MainActor in
                 guard let self, generation == self.playGeneration,
                       item.status == .readyToPlay else { return }
-                // 起播前最后定版一次；尺寸仍为零则 1.5 秒后放行
-                // （默认竖屏填充），KVO 之后到达仍会纠正。
-                let size = item.presentationSize
-                if size.width > 0, size.height > 0 {
-                    self.onVideoSize?(size)
-                } else {
-                    DispatchQueue.main.asyncAfter(
-                        deadline: .now() + 1.5
-                    ) { [weak self] in
-                        guard let self,
-                              generation == self.playGeneration,
-                              (self.player.currentItem?
-                                .presentationSize.width ?? 0) <= 0
-                        else { return }
-                        self.onVideoSizeUnknown?()
-                    }
-                }
                 if resumeSec > 3 {
                     self.player.seek(
                         to: CMTime(seconds: resumeSec, preferredTimescale: 600),
