@@ -1517,6 +1517,7 @@ html[data-mode=private] .detail-producer-card{display:none}
 /* 演员区常驻占位：数据异步到达前后高度保持一致，避免下方「选集」被顶上顶下。
    不用 hidden 属性（全局 [hidden]{display:none!important} 会让它塌成 0 高）。 */
 .detail-cast-section{margin:22px 0 12px;min-height:132px}
+.detail-cast-section[hidden]{display:none}
 /* 私密模式根本没有演员数据：整节不渲染+强制隐藏，连「演员」标题和 132px 占位都不留 */
 html[data-mode=private] .detail-cast-section{display:none}
 /* 小标题严格复用「简介/选集」同款：19px、默认 h2 字重、#f5f1ea + 黑色阴影 */

@@ -59,7 +59,7 @@ struct DetailView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     head
                     descriptionSection
-                    if app.source == "hongguo" { castSection }
+                    if app.source == "hongguo" && !actors.isEmpty { castSection }
                     buttonRow
                     episodesSection
                     if !related.isEmpty {

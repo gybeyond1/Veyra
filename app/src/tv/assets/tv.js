@@ -3487,7 +3487,9 @@ function paintDetailCast() {
   if (!block) return;
   var strip = block.querySelector('[data-cast-strip]');
   var ct = state.detailCast.contentType;
-  strip.innerHTML = state.detailCast.actors.map(function (a, i) {
+  /* 无演员（只有出品方）整段隐藏不占位，下方内容顶上来；出品方按钮仍在标题区补画 */
+  var hasActors = state.detailCast.actors.some(function (a) { return a.duty !== '出品方'; });
+  strip.innerHTML = !hasActors ? '' : state.detailCast.actors.map(function (a, i) {
     /* 副标题按数据本身判断：漫剧带 duty（出品方/主演/配角），真人剧带 role（饰演角色），
        不靠 contentType、也不回落成名字（否则「姚慧下面又写姚慧」）。 */
     var duty = a.duty || '';
@@ -3499,7 +3501,7 @@ function paintDetailCast() {
       + '<span class="cc-role' + (duty ? ' duty' : '') + '">' + esc(sub) + '</span>'
       + '</button>';
   }).join('');
-  block.hidden = false;
+  block.hidden = !hasActors;
   var cards = strip.querySelectorAll('[data-cast-i]');
   for (var i = 0; i < cards.length; i++) {
     loadCastAvatar(cards[i].querySelector('img'));

@@ -3624,7 +3624,7 @@ function renderDetail() {
     <div class="detail-producer-card" data-producer-card-slot></div></div></div>
     <div class="detail-ep-head detail-desc-head"><h2>简介</h2></div>
     <div class="detail-desc-wrap"><p class="detail-description">${esc(indentDescription(data.description || ''))}</p></div>
-    ${privateMode() ? '' : '<section class="detail-cast-section" id="detail-cast"><h2>演员</h2><div class="detail-cast-strip"></div></section>'}
+    ${privateMode() ? '' : '<section class="detail-cast-section" id="detail-cast" hidden><h2>演员</h2><div class="detail-cast-strip"></div></section>'}
     <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
     ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes" ${emptyEp ? 'hidden' : ''}>${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
   hydrateImages();
@@ -3663,8 +3663,16 @@ function loadDetailCast(data) {
   strip.innerHTML = '';
   const token = ++castToken;
   api('cast', { id: data.id }).then(res => {
-    if (token !== castToken || !res || !asArray(res.actors).length) return;
-    const val = { actors: res.actors, contentType: Number(res.contentType) || 0 };
+    if (token !== castToken) return;
+    /* 无演员（含只有出品方）：整段删掉不占位，下方按钮直接顶上来；空结果也缓存，
+       重渲染不再闪出空演员区。出品方卡在标题区照常画。 */
+    const val = { actors: asArray(res && res.actors), contentType: Number(res && res.contentType) || 0 };
+    if (!val.actors.some(a => a.duty !== '出品方')) {
+      castCache.set(String(data.id), val);
+      if (sec.isConnected) sec.hidden = true;
+      paintProducerCard(data.id);
+      return;
+    }
     castCache.set(String(data.id), val);
     renderDetailCast(sec, val.actors, val.contentType);
     paintProducerCard(data.id);
@@ -3683,6 +3691,8 @@ function renderDetailCast(sec, actors, contentType) {
      漫剧的「出品方」组、真人剧从 celebrity/list 补的那条，都从这行剔除，避免同一部剧里
      出品方出现两次。剔除后用新下标数组渲染，data-i 直接对应 castList，点击映射不会错位。 */
   const castList = actors.filter(a => a.duty !== '出品方');
+  if (!castList.length) { sec.hidden = true; strip.innerHTML = ''; return; }
+  sec.hidden = false;
   strip.innerHTML = castList.map((a, i) => {
     /* 副标题按数据本身判断，不信 contentType：
        漫剧演员带 duty（主演/配角），真人剧带 role（饰演角色）。
