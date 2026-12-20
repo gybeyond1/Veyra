@@ -420,6 +420,17 @@ struct DetailView: View {
             bookmarked = app.isBookmarked(item.id)
             // 私密模式无相关作品接口，整块不渲染（安卓 scheduleDetailExtras）
             if let detail, app.source == "hongguo" {
+                // 详情打开即预取起播集取流+首候选 prepare（续播集/
+                // 首集，与播放按钮同口径；安卓 standby 同义），点播放
+                // 不再现等取流+探针+验可播整段。
+                let startEp = resumePlan.map {
+                    min($0.episode, detail.episodes.count)
+                } ?? 1
+                if let ep = detail.episodes.first(
+                    where: { $0.number == startEp }) {
+                    app.prefetchStream(item: detail.item, episode: ep,
+                                       album: detail.album)
+                }
                 related = await app.related(detail.item)
             }
         } catch let e {
@@ -748,6 +759,9 @@ final class PlayerController: ObservableObject {
     /// 候选地址队列：item failed 自动换下一候选（换档/备线/后端），
     /// 不再单候选黑屏终局。
     private var fallbackURLs: [URL] = []
+    /// 懒回退：urls 耗尽仍失败时才备其余候选（首候选起播不陪跑
+    /// 后面候选的 prepare，277 起播慢主因之一）。
+    private var fallbackLoader: (@MainActor () async -> [URL])? = nil
     private var fallbackResumeSec: Double = 0
     /// 本集是否已真正出画播放过；之前进度条钉在续播点，不许时钟先跑。
     private var hasStartedPlayback = false
@@ -765,9 +779,11 @@ final class PlayerController: ObservableObject {
         play(urls: [url], resumeSec: resumeSec)
     }
 
-    func play(urls: [URL], resumeSec: Double) {
+    func play(urls: [URL], resumeSec: Double,
+              more: (@MainActor () async -> [URL])? = nil) {
         guard let url = urls.first else { return }
         fallbackURLs = Array(urls.dropFirst())
+        fallbackLoader = more
         fallbackResumeSec = resumeSec
         playGeneration += 1
         let generation = playGeneration
@@ -828,7 +844,28 @@ final class PlayerController: ObservableObject {
                         // 换下一候选重播（HEVC 被拒换 h264/备线/后端）。
                         let next = self.fallbackURLs
                         let resume = self.fallbackResumeSec
-                        self.play(urls: next, resumeSec: resume)
+                        self.play(urls: next, resumeSec: resume,
+                                  more: self.fallbackLoader)
+                        return
+                    }
+                    if let more = self.fallbackLoader {
+                        // 懒回退：首候选真失败才备其余候选/后端。
+                        self.fallbackLoader = nil
+                        let resume = self.fallbackResumeSec
+                        self.loading = true
+                        Task { @MainActor in
+                            let urls = await more()
+                            guard generation == self.playGeneration,
+                                  self.wantsPlay else { return }
+                            if urls.isEmpty {
+                                self.loading = false
+                                self.playing = false
+                                self.wantsPlay = false
+                                self.error = "播放失败：\(item.error?.localizedDescription ?? "取流失败")"
+                            } else {
+                                self.play(urls: urls, resumeSec: resume)
+                            }
+                        }
                         return
                     }
                     self.loading = false
@@ -947,6 +984,8 @@ final class PlayerController: ObservableObject {
     func stop() {
         playGeneration += 1
         wantsPlay = false
+        fallbackURLs = []
+        fallbackLoader = nil
         if hasStartedPlayback { onTick?(positionSec, durationSec) }
         player.pause()
         statusObservation?.invalidate()
@@ -1865,9 +1904,16 @@ struct PlayerView: View {
         controller.loading = true
         controller.error = nil
         do {
-            let urls = try await app.streamURLs(item: item, episode: ep,
+            let plan = try await app.streamPlan(item: item, episode: ep,
                                                 album: album)
-            controller.play(urls: urls, resumeSec: resume)
+            controller.play(urls: plan.urls, resumeSec: resume,
+                            more: plan.more)
+            // 预取下一集（安卓 standby）：切集/自动下一集直接消费
+            // 缓存计划，不再现等取流+prepare。
+            if let next = episodes.first(
+                where: { $0.number == number + 1 }) {
+                app.prefetchStream(item: item, episode: next, album: album)
+            }
         } catch {
             controller.loading = false
             controller.error = "播放失败：\(error.localizedDescription)"

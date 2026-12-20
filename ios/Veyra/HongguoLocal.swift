@@ -252,6 +252,12 @@ enum HGAES {
     private static func xtime(_ x: UInt8) -> UInt8 {
         (x << 1) ^ ((x & 0x80) != 0 ? 0x1b : 0)
     }
+    // MixColumns 只用 ×2/×3：预计算查表，替代每字节 gfMul 逐位循环
+    // （纯 Swift AES 是边下边解的 CPU 大头，1MB=65536 块）。
+    private static let mul2: HGBytes = (0...255).map { xtime(UInt8($0)) }
+    private static let mul3: HGBytes = (0...255).map {
+        xtime(UInt8($0)) ^ UInt8($0)
+    }
     private static func gfMul(_ a: UInt8, _ b: UInt8) -> UInt8 {
         var a = a, b = b, r: UInt8 = 0
         while b != 0 {
@@ -280,25 +286,36 @@ enum HGAES {
     static func encryptBlock(key: HGBytes, _ block: HGBytes) -> HGBytes {
         encryptBlock(rks: expandKey(key), block)
     }
+    /// ShiftRows 原地置换（new=[0,5,10,15,4,9,14,3,8,13,2,7,12,1,6,11]，
+    /// 0/4/8/12 不动）：旧实现每轮分配新数组，10 轮×65536 块/MB。
+    private static func shiftRows(_ s: inout HGBytes) {
+        let t1 = s[5], t2 = s[10], t3 = s[15]
+        let t5 = s[9], t6 = s[14], t7 = s[3]
+        let t9 = s[13], t10 = s[2], t11 = s[7]
+        let t13 = s[1], t14 = s[6], t15 = s[11]
+        s[1] = t1; s[2] = t2; s[3] = t3
+        s[5] = t5; s[6] = t6; s[7] = t7
+        s[9] = t9; s[10] = t10; s[11] = t11
+        s[13] = t13; s[14] = t14; s[15] = t15
+    }
     private static func encryptBlock(rks: [HGBytes], _ block: HGBytes) -> HGBytes {
         var s = block
         addRoundKey(&s, rks[0])
         for round in 1..<10 {
             for i in 0..<16 { s[i] = sbox[Int(s[i])] }
-            s = [s[0], s[5], s[10], s[15], s[4], s[9], s[14], s[3],
-                 s[8], s[13], s[2], s[7], s[12], s[1], s[6], s[11]]
+            shiftRows(&s)
             for c in 0..<4 {
-                let a = Array(s[(c * 4)..<(c * 4 + 4)])
-                s[c * 4] = gfMul(a[0], 2) ^ gfMul(a[1], 3) ^ a[2] ^ a[3]
-                s[c * 4 + 1] = a[0] ^ gfMul(a[1], 2) ^ gfMul(a[2], 3) ^ a[3]
-                s[c * 4 + 2] = a[0] ^ a[1] ^ gfMul(a[2], 2) ^ gfMul(a[3], 3)
-                s[c * 4 + 3] = gfMul(a[0], 3) ^ a[1] ^ a[2] ^ gfMul(a[3], 2)
+                let a0 = s[c * 4], a1 = s[c * 4 + 1]
+                let a2 = s[c * 4 + 2], a3 = s[c * 4 + 3]
+                s[c * 4] = mul2[Int(a0)] ^ mul3[Int(a1)] ^ a2 ^ a3
+                s[c * 4 + 1] = a0 ^ mul2[Int(a1)] ^ mul3[Int(a2)] ^ a3
+                s[c * 4 + 2] = a0 ^ a1 ^ mul2[Int(a2)] ^ mul3[Int(a3)]
+                s[c * 4 + 3] = mul3[Int(a0)] ^ a1 ^ a2 ^ mul2[Int(a3)]
             }
             addRoundKey(&s, rks[round])
         }
         for i in 0..<16 { s[i] = sbox[Int(s[i])] }
-        s = [s[0], s[5], s[10], s[15], s[4], s[9], s[14], s[3],
-             s[8], s[13], s[2], s[7], s[12], s[1], s[6], s[11]]
+        shiftRows(&s)
         addRoundKey(&s, rks[10])
         return s
     }
@@ -1907,12 +1924,17 @@ extension HongguoLocal {
     /// 500ms）、三层（主接口→video_tab→b 域）、全空 6 秒冷却、
     /// 连续三轮全空才丢身份。绝不全空当场换新设备连打——刚注册就
     /// 取址的新设备判得极严，越换越坏（安卓注释原话）。
+    /// speculative=详情页/下一集预取的投机取流：冷却中直接跳过不打
+    /// 上游，全空也不写 lastAllEmptyAt/consecutiveEmpty——预取失败
+    /// 绝不能毒化紧接着的真播放（6 秒冷却把真取流挡在门外、或攒满
+    /// 三轮把身份丢掉），注册克制策略只由真播放驱动。
     static func playCandidates(vid: String, album: Bool,
-                               quality: String) async -> [HGStream] {
+                               quality: String,
+                               speculative: Bool = false) async -> [HGStream] {
         guard isNumericId(vid) else { return [] }
         let now = Date().timeIntervalSince1970 * 1000
         if lastAllEmptyAt > 0, now - lastAllEmptyAt < 6000 {
-            lastMode = "上游刚连续返回空片源，冷却中"
+            if !speculative { lastMode = "上游刚连续返回空片源，冷却中" }
             return []
         }
         guard let device = await identity() else {
@@ -1954,13 +1976,15 @@ extension HongguoLocal {
                 try? await Task.sleep(nanoseconds: 500_000_000)
             }
         }
-        lastAllEmptyAt = Date().timeIntervalSince1970 * 1000
-        consecutiveEmpty += 1
-        if consecutiveEmpty >= 3 {
-            dropIdentity()
-            consecutiveEmpty = 0
+        if !speculative {
+            lastAllEmptyAt = Date().timeIntervalSince1970 * 1000
+            consecutiveEmpty += 1
+            if consecutiveEmpty >= 3 {
+                dropIdentity()
+                consecutiveEmpty = 0
+            }
+            lastMode = "本地取流三层均为空片源"
         }
-        lastMode = "本地取流三层均为空片源"
         return []
     }
 
@@ -2335,6 +2359,294 @@ extension HongguoLocal {
     }
 }
 
+// MARK: 演员表 / 参演作品（安卓 HongguoCaster 本地链照抄，关后端也能出）
+// 此前 iOS cast/castWorks 只走后端，关后端演员/出品方整块空白（Gy 277
+// 实测）。协议与安卓 HongguoCaster + 后端 getCast/getActorWorks 同源：
+// 固定 HongguoV5.device 身份（绝不用落盘 identity()——实测落盘身份请求
+// video_detail 拿不到 celebrities，真人剧会掉进漫剧兜底把角色名错显示
+// 成主演/配角；也不 dropIdentity），73532 档位，域名序 a→c→b，
+// 成功判定抄后端 castRequest：2xx + JSON + code==0，否则换域名。
+extension HongguoLocal {
+    private static let castHosts = [
+        "https://api5-normal-sinfonlinea.fqnovel.com",
+        "https://api5-normal-sinfonlinec.fqnovel.com",
+        "https://api5-normal-sinfonlineb.fqnovel.com"]
+    private static let castUA = "com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)"
+
+    private static func isCastNumericId(_ s: String) -> Bool {
+        !s.isEmpty && s.count <= 30
+            && s.allSatisfy { $0 >= "0" && $0 <= "9" }
+    }
+    /// 安卓 optStr：缺失/字面 "null" 一律空串。
+    private static func castStr(_ d: JSONDict, _ key: String) -> String {
+        let v = d.str(key)
+        return v == "null" ? "" : v
+    }
+    private static func httpsURL(_ s: String) -> String {
+        s.hasPrefix("http:") ? "https:" + String(s.dropFirst(5)) : s
+    }
+    private static func uidFromSchema(_ schema: String) -> String {
+        for marker in ["?uid=", "&uid="] {
+            if let r = schema.range(of: marker) {
+                return String(schema[r.upperBound...]
+                    .split(separator: "&").first ?? "")
+            }
+        }
+        return ""
+    }
+    /// 作品封面 HEIC→byteimg shrink（安卓 HongguoApi.normalizeCover /
+    /// AppState.normalizeCover 同规则；头像不走这里，只 http→https，
+    /// 出品方 tos 头像换域名会 403）。
+    private static func normalizeCastCover(_ s: String) -> String {
+        let v = httpsURL(s)
+        let patterns = [
+            "^https://(p\\d+)-novel-sign\\.byteimg\\.com(/novel-pic/.*)$",
+            "^https://(p\\d+)-reading-sign\\.fqnovelpic\\.com(/novel-pic/.*\\.heic(?:\\?.*)?)$",
+        ]
+        for p in patterns {
+            guard let re = try? NSRegularExpression(pattern: p),
+                  let m = re.firstMatch(in: v,
+                                        range: NSRange(v.startIndex..., in: v)),
+                  m.numberOfRanges == 3,
+                  let r1 = Range(m.range(at: 1), in: v),
+                  let r2 = Range(m.range(at: 2), in: v) else { continue }
+            var path = String(v[r2]).components(separatedBy: "?").first ?? ""
+            if let tr = path.range(of: "~tplv-[^/]*$",
+                                   options: .regularExpression) {
+                path = String(path[..<tr.lowerBound])
+                    + "~tplv-shrink:640:0.image"
+            }
+            return "https://\(v[r1])-novel.byteimg.com\(path)"
+        }
+        return v
+    }
+    /// 后端 hgParseJSONBytes 同口径：>=16 位整数预处理成字符串再解析，
+    /// 保 19 位 user_id/video_id/series_id 精度（NSNumber stringValue
+    /// 经 Double 会丢尾数）。只动字符串外的数字 token，URL/标题里的
+    /// 长数字串原样保留。
+    private static func quoteLongIntegers(_ text: String) -> String {
+        var out = ""
+        out.reserveCapacity(text.count + 64)
+        var inString = false
+        var escaped = false
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            let c = text[idx]
+            if inString {
+                out.append(c)
+                if escaped { escaped = false }
+                else if c == "\\" { escaped = true }
+                else if c == "\"" { inString = false }
+                idx = text.index(after: idx)
+                continue
+            }
+            if c == "\"" {
+                inString = true
+                out.append(c)
+                idx = text.index(after: idx)
+                continue
+            }
+            if (c >= "0" && c <= "9") || c == "-" {
+                var end = idx
+                var digits = 0
+                var isInteger = true
+                if text[end] == "-" { end = text.index(after: end) }
+                while end < text.endIndex {
+                    let d = text[end]
+                    if d >= "0" && d <= "9" {
+                        digits += 1
+                        end = text.index(after: end)
+                    } else if d == "." || d == "e" || d == "E"
+                                || d == "+" || d == "-" {
+                        isInteger = false
+                        end = text.index(after: end)
+                    } else { break }
+                }
+                let token = String(text[idx..<end])
+                out += (isInteger && digits >= 16)
+                    ? "\"" + token + "\"" : token
+                idx = end
+                continue
+            }
+            out.append(c)
+            idx = text.index(after: idx)
+        }
+        return out
+    }
+
+    /// cast 系签名请求：sign（非 signPlayback）+ 固定 device 身份改
+    /// 73532 档 + extra 追加；签名头后覆盖 UA/Accept 并补 x-ss-dp/lc，
+    /// POST 补 Content-Type: application/json，GET body 传 nil。
+    /// 每域名 15s，2xx+JSON+code==0 才认，否则换域名；全挂返回 nil。
+    private static func castRequest(path: String,
+                                    extra: [(String, String)],
+                                    body: HGBytes?) async -> JSONDict? {
+        for host in castHosts {
+            var values = HongguoV5.device
+            for key in ["version_code", "manifest_version_code",
+                        "update_version_code", "pv_player"] {
+                HongguoV5.setParam(&values, key, "73532")
+            }
+            HongguoV5.setParam(&values, "version_name", "7.3.5.32")
+            for (k, v) in extra { HongguoV5.setParam(&values, k, v) }
+            guard let signed = HongguoV5.sign(base: host + path,
+                                              values: values, body: body,
+                                              nowMs: nowMs())
+            else { continue }
+            var headers = signed.headers
+            headers.append(("User-Agent", castUA))
+            headers.append(("Accept", "application/json"))
+            headers.append(("x-ss-dp", "8662"))
+            headers.append(("lc", "101"))
+            if body != nil {
+                headers.append(("Content-Type", "application/json"))
+            }
+            guard let text = await httpText(
+                    url: signed.url,
+                    method: body == nil ? "GET" : "POST",
+                    headers: headers,
+                    body: body.map { Data($0) }, timeout: 15),
+                  text.hasPrefix("{"),
+                  let json = parseJSON(quoteLongIntegers(text)),
+                  json["code"] != nil, json.int("code") == 0
+            else { continue }
+            return json
+        }
+        return nil
+    }
+
+    /// 一部剧的演员表（安卓 HongguoCaster.cast 两步）：
+    /// [1] video_detail 真人剧 celebrities（带角色）；[2] 演员空或
+    /// content_type==1 时 celebrity/list 分组——已有真人演员只补
+    /// 出品方组（其余分组会重复/冒编剧导演），漫剧取全部分组。
+    /// 姓名去重，稳定排序出品方→主演→配角→其它。失败返回空数组，
+    /// 调用方（API.cast）按本地/后端优先序换另一层。
+    static func cast(seriesId: String) async -> [Actor] {
+        guard isCastNumericId(seriesId) else { return [] }
+        var actors: [Actor] = []
+        var contentType = 0
+        let body = Array("{\"series_id\":\"\(seriesId)\"}".utf8)
+        if let vd = await castRequest(
+            path: "/novel/player/video_detail/v1/", extra: [], body: body) {
+            let vdata = vd.dict("data").dict("video_data")
+            contentType = vdata.int("content_type")
+            for c in vdata.arr("celebrities") {
+                var name = castStr(c, "nickname")
+                if name.isEmpty { name = castStr(c, "name") }
+                if name.isEmpty { continue }
+                var role = castStr(c, "sub_title")
+                if role.isEmpty { role = castStr(c, "role_name") }
+                if role.hasPrefix("饰") {
+                    role = String(role.dropFirst()
+                        .drop(while: { $0.isWhitespace }))
+                }
+                actors.append(Actor(
+                    name: name, duty: "", role: role,
+                    avatar: httpsURL(castStr(c, "avatar")),
+                    uid: uidFromSchema(castStr(c, "schema")),
+                    encId: castStr(c, "encrypted_celebrity_id"),
+                    intro: castStr(c, "intro")))
+            }
+        }
+        if actors.isEmpty || contentType == 1 {
+            if let j = await castRequest(
+                path: "/reading/user/celebrity/list/v1/",
+                extra: [("series_id", seriesId), ("list_type", "3"),
+                        ("offset", "0"), ("count", "50")],
+                body: nil) {
+                let producerOnly = !actors.isEmpty
+                var seen = Set(actors.map { $0.name })
+                for grp in j.dict("data").arr("main_creator_user_list") {
+                    let duty = castStr(grp, "group_type")
+                    if producerOnly && duty != "出品方" { continue }
+                    for ui in grp.arr("ugc_user_infos") {
+                        let b = ui.dict("base_info")
+                        let name = castStr(b, "user_name")
+                        if name.isEmpty || seen.contains(name) { continue }
+                        seen.insert(name)
+                        var uid = castStr(ui, "user_id")
+                        if uid.isEmpty { uid = castStr(b, "user_id") }
+                        actors.append(Actor(
+                            name: name, duty: duty, role: "",
+                            avatar: httpsURL(castStr(b, "user_avatar")),
+                            uid: uid, encId: "",
+                            intro: castStr(b, "description")))
+                    }
+                }
+            }
+        }
+        func dutyRank(_ duty: String) -> Int {
+            switch duty {
+            case "出品方": return 0
+            case "主演": return 1
+            case "配角": return 2
+            default: return 9
+            }
+        }
+        // Swift sorted 为稳定排序，同组内保持上游原顺序（安卓同口径）
+        return actors.sorted { dutyRank($0.duty) < dutyRank($1.duty) }
+    }
+
+    /// 点头像取参演作品（安卓 HongguoCaster.castWorks）：uid 数字走
+    /// profile data_list（漫剧角色），有结果直接返回；否则 encId 走
+    /// celebrity/works（真人剧演员）。直接构造 Item(id:title:cover:
+    /// badge:)，过滤空 id/空标题。
+    static func castWorks(uid: String, encId: String) async -> [Item] {
+        if isCastNumericId(uid) {
+            var works: [Item] = []
+            if let j = await castRequest(
+                path: "/novel/commentapi/user/profile/\(uid)/v1/",
+                extra: [("aid", "8662")], body: nil) {
+                for row in j.dict("data").arr("data_list") {
+                    let v = row.dict("video")
+                    if v.isEmpty { continue }
+                    let common = v.dict("common")
+                    let title = castStr(common, "title")
+                    let sid = castStr(v, "video_id")
+                    guard !title.isEmpty, isCastNumericId(sid)
+                    else { continue }
+                    let sub = v.dict("expand").arr("sub_title_list")
+                        .map { castStr($0, "text") }
+                        .filter { !$0.isEmpty }
+                        .joined(separator: "·")
+                    works.append(Item(
+                        id: sid, title: title,
+                        cover: normalizeCastCover(castStr(common, "cover")),
+                        badge: sub))
+                }
+            }
+            if !works.isEmpty { return works }
+        }
+        if !encId.isEmpty {
+            var works: [Item] = []
+            if let j = await castRequest(
+                path: "/reading/user/celebrity/works/v1/",
+                extra: [("encrypted_celebrity_ids", encId),
+                        ("offset", "0"), ("count", "20"),
+                        ("req_scene", "0")],
+                body: nil) {
+                let worksObj = j.dict("data").dict("works")
+                // 常态单键即 encId 本身；缺键时按后端定序遍历全部键
+                let keys = worksObj[encId] != nil
+                    ? [encId] : worksObj.keys.sorted()
+                for key in keys {
+                    for v in worksObj.dict(key).arr("video_list") {
+                        let title = castStr(v, "title")
+                        let sid = castStr(v, "series_id")
+                        guard !title.isEmpty, !sid.isEmpty else { continue }
+                        works.append(Item(
+                            id: sid, title: title,
+                            cover: normalizeCastCover(castStr(v, "cover")),
+                            badge: castStr(v, "sub_title")))
+                    }
+                }
+            }
+            return works
+        }
+        return []
+    }
+}
+
 // MARK: - CENC 解密（third_party MediaCrypto 同算法）
 
 enum HGMediaCrypto {
@@ -2682,6 +2994,137 @@ enum HGMediaCrypto {
 #if canImport(AVFoundation)
 // MARK: - 本地直链播放（AVAssetResourceLoader 边下边解）
 
+/// Range 大块读：delegate 按网络分片收 Data、满窗即取消。
+/// 旧实现用 URLSession.bytes 逐字节 async 迭代，256KB 探针就是
+/// 26 万次挂起/恢复，1MB 播放窗口 104 万次——起播慢的大头在这里，
+/// 不在网络。200 忽略 Range 时流式丢弃 start 之前、只留所需窗口，
+/// 满窗取消，绝不整集下载进内存（安卓 RemoteVideo 同口径）。
+private final class HGRangeFetch: NSObject, URLSessionDataDelegate {
+    private let start: Int64
+    private let want: Int64
+    private var skip: Int64 = 0
+    private var total: Int64 = 0
+    private var buffer = Data()
+    private var failure: Error? = nil
+    private var continuation:
+        CheckedContinuation<(bytes: HGBytes, total: Int64), Error>? = nil
+    private var finished = false
+    private let lock = NSLock()
+    private var session: URLSession? = nil
+    private var task: URLSessionDataTask? = nil
+
+    init(start: Int64, want: Int64) {
+        self.start = start
+        self.want = want
+    }
+
+    func run(_ request: URLRequest) async throws
+        -> (bytes: HGBytes, total: Int64) {
+        try await withCheckedThrowingContinuation { cont in
+            lock.lock()
+            continuation = cont
+            lock.unlock()
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 20
+            config.timeoutIntervalForResource = 30
+            // session 强持有 delegate、delegate 强持有 session，
+            // finish 时 invalidate 解环；回调在 session 自带串行队列。
+            let session = URLSession(configuration: config, delegate: self,
+                                     delegateQueue: nil)
+            self.session = session
+            let task = session.dataTask(with: request)
+            self.task = task
+            task.resume()
+        }
+    }
+
+    private func finish() {
+        lock.lock()
+        if finished { lock.unlock(); return }
+        finished = true
+        let cont = continuation
+        continuation = nil
+        let failure = self.failure
+        let bytes = HGBytes(buffer)
+        var total = self.total
+        if total <= 0 { total = start + Int64(buffer.count) }
+        lock.unlock()
+        task?.cancel()
+        session?.finishTasksAndInvalidate()
+        if let failure {
+            cont?.resume(throwing: failure)
+        } else {
+            cont?.resume(returning: (bytes, total))
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive response: URLResponse,
+                    completionHandler:
+                        @escaping (URLSession.ResponseDisposition) -> Void) {
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? 0
+        if status == 206 {
+            // 校验 Content-Range 起始与请求一致，错位字节按请求偏移
+            // 解密必成垃圾（安卓按 Content-Range 读满同口径）。
+            var total: Int64 = 0
+            var begin: Int64 = -1
+            if let range = http?.value(forHTTPHeaderField: "Content-Range") {
+                // bytes <begin>-<end>/<total>
+                let parts = range.split(separator: "/")
+                if parts.count == 2 {
+                    total = Int64(parts[1]) ?? 0
+                    let span = parts[0].split(separator: " ").last ?? ""
+                    begin = Int64(span.split(separator: "-").first ?? "")
+                        ?? -1
+                }
+            }
+            guard begin == start else {
+                failure = APIError(message: "视频服务器分段错位")
+                completionHandler(.cancel)
+                finish()
+                return
+            }
+            self.total = total
+            completionHandler(.allow)
+        } else if status == 200 {
+            let expected = http?.expectedContentLength ?? -1
+            total = expected > 0 ? expected : 0
+            skip = start
+            completionHandler(.allow)
+        } else {
+            failure = APIError(message: "视频服务器错误 HTTP \(status)")
+            completionHandler(.cancel)
+            finish()
+        }
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                    didReceive data: Data) {
+        var chunk = data
+        if skip > 0 {
+            let drop = min(skip, Int64(chunk.count))
+            chunk = chunk.dropFirst(Int(drop))
+            skip -= drop
+            if chunk.isEmpty { return }
+        }
+        let room = want - Int64(buffer.count)
+        if room <= 0 { finish(); return }
+        buffer.append(chunk.prefix(Int(room)))
+        if Int64(buffer.count) >= want { finish() }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didCompleteWithError error: Error?) {
+        // 满窗主动取消时 finish 已先行（finished 守卫）；未满窗的
+        // 真网络错误抛给 rangeFetch 退避重试一次，无错误短读即 EOF。
+        if let error, failure == nil, Int64(buffer.count) < want {
+            failure = error
+        }
+        finish()
+    }
+}
+
 /// 把 CENC 加密直链包装成本地 scheme，AVPlayer 按 Range 拉取时逐段解密。
 /// 取流后先 prepare（拉头部解析 moov）验证可用，失败上层回退后端，
 /// 不会把播不了的地址塞给播放器才报错。
@@ -2703,11 +3146,14 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
     private var cacheData: HGBytes = []
 
     private init(stream: HGStream, prepared: HGMediaCrypto.Prepared,
-                 total: Int64, headerRaw: HGBytes) {
+                 total: Int64, headerRaw: HGBytes,
+                 seedStart: Int64 = -1, seedData: HGBytes = []) {
         self.stream = stream
         self.prepared = prepared
         self.total = total
         self.headerRaw = headerRaw
+        self.cacheStart = seedStart
+        self.cacheData = seedData
     }
 
     // 注册表保活 loader（resourceLoader.delegate 是弱引用）。
@@ -2749,8 +3195,22 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
         if prepared.samples.contains(where: { $0.end > total }) {
             throw APIError(message: "视频样本超出资源大小")
         }
+        // 探针 256KB 超出 moov 的部分就是首批样本字节：解密后作
+        // loader 初始窗口缓存，验可播/首帧取数直接命中，不向 CDN
+        // 重拉同一段（旧实现把余量直接丢弃、loader 从 headerEnd 重拉）。
+        var seedStart: Int64 = -1
+        var seedData: HGBytes = []
+        if first.bytes.count > headerEnd {
+            seedStart = Int64(headerEnd)
+            seedData = HGMediaCrypto.decrypt(
+                data: Array(first.bytes[headerEnd...]),
+                start: Int64(headerEnd), key: stream.key,
+                prepared: prepared)
+        }
         let loader = HongguoStreamLoader(stream: stream, prepared: prepared,
-                                         total: total, headerRaw: header)
+                                         total: total, headerRaw: header,
+                                         seedStart: seedStart,
+                                         seedData: seedData)
         let token = UUID().uuidString
         registryLock.lock()
         registry[token] = loader
@@ -2778,7 +3238,10 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
                 return true
             }
             group.addTask {
-                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                // moov 已在内存、首批样本已作种子缓存，loadTracks
+                // 正常应在亚秒级返回；4s 还不出轨道基本是编码/key
+                // 被拒，早抛错早换候选，不再干等 8s。
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
                 return false
             }
             let first = await group.next() ?? false
@@ -2846,51 +3309,8 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
         req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
         req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
-        let http = resp as? HTTPURLResponse
-        let status = http?.statusCode ?? 0
-        if status == 206 {
-            // 校验 Content-Range 起始与请求一致，错位字节按请求偏移
-            // 解密必成垃圾（安卓按 Content-Range 读满同口径）。
-            var total: Int64 = 0
-            var begin: Int64 = -1
-            if let range = http?.value(forHTTPHeaderField: "Content-Range") {
-                // bytes <begin>-<end>/<total>
-                let parts = range.split(separator: "/")
-                if parts.count == 2 {
-                    total = Int64(parts[1]) ?? 0
-                    let span = parts[0].split(separator: " ").last ?? ""
-                    begin = Int64(span.split(separator: "-").first ?? "") ?? -1
-                }
-            }
-            guard begin == start else {
-                throw APIError(message: "视频服务器分段错位")
-            }
-            var out: HGBytes = []
-            out.reserveCapacity(Int(end - start + 1))
-            for try await byte in bytes {
-                out.append(byte)
-                if Int64(out.count) >= end - start + 1 { break }
-            }
-            return (out, total)
-        }
-        if status == 200 {
-            // CDN 忽略 Range 整段返回：流式丢弃 start 之前、只取所需段，
-            // 绝不整集下载进内存（安卓 RemoteVideo 同口径）。
-            let total = http?.expectedContentLength ?? -1
-            var out: HGBytes = []
-            var skipped: Int64 = 0
-            for try await byte in bytes {
-                if skipped < start {
-                    skipped += 1
-                    continue
-                }
-                out.append(byte)
-                if Int64(out.count) >= end - start + 1 { break }
-            }
-            return (out, total > 0 ? total : start + Int64(out.count))
-        }
-        throw APIError(message: "视频服务器错误 HTTP \(status)")
+        return try await HGRangeFetch(start: start,
+                                      want: end - start + 1).run(req)
     }
 
     // MARK: AVAssetResourceLoaderDelegate
@@ -2963,19 +3383,61 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
         stateLock.lock(); defer { stateLock.unlock() }
         return cancelled.contains(id)
     }
-    /// 拉一段并解密；头部命中内存，顺序读命中上一段窗口缓存。
+    /// 拉一段并解密。窗口缓存：未命中时一次拉满 1MB 窗口（AVF 常按
+    /// 小块顺序请求，逐块一个 HTTP Range RTT 是缓冲慢的来源），后续
+    /// 顺序读直接命中缓存；与缓存部分重叠时只补缺口段拼接，prepare
+    /// 种子余量/验可播已拉字节不重拉。请求本身 >1MB 时按请求长度拉。
     private func decryptedRange(start: Int64,
                                 length: Int64) async throws -> HGBytes {
         let end = min(total, start + length)
         if start >= end { return [] }
         stateLock.lock()
-        var cached: HGBytes? = nil
-        if cacheStart >= 0, start >= cacheStart,
-           end <= cacheStart + Int64(cacheData.count) {
-            cached = Array(cacheData[Int(start - cacheStart)..<Int(end - cacheStart)])
-        }
+        let cachedStart = cacheStart
+        let cachedData = cacheData
         stateLock.unlock()
-        if let cached { return cached }
+        let cachedEnd = cachedStart >= 0
+            ? cachedStart + Int64(cachedData.count) : -1
+        if cachedStart >= 0, start >= cachedStart, end <= cachedEnd {
+            return Array(cachedData[Int(start - cachedStart)
+                                     ..<Int(end - cachedStart)])
+        }
+        let windowEnd = min(total, max(end, start + 1024 * 1024))
+        var window = HGBytes(repeating: 0, count: Int(windowEnd - start))
+        var cursor = start
+        while cursor < windowEnd {
+            if cachedStart >= 0, cursor >= cachedStart, cursor < cachedEnd {
+                let takeEnd = min(windowEnd, cachedEnd)
+                window.replaceSubrange(
+                    Int(cursor - start)..<Int(takeEnd - start),
+                    with: cachedData[Int(cursor - cachedStart)
+                                      ..<Int(takeEnd - cachedStart)])
+                cursor = takeEnd
+            } else {
+                let gapEnd = cachedStart > cursor
+                    ? min(windowEnd, cachedStart) : windowEnd
+                let segment = try await fetchDecrypted(start: cursor,
+                                                       end: gapEnd)
+                if segment.isEmpty { break }
+                window.replaceSubrange(
+                    Int(cursor - start)
+                        ..<Int(cursor - start) + segment.count,
+                    with: segment)
+                cursor += Int64(segment.count)
+            }
+        }
+        window = Array(window[0..<Int(cursor - start)])
+        stateLock.lock()
+        cacheStart = start
+        cacheData = window
+        stateLock.unlock()
+        return Array(window[0..<min(window.count, Int(end - start))])
+    }
+
+    /// 拉 [start, end) 原始字节并解密：头部命中内存，CDN 短读补齐
+    /// 到请求长度（真 EOF 除外），截断流报成功会让 AVPlayer 拿到
+    /// 半截样本直接 failed。
+    private func fetchDecrypted(start: Int64,
+                                end: Int64) async throws -> HGBytes {
         var raw: HGBytes
         if end <= Int64(headerRaw.count) {
             raw = Array(headerRaw[Int(start)..<Int(end)])
@@ -2988,8 +3450,6 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
             raw = try await Self.rangeFetch(url: stream.url, start: start,
                                             end: end - 1).bytes
         }
-        // CDN 短读补齐到请求长度（真 EOF 除外），截断流报成功会让
-        // AVPlayer 拿到半截样本直接 failed。
         while Int64(raw.count) < end - start {
             let more = try await Self.rangeFetch(
                 url: stream.url, start: start + Int64(raw.count),
@@ -3000,14 +3460,9 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
         if Int64(raw.count) > end - start {
             raw = Array(raw[0..<Int(end - start)])
         }
-        let decrypted = HGMediaCrypto.decrypt(data: raw, start: start,
-                                              key: stream.key,
-                                              prepared: prepared)
-        stateLock.lock()
-        cacheStart = start
-        cacheData = decrypted
-        stateLock.unlock()
-        return decrypted
+        return HGMediaCrypto.decrypt(data: raw, start: start,
+                                     key: stream.key,
+                                     prepared: prepared)
     }
 }
 

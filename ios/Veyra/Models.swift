@@ -62,9 +62,10 @@ struct Item: Identifiable, Hashable {
         upcoming = d.bool("upcoming") || badge.contains("待上线")
     }
 
-    init(id: String, title: String, cover: String, site: String = "") {
+    init(id: String, title: String, cover: String, badge: String = "",
+         site: String = "") {
         self.id = id; self.title = title; self.cover = cover
-        description = ""; badge = ""; score = ""; type = ""
+        description = ""; self.badge = badge; score = ""; type = ""
         episodeCount = 0; tags = []; self.site = site; upcoming = false
     }
 
@@ -102,6 +103,12 @@ struct Actor: Identifiable, Hashable {
         name = d.str("name"); duty = d.str("duty"); role = d.str("role")
         avatar = d.str("avatar"); uid = d.str("uid"); encId = d.str("encId")
         intro = d.str("intro")
+    }
+    init(name: String, duty: String, role: String, avatar: String,
+         uid: String, encId: String, intro: String) {
+        self.name = name; self.duty = duty; self.role = role
+        self.avatar = avatar; self.uid = uid; self.encId = encId
+        self.intro = intro
     }
 }
 

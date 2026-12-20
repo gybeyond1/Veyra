@@ -654,17 +654,56 @@ final class AppState: ObservableObject {
             .filter { $0.number > 0 }
         return DetailData(item: it, episodes: eps, album: false, unavailable: eps.isEmpty)
     }
+    /// 演员表双层（安卓 HongguoCaster 本地链 + 后端）：localFirst 时
+    /// 本地→后端，否则后端→本地，一层空结果就问下一层；关后端时本地
+    /// 链照常出演员/出品方。后端超时 45→15s，挂死不拖住本地兜底。
     func cast(_ id: String) async -> [Actor] {
-        guard let d = try? await request("/api/web/hongguo/cast?id=\(id)",
-                                         auth: false, timeout: 45) else { return [] }
-        return d.arr("actors").map(Actor.init)
+        func local() async -> [Actor] { await HongguoLocal.cast(seriesId: id) }
+        func backend() async -> [Actor] {
+            guard let d = try? await request(
+                "/api/web/hongguo/cast?id=\(id)",
+                auth: false, timeout: 15) else { return [] }
+            return d.arr("actors").map(Actor.init)
+                .filter { !$0.name.isEmpty }
+        }
+        if localFirst {
+            let got = await local()
+            return got.isEmpty ? await backend() : got
+        }
+        let got = await backend()
+        return got.isEmpty ? await local() : got
     }
+    /// 参演作品双层，同 cast 优先序。后端 works 字段是 seriesId/
+    /// subTitle（与 Item 读的 id/badge 不符，旧逻辑 id 全空、点卡
+    /// 进不了详情），本地与后端两条都直接构造 Item 并过滤空 id/标题。
     func castWorks(_ actor: Actor) async -> [Item] {
-        let uid = actor.uid.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        let enc = actor.encId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        guard let d = try? await request("/api/web/hongguo/cast-works?uid=\(uid)&encId=\(enc)",
-                                         auth: false, timeout: 45) else { return [] }
-        return SeriesSort.sorted(d.arr("works").map { Item($0) })
+        func local() async -> [Item] {
+            await HongguoLocal.castWorks(uid: actor.uid, encId: actor.encId)
+        }
+        func backend() async -> [Item] {
+            let uid = actor.uid.addingPercentEncoding(
+                withAllowedCharacters: .urlQueryAllowed) ?? ""
+            let enc = actor.encId.addingPercentEncoding(
+                withAllowedCharacters: .urlQueryAllowed) ?? ""
+            guard let d = try? await request(
+                "/api/web/hongguo/cast-works?uid=\(uid)&encId=\(enc)",
+                auth: false, timeout: 15) else { return [] }
+            return d.arr("works").compactMap { w -> Item? in
+                let sid = w.str("seriesId").isEmpty
+                    ? w.str("id") : w.str("seriesId")
+                let title = w.str("title")
+                guard !sid.isEmpty, !title.isEmpty else { return nil }
+                return Item(id: sid, title: title,
+                            cover: Self.normalizeCover(w.str("cover")),
+                            badge: w.str("subTitle").isEmpty
+                                ? w.str("badge") : w.str("subTitle"))
+            }
+        }
+        let got: [Item]
+        if localFirst { got = await local() } else { got = await backend() }
+        if !got.isEmpty { return SeriesSort.sorted(got) }
+        if localFirst { return SeriesSort.sorted(await backend()) }
+        return SeriesSort.sorted(await local())
     }
     func related(_ item: Item) async -> [Item] {
         let query = SeriesSort.base(item.title)
@@ -741,12 +780,102 @@ final class AppState: ObservableObject {
         return first
     }
 
-    /// 候选播放地址列表：本地候选（逐个 prepare 验可播）+ 后端地址，
-    /// 按本地/后端优先排序。播放器 item failed 时逐个换下一候选，
-    /// 不再单候选黑屏终局；后端优先时后端拿不到/播不了也回落本地
-    /// （安卓两种优先级最终都跑本地三层同口径）。
+    /// 一集的播放计划：urls 首选在前、立即起播；more 是懒回退，
+    /// 播放器 item failed 且 urls 耗尽时才调用备其余候选/后端。
+    /// 277 是最多 3 个本地候选串行 prepare 完才起播（每候选 256KB
+    /// 探针+验可播），首候选明明可播也要陪跑后面两个——起播慢主因。
+    struct StreamPlan {
+        var urls: [URL]
+        var more: (@MainActor () async -> [URL])? = nil
+    }
+
+    // 预取缓存（详情页打开/切集后备起播集，安卓 standby 同义）：
+    // 取流地址有时效，150s 过期作废重取（安卓 standbyPreparedAt 同值）。
+    private var streamPrefetch:
+        [String: (task: Task<StreamPlan?, Never>, at: Date)] = [:]
+    private var streamPrefetchOrder: [String] = []
+
+    private func streamKey(item: Item, episode: Episode,
+                           album: Bool) -> String {
+        "\(source)|\(item.id)|\(episode.number)|\(episode.vid)"
+            + "|\(album)|\(quality)|\(localFirst)"
+    }
+
+    /// 预取一集的播放计划：取流+首候选 prepare 提前做完，点播放
+    /// 直接消费。只预取红果本地优先（后端优先首选只是拼 URL、本地
+    /// 候选本就懒备，预取无收益）；投机取流不毒化冷却/身份，无本地
+    /// 成功不缓存、真播放时重走全链。
+    func prefetchStream(item: Item, episode: Episode, album: Bool) {
+        guard source == "hongguo", localFirst,
+              Self.isNumericVid(episode.vid) else { return }
+        let key = streamKey(item: item, episode: episode, album: album)
+        if let existing = streamPrefetch[key],
+           Date().timeIntervalSince(existing.at) < 150 { return }
+        streamPrefetch[key]?.task.cancel()
+        let task = Task<StreamPlan?, Never> { [weak self] in
+            guard let self else { return nil }
+            let plan = try? await self.streamPlan(
+                item: item, episode: episode, album: album,
+                speculative: true, consumePrefetch: false)
+            guard let plan,
+                  plan.urls.first?.scheme == HongguoStreamLoader.scheme
+            else { return nil }
+            return plan
+        }
+        streamPrefetch[key] = (task, Date())
+        streamPrefetchOrder.removeAll { $0 == key }
+        streamPrefetchOrder.append(key)
+        while streamPrefetchOrder.count > 4 {
+            let old = streamPrefetchOrder.removeFirst()
+            streamPrefetch[old]?.task.cancel()
+            streamPrefetch.removeValue(forKey: old)
+        }
+    }
+
+    /// 懒回退备本地候选：取流+逐个 prepare 验可播，最多 3 个
+    /// （277 候选回退正确性不变，只是挪到真失败时才做）。
+    private static func prepareLocalFallback(vid: String, album: Bool,
+                                             quality: String) async -> [URL] {
+        guard isNumericVid(vid) else { return [] }
+        var urls: [URL] = []
+        let candidates = await HongguoLocal.playCandidates(
+            vid: vid, album: album, quality: quality)
+        for stream in candidates {
+            if urls.count >= 3 { break }
+            if let url = try? await HongguoStreamLoader.prepare(
+                stream: stream) {
+                urls.append(url)
+            }
+        }
+        return urls
+    }
+
     func streamURLs(item: Item, episode: Episode, album: Bool,
                     forDownload: Bool = false) async throws -> [URL] {
+        try await streamPlan(item: item, episode: episode, album: album,
+                             forDownload: forDownload).urls
+    }
+
+    /// 播放计划：本地优先=首个 prepare 成功的本地候选立即起播，
+    /// 其余候选+后端懒备（顺序仍本地候选在前、后端垫底）；后端
+    /// 优先=后端地址立即起播，本地取流+prepare 全懒备（277 后端
+    /// 优先也要陪跑 3 个本地 prepare）。私密源单地址无回退。
+    func streamPlan(item: Item, episode: Episode, album: Bool,
+                    forDownload: Bool = false,
+                    speculative: Bool = false,
+                    consumePrefetch: Bool = true) async throws -> StreamPlan {
+        if source == "hongguo", !forDownload, consumePrefetch {
+            let key = streamKey(item: item, episode: episode, album: album)
+            if let entry = streamPrefetch[key] {
+                streamPrefetch.removeValue(forKey: key)
+                streamPrefetchOrder.removeAll { $0 == key }
+                if Date().timeIntervalSince(entry.at) < 150,
+                   let plan = await entry.task.value {
+                    return plan
+                }
+                entry.task.cancel()
+            }
+        }
         if source == "hongguo" {
             // vid 非数字（网页预览令牌）/为空：先走全集链补真 vid，
             // 绝不把预览令牌送去取流（上游报「分集编号无效」）。
@@ -757,19 +886,6 @@ final class AppState: ObservableObject {
                Self.isNumericVid(local.vids[episode.number - 1]) {
                 isAlbum = local.album
                 vid = local.vids[episode.number - 1]
-            }
-            var localURLs: [URL] = []
-            if !forDownload, !vid.isEmpty {
-                // 候选逐个 prepare 验可播，最多备 3 个供播放器失败换档。
-                let candidates = await HongguoLocal.playCandidates(
-                    vid: vid, album: isAlbum, quality: quality)
-                for stream in candidates {
-                    if localURLs.count >= 3 { break }
-                    if let url = try? await HongguoStreamLoader.prepare(
-                        stream: stream) {
-                        localURLs.append(url)
-                    }
-                }
             }
             var q: [String] = []
             if !vid.isEmpty { q.append("vid=\(vid)") }
@@ -786,15 +902,53 @@ final class AppState: ObservableObject {
                 guard let backendURL else {
                     throw APIError(message: "播放地址无效")
                 }
-                return [backendURL]
+                return StreamPlan(urls: [backendURL])
             }
-            let ordered = localFirst
-                ? localURLs + [backendURL].compactMap { $0 }
-                : [backendURL].compactMap { $0 } + localURLs
-            if ordered.isEmpty {
-                throw APIError(message: "本地取流失败：\(HongguoLocal.lastMode)")
+            if !localFirst, let backendURL {
+                let quality = self.quality
+                return StreamPlan(urls: [backendURL], more: {
+                    await Self.prepareLocalFallback(
+                        vid: vid, album: isAlbum, quality: quality)
+                })
             }
-            return ordered
+            var candidates: [HGStream] = []
+            if !vid.isEmpty {
+                candidates = await HongguoLocal.playCandidates(
+                    vid: vid, album: isAlbum, quality: quality,
+                    speculative: speculative)
+            }
+            var firstURL: URL? = nil
+            var rest: [HGStream] = []
+            for stream in candidates {
+                if firstURL != nil {
+                    if rest.count < 2 { rest.append(stream) }
+                    continue
+                }
+                if let url = try? await HongguoStreamLoader.prepare(
+                    stream: stream) {
+                    firstURL = url
+                }
+            }
+            guard let firstURL else {
+                // 本地候选全军覆没（或取流全空）：后端垫底，无懒回退
+                guard let backendURL else {
+                    throw APIError(
+                        message: "本地取流失败：\(HongguoLocal.lastMode)")
+                }
+                return StreamPlan(urls: [backendURL])
+            }
+            let restCandidates = rest
+            return StreamPlan(urls: [firstURL], more: {
+                var urls: [URL] = []
+                for stream in restCandidates {
+                    if let url = try? await HongguoStreamLoader.prepare(
+                        stream: stream) {
+                        urls.append(url)
+                    }
+                }
+                if let backendURL { urls.append(backendURL) }
+                return urls
+            })
         }
         let site = privateSite(for: item)
         if privateNetMode != 3 {
@@ -807,7 +961,7 @@ final class AppState: ObservableObject {
                 stream: stream, config: privateNetConfig) else {
                 throw APIError(message: "播放地址无效")
             }
-            return [url]
+            return StreamPlan(urls: [url])
         }
         // 后端转发（仅管理员/特权组，privateNetMode 已门控）：net=3 后端令牌流
         let d = try await request("/api/sources/\(site)/episode?id=\(item.id)&episode=\(episode.number)&net=3",
@@ -816,7 +970,7 @@ final class AppState: ObservableObject {
         if s.isEmpty { throw APIError(message: "后端没有返回播放地址") }
         if s.hasPrefix("/") { s = backend + s }
         guard let url = URL(string: s) else { throw APIError(message: "播放地址无效") }
-        return [url]
+        return StreamPlan(urls: [url])
     }
 
     // MARK: 片单（历史/收藏，多端同步）
