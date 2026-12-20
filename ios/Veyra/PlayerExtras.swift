@@ -273,7 +273,15 @@ final class DanmakuController: ObservableObject {
             exhausted = true
             return
         }
-        fetch(startMS: 0, durationMS: 180_000)
+        // 302 冷启动/续播时序：重进软件续播到中段时旧版恒从
+        // 0 拉、一段 30 秒逐段追赶，追到当前进度前画面无弹幕
+        // （首开从头播有、退出重进没有）。按当前播放位置对齐
+        // 30 秒段起拉；位置未探到（0）照旧从头。
+        let posMS = max(0, (player?.currentTime().seconds ?? 0)) * 1000
+        let startMS = posMS.isFinite
+            ? (posMS / 30_000).rounded(.down) * 30_000 : 0
+        cursorMS = startMS
+        fetch(startMS: startMS, durationMS: startMS + 180_000)
     }
 
     /// 画面尺寸/设置变化时由 Overlay 告知可容纳车道数并重排。
@@ -303,6 +311,11 @@ final class DanmakuController: ObservableObject {
         // 时长还没探到（刚切集）按 3 分钟估，别拿上一集时长判到头（安卓同注）
         if durationMS <= 0 { durationMS = max(180_000, positionMS + 180_000) }
         if cursorMS > 0 && positionMS + 12_000 < cursorMS { return }
+        // 续播/拖进度跳过已拉段：游标落后位置超 60 秒直接对齐
+        // 当前段，不逐段追赶（追赶期间无弹幕）
+        if positionMS - cursorMS > 60_000 {
+            cursorMS = (positionMS / 30_000).rounded(.down) * 30_000
+        }
         // 首拉失败重试门控：间隔 4 秒、最多 3 次，不轰炸也不判死
         if let lastFailAt, Date().timeIntervalSince(lastFailAt) < 4 {
             return
