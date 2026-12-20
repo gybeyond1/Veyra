@@ -77,7 +77,10 @@ struct DetailView: View {
         }
         .overlay(alignment: .topLeading) {
             // 深页可见返回（侧滑同时保留，HIG 不靠手势独撑导航）
-            Button { presentationMode.wrappedValue.dismiss() } label: {
+            Button {
+                Diag.log("nav", "详情返回钮点按 dismiss")
+                presentationMode.wrappedValue.dismiss()
+            } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(.white)

@@ -201,11 +201,13 @@ final class EdgePopHandler: NSObject {
 
     /// 防双退门：0.4s 内只放行一次逐层退（转场本身约 0.35s，
     /// 连滑退两层不受影响的下限即此；双机制同触摸必被拦一）。
-    /// 系统 pop 已 began 的 1.5s 内自带机制一律让行（慢拖
-    /// 系统转场松手后 window pan 转场检查再兜一层）。
+    /// 系统 pop 已 began 的 0.7s 内自带机制让行（301：旧 1.5s
+    /// 太长——系统 pop began 后被取消/判死，接下来 1.5 秒内
+    /// 自带侧滑全被让行门吞掉，体感时灵时不灵；同触摸双退
+    /// 还有 0.4s 防双退+转场检查兜底）。
     func claimBack(source: String) -> Bool {
         if let began = systemPopBeganAt,
-           Date().timeIntervalSince(began) < 1.5 {
+           Date().timeIntervalSince(began) < 0.7 {
             note("逐层退去重 来源=\(source) failed 原因=系统pop已接管本触摸")
             return false
         }
@@ -402,7 +404,16 @@ final class EdgePopHandler: NSObject {
                 note(head + "failed 原因=栈已退到根"); return
             }
             guard nav.transitionCoordinator == nil else {
-                note(head + "failed 原因=转场中"); return
+                // 301：转场中不直接吞掉，0.45s 后仍深页就补 pop
+                // （进详情动画未完就侧滑/连滑时旧版直接没用）
+                note(head + "转场中，延迟补pop")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    [weak nav] in
+                    guard let nav, nav.viewControllers.count > 1,
+                          nav.transitionCoordinator == nil else { return }
+                    nav.popViewController(animated: true)
+                }
+                return
             }
             guard claimBack(source: "window-pan-pop") else { return }
             note(head + "pop 栈深=\(nav.viewControllers.count) 来源=window-pan")
@@ -596,6 +607,13 @@ final class GestureArbiter: NSObject, UIGestureRecognizerDelegate {
         if EdgePopHandler.shared.decideEdge(touch: touch,
                                             window: window) {
             route = .edgeBack
+            // 301：边缘路由不取消原触摸。返回钮就在边缘区内
+            // （x 8–64），pan 一 begin 就 cancelsTouches 把
+            // 点按取消，手指稍有漂移、位移又没达侧滑阈值时
+            // 按钮与侧滑双双没用（Gy 录屏时灵时不灵）。
+            // 不取消后：点按漂移仍触发按钮=返回；真侧滑移出
+            // 按钮 bounds 按钮自取消，只走侧滑退一层。
+            pan.cancelsTouchesInView = false
             // 边缘轴参：5pt 内滑即 begin；角落斜滑容差放宽，
             // 纵向明显占主导才 fail 放行滚动
             pan.beginDx = 5; pan.beginRatio = 0.7
@@ -607,6 +625,7 @@ final class GestureArbiter: NSObject, UIGestureRecognizerDelegate {
            let pagerRoute = engine.decideRoute(
                at: touch.location(in: window), touchView: touch.view) {
             route = .pager(pagerRoute)
+            pan.cancelsTouchesInView = true
             pan.beginDx = 8; pan.beginRatio = 1.1
             pan.failDy = 12; pan.failRatio = 1.0
             return true
