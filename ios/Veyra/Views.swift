@@ -1853,7 +1853,8 @@ struct ShellView: View {
                         .focused($searchFocused)
                         .onSubmit { Task { await doSearch() } }
                         .onChange(of: query) { q in onQuery(q) }
-                        .frame(maxWidth: .infinity, height: 43)
+                        .frame(height: 43)
+                        .frame(maxWidth: .infinity)
                     if !query.isEmpty {
                         Button { clearSearch() } label: {
                             Image(systemName: "xmark.circle.fill")
