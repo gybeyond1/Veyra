@@ -229,6 +229,161 @@ final class SwipePosModel: ObservableObject {
     }
 }
 
+
+// MARK: 横滑驱动（UIKit pan）
+// 根因：SwiftUI simultaneousGesture(DragGesture) 与封面 NavigationLink
+// 并行识别，横滑切底栏时手指落在封面上，抬手瞬间链接的点按照样触发
+// 误进详情——allowsHitTesting 滑动中关掉也取消不了已开始的触摸序列。
+// 改 UIKit UIPanGestureRecognizer 挂 window：横向主导才 begin，
+// cancelsTouchesInView=true，识别瞬间取消封面/按钮的点按（UIScrollView
+// 同机制）；与滚动手势同时识别只取消点按不挡滚动。门控：只在壳层
+// 根页（导航栈顶=宿主、无 sheet/cover）接管，深页/播放页不抢手势；
+// frameGate 时起手必须落在宿主 frame 内（子项轨道用，屏外页 frame
+// 在屏外自然不触发）；ignoreFrames 是 hero/分段等让位区。
+struct SwipeDriverEnabledKey: EnvironmentKey {
+    static let defaultValue = true
+}
+extension EnvironmentValues {
+    var swipeDriverEnabled: Bool {
+        get { self[SwipeDriverEnabledKey.self] }
+        set { self[SwipeDriverEnabledKey.self] = newValue }
+    }
+}
+
+struct HorizontalPanDriver: UIViewRepresentable {
+    var name: String
+    var enabled: Bool
+    var axisRatio: CGFloat = 1.3
+    var edgeExclusion: CGFloat = 24
+    var topExclusion: CGFloat = 0
+    var bottomExclusion: CGFloat = 100
+    var frameGate: Bool = false
+    var ignoreFrames: [CGRect] = []
+    var onChanged: (CGPoint, CGPoint) -> Void
+    var onEnded: (CGPoint, CGPoint) -> Void
+    var onCancelled: () -> Void = {}
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var driver: HorizontalPanDriver?
+        weak var hostView: UIView?
+        var startLocation: CGPoint = .zero
+
+        @objc func handle(_ pan: UIPanGestureRecognizer) {
+            guard let driver, let window = pan.view else { return }
+            let t = pan.translation(in: window)
+            switch pan.state {
+            case .began:
+                let loc = pan.location(in: window)
+                startLocation = CGPoint(x: loc.x - t.x, y: loc.y - t.y)
+                driver.onChanged(t, startLocation)
+            case .changed:
+                driver.onChanged(t, startLocation)
+            case .ended:
+                driver.onEnded(t, pan.velocity(in: window))
+            case .cancelled, .failed:
+                driver.onCancelled()
+            default:
+                break
+            }
+        }
+
+        func gestureRecognizerShouldBegin(
+            _ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let driver, driver.enabled,
+                  let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let window = pan.view, let host = hostView,
+                  host.window === window else { return false }
+            var responder: UIResponder? = host
+            var hostVC: UIViewController? = nil
+            while let r = responder {
+                if let vc = r as? UIViewController { hostVC = vc; break }
+                responder = r.next
+            }
+            if let hostVC {
+                if let nav = hostVC.navigationController,
+                   nav.topViewController !== hostVC { return false }
+                if hostVC.presentedViewController != nil { return false }
+            }
+            let t = pan.translation(in: window)
+            guard abs(t.x) > 4,
+                  abs(t.x) >= abs(t.y) * driver.axisRatio else { return false }
+            let loc = pan.location(in: window)
+            let start = CGPoint(x: loc.x - t.x, y: loc.y - t.y)
+            let w = window.bounds.width, h = window.bounds.height
+            guard start.x > driver.edgeExclusion,
+                  start.x < w - driver.edgeExclusion,
+                  start.y > driver.topExclusion,
+                  start.y < h - driver.bottomExclusion else { return false }
+            if driver.frameGate {
+                let f = host.convert(host.bounds, to: window)
+                guard f.insetBy(dx: -2, dy: -2).contains(start)
+                else { return false }
+            }
+            if driver.ignoreFrames.contains(where: {
+                $0.insetBy(dx: -24, dy: -24).contains(start)
+            }) { return false }
+            return true
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)
+            -> Bool {
+            // 与滚动/横滚同时识别；与另一横滑驱动互斥防双驱动
+            !(other.name?.hasPrefix("veyra.hpan") ?? false)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        return v
+    }
+
+    func updateUIView(_ v: UIView, context: Context) {
+        context.coordinator.driver = self
+        context.coordinator.hostView = v
+        let coordinator = context.coordinator
+        let fullName = "veyra.hpan." + name
+        let isEnabled = enabled
+        DispatchQueue.main.async {
+            guard let window = v.window else { return }
+            if let existing = (window.gestureRecognizers ?? [])
+                .first(where: { $0.name == fullName })
+                as? UIPanGestureRecognizer {
+                if existing.delegate === coordinator {
+                    existing.isEnabled = isEnabled
+                    return
+                }
+                window.removeGestureRecognizer(existing)
+            }
+            let pan = UIPanGestureRecognizer(
+                target: coordinator,
+                action: #selector(Coordinator.handle(_:)))
+            pan.name = fullName
+            pan.delegate = coordinator
+            pan.cancelsTouchesInView = true
+            pan.delaysTouchesBegan = false
+            pan.isEnabled = isEnabled
+            window.addGestureRecognizer(pan)
+        }
+    }
+
+    static func dismantleUIView(_ v: UIView, coordinator: Coordinator) {
+        if let window = v.window, let name = coordinator.driver?.name {
+            let fullName = "veyra.hpan." + name
+            for g in window.gestureRecognizers ?? []
+            where g.name == fullName {
+                window.removeGestureRecognizer(g)
+            }
+        }
+        coordinator.driver = nil
+    }
+}
+
 // 双页轨道（安卓 libSetup/libApply + swipeOpenTrack inline）：当前页与
 // 目标页各占一整宽并排，offset 按 pos 平移，裁剪容器只露相邻两页对应
 // 部分。panes 由父视图在 pair 变化时一次性建好传入（AnyView 恒定），
@@ -245,6 +400,8 @@ struct SwipeTrack: View {
     var keepAlive: Bool = false          // 全部 pane 常驻（剧场双榜保滚动位置）
     var onBegin: (Int) -> Bool           // 目标下标 -> 是否接管（父视图建 pair）
     var onEnd: (Bool, Int) -> Void       // (提交?, 目标下标)
+    var driverName: String = "track"     // window pan 驱动唯一名
+    @Environment(\.swipeDriverEnabled) private var driverEnabled
     @State private var dragDest: Int? = nil
     @State private var dragDead = false
 
@@ -285,7 +442,12 @@ struct SwipeTrack: View {
                    alignment: .topLeading)
             .clipped()
             .contentShape(Rectangle())
-            .simultaneousGesture(swipeGesture(width: width))
+            .background(HorizontalPanDriver(
+                name: driverName, enabled: driverEnabled,
+                axisRatio: 1.4, frameGate: true,
+                onChanged: { t, _ in panChanged(t, width: width) },
+                onEnded: { t, v in panEnded(t, velocity: v, width: width) },
+                onCancelled: { panCancelled() }))
         }
         .frame(height: trackHeight(pair: pair ?? (current, current),
                                    q: pair == nil ? 0 : model.q))
@@ -312,39 +474,37 @@ struct SwipeTrack: View {
         }
     }
 
-    private func swipeGesture(width: CGFloat) -> some Gesture {
-        DragGesture(minimumDistance: 14)
-            .onChanged { value in
-                if dragDead { return }
-                if dragDest == nil {
-                    guard pair == nil else { dragDead = true; return }
-                    let dx = value.translation.width
-                    let dy = value.translation.height
-                    guard abs(dx) > abs(dy) * 1.4 else {
-                        if abs(dy) > 24 { dragDead = true }
-                        return
-                    }
-                    let dest = current + (dx < 0 ? 1 : -1)
-                    guard onBegin(dest) else { dragDead = true; return }
-                    dragDest = dest
-                }
-                guard let dest = dragDest else { return }
-                // 位移即进度：pos 在 current→dest 之间线性跟手，夹取不越界
-                let raw = Double(current)
-                    - Double(value.translation.width / max(1, width))
-                model.drag(to: min(max(raw, Double(min(current, dest))),
-                                   Double(max(current, dest))))
-            }
-            .onEnded { value in
-                defer { dragDead = false }
-                guard let dest = dragDest else { return }
-                dragDest = nil
-                let predicted = value.predictedEndTranslation.width
-                let commit = model.q > 0.22
-                    || (dest > current ? predicted < -width * 0.6
-                                       : predicted > width * 0.6)
-                onEnd(commit, dest)
-            }
+    // UIKit pan 驱动（识别即取消封面点按，见 HorizontalPanDriver）：
+    // 轴锁定在驱动 shouldBegin 做（|dx|>|dy|×1.4），这里只管建 pair
+    // 与位移即进度；松手 q>22% 或预测位移>60% 屏宽提交，否则滑回。
+    private func panChanged(_ t: CGPoint, width: CGFloat) {
+        if dragDead { return }
+        if dragDest == nil {
+            guard pair == nil else { dragDead = true; return }
+            let dest = current + (t.x < 0 ? 1 : -1)
+            guard onBegin(dest) else { dragDead = true; return }
+            dragDest = dest
+        }
+        guard let dest = dragDest else { return }
+        let raw = Double(current) - Double(t.x / max(1, width))
+        model.drag(to: min(max(raw, Double(min(current, dest))),
+                           Double(max(current, dest))))
+    }
+    private func panEnded(_ t: CGPoint, velocity: CGPoint, width: CGFloat) {
+        defer { dragDead = false }
+        guard let dest = dragDest else { return }
+        dragDest = nil
+        let predicted = t.x + velocity.x * 0.22
+        let commit = model.q > 0.22
+            || (dest > current ? predicted < -width * 0.6
+                               : predicted > width * 0.6)
+        onEnd(commit, dest)
+    }
+    private func panCancelled() {
+        dragDead = false
+        guard let dest = dragDest else { return }
+        dragDest = nil
+        onEnd(false, dest)
     }
 }
 

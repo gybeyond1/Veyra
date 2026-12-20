@@ -759,6 +759,10 @@ struct ShellView: View {
     @State private var unlockCode = ""
     @State private var pendingPrivate: String? = nil
     @State private var tagTarget: TagTarget? = nil
+    // 头像点按/长按判定（见 avatarButton）：长按切源菜单开关与按压计时
+    @State private var showSourceMenu = false
+    @State private var avatarPressStart: Date? = nil
+    @State private var avatarLongFired = false
     struct TagTarget: Identifiable {
         var title: String
         var slug: String // 空 = 全部类型页
@@ -1094,59 +1098,82 @@ struct ShellView: View {
         }
     }
 
+    // 头像整区可点：视觉 38，命中区 52×52 整块（旧版 44 且挂
+    // contextMenu，contextMenu 的长按交互会吞/延迟 Button 点按，
+    // 表现为点头像时灵时不灵）。改自定义按压判定：短按进设置、
+    // 长按 0.45s 弹切源菜单，两者互斥不打架。
     private var avatarButton: some View {
-        Button { activeSheet = .settings } label: {
-            ZStack {
-                Circle().fill(T.hex(0xE5DDCA))
-                if let avatar = app.user?.avatar, !avatar.isEmpty,
-                   let url = URL(string: avatar.hasPrefix("http")
-                                 ? avatar : app.backend + avatar) {
-                    CachedCoverImage(url: url)
-                } else { avatarFallback }
+        ZStack {
+            Circle().fill(T.hex(0xE5DDCA))
+            if let avatar = app.user?.avatar, !avatar.isEmpty,
+               let url = URL(string: avatar.hasPrefix("http")
+                             ? avatar : app.backend + avatar) {
+                CachedCoverImage(url: url)
+            } else { avatarFallback }
+        }
+        .frame(width: 38, height: 38)
+        .clipShape(Circle())
+        .overlay(Circle().stroke(T.accent, lineWidth: 2).padding(-2))
+        // 角色徽标（安卓 .account-role-badge：头像底部居中压边，
+        // 9px 字、底色按角色、1.5px 页面底色描边）
+        .overlay(alignment: .bottom) {
+            if let user = app.user {
+                Text(user.roleText)
+                    .font(.system(size: 9))
+                    .lineLimit(1)
+                    .padding(.horizontal, 5).padding(.vertical, 3)
+                    .background(user.role == "admin" ? T.hex(0xB3332A)
+                                : user.role == "vip" ? T.hex(0xC08A2E)
+                                : T.hex(0x6B6457))
+                    .foregroundColor(.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 7))
+                    .overlay(RoundedRectangle(cornerRadius: 7)
+                        .stroke(T.bg(dark), lineWidth: 1.5))
+                    .offset(y: 6)
             }
-            .frame(width: 38, height: 38)
-            .clipShape(Circle())
-            .overlay(Circle().stroke(T.accent, lineWidth: 2).padding(-2))
-            // 角色徽标（安卓 .account-role-badge：头像底部居中压边，
-            // 9px 字、底色按角色、1.5px 页面底色描边）
-            .overlay(alignment: .bottom) {
-                if let user = app.user {
-                    Text(user.roleText)
-                        .font(.system(size: 9))
-                        .lineLimit(1)
-                        .padding(.horizontal, 5).padding(.vertical, 3)
-                        .background(user.role == "admin" ? T.hex(0xB3332A)
-                                    : user.role == "vip" ? T.hex(0xC08A2E)
-                                    : T.hex(0x6B6457))
-                        .foregroundColor(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 7))
-                        .overlay(RoundedRectangle(cornerRadius: 7)
-                            .stroke(T.bg(dark), lineWidth: 1.5))
-                        .offset(y: 6)
+        }
+        .frame(width: 52, height: 52)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0)
+            .onChanged { _ in
+                if avatarPressStart == nil {
+                    avatarPressStart = Date()
+                    avatarLongFired = false
+                    DispatchQueue.main.asyncAfter(
+                        deadline: .now() + 0.45) {
+                        if avatarPressStart != nil && !avatarLongFired {
+                            avatarLongFired = true
+                            showSourceMenu = true
+                        }
+                    }
                 }
             }
-            .frame(width: 44, height: 44) // HIG 最小命中区（视觉仍 38）
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+            .onEnded { v in
+                let start = avatarPressStart
+                avatarPressStart = nil
+                guard !avatarLongFired, let start,
+                      Date().timeIntervalSince(start) < 0.45,
+                      abs(v.translation.width) < 12,
+                      abs(v.translation.height) < 12 else { return }
+                activeSheet = .settings
+            })
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("打开账号与设置，长按切换内容源")
-        .contextMenu {
-            Button {
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { activeSheet = .settings }
+        .confirmationDialog("切换内容源", isPresented: $showSourceMenu,
+                            titleVisibility: .visible) {
+            Button(app.source == "hongguo"
+                   ? "红果（公开）✓" : "红果（公开）") {
                 pickSource("hongguo")
-            } label: {
-                Label("红果（公开）",
-                      systemImage: app.source == "hongguo"
-                          ? "checkmark" : "globe")
             }
             ForEach(app.sites) { site in
-                Button {
+                Button(app.source == site.id
+                       ? "\(site.name) ✓" : site.name) {
                     pickSource(site.id)
-                } label: {
-                    Label(site.name,
-                          systemImage: app.source == site.id
-                              ? "checkmark" : "lock")
                 }
             }
+            Button("取消", role: .cancel) {}
         }
     }
 
@@ -1511,7 +1538,6 @@ struct ShellPageTrack: View {
     var onCommit: (Int) -> Void
     @State private var dragFrom: Int? = nil
     @State private var dragDead = false
-    @State private var dragStartAt: Date? = nil
 
     private var sliding: Bool { model.pos != Double(tab) }
 
@@ -1526,7 +1552,13 @@ struct ShellPageTrack: View {
             }
             page(isPrivate ? 1 : 3) { LibraryView(scrollLocked: sliding) }
         }
-        .simultaneousGesture(swipeGesture)
+        .background(HorizontalPanDriver(
+            name: "shell", enabled: gestureEnabled,
+            axisRatio: 1.3, topExclusion: 100, bottomExclusion: 100,
+            ignoreFrames: ignoreFrames,
+            onChanged: { t, start in panChanged(t, start: start) },
+            onEnded: { t, v in panEnded(t, velocity: v) },
+            onCancelled: { panCancelled() }))
     }
 
     private func page<Content: View>(_ index: Int,
@@ -1538,6 +1570,9 @@ struct ShellPageTrack: View {
             .opacity(visible(index) ? 1 : 0)
             .allowsHitTesting(index == tab && !sliding && gestureEnabled)
             .accessibilityHidden(index != tab)
+            // 子项轨道 pan 驱动只在当前底栏页且壳层手势可用时接管
+            .environment(\.swipeDriverEnabled,
+                         gestureEnabled && index == tab)
     }
 
     // 跨多格点击（0->3）：只让出发/目标两页对滑，中间页停在目标侧
@@ -1562,62 +1597,46 @@ struct ShellPageTrack: View {
         return abs(Double(index) - model.pos) < 1.01
     }
 
-    private var swipeGesture: some Gesture {
-        DragGesture(minimumDistance: 10, coordinateSpace: .global)
-            .onChanged { v in
-                if dragDead { return }
-                if dragFrom == nil {
-                    guard gestureEnabled,
-                          model.pos == Double(tab) else {
-                        dragDead = true; return
-                    }
-                    let start = v.startLocation
-                    guard start.x > 24, start.x < width - 24,
-                          !ignoreFrames.contains(where: {
-                              $0.insetBy(dx: -24, dy: -24).contains(start)
-                          }) else { dragDead = true; return }
-                    let dx = v.translation.width, dy = v.translation.height
-                    guard abs(dx) >= abs(dy) * 1.3 else {
-                        if abs(dy) > 24 { dragDead = true }
-                        return
-                    }
-                    dragFrom = tab
-                    dragStartAt = Date()
-                    model.jump = false
-                    model.from = tab
-                    model.to = min(max(tab + (dx < 0 ? 1 : -1), 0),
-                                   count - 1)
-                }
-                guard let from = dragFrom else { return }
-                let dx = v.translation.width
-                model.to = min(max(from + (dx < 0 ? 1 : -1), 0), count - 1)
-                var pos = Double(from) - Double(dx / max(1, width))
-                // 边界阻尼（安卓无目标页时 scroll dx*0.3）
-                if pos < 0 { pos *= 0.3 }
-                if pos > Double(count - 1) {
-                    pos = Double(count - 1)
-                        + (pos - Double(count - 1)) * 0.3
-                }
-                model.drag(to: pos)
+    // UIKit pan 驱动（识别即取消封面点按，抬手不再误进详情；轴锁定/
+    // 左缘/让位区/顶底栏排除在驱动 shouldBegin 做）。提交口径不变：
+    // 过屏宽 22% 或快速甩动（>450pt/s 且 >=40pt），否则滑回；边界阻尼。
+    private func panChanged(_ t: CGPoint, start: CGPoint) {
+        if dragDead { return }
+        if dragFrom == nil {
+            guard gestureEnabled, model.pos == Double(tab) else {
+                dragDead = true; return
             }
-            .onEnded { v in
-                defer { dragDead = false; dragStartAt = nil }
-                guard let from = dragFrom else { return }
-                dragFrom = nil
-                let dx = v.translation.width, dy = v.translation.height
-                let elapsed = dragStartAt.map {
-                    Date().timeIntervalSince($0) * 1000
-                } ?? 9999
-                let fling = elapsed > 0 && abs(dx) / elapsed > 0.45
-                    && abs(dx) >= 40
-                let commit = elapsed <= 900
-                    && abs(dx) >= abs(dy) * 1.3
-                    && (abs(dx) >= width * 0.22 || fling)
-                let target = commit
-                    ? min(max(from + (dx < 0 ? 1 : -1), 0), count - 1)
-                    : from
-                onCommit(target)
-            }
+            dragFrom = tab
+            model.jump = false
+            model.from = tab
+            model.to = min(max(tab + (t.x < 0 ? 1 : -1), 0), count - 1)
+        }
+        guard let from = dragFrom else { return }
+        model.to = min(max(from + (t.x < 0 ? 1 : -1), 0), count - 1)
+        var pos = Double(from) - Double(t.x / max(1, width))
+        if pos < 0 { pos *= 0.3 }
+        if pos > Double(count - 1) {
+            pos = Double(count - 1) + (pos - Double(count - 1)) * 0.3
+        }
+        model.drag(to: pos)
+    }
+    private func panEnded(_ t: CGPoint, velocity: CGPoint) {
+        defer { dragDead = false }
+        guard let from = dragFrom else { return }
+        dragFrom = nil
+        let fling = abs(velocity.x) > 450 && abs(t.x) >= 40
+        let commit = abs(t.x) >= abs(t.y) * 1.3
+            && (abs(t.x) >= width * 0.22 || fling)
+        let target = commit
+            ? min(max(from + (t.x < 0 ? 1 : -1), 0), count - 1)
+            : from
+        onCommit(target)
+    }
+    private func panCancelled() {
+        dragDead = false
+        guard let from = dragFrom else { return }
+        dragFrom = nil
+        onCommit(from)
     }
 }
 
@@ -2496,7 +2515,8 @@ struct TheaterView: View {
                            onBegin: { beginRankDrag($0) },
                            onEnd: { commit, dest in
                                settleRank(commit ? dest : rank)
-                           })
+                           },
+                           driverName: "theater-\(kind)")
                     // 子项横滑优先于壳层跨底栏（安卓 swipeSubTabs 先行；
                     // 滑到头跨底栏需壳层协调，见报告缺口）
                     .swipeIgnoreRegion()

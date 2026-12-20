@@ -58,7 +58,8 @@ struct LibraryView: View {
                            onBegin: { beginDrag(dest: $0) },
                            onEnd: { commit, dest in
                                settle(to: commit ? dest : currentIndex)
-                           })
+                           },
+                           driverName: "library")
                     // 内容横滑先切子页，壳层跨底栏让位（滑到头溢出跨
                     // 底栏需壳层协调撤让位区，见报告缺口）
                     .swipeIgnoreRegion()

@@ -1327,18 +1327,10 @@ struct PlayerView: View {
                 }
                 .buttonStyle(.plain)
             }
-            if showControls {
-                controlsOverlay(size: full, safeTop: geo.safeAreaInsets.top,
-                                safeBottom: geo.safeAreaInsets.bottom)
-                    .ignoresSafeArea()
-            }
-            panelOverlay
-            if showSequel { sequelOverlay }
-            // 左缘侧滑返回（安卓逐层退）：播放页是 NavigationLink push，
-            // 但导航栏隐藏时系统 interactivePop 不可靠，且全屏手势层的
-            // DragGesture(minimumDistance:0) 铺满左缘抢手势，侧滑退不回
-            // 详情、只能回桌面。这里自带左缘条接管（同时关掉系统 pop
-            // 防双退），底部 120pt 让给进度条/控件条不挡 scrub 与首钮。
+            // 左缘侧滑返回条必须在控件层之下：旧版它在 ZStack 最后
+            // （最上层），24pt 条盖住左上返回钮左半，全屏时点返回
+            // 钮大半面积被它吞掉表现为「按返回没有用」。放控件之下
+            // 后返回钮整区可点，控件隐藏时左缘滑动照常接管。
             HStack(spacing: 0) {
                 PlayerEdgeBackView { handleBack() }
                     .frame(width: 24)
@@ -1347,6 +1339,13 @@ struct PlayerView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .padding(.bottom, 120)
             .ignoresSafeArea()
+            if showControls {
+                controlsOverlay(size: full, safeTop: geo.safeAreaInsets.top,
+                                safeBottom: geo.safeAreaInsets.bottom)
+                    .ignoresSafeArea()
+            }
+            panelOverlay
+            if showSequel { sequelOverlay }
         }
         }
         .navigationBarHidden(true)
@@ -1424,7 +1423,7 @@ struct PlayerView: View {
                 Button { exitPlayer() } label: {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 19, weight: .semibold))
-                        .frame(width: 44, height: 44)
+                        .frame(width: 52, height: 52)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -1436,7 +1435,7 @@ struct PlayerView: View {
             }
             .foregroundColor(.white)
             .shadow(color: .black.opacity(0.8), radius: 3, y: 1)
-            .padding(.leading, 8).padding(.trailing, 16)
+            .padding(.leading, 4).padding(.trailing, 16)
             .frame(height: title.height, alignment: .center)
             .padding(.top, title.margin)
             Spacer()
@@ -1860,10 +1859,10 @@ struct PlayerView: View {
             OrientationLock.request(.landscape)
         }
     }
-    /// 逐层返回（安卓 handlePlayerBack 手机分支）：续作浮层先关；
-    /// 全屏中关面板+退全屏一记完成；非全屏面板先关面板；否则退回
-    /// 上一页（详情/首页/刷剧）并停播、不进 PiP。只有根层才退出
-    /// 应用是 iOS 系统手势的事，本页永远只退一层。
+    /// 逐层返回：续作浮层/面板先关；否则无论全屏与否直接退回
+    /// 上一页停播（Gy 实测全屏按返回只退全屏=「没有用」，返回的
+    /// 语义就是退一层；回竖屏是底栏 shrink 钮的职责）。退页时
+    /// onDisappear 请求转回竖屏，不把横屏锁带给上一页。
     private func handleBack() {
         if showSequel {
             showSequel = false
@@ -1871,11 +1870,6 @@ struct PlayerView: View {
         }
         if panel != nil {
             panel = nil
-            if fullscreenMode { setFullscreen(false) }
-            return
-        }
-        if fullscreenMode {
-            setFullscreen(false)
             return
         }
         exitPlayer()
@@ -1963,7 +1957,7 @@ struct LocalPlayerView: View {
                         Button { presentationMode.wrappedValue.dismiss() } label: {
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 18, weight: .semibold))
-                                .frame(width: 44, height: 44)
+                                .frame(width: 52, height: 52)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
