@@ -636,7 +636,11 @@ final class AppState: ObservableObject {
             // 无冷却等待——本地失败时身份已按安卓口径丢弃，下次
             // 进详情重新注册重试，不封死选集。
             if let best { return best }
-            throw backendError ?? APIError(message: "详情加载失败")
+            // 选集不依赖后端：本地链失败时不把后端连接错误当选集结果
+            // 显示（关后端时必然无法连接后端，与选集无关）；统一报
+            // 本地选集失败，重试重跑本地链（身份已丢弃、重新注册）。
+            _ = backendError
+            throw APIError(message: "选集获取失败")
         }
         let site = privateSite(for: item)
         if privateNetMode != 3 {
