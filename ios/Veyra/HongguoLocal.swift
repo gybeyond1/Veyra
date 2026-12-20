@@ -3398,8 +3398,9 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
         let cachedEnd = cachedStart >= 0
             ? cachedStart + Int64(cachedData.count) : -1
         if cachedStart >= 0, start >= cachedStart, end <= cachedEnd {
-            return Array(cachedData[Int(start - cachedStart)
-                                     ..<Int(end - cachedStart)])
+            let lo = Int(start - cachedStart)
+            let hi = Int(end - cachedStart)
+            return Array(cachedData[lo..<hi])
         }
         let windowEnd = min(total, max(end, start + 1024 * 1024))
         var window = HGBytes(repeating: 0, count: Int(windowEnd - start))
@@ -3409,8 +3410,7 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
                 let takeEnd = min(windowEnd, cachedEnd)
                 window.replaceSubrange(
                     Int(cursor - start)..<Int(takeEnd - start),
-                    with: cachedData[Int(cursor - cachedStart)
-                                      ..<Int(takeEnd - cachedStart)])
+                    with: Array(cachedData[Int(cursor - cachedStart)..<Int(takeEnd - cachedStart)]))
                 cursor = takeEnd
             } else {
                 let gapEnd = cachedStart > cursor
@@ -3418,10 +3418,9 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
                 let segment = try await fetchDecrypted(start: cursor,
                                                        end: gapEnd)
                 if segment.isEmpty { break }
-                window.replaceSubrange(
-                    Int(cursor - start)
-                        ..<Int(cursor - start) + segment.count,
-                    with: segment)
+                let wlo = Int(cursor - start)
+                window.replaceSubrange(wlo..<(wlo + segment.count),
+                                       with: segment)
                 cursor += Int64(segment.count)
             }
         }
