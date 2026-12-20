@@ -2433,12 +2433,14 @@ struct OfflineDownloadsView: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .navigationViewStyle(.stack)
+        .edgeSwipeBack(source: "上传到远程") { uploadPack = nil }
     }
 }
 
 /// 离线包连播播放器：一集播完自动下一集（分集离线包替代整剧合并文件的观看形态）
 struct OfflinePackPlayerView: View {
     @EnvironmentObject var appearance: AppearanceStore
+    @Environment(\.presentationMode) var presentationMode
     private var dark: Bool { appearance.value.dark }
     let packId: String
     let title: String
@@ -2512,6 +2514,9 @@ struct OfflinePackPlayerView: View {
             .padding(.bottom, 30)
         }
         .background(T.bg(dark).ignoresSafeArea())
+        .edgeSwipeBack(source: "离线播放") {
+            presentationMode.wrappedValue.dismiss()
+        }
         .navigationTitle("离线播放")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
@@ -2750,9 +2755,11 @@ struct RemoteServersView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $adding) {
             RemoteServerFormView(config: RemoteServerConfig(), isNew: true)
+                .edgeSwipeBack(source: "远程服务器表单") { adding = false }
         }
         .sheet(item: $editing) { config in
             RemoteServerFormView(config: config, isNew: false)
+                .edgeSwipeBack(source: "远程服务器表单") { editing = nil }
         }
     }
 }
@@ -2995,11 +3002,13 @@ struct DeviceListView: View {
                 .navigationBarTitleDisplayMode(.inline)
             }
             .navigationViewStyle(.stack)
+            .edgeSwipeBack(source: "设备改名") { renaming = false }
         }
         .sheet(item: $removing) { device in
             RemoveDeviceSheet(device: device) {
                 Task { await link.refreshDevices(app: app) }
             }
+            .edgeSwipeBack(source: "移除设备") { removing = nil }
         }
     }
 }
@@ -3267,6 +3276,7 @@ struct UpdatePromptModifier: ViewModifier {
                     UpdateCheckView()
                 }
                 .navigationViewStyle(.stack)
+                .edgeSwipeBack(source: "更新提示") { presented = false }
                 .environmentObject(app)
                 .environmentObject(appearance)
             }

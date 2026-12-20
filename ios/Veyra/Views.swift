@@ -41,6 +41,7 @@ struct RootView: View {
         .environmentObject(appearance)
         .environment(\.veyraAppearance, appearance.value)
         .background(KeyboardDismissInstaller())
+        .background(EdgeBackInstaller())
         .preferredColorScheme(appearance.value.dark ? .dark : .light)
         .animation(appearance.value.motion ? .easeOut(duration: 0.22) : nil,
                    value: app.toast)
@@ -57,7 +58,7 @@ struct RootView: View {
             get: { deviceLink.pendingCast },
             set: { if $0 == nil { deviceLink.clearCast() } })) { command in
             CastReceiverView(command: command)
-                .edgeSwipeBack { deviceLink.clearCast() }
+                .edgeSwipeBack(source: "投屏接收") { deviceLink.clearCast() }
         }
     }
 }
@@ -103,27 +104,58 @@ final class InteractivePopDelegate: NSObject, UIGestureRecognizerDelegate {
     }
 }
 
-/// 侧滑返回共享常量（288）：边缘区/阈值全端一处定义，window
-/// pan、EdgeSwipeBack、播放手势层排除区、整页横滑驱动共用，
-/// 不再各写 24/28/64 互相打架。
+/// 侧滑返回共享常量（289）：边缘区/阈值全端一处定义，window
+/// pan、EdgeSwipeBack、播放手势层排除区、整页横滑驱动共用。
+/// 289 阈值下调：无跟手位移时 48pt 松手才触发体感=没反应，
+/// 改 36pt 提交 / 24pt 快甩（与安卓边缘返回提交量级一致）。
 enum EdgeBackMetrics {
     static let edgeWidth: CGFloat = 38
-    static let commitDX: CGFloat = 48
-    static let flickDX: CGFloat = 32
-    static let flickVX: CGFloat = 500
+    static let commitDX: CGFloat = 36
+    static let flickDX: CGFloat = 24
+    static let flickVX: CGFloat = 420
 }
 
+/// 全局双侧边缘返回中枢（289 重构）。
+/// 288 病灶：深页（详情/列表/标签）只有 window pan 一套机制，
+/// 它在滚动区抢不过 ScrollView/横滚/SwiftUI 手势（只有顶部
+/// 无滚动区灵=「左上角侧滑」），且 findNav 沿 presented BFS
+/// 猜栈、安装时机靠 enabler，任一环断了整页侧滑死；反而
+/// EdgeSwipeBack（SwiftUI simultaneous DragGesture，设置二级/
+/// sheet 实证能触发）从没挂到深页上。
+/// 289 双机制同层兜底 + 中央防双退：
+/// 1) 每层自带 EdgeSwipeBack（深页 dismiss=pop 一层、sheet/
+///    cover 根关本层、搜索/登录/刷剧关本层），同时向本中枢
+///    注册层动作——window pan 在 sheet 遮罩区（内容卡外）起手
+///    也能逐层退，不再只认内容卡内起手。
+/// 2) window pan 改触摸派生导航栈：从 touch.view 的 responder
+///    链取被摸页的 navigationController，不再 BFS 猜；且该栈
+///    必须位于最上层 presented 子树内，遮罩下底层栈绝不误退。
+/// 3) 决策在触摸落下（shouldReceive）时定死：播放拦截 >
+///    栈深>1 pop > 本层注册动作 > 不退（根页）。松手只执行
+///    已定决策，中途层变化不串层。
+/// 4) window pan 与 EdgeSwipeBack 共用 claimBack 防抖门：
+///    同一次滑动两套机制都触发也只退一层，绝不双 pop 回桌面。
 final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
     static let shared = EdgePopHandler()
-    private var lastPopAt: Date = .distantPast
-    private var pendingSide = "?"
+    private var lastClaimAt: Date = .distantPast
     private var lastEvent = "无"
-    // 播放页 top 拦截（288）：PlayerView 注册 handleBack，window
-    // pan 命中播放页为栈顶时先走拦截（关面板/续作再退页），
-    // 不再与 PlayerEdgeBackView 双机制双 pop 退两层。
+    private weak var installedWindow: UIWindow?
+
+    /// 防双退门：0.4s 内只放行一次逐层退（转场本身约 0.35s，
+    /// 连滑退两层不受影响的下限即此；双机制同触摸必被拦一）。
+    func claimBack(source: String) -> Bool {
+        guard Date().timeIntervalSince(lastClaimAt) > 0.4 else {
+            note("逐层退去重 来源=\(source) failed 原因=0.4s防双退")
+            return false
+        }
+        lastClaimAt = Date()
+        return true
+    }
+
+    // 播放页 top 拦截：PlayerView 注册 handleBack，播放页为
+    // 栈顶时先走拦截（关续作/面板再退页），不与 pop 双退。
     private weak var interceptVC: UIViewController?
     private var interceptAction: (() -> Void)? = nil
-
     func registerTopIntercept(_ vc: UIViewController,
                               action: @escaping () -> Void) {
         interceptVC = vc
@@ -135,8 +167,31 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
             interceptAction = nil
         }
     }
+
+    // 层动作注册表（EdgeSwipeBack 安装器注册）：vc 为安装器
+    // 子 VC，靠其祖先链判定属于哪一层 presented 子树。
+    private struct Layer {
+        weak var vc: UIViewController?
+        var source: String
+        var action: () -> Void
+    }
+    private var layers: [Layer] = []
+    func registerLayer(_ vc: UIViewController, source: String,
+                       action: @escaping () -> Void) {
+        layers.removeAll { $0.vc == nil || $0.vc === vc }
+        layers.append(Layer(vc: vc, source: source, action: action))
+    }
+    func unregisterLayer(_ vc: UIViewController) {
+        layers.removeAll { $0.vc == nil || $0.vc === vc }
+    }
+
     var diagSummary: String {
-        "侧滑最近=\(lastEvent) 播放拦截=\(interceptAction != nil ? "已注册" : "无")"
+        let pan = (installedWindow?.gestureRecognizers ?? [])
+            .first { $0.name == "veyra.globalpop" }
+        return "侧滑最近=\(lastEvent) "
+            + "windowPan=\(pan == nil ? "未挂" : (pan!.isEnabled ? "已挂启用" : "已挂禁用")) "
+            + "播放拦截=\(interceptAction != nil ? "已注册" : "无") "
+            + "层动作=\(layers.filter { $0.vc != nil }.count)"
     }
     private func note(_ msg: String) {
         lastEvent = msg
@@ -147,72 +202,120 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
         return String(String(describing: type(of: vc)).prefix(36))
     }
 
-    // 288 findNav 重写：沿 presented 链走到最上层，只在最上层
-    // 子树里找导航栈，绝不回退底层栈——旧版先 children 后
-    // presented，sheet/cover 内二级栈永远找不到、侧滑死在
-    // 底层栈上；门控也只查 top.presented 不可靠，现查整条链。
-    struct NavContext {
-        var nav: UINavigationController?
-        var top: UIViewController?
-        var presentedDepth: Int
-        var topmost: UIViewController?
+    /// window pan 安装/重钉：RootView 与每个 enabler/层安装器
+    /// 都调，缺失补挂、禁用重启用、重复去重——不再靠单次时机。
+    func ensureInstalled(in window: UIWindow?) {
+        guard let window else { return }
+        installedWindow = window
+        var found: HorizontalPanGestureRecognizer? = nil
+        for g in window.gestureRecognizers ?? [] {
+            if g.name == "veyra.edgepop" {
+                window.removeGestureRecognizer(g)
+            } else if g.name == "veyra.globalpop" {
+                if found == nil, let pan = g as? HorizontalPanGestureRecognizer {
+                    found = pan
+                } else {
+                    window.removeGestureRecognizer(g)
+                }
+            }
+        }
+        let pan = found ?? HorizontalPanGestureRecognizer(
+            target: self, action: #selector(handle(_:)))
+        // 边缘 pan 早于滚动 pan 判定：5pt 内滑即 begin 并取消
+        // 点按；纵向明显占主导才 fail 放行滚动（竖滚不被劫）。
+        pan.beginDx = 5
+        pan.beginRatio = 0.85
+        pan.failDy = 18
+        pan.failRatio = 1.25
+        pan.name = "veyra.globalpop"
+        pan.delegate = self
+        pan.cancelsTouchesInView = true
+        pan.delaysTouchesBegan = false
+        pan.isEnabled = true
+        if found == nil {
+            window.addGestureRecognizer(pan)
+            note("双侧边缘内滑返回手势已挂 window")
+        }
     }
-    private func context(in window: UIWindow?) -> NavContext {
+
+    private func presentedChain(in window: UIWindow?)
+        -> [UIViewController] {
         var chain: [UIViewController] = []
         var cur = window?.rootViewController
         while let vc = cur {
             chain.append(vc)
             cur = vc.presentedViewController
         }
-        let topmost = chain.last
-        var nav: UINavigationController? = nil
-        if let topmost {
-            var queue = [topmost]
-            while !queue.isEmpty, nav == nil {
-                let vc = queue.removeFirst()
-                if let n = vc as? UINavigationController {
-                    nav = n
-                } else {
-                    queue.append(contentsOf: vc.children)
-                }
-            }
-        }
-        return NavContext(nav: nav, top: nav?.topViewController,
-                          presentedDepth: max(0, chain.count - 1),
-                          topmost: topmost)
+        return chain
     }
-    private func interceptValid(in window: UIWindow?,
-                                ctx: NavContext) -> Bool {
-        guard let vc = interceptVC, interceptAction != nil,
-              vc.viewIfLoaded?.window === window,
-              let top = ctx.top else { return false }
-        var cur: UIViewController? = vc
+    /// vc 的祖先链（含自身）是否到达 ancestor（同 presented 子树）
+    private func isInSubtree(_ vc: UIViewController?,
+                             of ancestor: UIViewController?) -> Bool {
+        guard let ancestor else { return false }
+        var cur = vc
         while let c = cur {
-            if c === top { return true }
+            if c === ancestor { return true }
             cur = c.parent
         }
         return false
     }
+    private func ancestorDepth(_ vc: UIViewController?) -> Int {
+        var depth = 0
+        var cur = vc
+        while let c = cur { depth += 1; cur = c.parent }
+        return depth
+    }
+    /// 触摸派生导航栈：被摸视图 responder 链上第一个 VC 的栈
+    private func touchNav(for touch: UITouch)
+        -> UINavigationController? {
+        var responder: UIResponder? = touch.view
+        while let r = responder {
+            if let nav = r as? UINavigationController { return nav }
+            if let vc = r as? UIViewController {
+                return vc.navigationController
+            }
+            responder = r.next
+        }
+        return nil
+    }
+
+    private enum Decision {
+        case intercept
+        case pop(UINavigationController)
+        case layer(source: String, action: () -> Void)
+        case none
+        var desc: String {
+            switch self {
+            case .intercept: return "播放拦截"
+            case .pop(let nav): return "pop栈深\(nav.viewControllers.count)"
+            case .layer(let source, _): return "层动作[\(source)]"
+            case .none: return "不退"
+            }
+        }
+    }
+    private var pendingSide = "?"
+    private var pending: Decision = .none
+    private var pendingTop = "无"
+    private var pendingDepth = 0
 
     @objc func handle(_ g: UIPanGestureRecognizer) {
         guard let view = g.view else { return }
-        let window = view as? UIWindow ?? view.window
-        let ctx = context(in: window)
         if g.state == .began {
             let loc = g.location(in: view)
             note("边缘内滑 began 起手侧=\(pendingSide) x=\(Int(loc.x)) "
-                + "topVC=\(shortName(ctx.top ?? ctx.topmost)) "
-                + "presented层数=\(ctx.presentedDepth) "
-                + "栈深=\(ctx.nav?.viewControllers.count ?? 0) 来源=window-pan")
+                + "topVC=\(pendingTop) presented层数=\(pendingDepth) "
+                + "决策=\(pending.desc) 来源=window-pan")
             return
         }
         if g.state == .failed || g.state == .cancelled {
             note("边缘内滑 failed 原因=轴锁定/取消 起手侧=\(pendingSide) "
-                + "topVC=\(shortName(ctx.top ?? ctx.topmost)) "
-                + "presented层数=\(ctx.presentedDepth)")
+                + "topVC=\(pendingTop) 决策=\(pending.desc)")
+            pending = .none
             return
         }
         guard g.state == .ended else { return }
+        let decision = pending
+        pending = .none
         let t = g.translation(in: view)
         let vx = g.velocity(in: view).x
         let startX = g.location(in: view).x - t.x
@@ -221,9 +324,8 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
         let inward = side == "左" ? t.x : -t.x
         let inwardVX = side == "左" ? vx : -vx
         let head = "边缘内滑 ended 起手侧=\(side) dx=\(Int(t.x)) "
-            + "dy=\(Int(t.y)) vx=\(Int(vx)) "
-            + "topVC=\(shortName(ctx.top ?? ctx.topmost)) "
-            + "presented层数=\(ctx.presentedDepth) "
+            + "dy=\(Int(t.y)) vx=\(Int(vx)) topVC=\(pendingTop) "
+            + "presented层数=\(pendingDepth) 决策=\(decision.desc) "
         guard inward > 0 else {
             note(head + "failed 原因=方向与起手侧不符"); return
         }
@@ -232,31 +334,36 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
                     && inwardVX > EdgeBackMetrics.flickVX) else {
             note(head + "failed 原因=未达阈值"); return
         }
-        guard abs(t.y) < abs(t.x) * 0.9 else {
+        guard abs(t.y) < abs(t.x) + 16 else {
             note(head + "failed 原因=纵向占主导"); return
         }
-        let useIntercept = interceptValid(in: window, ctx: ctx)
-        guard useIntercept
-                || (ctx.nav?.viewControllers.count ?? 0) > 1 else {
-            note(head + "failed 原因=栈深不足/顶层无栈 presented层数="
-                + "\(ctx.presentedDepth)")
-            return
-        }
-        if ctx.nav?.transitionCoordinator != nil {
-            note(head + "failed 原因=转场中"); return
-        }
-        guard Date().timeIntervalSince(lastPopAt) > 0.4 else {
-            note(head + "failed 原因=0.4s防抖"); return
-        }
-        lastPopAt = Date()
-        if useIntercept, let action = interceptAction {
-            note(head + "触发 来源=播放页拦截")
+        switch decision {
+        case .none:
+            note(head + "failed 原因=根页不退")
+        case .intercept:
+            guard let action = interceptAction else {
+                note(head + "failed 原因=拦截已注销"); return
+            }
+            guard claimBack(source: "window-pan播放拦截") else { return }
+            note(head + "触发逐层退 来源=播放页拦截")
             action()
-        } else if let nav = ctx.nav {
+        case .pop(let nav):
+            guard nav.viewControllers.count > 1 else {
+                note(head + "failed 原因=栈已退到根"); return
+            }
+            guard nav.transitionCoordinator == nil else {
+                note(head + "failed 原因=转场中"); return
+            }
+            guard claimBack(source: "window-pan-pop") else { return }
             note(head + "pop 栈深=\(nav.viewControllers.count) 来源=window-pan")
             nav.popViewController(animated: true)
+        case .layer(let source, let action):
+            guard claimBack(source: "window-pan层[\(source)]") else { return }
+            note(head + "触发逐层退 来源=层动作[\(source)]")
+            action()
         }
     }
+
     func gestureRecognizer(_ g: UIGestureRecognizer,
                            shouldReceive touch: UITouch) -> Bool {
         guard let window = g.view as? UIWindow ?? g.view?.window
@@ -266,35 +373,65 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
         let inRight = x >= window.bounds.width - EdgeBackMetrics.edgeWidth
         guard inLeft || inRight else { return false }
         pendingSide = inLeft ? "左" : "右"
-        let ctx = context(in: window)
+        pending = .none
+        let chain = presentedChain(in: window)
+        let topmost = chain.last
+        pendingDepth = max(0, chain.count - 1)
+        let nav = touchNav(for: touch)
+        // 被摸栈必须在最上层 presented 子树内：sheet/cover 遮罩
+        // 区摸到的是底层页，其栈不算数（防隔层误退底层详情）
+        let navInTop = nav != nil && isInSubtree(nav, of: topmost)
+        pendingTop = shortName(navInTop ? nav?.topViewController : topmost)
         let head = "边缘触摸 起手侧=\(pendingSide) x=\(Int(x)) "
-            + "topVC=\(shortName(ctx.top ?? ctx.topmost)) "
-            + "presented层数=\(ctx.presentedDepth) "
-            + "栈深=\(ctx.nav?.viewControllers.count ?? 0) "
+            + "topVC=\(pendingTop) presented层数=\(pendingDepth) "
+            + "栈深=\(navInTop ? (nav?.viewControllers.count ?? 0) : 0) "
         var v = touch.view
         while let cur = v {
             if cur is UITextField || cur is UITextView {
-                note(head + "failed 原因=输入框")
+                // 输入框起手不劫持（选字/光标）；本层
+                // EdgeSwipeBack simultaneous 拖拽仍可逐层退
+                note(head + "failed 原因=输入框交EdgeSwipeBack")
                 return false
             }
             v = cur.superview
         }
-        if interceptValid(in: window, ctx: ctx) { return true }
-        guard let nav = ctx.nav else {
-            // sheet/cover 根无栈：交该层 EdgeSwipeBack 逐层 dismiss，
-            // window pan 绝不回退底层栈误退
-            note(head + "failed 原因=顶层无导航栈交EdgeSwipeBack")
-            return false
+        // 1) 播放拦截：拦截 VC 须在被摸栈顶页内（或无栈时在
+        //    最上层子树内），面板/续作先关再退页
+        if let ivc = interceptVC, interceptAction != nil,
+           ivc.viewIfLoaded?.window === window,
+           isInSubtree(ivc, of: topmost),
+           !navInTop || isInSubtree(ivc, of: nav?.topViewController) {
+            pending = .intercept
+            return true
         }
-        guard nav.viewControllers.count > 1 else {
-            note(head + "failed 原因=栈根交EdgeSwipeBack/根页不退")
-            return false
+        // 2) 栈深>1 直接 pop 一层（详情/播放/列表/标签/合集内页）
+        if navInTop, let nav, nav.viewControllers.count > 1 {
+            pending = .pop(nav)
+            return true
         }
-        return true
+        // 3) 本层注册动作：取最上层子树内祖先链最深的一层
+        //    （sheet/cover 根、搜索、登录表单、刷剧、设置二级）
+        layers.removeAll { $0.vc == nil }
+        let candidates = layers.filter {
+            $0.vc?.viewIfLoaded?.window === window
+                && isInSubtree($0.vc, of: topmost)
+        }
+        if let layer = candidates.max(by: {
+            ancestorDepth($0.vc) < ancestorDepth($1.vc)
+        }) {
+            pending = .layer(source: layer.source, action: layer.action)
+            return true
+        }
+        // 4) 根页/无层动作：不收触摸，绝不退桌面、不抢横滑切 tab
+        note(head + "failed 原因=根页不退/无本层动作")
+        return false
     }
     func gestureRecognizer(_ g: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith
                            other: UIGestureRecognizer) -> Bool {
+        // 与滚动/横滚/SwiftUI 拖拽同时识别（播放手势层 min0
+        // 拖拽先 begin 也不能把边缘返回判死）；与整页横滑
+        // 驱动互斥（它本就排除边缘区，双保险防切 tab 串台）
         !(other.name?.hasPrefix("veyra.hpan") ?? false)
     }
 }
@@ -315,6 +452,52 @@ struct TopInterceptInstaller: UIViewControllerRepresentable {
     }
     static func dismantleUIViewController(_ vc: VC, coordinator: ()) {
         EdgePopHandler.shared.unregisterTopIntercept(vc)
+    }
+}
+
+/// 层动作安装器（289）：EdgeSwipeBack 自动挂载，把本层逐层
+/// 退动作注册到 EdgePopHandler——window pan 在 sheet 遮罩区/
+/// 内容卡外起手时也能退本层；同时重钉 window pan 并关掉本层
+/// 导航栈的系统 interactivePop（不走 claimBack 防双退门，
+/// 与双机制同触摸会双 pop，恒关只留自带机制）。
+struct LayerBackInstaller: UIViewControllerRepresentable {
+    var source: String
+    var action: () -> Void
+    final class VC: UIViewController {}
+    func makeUIViewController(context: Context) -> VC {
+        let vc = VC()
+        vc.view.isUserInteractionEnabled = false
+        vc.view.backgroundColor = .clear
+        return vc
+    }
+    func updateUIViewController(_ vc: VC, context: Context) {
+        EdgePopHandler.shared.registerLayer(vc, source: source,
+                                            action: action)
+        DispatchQueue.main.async { [weak vc] in
+            guard let vc else { return }
+            EdgePopHandler.shared.ensureInstalled(in: vc.view.window)
+            vc.navigationController?.interactivePopGestureRecognizer?
+                .isEnabled = false
+        }
+    }
+    static func dismantleUIViewController(_ vc: VC, coordinator: ()) {
+        EdgePopHandler.shared.unregisterLayer(vc)
+    }
+}
+
+/// window pan 根安装器（289）：挂 RootView，登录页起就保证
+/// 双侧边缘手势在 window 上，不再等壳层/深页 enabler 时机。
+struct EdgeBackInstaller: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        return v
+    }
+    func updateUIView(_ v: UIView, context: Context) {
+        DispatchQueue.main.async { [weak v] in
+            EdgePopHandler.shared.ensureInstalled(in: v?.window)
+        }
     }
 }
 
@@ -340,45 +523,15 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
             super.viewDidAppear(animated); install()
         }
         func install() {
-            guard let nav = navigationController,
-                  let top = nav.topViewController,
-                  let pop = nav.interactivePopGestureRecognizer
-            else { return }
-            Diag.log("nav", "enabler 栈深=\(nav.viewControllers.count) popEnabled=\(pop.isEnabled)")
-            // iOS 26 导航栏隐藏时系统 pop 手势在入口被门控，
-            // delegate 钉多少次都不问 shouldBegin（284 侧滑没用
-            // 根因）。自带左缘 pan 直接 pop，不依赖系统手势；
-            // 只在 nav.view 挂一份（按 name 去重）。
-            // 全局右滑返回挂 window 全高全宽（旧左缘 edge pan 只在
-            // 左上角灵：nav.view 层级/滚动手势互斥把大半区域吞了）。
-            if let window = nav.view.window,
-               !(window.gestureRecognizers ?? []).contains(
-                where: { $0.name == "veyra.globalpop" }) {
-                for g in window.gestureRecognizers ?? []
-                where g.name == "veyra.edgepop" {
-                    window.removeGestureRecognizer(g)
-                }
-                let pan = HorizontalPanGestureRecognizer(
-                    target: EdgePopHandler.shared,
-                    action: #selector(EdgePopHandler.handle(_:)))
-                // 288 边缘 pan 轴锁定放宽：起手稍斜也认横向，
-                // 纵向明显占主导才判死放行滚动
-                pan.beginRatio = 0.75
-                pan.failDy = 20
-                pan.failRatio = 1.4
-                pan.name = "veyra.globalpop"
-                pan.delegate = EdgePopHandler.shared
-                pan.cancelsTouchesInView = true
-                pan.delaysTouchesBegan = false
-                window.addGestureRecognizer(pan)
-                Diag.log("nav", "双侧边缘内滑返回手势已挂")
-            }
-            // 286：只留自带左缘 pan 一套机制，系统 interactivePop
-            // 恒关。285 两套同时开：同一触摸系统交互 pop 转场中，
-            // 自带手势 ended 再 popViewController 一次，双重 pop
-            // 可致转场崩溃回桌面（诊断栈深2→1、无自带 pop 日志）。
-            pop.isEnabled = false
-            _ = top
+            guard let nav = navigationController else { return }
+            EdgePopHandler.shared.ensureInstalled(in: nav.view.window)
+            // 系统 interactivePop 恒关：不走 claimBack 防双退门，
+            // 与自带双机制同触摸会双 pop 退两层/回桌面感（286
+            // 实证）；逐层退只走 window pan + EdgeSwipeBack。
+            nav.interactivePopGestureRecognizer?.isEnabled = false
+            Diag.log("nav", "enabler 栈深=\(nav.viewControllers.count) "
+                + "popEnabled=\(nav.interactivePopGestureRecognizer?.isEnabled ?? false) "
+                + EdgePopHandler.shared.diagSummary)
         }
     }
     func makeUIViewController(context: Context) -> EnablerVC {
@@ -394,45 +547,55 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
     }
 }
 
-// 左缘返回手势（fullScreenCover / sheet / 搜索层 / 登录表单用；这些层
-// 没有导航栈，系统左缘手势不会自己 dismiss）。只认屏幕左缘 24pt 内
-// 起手、横向主导的滑动，与整页横滑（起手 >24pt）、banner 横滑、竖向
-// 滚动互不抢：simultaneous 挂载，方向不对直接不触发。
+// 双侧边缘返回（289 全层统一）：左缘右滑/右缘左滑、全高、
+/// 松手逐层退。挂每一层：深页 action=dismiss（pop 一层）、
+/// sheet/cover 根关本层、搜索/登录/刷剧关本层；根页不挂=
+/// 不退不回桌面。simultaneous 拖拽与滚动/横滚/播放手势并行
+/// 识别（设置二级/sheet 实证能触发），起手不在双侧 38pt
+/// 边缘区一律不理——整页横滑切 tab、横滚行、播放 seek/切集
+/// 的非边缘起手完全不受影响；边缘起手内滑即返回意图优先。
+/// 同时注册层动作给 window pan（遮罩区起手兜底），两机制
+/// 共用 claimBack 防双退，同触摸只退一层。
 struct EdgeSwipeBack: ViewModifier {
     var source: String = "sheet"
     var action: () -> Void
     func body(content: Content) -> some View {
-        content.simultaneousGesture(
-            DragGesture(minimumDistance: 12, coordinateSpace: .global)
-                .onEnded { v in
-                    let dx = v.translation.width, dy = v.translation.height
-                    let w = UIScreen.main.bounds.width
-                    let fromLeft = v.startLocation.x
-                        <= EdgeBackMetrics.edgeWidth
-                    let fromRight = v.startLocation.x
-                        >= w - EdgeBackMetrics.edgeWidth
-                    guard fromLeft || fromRight else { return }
-                    let side = fromLeft ? "左" : "右"
-                    let inward = fromLeft ? dx : -dx
-                    // 预测终点作甩动速度代理：与 window pan 同阈值
-                    let predicted = fromLeft
-                        ? v.predictedEndTranslation.width
-                        : -v.predictedEndTranslation.width
-                    let flick = inward > EdgeBackMetrics.flickDX
-                        && predicted - inward > 90
-                    let head = "EdgeSwipeBack 来源=\(source) 起手侧=\(side) "
-                        + "dx=\(Int(dx)) dy=\(Int(dy)) "
-                    guard inward > EdgeBackMetrics.commitDX || flick else {
-                        Diag.log("nav", head + "failed 原因=未达阈值")
-                        return
-                    }
-                    guard abs(dy) < abs(dx) * 0.9 else {
-                        Diag.log("nav", head + "failed 原因=纵向占主导")
-                        return
-                    }
-                    Diag.log("nav", head + "触发逐层退")
-                    action()
-                })
+        content
+            .background(LayerBackInstaller(source: source, action: action))
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                    .onEnded { v in
+                        let dx = v.translation.width
+                        let dy = v.translation.height
+                        let w = UIScreen.main.bounds.width
+                        let fromLeft = v.startLocation.x
+                            <= EdgeBackMetrics.edgeWidth
+                        let fromRight = v.startLocation.x
+                            >= w - EdgeBackMetrics.edgeWidth
+                        guard fromLeft || fromRight else { return }
+                        let side = fromLeft ? "左" : "右"
+                        let inward = fromLeft ? dx : -dx
+                        // 预测终点作甩动速度代理：与 window pan 同阈值
+                        let predicted = fromLeft
+                            ? v.predictedEndTranslation.width
+                            : -v.predictedEndTranslation.width
+                        let flick = inward > EdgeBackMetrics.flickDX
+                            && predicted - inward > 60
+                        let head = "EdgeSwipeBack 来源=\(source) 起手侧=\(side) "
+                            + "dx=\(Int(dx)) dy=\(Int(dy)) "
+                        guard inward > EdgeBackMetrics.commitDX || flick else {
+                            Diag.log("nav", head + "failed 原因=未达阈值")
+                            return
+                        }
+                        guard abs(dy) < abs(dx) + 16 else {
+                            Diag.log("nav", head + "failed 原因=纵向占主导")
+                            return
+                        }
+                        guard EdgePopHandler.shared.claimBack(
+                            source: "EdgeSwipeBack[\(source)]") else { return }
+                        Diag.log("nav", head + "触发逐层退")
+                        action()
+                    })
     }
 }
 extension View {
@@ -721,7 +884,7 @@ struct LoginView: View {
             }
             }
         }
-        .edgeSwipeBack {
+        .edgeSwipeBack(source: "登录表单") {
             if stage == .form { stage = .landing; error = nil; focus = nil }
         }
         .onAppear { startLanQr() }
@@ -1161,19 +1324,19 @@ struct ShellView: View {
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
                 case .settings:
-                    SettingsView().edgeSwipeBack { activeSheet = nil }
+                    SettingsView().edgeSwipeBack(source: "设置根") { activeSheet = nil }
                 case .scanner:
                     QRScannerView { payload in
                         activeSheet = nil
                         scanLogin(payload)
                     }
-                    .edgeSwipeBack { activeSheet = nil }
+                    .edgeSwipeBack(source: "扫码") { activeSheet = nil }
                 }
             }
             .fullScreenCover(item: $activeCover) { cover in
                 switch cover {
                 case .binge:
-                    BingeView().edgeSwipeBack { activeCover = nil }
+                    BingeView().edgeSwipeBack(source: "刷剧") { activeCover = nil }
                 case .ageGate:
                     AgeGateView {
                         activeCover = .intro
@@ -1181,7 +1344,7 @@ struct ShellView: View {
                         activeCover = nil
                         pendingPrivate = nil
                     }
-                    .edgeSwipeBack {
+                    .edgeSwipeBack(source: "年龄确认") {
                         activeCover = nil
                         pendingPrivate = nil
                     }
@@ -1193,7 +1356,7 @@ struct ShellView: View {
                             applySource(target)
                         }
                     }
-                    .edgeSwipeBack {
+                    .edgeSwipeBack(source: "私密引导") {
                         // intro 中途侧滑 = 取消切源，不落到私密源
                         activeCover = nil
                         pendingPrivate = nil
@@ -1617,7 +1780,7 @@ struct ShellView: View {
             }
         }
         .background(T.bg(dark).ignoresSafeArea())
-        .edgeSwipeBack { clearSearch() }
+        .edgeSwipeBack(source: "搜索结果") { clearSearch() }
     }
 
     // 搜索联想/历史面板（top58 左右18 圆角16 玻璃，300ms 防抖；
@@ -1725,7 +1888,7 @@ struct ShellView: View {
                 searchFocused = false
                 suggestions = []
             })
-        .edgeSwipeBack {
+        .edgeSwipeBack(source: "搜索联想") {
             searchFocused = false
             suggestions = []
         }
@@ -3098,6 +3261,7 @@ struct DeepBackHeader: View {
 struct ListPageView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
+    @Environment(\.presentationMode) var presentationMode
     let title: String
     let kind: String
     let slug: String
@@ -3160,6 +3324,9 @@ struct ListPageView: View {
         }
         .background(T.bg(dark))
         .background(InteractivePopEnabler())
+        .edgeSwipeBack(source: "更多列表") {
+            presentationMode.wrappedValue.dismiss()
+        }
         .navigationTitle(title)
         .navigationBarHidden(true)
         .task { if items.isEmpty { await reload() } }
@@ -3209,6 +3376,7 @@ struct ListPageView: View {
 struct TagsPageView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
+    @Environment(\.presentationMode) var presentationMode
     @State private var tags: [CategoryTag] = []
     @State private var loaded = false
     private var dark: Bool { appearance.value.dark }
@@ -3280,6 +3448,9 @@ struct TagsPageView: View {
         }
         .background(T.bg(dark))
         .background(InteractivePopEnabler())
+        .edgeSwipeBack(source: "全部类型") {
+            presentationMode.wrappedValue.dismiss()
+        }
         .navigationTitle("全部类型")
         .navigationBarHidden(true)
         .task { if tags.isEmpty { await load() } }

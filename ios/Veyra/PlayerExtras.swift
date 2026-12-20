@@ -1154,7 +1154,8 @@ struct BingeView: View {
                 exitFab
             }
             .contentShape(Rectangle())
-            .gesture(swipeGesture(height: geo.size.height))
+            .gesture(swipeGesture(height: geo.size.height,
+                                  width: geo.size.width))
         }
         .ignoresSafeArea()
         .defersSystemEdges()
@@ -1378,10 +1379,21 @@ struct BingeView: View {
 
     // MARK: 手势（安卓：>14 起滑、边界阻尼 0.35、>120 切剧、300ms 动画）
 
-    private func swipeGesture(height: CGFloat) -> some Gesture {
+    private func swipeGesture(height: CGFloat,
+                              width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 14)
             .onChanged { value in
                 guard !animating, current != nil else { return }
+                // 双侧边缘起手横滑=逐层返回（EdgeSwipeBack），
+                // 刷剧切剧手势让位不跟移、不切剧
+                if (value.startLocation.x <= EdgeBackMetrics.edgeWidth
+                    || value.startLocation.x
+                        >= width - EdgeBackMetrics.edgeWidth),
+                   abs(value.translation.width)
+                    > abs(value.translation.height) {
+                    dragY = 0
+                    return
+                }
                 // 1:1 跟手、边界不阻尼（安卓 BingeEngine.dragMove）
                 dragY = min(max(-height, value.translation.height), height)
                 let now = Date()
@@ -1396,6 +1408,15 @@ struct BingeView: View {
             }
             .onEnded { value in
                 guard !animating else { return }
+                if (value.startLocation.x <= EdgeBackMetrics.edgeWidth
+                    || value.startLocation.x
+                        >= width - EdgeBackMetrics.edgeWidth),
+                   abs(value.translation.width)
+                    > abs(value.translation.height) {
+                    dragY = 0
+                    lastDragAt = nil
+                    return
+                }
                 lastDragAt = nil
                 let dy = dragY
                 let direction = dy < 0 ? 1 : -1

@@ -1168,7 +1168,10 @@ struct PrivateNetworkView: View {
                 app.showToast("代理地址已保存")
             }
         }
-        .sheet(isPresented: $showSourceList) { PrivateSourceListView() }
+        .sheet(isPresented: $showSourceList) {
+            PrivateSourceListView()
+                .edgeSwipeBack(source: "私密源列表") { showSourceList = false }
+        }
         .alert("验证动态码", isPresented: $showUnlock) {
             TextField("6 位动态码", text: $unlockCode).keyboardType(.numberPad)
             Button("取消", role: .cancel) { unlockCode = "" }
@@ -1295,7 +1298,10 @@ struct AboutView: View {
             .padding(16)
         }
         .background(T.bg(dark).ignoresSafeArea())
-        .sheet(isPresented: $showUpdate) { UpdateCheckView() }
+        .sheet(isPresented: $showUpdate) {
+            UpdateCheckView()
+                .edgeSwipeBack(source: "检查更新") { showUpdate = false }
+        }
     }
 }
 

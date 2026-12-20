@@ -494,6 +494,7 @@ extension EnvironmentValues {
 /// （|dy|>16 且 >|dx|）才 fail 放行滚动；中间地带继续等不判死。
 final class HorizontalPanGestureRecognizer: UIPanGestureRecognizer {
     // 轴锁定参数（288 可调）：整页横滑默认严，边缘返回 pan 放宽
+    var beginDx: CGFloat = 8
     var beginRatio: CGFloat = 1.1
     var failDy: CGFloat = 16
     var failRatio: CGFloat = 1.0
@@ -510,7 +511,7 @@ final class HorizontalPanGestureRecognizer: UIPanGestureRecognizer {
            let v = view {
             let loc = t.location(in: v)
             let dx = loc.x - startPoint.x, dy = loc.y - startPoint.y
-            if abs(dx) > 8, abs(dx) > abs(dy) * beginRatio {
+            if abs(dx) > beginDx, abs(dx) > abs(dy) * beginRatio {
                 state = .began
             } else if abs(dy) > failDy, abs(dy) > abs(dx) * failRatio {
                 state = .failed; tracking = false; return
@@ -621,6 +622,7 @@ struct HorizontalPanDriver: UIViewRepresentable {
             // 与系统边缘返回（interactivePop 等 screen-edge pan）
             // 绝不同时识别——边缘区本就不收触摸，这里再兜一层。
             if other is UIScreenEdgePanGestureRecognizer { return false }
+            if other.name == "veyra.globalpop" { return false }
             return !(other.name?.hasPrefix("veyra.hpan") ?? false)
         }
     }

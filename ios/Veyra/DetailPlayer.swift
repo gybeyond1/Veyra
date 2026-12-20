@@ -93,6 +93,9 @@ struct DetailView: View {
             .padding(.leading, 8).padding(.top, 2)
         }
         .background(InteractivePopEnabler())
+        .edgeSwipeBack(source: "详情") {
+            presentationMode.wrappedValue.dismiss()
+        }
         .navigationBarHidden(true)
         .navigationBarTitleDisplayMode(.inline)
         .preferredColorScheme(.dark)
@@ -513,7 +516,10 @@ struct ActorView: View {
                     // 可见返回/关闭（HIG）：演员/出品方是 sheet 内
                     // 导航栈根页，旧版无任何返回钮、只能下滑 sheet；
                     // 点它逐层退（栈根=关 sheet，压栈时=pop 一层）
-                    Button { presentationMode.wrappedValue.dismiss() } label: {
+                    Button {
+                        if openGroup != nil { openGroup = nil }
+                        else { presentationMode.wrappedValue.dismiss() }
+                    } label: {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 17, weight: .semibold))
                             .foregroundColor(DetailDark.ink)
@@ -1311,6 +1317,7 @@ struct PlayerView: View {
         }
                 .navigationBarHidden(true)
         .background(TopInterceptInstaller { handleBack() })
+        .edgeSwipeBack(source: "播放") { handleBack() }
         .defersSystemEdges()
         .onChange(of: panel) { if $0 == nil { pokeControls() } }
         .onChange(of: controller.videoSize) { _ in
@@ -1942,6 +1949,9 @@ struct LocalPlayerView: View {
             }
         }
         .background(InteractivePopEnabler())
+        .edgeSwipeBack(source: "本地播放") {
+            presentationMode.wrappedValue.dismiss()
+        }
         .navigationBarHidden(true)
         .statusBar(hidden: !showControls)
         .onAppear {
