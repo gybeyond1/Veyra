@@ -83,8 +83,9 @@ struct DetailView: View {
             // 深页可见返回（侧滑同时保留，HIG 不靠手势独撑导航）
             Button {
                 Diag.log("nav", "详情返回钮点按")
-                EdgePopHandler.shared.goBack(source: "详情钮",
-                                             onClose: onClose)
+                EdgePopHandler.shared.goBack(
+                    source: "详情钮", onClose: onClose,
+                    dismiss: { presentationMode.wrappedValue.dismiss() })
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
@@ -102,8 +103,9 @@ struct DetailView: View {
         }
         .background(InteractivePopEnabler())
         .edgeSwipeBack(source: "详情") {
-            EdgePopHandler.shared.goBack(source: "详情侧滑",
-                                         onClose: onClose)
+            EdgePopHandler.shared.goBack(
+                source: "详情侧滑", onClose: onClose,
+                dismiss: { presentationMode.wrappedValue.dismiss() })
         }
         .onAppear {
             Diag.log("nav", "详情出现 isPresented="
@@ -543,7 +545,7 @@ struct ActorView: View {
                     Button {
                         if openGroup != nil { openGroup = nil }
                         else {
-                            EdgePopHandler.shared.goBack(source: "演员钮")
+                            EdgePopHandler.shared.goBack(source: "演员钮", dismiss: { presentationMode.wrappedValue.dismiss() })
                         }
                     } label: {
                         Image(systemName: "chevron.left")
@@ -586,7 +588,7 @@ struct ActorView: View {
         .background(InteractivePopEnabler())
         .edgeSwipeBack(source: "演员页") {
             if openGroup != nil { openGroup = nil }
-            else { EdgePopHandler.shared.goBack(source: "演员侧滑") }
+            else { EdgePopHandler.shared.goBack(source: "演员侧滑", dismiss: { presentationMode.wrappedValue.dismiss() }) }
         }
         .preferredColorScheme(.dark)
         .navigationTitle(actor.name)
@@ -1372,15 +1374,18 @@ struct PlayerView: View {
         .task {
             let c = controller
             let close = onClose
+            let mode = presentationMode.wrappedValue
             pipHelper.onClose = {
                 c.pause()
-                EdgePopHandler.shared.goBack(source: "PiP关闭",
-                                             onClose: close)
+                EdgePopHandler.shared.goBack(
+                    source: "PiP关闭", onClose: close,
+                    dismiss: { mode.dismiss() })
             }
             bookmarked = app.isBookmarked(item.id)
             controller.onTick = { pos, dur in
+                let ep = controller.episode
                 Task {
-                    await app.recordProgress(item: item, episode: controller.episode,
+                    await app.recordProgress(item: item, episode: ep,
                                              positionMs: pos * 1000,
                                              durationMs: dur * 1000,
                                              episodeCount: episodes.count)
@@ -1892,8 +1897,9 @@ struct PlayerView: View {
         showSequel = false
         pipHelper.stopForExit()
         controller.stop()
-        EdgePopHandler.shared.goBack(source: "播放退出",
-                                     onClose: onClose)
+        EdgePopHandler.shared.goBack(
+            source: "播放退出", onClose: onClose,
+            dismiss: { presentationMode.wrappedValue.dismiss() })
     }
     private func step(_ delta: Int) {
         let target = controller.episode + delta
@@ -1966,7 +1972,7 @@ struct LocalPlayerView: View {
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
                         Button {
-                            EdgePopHandler.shared.goBack(source: "本地播放钮")
+                            EdgePopHandler.shared.goBack(source: "本地播放钮", dismiss: { presentationMode.wrappedValue.dismiss() })
                         } label: {
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 18, weight: .semibold))
@@ -1993,7 +1999,7 @@ struct LocalPlayerView: View {
         }
         .background(InteractivePopEnabler())
         .edgeSwipeBack(source: "本地播放") {
-            EdgePopHandler.shared.goBack(source: "本地播放侧滑")
+            EdgePopHandler.shared.goBack(source: "本地播放侧滑", dismiss: { presentationMode.wrappedValue.dismiss() })
         }
         .navigationBarHidden(true)
         .statusBar(hidden: !showControls)

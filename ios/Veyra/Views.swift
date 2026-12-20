@@ -263,6 +263,7 @@ final class EdgePopHandler: NSObject {
     // 状态。每次决策落 Diag（presented 层数/栈深/topVC/走哪条），
     // 再复现可直接定位，不靠猜。
     private var lastGoBackAt: Date = .distantPast
+    private var lastGoBackSource = ""
     private var pendingPops = 0
     private var popRetryScheduled = false
 
@@ -288,15 +289,18 @@ final class EdgePopHandler: NSObject {
         return best
     }
 
-    func goBack(source: String, onClose: (() -> Void)? = nil) {
-        // 同一触摸按钮+侧滑双触发去重（<0.15s 视为同一下）；
-        // 真连退间隔远大于此，且转场中会排队不吞。
+    func goBack(source: String, onClose: (() -> Void)? = nil,
+                dismiss: (() -> Void)? = nil) {
+        // 同源同触摸双触发去重；异源连退（播放退出紧接详情
+        // 返回）不吞（306）。
         let now = Date()
-        guard now.timeIntervalSince(lastGoBackAt) > 0.15 else {
+        guard !(source == lastGoBackSource
+                && now.timeIntervalSince(lastGoBackAt) <= 0.15) else {
             note("中央返回去重 来源=\(source) 同触摸双触发")
             return
         }
         lastGoBackAt = now
+        lastGoBackSource = source
         let window = installedWindow
             ?? UIApplication.shared.connectedScenes
                 .compactMap { ($0 as? UIWindowScene)?.keyWindow }
@@ -309,24 +313,71 @@ final class EdgePopHandler: NSObject {
             + "\(max(0, chain.count - 1)) 栈深=\(depth) "
             + "topVC=\(shortName(nav?.topViewController ?? topmost)) "
             + "onClose=\(onClose == nil ? "无" : "有") "
+            + "dismiss=\(dismiss == nil ? "无" : "有") "
         if let nav, depth > 1 {
-            note(head + "决策=pop一层")
-            popOrQueue(nav: nav, source: source)
+            // 306：走调用方 presentationMode.dismiss（SwiftUI
+            // 通道同步 isActive）；原始 pop 绕过状态机，联想/
+            // 演员/继续观看入口转场中一次 body 更新即 re-push
+            // 详情，连点连退不掉。dismiss 被吞则复核兜底 pop。
+            if let dismiss {
+                note(head + "决策=调用方dismiss退一层")
+                let topBefore = nav.topViewController
+                dismiss()
+                verifyPopped(source: source, nav: nav,
+                             topBefore: topBefore)
+            } else {
+                note(head + "决策=pop一层(无dismiss)")
+                popOrQueue(nav: nav, source: source)
+            }
             return
         }
         if let onClose {
             note(head + "决策=onClose关本层")
             onClose()
+            verifyDismissed(source: source, topmost: topmost)
             return
         }
         if chain.count > 1, let topmost {
-            note(head + "决策=UIKit关presented层兜底")
-            topmost.dismiss(animated: true)
+            if let dismiss {
+                note(head + "决策=调用方dismiss关presented层")
+                dismiss()
+                verifyDismissed(source: source, topmost: topmost)
+            } else {
+                note(head + "决策=UIKit关presented层兜底")
+                topmost.dismiss(animated: true)
+            }
             return
         }
         note(head + "决策=无栈无presented，清isActive链接孤儿")
         NotificationCenter.default.post(
             name: .veyraForceClearNavLinks, object: nil)
+    }
+
+    /// dismiss 后复核：栈顶仍是同一页=dismiss 被吞，补原始 pop
+    private func verifyPopped(source: String,
+                              nav: UINavigationController,
+                              topBefore: UIViewController?) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            [weak self, weak nav, weak topBefore] in
+            guard let self, let nav, let topBefore,
+                  nav.topViewController === topBefore,
+                  nav.viewControllers.count > 1 else { return }
+            self.note("中央返回复核未退 来源=\(source) 兜底pop")
+            self.popOrQueue(nav: nav, source: source + "复核")
+        }
+    }
+    /// onClose/dismiss 关 presented 后复核：层还在=状态脱节，
+    /// UIKit 直接关兜底，不连点同一种 no-op
+    private func verifyDismissed(source: String,
+                                 topmost: UIViewController?) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            [weak self, weak topmost] in
+            guard let self, let topmost,
+                  topmost.presentingViewController != nil,
+                  topmost.viewIfLoaded?.window != nil else { return }
+            self.note("中央返回复核presented未关 来源=\(source) UIKit兜底")
+            topmost.dismiss(animated: true)
+        }
     }
 
     /// pop 一层；转场中不吞——排队等转场结束补 pop（连退两层
@@ -358,9 +409,10 @@ final class EdgePopHandler: NSObject {
                 self.pendingPops = 0
                 return
             }
-            if nav.transitionCoordinator != nil, attemptsLeft > 0 {
+            if nav.transitionCoordinator != nil {
+                // 306：永不在转场中强 pop（UIKit 忽略且意图丢失）
                 self.schedulePopRetry(nav: nav,
-                                      attemptsLeft: attemptsLeft - 1)
+                                      attemptsLeft: max(attemptsLeft - 1, 1))
                 return
             }
             // 转场已完（或超时强行）：逐个补 pop，每 pop 后等
@@ -595,31 +647,35 @@ final class EdgePopHandler: NSObject {
         // 区摸到的是底层页，其栈不算数（防隔层误退底层详情）
         let navInTop = nav != nil && isInSubtree(nav, of: topmost)
         pendingTop = shortName(navInTop ? nav?.topViewController : topmost)
-        // 1) 播放拦截：拦截 VC 须在被摸栈顶页内（或无栈时在
-        //    最上层子树内），面板/续作先关再退页
+        // 1) 播放拦截：拦截 VC 须在被摸栈顶页内（306 删绕过口）
         if let ivc = interceptVC, interceptAction != nil,
+           navInTop,
            ivc.viewIfLoaded?.window === window,
            isInSubtree(ivc, of: topmost),
-           !navInTop || isInSubtree(ivc, of: nav?.topViewController) {
+           isInSubtree(ivc, of: nav?.topViewController) {
             pending = .intercept
             return true
         }
-        // 2) 栈深>1 直接 pop 一层（详情/播放/列表/标签/合集内页）
-        if navInTop, let nav, nav.viewControllers.count > 1 {
-            pending = .pop(nav)
-            return true
-        }
-        // 3) 本层注册动作：取最上层子树内祖先链最深的一层
-        //    （sheet/cover 根、搜索、登录表单、刷剧、设置二级）
+        // 2) 本层注册动作优先于原始 pop（306）：层动作走调用方
+        // dismiss/onClose 同步 SwiftUI isActive；栈深>1 只认
+        // 栈顶页内的层，防陈旧层劫持
         layers.removeAll { $0.vc == nil }
+        let depth = navInTop ? (nav?.viewControllers.count ?? 0) : 0
         let candidates = layers.filter {
             $0.vc?.viewIfLoaded?.window === window
                 && isInSubtree($0.vc, of: topmost)
+                && (depth <= 1
+                    || isInSubtree($0.vc, of: nav?.topViewController))
         }
         if let layer = candidates.max(by: {
             ancestorDepth($0.vc) < ancestorDepth($1.vc)
         }) {
             pending = .layer(source: layer.source, action: layer.action)
+            return true
+        }
+        // 3) 无层动作深页才原始 pop 兜底
+        if navInTop, let nav, nav.viewControllers.count > 1 {
+            pending = .pop(nav)
             return true
         }
         // 4) 根页/无层动作：无返回可退，交分页路由（根页边缘
