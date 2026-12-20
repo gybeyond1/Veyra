@@ -2634,6 +2634,9 @@ struct DownloadTargetPickerView: View {
                 }
             }
             .background(T.bg(dark).ignoresSafeArea())
+            .edgeSwipeBack(source: "下载目标sheet根") {
+                presentationMode.wrappedValue.dismiss()
+            }
             .navigationTitle("下载《\(item.title)》")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

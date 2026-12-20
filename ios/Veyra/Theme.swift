@@ -493,6 +493,10 @@ extension EnvironmentValues {
 /// 横向主导（|dx|>8 且 >|dy|×1.1）才 begin 并取消点按；纵向主导
 /// （|dy|>16 且 >|dx|）才 fail 放行滚动；中间地带继续等不判死。
 final class HorizontalPanGestureRecognizer: UIPanGestureRecognizer {
+    // 轴锁定参数（288 可调）：整页横滑默认严，边缘返回 pan 放宽
+    var beginRatio: CGFloat = 1.1
+    var failDy: CGFloat = 16
+    var failRatio: CGFloat = 1.0
     private var startPoint: CGPoint = .zero
     private var tracking = false
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -506,9 +510,9 @@ final class HorizontalPanGestureRecognizer: UIPanGestureRecognizer {
            let v = view {
             let loc = t.location(in: v)
             let dx = loc.x - startPoint.x, dy = loc.y - startPoint.y
-            if abs(dx) > 8, abs(dx) > abs(dy) * 1.1 {
+            if abs(dx) > 8, abs(dx) > abs(dy) * beginRatio {
                 state = .began
-            } else if abs(dy) > 16, abs(dy) > abs(dx) {
+            } else if abs(dy) > failDy, abs(dy) > abs(dx) * failRatio {
                 state = .failed; tracking = false; return
             } else {
                 return // 未分胜负：不喂 super，避免默认阈值先 begin
@@ -523,7 +527,7 @@ struct HorizontalPanDriver: UIViewRepresentable {
     var name: String
     var enabled: Bool
     var axisRatio: CGFloat = 1.3
-    var edgeExclusion: CGFloat = 24
+    var edgeExclusion: CGFloat = EdgeBackMetrics.edgeWidth
     var topExclusion: CGFloat = 0
     var bottomExclusion: CGFloat = 100
     var frameGate: Bool = false

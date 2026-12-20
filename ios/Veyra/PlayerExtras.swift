@@ -1157,6 +1157,7 @@ struct BingeView: View {
             .gesture(swipeGesture(height: geo.size.height))
         }
         .ignoresSafeArea()
+        .defersSystemEdges()
         .statusBar(hidden: true)
         .task { await start() }
         .onDisappear {
@@ -1167,6 +1168,9 @@ struct BingeView: View {
             if let current {
                 NavigationView {
                     DetailView(item: current)
+                        .edgeSwipeBack(source: "刷剧详情cover根") {
+                            showDetailSheet = false
+                        }
                         .toolbar {
                             ToolbarItem(placement: .navigationBarLeading) {
                                 Button("关闭") { showDetailSheet = false }
@@ -2133,10 +2137,11 @@ struct PlayerGestureLayerView: View {
     private func begin(value: DragGesture.Value, size: CGSize) {
         if switching { mode = .idle; return }
         // 顶/底边缘留给系统手势（安卓 edgeGestureStart 手机 64/88）；
-        // 左缘 24pt 留给逐层返回（播放页左缘条/刷剧 edgeSwipeBack），
-        // 不在这里起 seek/切集，否则侧滑返回被手势层吞掉退不回上一页。
+        // 288 双侧边缘区（共享常量）留给逐层返回，不在这里起
+        // seek/切集——旧版只排左缘，右缘左滑被手势层吞掉。
         if value.startLocation.y < 64 || value.startLocation.y > size.height - 88
-            || value.startLocation.x <= 24 {
+            || value.startLocation.x <= EdgeBackMetrics.edgeWidth
+            || value.startLocation.x >= size.width - EdgeBackMetrics.edgeWidth {
             mode = .idle
             return
         }

@@ -414,6 +414,7 @@ final class AppState: ObservableObject {
 
     func wallPage(kind: String, slug: String, page: Int) async throws -> (items: [Item], next: Int?) {
         if source == "hongguo" {
+            HongguoLocal.warmIdentity() // 288 目录链提前养身份
             // 本地优先：首页/榜单/题材本地出（官网分类/榜单/题材页解析），
             // 关后端照常加载；本地拿不到再问后端。关本地优先则反序。
             func local() async -> (items: [Item], next: Int?)? {
@@ -607,8 +608,8 @@ final class AppState: ObservableObject {
             // 取址链（安卓 loadDetail 同序）：本地优先=本地→后端，后端优先=
             // 后端→本地；一层结果不可用（≤3 集/非数字 vid）就继续问下一层，
             // 两层都不可用取集数较长者（真 ≤3 集的剧不被防线误杀，关后端时
-            // 本地预览也照常落页而不是报错）。本地身份判死清身份重注册在
-            // HongguoLocal.detail 内部（两轮签名全空→dropIdentity→重注册）。
+            // 本地预览也照常落页而不是报错）。288：详情失败永不丢
+            // 身份，110001 冷却内本地短路走后端/预览。
             var best: DetailData? = nil
             var backendError: Error? = nil
             let layers: [Bool] = localFirst ? [true, false] : [false, true]
@@ -631,33 +632,10 @@ final class AppState: ObservableObject {
                     best = candidate
                 }
             }
-            // 两层都拿不到可用分集（本地空壳/全空 + 后端空/挂，
-            // 含关后端）：最后有界换一台新身份重试本地一次，
-            // 恢复身份真被判死时的关后端全集。282 把这步放在
-            // 本地层无条件触发，空壳→丢身份→新身份再被判→
-            // 死等且后端永不被问；现在后端先问过、只重试一次、
-            // 本地总预算 15 秒封顶，防空壳不丢有界。
-            if best == nil || best!.episodes.isEmpty {
-                if let local = await HongguoLocal.detail(
-                    seriesId: item.id, forceFreshIdentity: true) {
-                    var it = item
-                    if !local.title.isEmpty { it.title = local.title }
-                    if it.cover.isEmpty { it.cover = local.cover }
-                    if it.description.isEmpty { it.description = local.intro }
-                    if !local.label.isEmpty { it.badge = local.label }
-                    if local.episodeCnt > 0 {
-                        it.episodeCount = local.episodeCnt
-                    }
-                    let eps = local.vids.enumerated().map {
-                        Episode(number: $0.offset + 1, vid: $0.element)
-                    }
-                    if eps.count > (best?.episodes.count ?? 0) {
-                        return DetailData(item: it, episodes: eps,
-                                          album: local.album,
-                                          unavailable: eps.isEmpty)
-                    }
-                }
-            }
+            // 288：两层空不再 forceFresh 整套重跑（真禁用）——
+            // 重跑只会连发烧 110001 信任门。本地冷却内已短路
+            // 回 nil，这里直接落后端结果/预览（best），关后端
+            // 且冷却中就报错等冷却过，身份留着养熟不丢。
             if let best { return best }
             throw backendError ?? APIError(message: "详情加载失败")
         }
@@ -1365,6 +1343,7 @@ final class AppState: ObservableObject {
     }
     func homeSections() async throws -> (slides: [Item], recommend: [Item], newest: [Item]) {
         if source == "hongguo" {
+            HongguoLocal.warmIdentity() // 288 首页提前养身份，先刷首页再开详情
             // 首页本地优先：轮播四榜+推荐分类流+漫剧榜本地出，关后端照常；
             // 本地全空才问后端（后端优先时反序）。
             if localFirst, let local = await HongguoLocal.homeSections() {

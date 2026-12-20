@@ -552,6 +552,10 @@ struct ActorView: View {
         }
         .background(DetailDark.bg.ignoresSafeArea())
         .background(InteractivePopEnabler())
+        .edgeSwipeBack(source: "演员sheet根") {
+            if openGroup != nil { openGroup = nil }
+            else { presentationMode.wrappedValue.dismiss() }
+        }
         .preferredColorScheme(.dark)
         .navigationTitle(actor.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -1104,99 +1108,6 @@ final class PiPHelper: NSObject, AVPictureInPictureControllerDelegate {
     }
 }
 
-/// 左缘侧滑返回条：UIKit pan 只认左缘 24pt 内起手、横向主导的滑动，
-/// 达阈值触发逐层返回。挂载期间关掉导航栈 interactivePop（本页在
-/// 栈顶时），防系统 pop 与自带手势叠加一次退两层；续作详情 push
-/// 到上层后恢复系统 pop 给详情页用，退栈时 dismantle 恢复。
-struct PlayerEdgeBackView: UIViewRepresentable {
-    var action: () -> Void
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var action: () -> Void = {}
-        weak var nav: UINavigationController?
-        @objc func handlePan(_ pan: UIPanGestureRecognizer) {
-            guard pan.state == .ended, let view = pan.view else { return }
-            let dx = pan.translation(in: view).x
-            let dy = pan.translation(in: view).y
-            let vx = pan.velocity(in: view).x
-            // 左条右滑 / 右条左滑都返回（按条在屏幕哪侧判方向）
-            let onLeft = view.frame.minX < UIScreen.main.bounds.width / 2
-            let inward = onLeft ? (dx > 56 || vx > 600)
-                                : (dx < -56 || vx < -600)
-            if inward, abs(dy) < max(abs(dx), 1) * 0.6 {
-                action()
-            }
-        }
-        // 只让横向右滑开始识别；竖滑切集/横滑 seek 不从左缘起手
-        // （PlayerGestureLayerView 已忽略左缘起手），不抢其它手势。
-        func gestureRecognizerShouldBegin(
-            _ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
-                  let view = pan.view else { return false }
-            let v = pan.velocity(in: view)
-            let onLeft = view.frame.minX < UIScreen.main.bounds.width / 2
-            return (onLeft ? v.x > 0 : v.x < 0) && abs(v.x) > abs(v.y)
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.backgroundColor = .clear
-        let pan = UIPanGestureRecognizer(
-            target: context.coordinator,
-            action: #selector(Coordinator.handlePan(_:)))
-        pan.delegate = context.coordinator
-        view.addGestureRecognizer(pan)
-        return view
-    }
-
-    func updateUIView(_ view: UIView, context: Context) {
-        context.coordinator.action = action
-        // update 时未必已挂进导航栈，延一帧再钉 interactivePop 开关；
-        // 播放页 position 节拍会持续触发 update，栈顶变化很快被纠正。
-        DispatchQueue.main.async {
-            var host: UIViewController? = nil
-            var responder: UIResponder? = view
-            while let r = responder {
-                if let vc = r as? UIViewController { host = vc; break }
-                responder = r.next
-            }
-            guard let host, let nav = host.navigationController,
-                  let pop = nav.interactivePopGestureRecognizer else { return }
-            context.coordinator.nav = nav
-            pop.isEnabled = false // 286 单机制：系统 pop 恒关，自带左缘 pan 负责
-            if nav.topViewController !== host {
-                pop.delegate = InteractivePopDelegate.shared
-            }
-        }
-    }
-
-    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
-        // dismantle 时 view 常已脱离层级，旧版靠 responder 链找 nav
-        // 找不到就把 interactivePop 永久留在 isEnabled=false——
-        // 之后所有深页侧滑全死（282 症状之一）。用 update 时捕获
-        // 的 nav 恢复开关+delegate，responder 链只作兜底。
-        var nav = coordinator.nav
-        if nav == nil {
-            var responder: UIResponder? = view
-            while let r = responder {
-                if let vc = r as? UIViewController {
-                    nav = vc.navigationController
-                    break
-                }
-                responder = r.next
-            }
-        }
-        if let pop = nav?.interactivePopGestureRecognizer {
-            pop.isEnabled = false // 286 单机制，勿恢复系统 pop 双开
-            pop.delegate = InteractivePopDelegate.shared
-        }
-        coordinator.nav = nil
-    }
-}
-
 struct PlayerView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.presentationMode) var presentationMode
@@ -1385,22 +1296,10 @@ struct PlayerView: View {
                 }
                 .buttonStyle(.plain)
             }
-            // 左缘侧滑返回条必须在控件层之下：旧版它在 ZStack 最后
-            // （最上层），24pt 条盖住左上返回钮左半，全屏时点返回
-            // 钮大半面积被它吞掉表现为「按返回没有用」。放控件之下
-            // 后返回钮整区可点，控件隐藏时左缘滑动照常接管。
-            HStack(spacing: 0) {
-                PlayerEdgeBackView { handleBack() }
-                    .frame(width: 28)
-                    .frame(maxHeight: .infinity)
-                Spacer(minLength: 0)
-                PlayerEdgeBackView { handleBack() }
-                    .frame(width: 28)
-                    .frame(maxHeight: .infinity)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .padding(.bottom, 120)
-            .ignoresSafeArea()
+            // 288：删双侧 PlayerEdgeBackView——与 window pan 双
+            // 机制同触摸双 pop 退两层。播放页改注册 top 拦截
+            // （见下 background），window pan 单机制逐层退：
+            // 先关续作/面板，再退上一页，绝不退两层/回桌面。
             if showControls {
                 controlsOverlay(size: full, safeTop: geo.safeAreaInsets.top,
                                 safeBottom: geo.safeAreaInsets.bottom)
@@ -1411,6 +1310,8 @@ struct PlayerView: View {
         }
         }
                 .navigationBarHidden(true)
+        .background(TopInterceptInstaller { handleBack() })
+        .defersSystemEdges()
         .onChange(of: panel) { if $0 == nil { pokeControls() } }
         .onChange(of: controller.videoSize) { _ in
             // 尺寸探到/切集换横竖后纠正方向锁（安卓 applyFullscreenOrientation
@@ -2223,6 +2124,9 @@ struct DownloadSheet: View {
                 .padding(16)
             }
             .background(DetailDark.bg.ignoresSafeArea())
+            .edgeSwipeBack(source: "下载sheet根") {
+                presentationMode.wrappedValue.dismiss()
+            }
             .preferredColorScheme(.dark)
             .navigationTitle("下载《\(item.title)》")
             .navigationBarTitleDisplayMode(.inline)
@@ -2335,6 +2239,7 @@ struct RelatedGrid: View {
                     }.padding(.vertical, 12)
                 }
                 .background(DetailDark.bg.ignoresSafeArea())
+                .edgeSwipeBack(source: "合集sheet根") { openGroup = nil }
                 .preferredColorScheme(.dark)
                 .navigationTitle(openGroup.map {
                     "\(SeriesSort.base($0.first?.title ?? "")) 全 \($0.count) 季"

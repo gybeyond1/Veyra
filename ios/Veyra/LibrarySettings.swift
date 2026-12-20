@@ -715,20 +715,39 @@ struct SettingsView: View {
             .background(T.bg(dark))
             .navigationBarHidden(true)
             .sheet(item: $activeSheet) { sheet in
+                // 288 设置二级补 EdgeSwipeBack：双侧边缘内滑逐层
+                // 退回设置根，不再只能下滑 sheet
                 switch sheet {
                 case .account:
                     AccountSettingsView(onLogout: {
                         activeSheet = nil
                         presentationMode.wrappedValue.dismiss()
                     })
-                case .route: RouteSettingsView()
-                case .proxy: PrivateNetworkView()
-                case .remote: RemoteServersView()
-                case .appearance: AppearanceView()
-                case .about: AboutView()
-                case .devices: DeviceListView()
-                case .backend: BackendSettingsView()
-                case .diag: DiagnosticsView()
+                    .edgeSwipeBack(source: "设置二级-账号") { activeSheet = nil }
+                case .route:
+                    RouteSettingsView()
+                        .edgeSwipeBack(source: "设置二级-取址") { activeSheet = nil }
+                case .proxy:
+                    PrivateNetworkView()
+                        .edgeSwipeBack(source: "设置二级-网络") { activeSheet = nil }
+                case .remote:
+                    RemoteServersView()
+                        .edgeSwipeBack(source: "设置二级-远程") { activeSheet = nil }
+                case .appearance:
+                    AppearanceView()
+                        .edgeSwipeBack(source: "设置二级-外观") { activeSheet = nil }
+                case .about:
+                    AboutView()
+                        .edgeSwipeBack(source: "设置二级-关于") { activeSheet = nil }
+                case .devices:
+                    DeviceListView()
+                        .edgeSwipeBack(source: "设置二级-设备") { activeSheet = nil }
+                case .backend:
+                    BackendSettingsView()
+                        .edgeSwipeBack(source: "设置二级-后端") { activeSheet = nil }
+                case .diag:
+                    DiagnosticsView()
+                        .edgeSwipeBack(source: "设置二级-诊断") { activeSheet = nil }
                 }
             }
         }
@@ -1603,6 +1622,8 @@ struct DiagnosticsView: View {
     }
     private func refresh() {
         Diag.log("glass", NativeGlassBackground.diagSummary)
+        Diag.log("identity", HongguoLocal.diagSummary)
+        Diag.log("nav", EdgePopHandler.shared.diagSummary)
         text = Diag.text()
     }
 }
