@@ -856,6 +856,34 @@ extension View {
     }
 }
 
+/// 触摸落下即触发（300，Gy 明确：手触到输入框以外任何部分就收，
+/// 不是点按完成才收）。UITapGestureRecognizer 要等抬手才认，
+/// 拖动/滚动起手更不会认——键盘赖着不走。子类 touchesBegan
+/// 立刻回调，cancelsTouchesInView=false 不挡原触摸（滚动/点按
+/// 照常），delegate shouldReceive 仍决定框内让开。
+final class TouchDownGestureRecognizer: UIGestureRecognizer {
+    override func touchesBegan(_ touches: Set<UITouch>,
+                               with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        state = .recognized
+    }
+    override func touchesMoved(_ touches: Set<UITouch>,
+                               with event: UIEvent) {
+        super.touchesMoved(touches, with: event)
+        if state == .possible { state = .failed }
+    }
+    override func touchesEnded(_ touches: Set<UITouch>,
+                               with event: UIEvent) {
+        super.touchesEnded(touches, with: event)
+        if state == .possible { state = .failed }
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>,
+                                   with event: UIEvent) {
+        super.touchesCancelled(touches, with: event)
+        if state == .possible { state = .cancelled }
+    }
+}
+
 struct KeyboardDismissInstaller: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         static let shared = Coordinator()
@@ -911,7 +939,7 @@ struct KeyboardDismissInstaller: UIViewRepresentable {
             let existing = (window.gestureRecognizers ?? []).filter {
                 $0.name == "veyra.keyboardDismiss"
             }
-            if let tap = existing.first {
+            if let tap = existing.first as? TouchDownGestureRecognizer {
                 // 僵尸自愈：旧 installer 留下的 recognizer 重绑
                 // 单例 delegate/target，重复的清掉，只留一个。
                 tap.delegate = Coordinator.shared
@@ -924,7 +952,9 @@ struct KeyboardDismissInstaller: UIViewRepresentable {
                 }
                 return
             }
-            let tap = UITapGestureRecognizer(
+            // 旧版 tap recognizer（抬手才认）一律清掉换触摸落下版
+            existing.forEach { window.removeGestureRecognizer($0) }
+            let tap = TouchDownGestureRecognizer(
                 target: Coordinator.shared,
                 action: #selector(Coordinator.dismissKeyboard))
             tap.name = "veyra.keyboardDismiss"

@@ -213,6 +213,8 @@ final class DanmakuController: ObservableObject {
     private var cursorMS: Double = 0
     private var busy = false
     private var exhausted = false
+    private var failCount = 0
+    private var lastFailAt: Date? = nil
     private var token = 0
     private var laneCount = 6
     private var viewportWidth: CGFloat = 390
@@ -264,6 +266,8 @@ final class DanmakuController: ObservableObject {
         cursorMS = 0
         busy = false
         exhausted = false
+        failCount = 0
+        lastFailAt = nil
         guard settings.enabled else { return }
         guard app.source == "hongguo", !episode.vid.isEmpty else {
             exhausted = true
@@ -299,6 +303,10 @@ final class DanmakuController: ObservableObject {
         // 时长还没探到（刚切集）按 3 分钟估，别拿上一集时长判到头（安卓同注）
         if durationMS <= 0 { durationMS = max(180_000, positionMS + 180_000) }
         if cursorMS > 0 && positionMS + 12_000 < cursorMS { return }
+        // 首拉失败重试门控：间隔 4 秒、最多 3 次，不轰炸也不判死
+        if let lastFailAt, Date().timeIntervalSince(lastFailAt) < 4 {
+            return
+        }
         fetch(startMS: cursorMS, durationMS: durationMS)
     }
 
@@ -314,9 +322,17 @@ final class DanmakuController: ObservableObject {
             guard myToken == token else { return }
             busy = false
             guard let result else {
-                exhausted = true // 安卓同：取不到就停，不弹提示打扰看剧
+                // 300：首拉与取流并发易撞身份/网络抖动，一次失败
+                // 就判死整集无弹幕（评论手动打开晚、能通）。重试
+                // 3 次（maybeFetch 4 秒门控）再停，不弹提示。
+                failCount += 1
+                lastFailAt = Date()
+                if failCount >= 3 { exhausted = true }
+                Diag.log("danmaku", "本地弹幕拉取失败 第\(failCount)次")
                 return
             }
+            failCount = 0
+            lastFailAt = nil
             var batch: [DanmakuItem] = []
             for row in result.arr("items") {
                 let text = row.str("text")

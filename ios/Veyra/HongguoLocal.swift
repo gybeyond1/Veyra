@@ -4260,8 +4260,15 @@ extension HongguoLocal {
         else { return nil }
         let (data, rows) = commentRows(root)
         let extra = data["extra"] as? [String: Any]
-        var next = (extra?["next_query_danmaku_list_time"] as? NSNumber)?
-            .intValue ?? duration
+        // 数字字段容错：上游 offset_time/next/status 可能是字符串，
+        // 安卓 optLong/optInt 两吃，iOS 只认 NSNumber 会整批过滤掉
+        // （评论通、弹幕无的嫌疑之一）。统一走 intValue 容错。
+        func num(_ v: Any?) -> Int? {
+            if let n = v as? NSNumber { return n.intValue }
+            if let s = v as? String { return Int(s) }
+            return nil
+        }
+        var next = num(extra?["next_query_danmaku_list_time"]) ?? duration
         if next <= start { next = duration }
         let end = min(next, duration)
         var items: [[String: Any]] = []
@@ -4270,9 +4277,9 @@ extension HongguoLocal {
             guard let comment = wrapper["comment"] as? [String: Any],
                   let common = comment["common"] as? [String: Any],
                   let expand = comment["expand"] as? [String: Any],
-                  (common["status"] as? NSNumber)?.intValue == 1
+                  num(common["status"]) == 1
             else { continue }
-            let time = (expand["offset_time"] as? NSNumber)?.intValue ?? -1
+            let time = num(expand["offset_time"]) ?? -1
             if time < start || time >= end { continue }
             let content = common["content"] as? [String: Any]
             let text = ((content?["text"] as? String) ?? "")
@@ -4283,6 +4290,8 @@ extension HongguoLocal {
             items.append(["id": id, "text": text, "timeMS": time])
             if items.count >= 90 { break }
         }
+        Diag.log("danmaku", "本地弹幕 start=\(start) rows=\(rows.count) "
+            + "items=\(items.count) next=\(end)")
         return ["items": items, "nextMS": end, "durationMS": duration]
     }
 
