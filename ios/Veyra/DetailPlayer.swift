@@ -1374,12 +1374,12 @@ struct PlayerView: View {
         .task {
             let c = controller
             let close = onClose
-            var mode = presentationMode.wrappedValue
+            let mode = presentationMode
             pipHelper.onClose = {
                 c.pause()
                 EdgePopHandler.shared.goBack(
                     source: "PiP关闭", onClose: close,
-                    dismiss: { mode.dismiss() })
+                    dismiss: { mode.wrappedValue.dismiss() })
             }
             bookmarked = app.isBookmarked(item.id)
             controller.onTick = { pos, dur in
