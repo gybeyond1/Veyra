@@ -232,13 +232,26 @@ final class DanmakuController: ObservableObject {
     private var episode: Episode? = nil
     private weak var player: AVPlayer? = nil
     private var timeObserver: Any? = nil
+    private var wallTimer: Timer? = nil
     private var tickCount = 0
 
     /// 绑定播放器：0.5 秒节拍驱动「补拉下一段 + 播放态」。
     /// Overlay 的 onAppear/onDisappear 里成对调用 attach/detach。
     func attach(player: AVPlayer) {
         detach()
+        tickCount = 0
         self.player = player
+        // 308 墙钟兜底：周期观察者按播放时钟触发，取流/seek/缓冲
+        // 期间 pos 不推进就没有 tick，覆盖空洞自愈永不触发。
+        // 1 秒墙钟复查 maybeFetch，与观察者同门控不轰炸。
+        wallTimer = Timer.scheduledTimer(withTimeInterval: 1,
+                                         repeats: true) { [weak self] _ in
+            guard let self, let player = self.player else { return }
+            let pos = player.currentTime().seconds
+            let dur = player.currentItem?.duration.seconds ?? 0
+            self.maybeFetch(positionSec: pos.isFinite ? pos : 0,
+                            durationSec: dur.isFinite ? dur : 0)
+        }
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 2), queue: .main
         ) { [weak self] _ in
@@ -251,7 +264,7 @@ final class DanmakuController: ObservableObject {
             // 数据到齐却到期=0 说明时间轴对不上，到期>0 画面仍无
             // 说明绘制层问题。
             self.tickCount += 1
-            if self.tickCount % 20 == 1 {
+            if self.tickCount % 8 == 1 {
                 let nowMS = (pos.isFinite ? pos : 0) * 1000
                 let due = self.laidOut.filter {
                     nowMS >= $0.timeMS && nowMS <= $0.timeMS + $0.durationMS
@@ -265,6 +278,8 @@ final class DanmakuController: ObservableObject {
     }
 
     func detach() {
+        wallTimer?.invalidate()
+        wallTimer = nil
         if let timeObserver, let player {
             player.removeTimeObserver(timeObserver)
         }
@@ -277,7 +292,8 @@ final class DanmakuController: ObservableObject {
 
     /// 换集/开关打开时整段重置并拉第一段。私密源或无 vid 直接判无弹幕。
     func reset(app: AppState, item: Item, episode: Episode,
-               settings: DanmakuSettings, force: Bool = false) {
+               settings: DanmakuSettings, force: Bool = false,
+               startPositionSec: Double? = nil) {
         // 304：同集短时重复 reset 去重（诊断第2集 1 秒内重置两次、
         // 两次同段拉取互相作废）。开关手动打开走 force 不去重。
         let key = item.id + "|" + episode.vid + "|" + String(episode.number)
@@ -317,7 +333,12 @@ final class DanmakuController: ObservableObject {
         // 0 拉、一段 30 秒逐段追赶，追到当前进度前画面无弹幕
         // （首开从头播有、退出重进没有）。按当前播放位置对齐
         // 30 秒段起拉；位置未探到（0）照旧从头。
-        let posMS = max(0, (player?.currentTime().seconds ?? 0)) * 1000
+        // 308：冷进续播时 overlay onAppear 先于 play()，player 无
+        // item、currentTime=0，恒从 0 拉而续播点在覆盖窗外整段
+        // 无弹幕。调用方传续播点（冷进 resumeSec/切集 0/开关
+        // 打开 nil 读当前 pos）。
+        let posMS = max(0, startPositionSec
+                        ?? (player?.currentTime().seconds ?? 0)) * 1000
         let startMS = posMS.isFinite
             ? (posMS / 30_000).rounded(.down) * 30_000 : 0
         cursorMS = startMS
@@ -376,6 +397,21 @@ final class DanmakuController: ObservableObject {
         }
         // 时长还没探到（刚切集）按 3 分钟估，别拿上一集时长判到头（安卓同注）
         if durationMS <= 0 { durationMS = max(180_000, positionMS + 180_000) }
+        // 308 覆盖空洞（90 条上限）：首段 count=90 封顶时 items
+        // 只到 21.6s、next 却跳 64s（307 诊断 items=90
+        // laidOut 时间297-21600 next=64000），旧门等 pos 逼近
+        // 64s 才补拉，21-64s 整段无弹幕；续播 seek 后 pos 落在
+        // 空洞里同样无弹幕。按最后一条弹幕时间判覆盖：pos 逼近
+        // 末条就从末条后补拉，pos 已远超末条（续播/拖进度）直接
+        // 对齐 pos 段，不逐段追赶。
+        if loadedAny, let lastItemMS = items.last?.timeMS,
+           positionMS + 12_000 >= lastItemMS, cursorMS > lastItemMS + 1 {
+            cursorMS = positionMS - lastItemMS > 30_000
+                ? (positionMS / 30_000).rounded(.down) * 30_000
+                : lastItemMS + 1
+            Diag.log("danmaku", "末条空洞补拉 pos=\(Int(positionMS)) "
+                + "末条=\(Int(lastItemMS)) 起拉=\(Int(cursorMS))")
+        }
         if cursorMS > 0 && positionMS + 12_000 < cursorMS { return }
         // 续播/拖进度跳过已拉段：游标落后位置超 60 秒直接对齐
         // 当前段，不逐段追赶（追赶期间无弹幕）
@@ -451,6 +487,14 @@ final class DanmakuController: ObservableObject {
                 items.append(contentsOf: batch)
                 items.sort { $0.timeMS < $1.timeMS }
                 relayout()
+            }
+            // 308：拉取期间发生的 seek（续播就绪）不等下一个播放
+            // 时钟 tick，完成即按当前 pos 复查覆盖空洞。
+            if let player {
+                let pos = player.currentTime().seconds
+                let dur = player.currentItem?.duration.seconds ?? 0
+                maybeFetch(positionSec: pos.isFinite ? pos : 0,
+                           durationSec: dur.isFinite ? dur : 0)
             }
         }
     }
@@ -528,6 +572,7 @@ struct DanmakuOverlayView: View {
     /// 弹幕上沿下限（pt）：避开顶栏标题；横屏视频竖屏状态传画面顶，
     /// 弹幕从画面顶起、不进上方黑边（安卓 DanmakuView.setTopInsetPx）。
     var topInset: CGFloat = 0
+    var initialPositionSec: Double = 0
     @ObservedObject var settings: DanmakuSettings
     @StateObject private var controller = DanmakuController()
     @State private var lastHeight: CGFloat = 0
@@ -560,13 +605,16 @@ struct DanmakuOverlayView: View {
         .allowsHitTesting(false)
         .onAppear {
             controller.attach(player: player)
-            controller.reset(app: app, item: item, episode: episode, settings: settings)
+            controller.reset(app: app, item: item, episode: episode,
+                             settings: settings,
+                             startPositionSec: initialPositionSec)
         }
         .onDisappear { controller.detach() }
         .onChange(of: episodeKey) { _ in
             // 304：切集时重绑观察者，防 onDisappear detach 后无人重挂
             controller.attach(player: player)
-            controller.reset(app: app, item: item, episode: episode, settings: settings)
+            controller.reset(app: app, item: item, episode: episode,
+                             settings: settings, startPositionSec: 0)
         }
         .onChange(of: settings.enabled) { on in
             if on {
@@ -612,51 +660,40 @@ struct DanmakuOverlayView: View {
                           max(areaTop, size.height * settings.area.fractions.bottom - laneHeight))
         }
         let alpha = min(1, max(0.4, Double(settings.alphaPercent) / 100.0))
-        return Canvas { context, canvasSize in
-            // 二分定位到「刚进场」的第一条，避免每帧扫全集弹幕
-            var lo = 0
-            var hi = items.count - 1
-            var start = items.count
-            let from = nowMS - controller.maxDurationMS
-            while lo <= hi {
-                let mid = (lo + hi) / 2
-                if items[mid].timeMS >= from {
-                    start = mid
-                    hi = mid - 1
-                } else {
-                    lo = mid + 1
-                }
-            }
-            for index in start..<items.count {
-                let item = items[index]
+        // 308：弃 Canvas/ResolvedText.shading，改 SwiftUI Text 直绘。
+        // 307 诊断数据到齐、排布 24 条、时间窗覆盖播放段，画面仍
+        // 无弹幕，Canvas 上色/锚点是剩余嫌疑；Text 前景色+四向
+        // 描边副本与安卓 DanmakuView 同观感，无绘制层黑盒。
+        let due = items.filter {
+            nowMS >= $0.timeMS && nowMS <= $0.timeMS + $0.durationMS
+        }
+        let o = max(1.2, fontSize * 0.075)
+        return ZStack(alignment: .topLeading) {
+            Color.clear
+            ForEach(due) { item in
                 let elapsed = nowMS - item.timeMS
-                if elapsed < 0 { break }
-                if elapsed > item.durationMS { continue }
-                let x = canvasSize.width - canvasSize.width / CGFloat(Self.travelMS) * CGFloat(elapsed)
-                let y = areaTop + CGFloat(item.lane) * laneHeight + laneHeight / 2
-                let text = Text(item.text)
-                    .font(.system(size: fontSize, weight: .bold))
-                // 四向细描边（安卓 stroke 约字号 7.5%、保底 1.2，描边不跟填充一起淡）
-                let cx = x + item.textWidth / 2
-                let o = Double(max(1.2, fontSize * 0.075))
-                // 305：Canvas 上色走 ResolvedText.shading，不靠
-                // Text.foregroundColor（被忽略时回落 .primary，
-                // 浅色外观黑字压视频等于不可见）；锚点显式 center
-                var stroke = context.resolve(text)
-                stroke.shading = .color(.black.opacity(max(alpha, 0.92)))
-                for (dx, dy) in [(-o, 0.0), (o, 0.0), (0.0, -o), (0.0, o)] {
-                    context.draw(stroke,
-                                 at: CGPoint(x: cx + CGFloat(dx),
-                                             y: y + CGFloat(dy)),
-                                 anchor: .center)
+                let x = size.width
+                    - size.width / CGFloat(Self.travelMS) * CGFloat(elapsed)
+                let y = areaTop + CGFloat(item.lane) * laneHeight
+                    + laneHeight / 2
+                ZStack {
+                    ForEach(Array([(-o, 0.0), (o, 0.0), (0.0, -o), (0.0, o)]
+                            .enumerated()), id: \.offset) { _, d in
+                        Text(item.text)
+                            .font(.system(size: fontSize, weight: .bold))
+                            .foregroundColor(.black.opacity(max(alpha, 0.92)))
+                            .offset(x: CGFloat(d.0), y: CGFloat(d.1))
+                    }
+                    Text(item.text)
+                        .font(.system(size: fontSize, weight: .bold))
+                        .foregroundColor(.white.opacity(alpha))
                 }
-                var fill = context.resolve(text)
-                fill.shading = .color(.white.opacity(alpha))
-                context.draw(fill, at: CGPoint(x: cx, y: y),
-                             anchor: .center)
+                .fixedSize()
+                .position(x: x + item.textWidth / 2, y: y)
             }
         }
         .frame(width: size.width, height: size.height)
+        .clipped()
     }
 }
 

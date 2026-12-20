@@ -1297,6 +1297,7 @@ struct PlayerView: View {
                                    player: controller.player,
                                    topInset: titleLayout(size: full,
                                                          safeTop: geo.safeAreaInsets.top).danmakuTop,
+                                   initialPositionSec: resumeSec,
                                    settings: danmakuSettings)
                     .ignoresSafeArea()
                     .offset(y: dragOffsetY)
