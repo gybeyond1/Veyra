@@ -15,6 +15,7 @@ enum DetailDark {
 
 struct DetailView: View {
     @EnvironmentObject var app: AppState
+    @Environment(\.presentationMode) var presentationMode
     let item: Item
     @State private var detail: AppState.DetailData? = nil
     @State private var cast: [Actor] = []
@@ -70,10 +71,25 @@ struct DetailView: View {
                         }
                     }
                 }
-                .padding(.top, 16)
+                .padding(.top, 58)
                 .padding(.bottom, 30)
             }
         }
+        .overlay(alignment: .topLeading) {
+            // 深页可见返回（侧滑同时保留，HIG 不靠手势独撑导航）
+            Button { presentationMode.wrappedValue.dismiss() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(.white)
+                    .frame(width: 44, height: 44)
+                    .background(Color.black.opacity(0.32))
+                    .clipShape(Circle())
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 14).padding(.top, 6)
+        }
+        .navigationBarHidden(true)
         .navigationBarTitleDisplayMode(.inline)
         .preferredColorScheme(.dark)
         .task { await load() }
@@ -1348,7 +1364,7 @@ struct PlayerView: View {
             if showSequel { sequelOverlay }
         }
         }
-        .navigationBarHidden(true)
+                .navigationBarHidden(true)
         .onChange(of: panel) { if $0 == nil { pokeControls() } }
         .onChange(of: controller.videoSize) { _ in
             // 尺寸探到/切集换横竖后纠正方向锁（安卓 applyFullscreenOrientation

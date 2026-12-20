@@ -250,6 +250,37 @@ extension EnvironmentValues {
     }
 }
 
+/// 轴锁定 pan：旧版靠 shouldBegin 一次性判轴，起手稍斜就整段判死
+/// （左右滑时灵时不灵、抬手还误进封面）。这里 touchesMoved 持续判：
+/// 横向主导（|dx|>8 且 >|dy|×1.1）才 begin 并取消点按；纵向主导
+/// （|dy|>16 且 >|dx|）才 fail 放行滚动；中间地带继续等不判死。
+final class HorizontalPanGestureRecognizer: UIPanGestureRecognizer {
+    private var startPoint: CGPoint = .zero
+    private var tracking = false
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        if let t = touches.first, let v = view {
+            startPoint = t.location(in: v); tracking = true
+        }
+    }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if state == .possible, tracking, let t = touches.first,
+           let v = view {
+            let loc = t.location(in: v)
+            let dx = loc.x - startPoint.x, dy = loc.y - startPoint.y
+            if abs(dx) > 8, abs(dx) > abs(dy) * 1.1 {
+                state = .began
+            } else if abs(dy) > 16, abs(dy) > abs(dx) {
+                state = .failed; tracking = false; return
+            } else {
+                return // 未分胜负：不喂 super，避免默认阈值先 begin
+            }
+        }
+        super.touchesMoved(touches, with: event)
+    }
+    override func reset() { super.reset(); tracking = false }
+}
+
 struct HorizontalPanDriver: UIViewRepresentable {
     var name: String
     var enabled: Bool
@@ -305,8 +336,7 @@ struct HorizontalPanDriver: UIViewRepresentable {
                 if hostVC.presentedViewController != nil { return false }
             }
             let t = pan.translation(in: window)
-            guard abs(t.x) > 4,
-                  abs(t.x) >= abs(t.y) * driver.axisRatio else { return false }
+            guard abs(t.x) > 4 else { return false } // 轴锁定在识别器子类
             let loc = pan.location(in: window)
             let start = CGPoint(x: loc.x - t.x, y: loc.y - t.y)
             let w = window.bounds.width, h = window.bounds.height
@@ -320,7 +350,7 @@ struct HorizontalPanDriver: UIViewRepresentable {
                 else { return false }
             }
             if driver.ignoreFrames.contains(where: {
-                $0.insetBy(dx: -24, dy: -24).contains(start)
+                $0.contains(start)
             }) { return false }
             return true
         }
@@ -360,7 +390,7 @@ struct HorizontalPanDriver: UIViewRepresentable {
                 }
                 window.removeGestureRecognizer(existing)
             }
-            let pan = UIPanGestureRecognizer(
+            let pan = HorizontalPanGestureRecognizer(
                 target: coordinator,
                 action: #selector(Coordinator.handle(_:)))
             pan.name = fullName

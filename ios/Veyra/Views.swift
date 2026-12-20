@@ -2571,7 +2571,9 @@ struct TheaterView: View {
                     }
                     .padding(.horizontal, 18).padding(.top, 60)
                 } else if items.isEmpty && loading {
-                    ProgressView().tint(T.muted(dark)).padding(.top, 60)
+                    // 满宽居中：旧版 VStack 收缩把菊花挤成中间一条竖条
+                    ProgressView().tint(T.muted(dark))
+                        .frame(maxWidth: .infinity).padding(.top, 60)
                 } else if items.isEmpty {
                     Text("这个分类下暂无作品")
                         .font(.system(size: 13)).foregroundColor(T.muted(dark))
@@ -2727,6 +2729,30 @@ private struct TheaterSegBar: View {
 
 // MARK: 列表页（更多/标签/分类：安卓 listing 只剩三列海报墙，无大
 // 标题/计数/返回钮，返回靠侧滑；导航栏藏起，pop 靠 InteractivePopEnabler）
+/// 深页可见返回（HIG：手势只补充不替代可见导航）：左上 44pt chevron
+/// + 标题，侧滑返回同时保留。详情/列表/标签等深页共用。
+struct DeepBackHeader: View {
+    var title: String
+    var dark: Bool
+    @Environment(\.presentationMode) var presentationMode
+    var body: some View {
+        HStack(spacing: 4) {
+            Button { presentationMode.wrappedValue.dismiss() } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(T.text(dark))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            Text(title).font(.system(size: 17, weight: .bold))
+                .foregroundColor(T.text(dark)).lineLimit(1)
+            Spacer()
+        }
+        .padding(.horizontal, 6)
+    }
+}
+
 struct ListPageView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
@@ -2740,7 +2766,9 @@ struct ListPageView: View {
     @State private var generation = 0
     private var dark: Bool { appearance.value.dark }
     var body: some View {
-        ScrollView {
+        VStack(spacing: 0) {
+            DeepBackHeader(title: title, dark: dark)
+            ScrollView {
             VStack(spacing: 0) {
                 if let error, items.isEmpty {
                     VStack(spacing: 10) {
@@ -2786,6 +2814,7 @@ struct ListPageView: View {
             }
             .padding(.top, 12)
             .padding(.bottom, 20)
+            }
         }
         .background(T.bg(dark))
         .navigationTitle(title)
@@ -2843,6 +2872,8 @@ struct TagsPageView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
+                DeepBackHeader(title: "全部类型", dark: dark)
+                    .padding(.horizontal, -12)
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("全部类型").font(.system(size: 22, weight: .bold))
                         .foregroundColor(T.text(dark))
