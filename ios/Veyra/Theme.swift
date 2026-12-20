@@ -424,120 +424,520 @@ extension View {
     }
 }
 
-// MARK: 整页横滑连续位置（底栏页 / 我的子项 / 剧场榜单共用）
-// pos 是分数下标（0=第一页，0.5=两页各露一半），页面 offset 与底栏透镜/
-// 分段气泡都由同一个 pos 驱动，物理上同进度、无渐隐、无弹簧回弹
-// （安卓 swipeLayTrack + DockGlass.progress / seg.progress 同 q）。
-// 性能关键：pos 只发布给真正读它的子视图（轨道、dock、分段栏各自
-// @ObservedObject 本模型），父视图（壳层/我的页）只持有普通引用不订阅，
-// 拖动每帧不会触发整页 body 重算、列表/图片不重建。旧版 anim 元组是
-// 我的页 @State，每帧整页重绘 + pane 高度 preference 回写再重绘一轮，
-// 这是子项切换卡顿不跟手的根因。
-final class SwipePosModel: ObservableObject {
-    @Published var pos: Double = 0        // 页面位置（轨道 offset）
-    // 气泡/透镜位置（291 拆分）：拖气泡时只有 bubblePos 跟手指、
-    // 页面 pos 不动；松手气泡先吸附到目标格，页面再滑过去。
-    // 内容全局横滑/点击切换时两者同步（drag/settle 同时写）。
-    @Published var bubblePos: Double = 0
-    var from: Int = 0   // 本次滑动出发格（非发布：pos 变化时读者顺带读到）
-    var to: Int = 0     // 本次滑动目标格
-    var jump: Bool = false  // 跨多格点击：只出发/目标两页对滑（拖动时为假）
-    var q: Double {     // from→to 进度 0...1
-        guard to != from else { return 0 }
-        return min(1, max(0, (pos - Double(from)) / Double(to - from)))
-    }
-    // 拖动中直接赋值（无动画事务，手指位移即位置）；松手吸附走 animate。
-    func drag(to value: Double) {
-        var t = Transaction()
-        t.disablesAnimations = true
-        withTransaction(t) { pos = value; bubblePos = value }
-    }
-    // 只拖气泡：页面不动（Gy 291 口径）
-    func dragBubble(to value: Double) {
-        var t = Transaction()
-        t.disablesAnimations = true
-        withTransaction(t) { bubblePos = value }
-    }
-    // 松手第一阶段：气泡吸附到目标格，页面仍不动
-    func snapBubble(to target: Int, duration: Double = 0.18) {
-        guard duration > 0.01 else { dragBubble(to: Double(target)); return }
-        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1,
-                                   duration: duration)) {
-            bubblePos = Double(target)
+// MARK: 扁平叶子分页引擎（294 重写，删旧四驱动）
+// 旧病灶（逐帧结论）：壳层/剧场/漫剧/我的各挂一个 window pan
+// 驱动抢同一触摸、四套 pos 各算各的、子项首格吞回滑（热播右拖
+// 回不了首页橡皮筋）、AI榜左滑跨我的被子项轨道吞、跨底栏落
+// 记忆子项（libraryEntryTab 从未写入）、气泡与页面两套动画抢跑/
+// 滞后、落点残余偏移二次跳、瞬切无动画。
+// 新口径：全部页面摊成一条扁平叶子序列（公开 首页/热播/真人/
+// 漫剧榜/AI榜/历史/收藏/预约/下载；私密 首页/历史/收藏/下载），
+// 单一 PagerEngine 状态机 + 单一 pos：页面 offset、底栏透镜、
+// 子项气泡全由 pos 派生（拖气泡时气泡 override 跟手指、页面
+// 不动，松手吸附后页面滑过去、气泡停在目标格，滑完 override
+// 清除与派生值重合，物理上无残余偏移）。单一 window pan 仲裁：
+// 深页双侧边缘返回（EdgePopHandler，本引擎在深页/presented 时
+// 根本不收触摸）> 拖气泡（起手在 dock/分段栏 frame 内）>
+// 内横滚（hero 整块内滚、顶栏/刷剧钮起手不切页）> 内容横滑；
+// 纵滚由轴锁定判负放行。内容跟手，松手过屏宽 22% 或快速甩动
+// 提交相邻叶子否则回弹；点击与拖放同源走同一 animate；首尾
+// 0.3 阻尼；动画由引擎 displayLink 逐帧驱动 pos，可被新手势
+// 当场接管（冻结当前 pos 继续拖，不跳变）。点底栏/拖底栏气泡
+// 落该组上次子项，内容跨界落相邻子项（叶子相邻即是）。
+
+enum PagerBar: Equatable {
+    case dock
+    case sub(Int)   // 子项组所在的底栏下标
+}
+
+struct PagerLeaf: Equatable {
+    var dock: Int
+    var sub: Int?   // 组内子项下标；首页为 nil
+}
+
+enum PagerState: Equatable {
+    case idle, contentDragging, bubbleDragging, snappingBubble, settling
+}
+
+enum PagerRoute {
+    case content
+    case bubble(PagerBar)
+}
+
+final class PagerEngine: NSObject, ObservableObject {
+    @Published private(set) var pos: Double = 0
+    @Published private(set) var index: Int = 0   // 已落定叶子
+    @Published private(set) var state: PagerState = .idle
+    @Published private(set) var bubbleOverride:
+        (bar: PagerBar, value: Double)? = nil
+
+    private(set) var leaves: [PagerLeaf] =
+        [PagerLeaf(dock: 0, sub: nil)]
+    var enabled = true    // 搜索层打开时壳层关（深页另有栈门控）
+    var motion = true
+    // 各组上次落定的叶子（点底栏/拖底栏气泡落点）
+    private var remembered: [Int: Int] = [:]
+    // 仲裁区域 frame（window 坐标）：dock/seg-<dock>/hero/topbar/fab
+    var regions: [String: CGRect] = [:]
+    weak var hostView: UIView?
+
+    private var dragBase = 0
+    private var dragStartPos: Double = 0
+
+    private struct Anim {
+        var from: Double
+        var to: Double
+        var start: CFTimeInterval
+        var duration: Double
+        var curve: (Double, Double, Double, Double)
+        var kind: Kind
+        enum Kind {
+            case settle(leaf: Int)
+            case snapBubble(bar: PagerBar, leaf: Int)
         }
     }
-    // 吸附：安卓 swipeCloseTrack .2s cubic-bezier(.22,.61,.36,1)，
-    // 点击切页 VT 320ms cubic-bezier(.32,.72,0,1)，子项 easeOutCubic
-    // 300ms——都无过冲。时长按剩余进度缩放，松手从当前 q 继续不重置。
-    func settle(to target: Int, duration: Double, motion: Bool = true) {
-        from = Int(pos.rounded())
-        to = target
-        guard motion, duration > 0.01 else { drag(to: Double(target)); return }
-        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: duration)) {
-            pos = Double(target); bubblePos = Double(target)
+    private var anim: Anim? = nil
+    private var displayLink: CADisplayLink? = nil
+
+    // MARK: 叶子序列与派生量
+    var dockCount: Int { (leaves.map { $0.dock }.max() ?? 0) + 1 }
+    func groupRange(dock: Int) -> ClosedRange<Int>? {
+        let idx = leaves.indices.filter { leaves[$0].dock == dock }
+        guard let lo = idx.min(), let hi = idx.max() else { return nil }
+        return lo...hi
+    }
+    /// 底栏透镜位置：pos 在相邻叶子间线性插值两叶子的 dock 下标
+    /// （组内滑动透镜不动、跨组滑动透镜同进度移动一格）。
+    var dockBubble: Double {
+        if let o = bubbleOverride, o.bar == .dock { return o.value }
+        let p = min(max(pos, 0), Double(leaves.count - 1))
+        let i = Int(p.rounded(.down))
+        guard i < leaves.count - 1 else {
+            return Double(leaves[leaves.count - 1].dock)
+        }
+        let f = p - Double(i)
+        return Double(leaves[i].dock)
+            + (Double(leaves[i + 1].dock) - Double(leaves[i].dock)) * f
+    }
+    /// 子项气泡位置：pos 相对组首叶子的偏移钳在组内——从左侧
+    /// 进入落第一格、从右侧进入落最后一格，滑入途中气泡已在
+    /// 落点格；离开组时停在末格随 chrome 滑出。
+    func subBubble(dock: Int) -> Double {
+        if let o = bubbleOverride, o.bar == .sub(dock) { return o.value }
+        guard let range = groupRange(dock: dock) else { return 0 }
+        return min(max(pos - Double(range.lowerBound), 0),
+                   Double(range.count - 1))
+    }
+    var activeDock: Int {
+        min(max(Int(dockBubble.rounded()), 0), dockCount - 1)
+    }
+    var isBubbleDragging: Bool { state == .bubbleDragging }
+
+    /// 切源重建叶子序列并回首页；同序列重复调用不重置位置。
+    func configure(leaves newLeaves: [PagerLeaf]) {
+        guard newLeaves != leaves else { return }
+        cancelAnim()
+        leaves = newLeaves
+        for dock in 0..<dockCount {
+            if let range = groupRange(dock: dock),
+               !(remembered[dock].map { range.contains($0) } ?? false) {
+                remembered[dock] = range.lowerBound
+            }
+        }
+        pos = 0; index = 0; state = .idle; bubbleOverride = nil
+        Diag.log("nav", "PagerEngine 叶子序列重建 共\(leaves.count)叶 回首页")
+    }
+
+    // MARK: 点击导航（与拖放同源动画）
+    func selectDock(_ dock: Int) {
+        guard let range = groupRange(dock: dock) else { return }
+        go(to: remembered[dock] ?? range.lowerBound)
+    }
+    func selectSub(dock: Int, sub: Int) {
+        guard let range = groupRange(dock: dock) else { return }
+        go(to: range.lowerBound + min(max(sub, 0), range.count - 1))
+    }
+    private func go(to leaf: Int) {
+        guard state != .bubbleDragging, state != .contentDragging
+        else { return }
+        let target = min(max(leaf, 0), leaves.count - 1)
+        cancelAnim()
+        bubbleOverride = nil
+        if target == index && pos == Double(target) {
+            state = .idle; return
+        }
+        let dist = abs(Double(target) - pos)
+        // 点击 320ms 起、跨叶每叶 +80ms 封顶 620ms（安卓 VT 口径
+        // 推广到扁平序列：中间叶子连续滑过，气泡同进度）
+        let duration = dist >= 1
+            ? min(0.62, 0.32 + 0.08 * (dist - 1))
+            : max(0.1, 0.32 * dist)
+        startSettle(to: target, curve: (0.32, 0.72, 0, 1),
+                    duration: duration)
+    }
+
+    // MARK: 动画（displayLink 逐帧写 pos/override，可打断接管）
+    private func startSettle(to leaf: Int,
+                             curve: (Double, Double, Double, Double),
+                             duration: Double) {
+        state = .settling
+        startAnim(from: pos, to: Double(leaf), duration: duration,
+                  curve: curve, kind: .settle(leaf: leaf))
+    }
+    private func startAnim(from: Double, to: Double, duration: Double,
+                           curve: (Double, Double, Double, Double),
+                           kind: Anim.Kind) {
+        cancelAnim()
+        guard motion, duration > 0.01, from != to else {
+            finish(kind: kind, final: to)
+            return
+        }
+        anim = Anim(from: from, to: to,
+                    start: CACurrentMediaTime(),
+                    duration: duration, curve: curve, kind: kind)
+        let link = CADisplayLink(target: self,
+                                 selector: #selector(tick))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+    private func cancelAnim() {
+        displayLink?.invalidate()
+        displayLink = nil
+        anim = nil
+    }
+    @objc private func tick() {
+        guard let a = anim else { cancelAnim(); return }
+        let t = (CACurrentMediaTime() - a.start) / a.duration
+        if t >= 1 {
+            cancelAnim()
+            finish(kind: a.kind, final: a.to)
+            return
+        }
+        let value = a.from + (a.to - a.from) * Self.ease(a.curve, t)
+        switch a.kind {
+        case .settle:
+            pos = value
+        case .snapBubble(let bar, _):
+            bubbleOverride = (bar, value)
+        }
+    }
+    private func finish(kind: Anim.Kind, final: Double) {
+        switch kind {
+        case .settle(let leaf):
+            // 落点精确赋值：pos 与叶子下标严格重合，无残余偏移
+            pos = Double(leaf)
+            index = leaf
+            remembered[leaves[leaf].dock] = leaf
+            bubbleOverride = nil
+            state = .idle
+            Diag.log("nav", "PagerEngine 落定 叶子=\(leaf) "
+                + "dock=\(leaves[leaf].dock) "
+                + "sub=\(leaves[leaf].sub.map(String.init) ?? "-")")
+        case .snapBubble(let bar, let leaf):
+            bubbleOverride = (bar, final)
+            if leaf == index && pos == Double(leaf) {
+                bubbleOverride = nil
+                state = .idle
+            } else {
+                // 气泡已吸附、停在目标格，页面再滑过去
+                let dist = abs(Double(leaf) - pos)
+                startSettle(to: leaf, curve: (0.32, 0.72, 0, 1),
+                            duration: dist >= 1
+                                ? min(0.62, 0.32 + 0.08 * (dist - 1))
+                                : max(0.1, 0.32 * dist))
+            }
+        }
+    }
+    /// cubic-bezier 缓动求值（牛顿迭代解 x(t)=progress）
+    private static func ease(_ c: (Double, Double, Double, Double),
+                             _ x: Double) -> Double {
+        func bx(_ t: Double) -> Double {
+            let u = 1 - t
+            return 3 * u * u * t * c.0 + 3 * u * t * t * c.2 + t * t * t
+        }
+        func by(_ t: Double) -> Double {
+            let u = 1 - t
+            return 3 * u * u * t * c.1 + 3 * u * t * t * c.3 + t * t * t
+        }
+        func dbx(_ t: Double) -> Double {
+            let u = 1 - t
+            return 3 * u * u * c.0 + 6 * u * t * (c.2 - c.0)
+                + 3 * t * t * (1 - c.2)
+        }
+        var t = x
+        for _ in 0..<6 {
+            let err = bx(t) - x
+            if abs(err) < 0.0005 { break }
+            let d = dbx(t)
+            if abs(d) < 0.0005 { break }
+            t -= err / d
+            t = min(max(t, 0), 1)
+        }
+        return by(t)
+    }
+
+    // MARK: 分页路由判定（仲裁器统一分发）
+    /// 宿主是否在导航栈顶且无 presented（深页/sheet/cover 时
+    /// 引擎不收触摸，双侧边缘返回与深页自身手势全权处理）。
+    private func hostIsRoot() -> Bool {
+        guard let host = hostView, host.window != nil else {
+            return false
+        }
+        var responder: UIResponder? = host
+        while let r = responder {
+            if let vc = r as? UIViewController {
+                if vc.presentedViewController != nil { return false }
+                if let nav = vc.navigationController,
+                   nav.topViewController !== vc { return false }
+                return true
+            }
+            responder = r.next
+        }
+        return false
+    }
+    /// 仲裁器在触摸落下时问一次：本触摸归分页吗、归哪条路。
+    /// 判定即锁定，整段触摸不中途翻转（单一手势状态机）。
+    func decideRoute(at point: CGPoint,
+                     touchView: UIView?) -> PagerRoute? {
+        guard enabled, hostIsRoot() else { return nil }
+        var v = touchView
+        while let cur = v {
+            if cur is UITextField || cur is UITextView { return nil }
+            v = cur.superview
+        }
+        // 拖气泡优先：起手在 dock / 可见分段栏 frame 内
+        if let f = regions["dock"], f.contains(point) {
+            return .bubble(.dock)
+        }
+        for dock in 0..<dockCount {
+            if let range = groupRange(dock: dock), range.count > 1,
+               let f = regions["seg-\(dock)"], f.contains(point) {
+                return .bubble(.sub(dock))
+            }
+        }
+        // 内横滚/按钮区：hero 整块内滚，顶栏与刷剧钮起手不切页
+        // （刷剧钮只在首页出现，离开首页后其旧 frame 不再挡路）
+        for id in ["hero", "topbar"] {
+            if let f = regions[id], f.contains(point) { return nil }
+        }
+        if pos < 0.5, let f = regions["fab"], f.contains(point) {
+            return nil
+        }
+        return .content
+    }
+
+    /// 仲裁器分发的唯一入口：began 进拖动态，ended/cancelled/
+    /// failed 必有出口（提交/回弹/吸附），不留悬空状态。
+    func handlePan(_ g: UIPanGestureRecognizer, route: PagerRoute) {
+        guard let view = g.view,
+              let pan = g as? AxisLockPanRecognizer else { return }
+        let width = max(1, view.bounds.width)
+        switch g.state {
+        case .began:
+            switch route {
+            case .content: beginContentDrag()
+            case .bubble(let bar): beginBubbleDrag(bar)
+            }
+            applyDrag(route: route, pan: pan, width: width)
+        case .changed:
+            applyDrag(route: route, pan: pan, width: width)
+        case .ended:
+            endDrag(route: route, pan: pan, width: width,
+                    cancelled: false)
+        case .cancelled, .failed:
+            if state == .contentDragging || state == .bubbleDragging {
+                endDrag(route: route, pan: pan, width: width,
+                        cancelled: true)
+            }
+        default:
+            break
+        }
+    }
+    private func applyDrag(route: PagerRoute, pan: AxisLockPanRecognizer,
+                           width: CGFloat) {
+        switch route {
+        case .content:
+            guard state == .contentDragging else { return }
+            var raw = dragStartPos - Double(pan.delta.x / width)
+            // 一次只拖相邻一叶：越过相邻格的部分 0.3 阻尼
+            let lo = Double(dragBase - 1), hi = Double(dragBase + 1)
+            if raw < lo { raw = lo + (raw - lo) * 0.3 }
+            if raw > hi { raw = hi + (raw - hi) * 0.3 }
+            // 首尾阻尼
+            let last = Double(leaves.count - 1)
+            if raw < 0 { raw *= 0.3 }
+            if raw > last { raw = last + (raw - last) * 0.3 }
+            pos = raw
+        case .bubble(let bar):
+            guard state == .bubbleDragging else { return }
+            let x = pan.startPoint.x + pan.delta.x
+            bubbleOverride = (bar, barValue(bar, atX: x))
+        }
+    }
+    private func endDrag(route: PagerRoute, pan: AxisLockPanRecognizer,
+                         width: CGFloat, cancelled: Bool) {
+        switch route {
+        case .content:
+            guard state == .contentDragging else { return }
+            var target = dragBase
+            if !cancelled {
+                let dx = pan.delta.x
+                let vx = pan.trackedVelocity.x
+                // 过屏宽 22% 或快速甩动（>450pt/s 且 >=40pt）提交
+                // 相邻叶子，否则回弹到出发叶子
+                if dx <= -width * 0.22 || (vx < -450 && dx <= -40) {
+                    target = dragBase + 1
+                } else if dx >= width * 0.22 || (vx > 450 && dx >= 40) {
+                    target = dragBase - 1
+                }
+            }
+            target = min(max(target, 0), leaves.count - 1)
+            let remaining = abs(Double(target) - pos)
+            startSettle(to: target, curve: (0.22, 0.61, 0.36, 1),
+                        duration: max(0.09, 0.22 * remaining))
+        case .bubble(let bar):
+            guard state == .bubbleDragging else { return }
+            endBubbleDrag(bar, cancelled: cancelled)
+        }
+    }
+
+    // MARK: 内容拖动（可接管在飞动画：冻结当前 pos 继续拖）
+    private func beginContentDrag() {
+        cancelAnim()
+        bubbleOverride = nil
+        state = .contentDragging
+        dragBase = min(max(Int(pos.rounded()), 0), leaves.count - 1)
+        dragStartPos = pos
+    }
+
+    // MARK: 气泡拖动（页面不动，松手吸附后滑页）
+    private func derivedBarValue(_ bar: PagerBar) -> Double {
+        // 不读 override 的派生值（接管滑页中途气泡起跟点）
+        switch bar {
+        case .dock:
+            let p = min(max(pos, 0), Double(leaves.count - 1))
+            let i = Int(p.rounded(.down))
+            guard i < leaves.count - 1 else {
+                return Double(leaves[leaves.count - 1].dock)
+            }
+            let f = p - Double(i)
+            return Double(leaves[i].dock)
+                + (Double(leaves[i + 1].dock)
+                   - Double(leaves[i].dock)) * f
+        case .sub(let dock):
+            guard let range = groupRange(dock: dock) else { return 0 }
+            return min(max(pos - Double(range.lowerBound), 0),
+                       Double(range.count - 1))
+        }
+    }
+    private func beginBubbleDrag(_ bar: PagerBar) {
+        // 接管吸附中途：同 bar 沿用当前 override 值不跳变；
+        // 接管滑页中途：冻结 pos，气泡从派生值起跟手指
+        let keep = bubbleOverride?.bar == bar
+            ? bubbleOverride!.value : derivedBarValue(bar)
+        cancelAnim()
+        state = .bubbleDragging
+        bubbleOverride = (bar, keep)
+    }
+    private func barCellCount(_ bar: PagerBar) -> Int {
+        switch bar {
+        case .dock: return dockCount
+        case .sub(let dock): return groupRange(dock: dock)?.count ?? 1
+        }
+    }
+    /// 手指 x（window 坐标）→ 气泡格位（与 dock/分段栏布局同式）
+    private func barValue(_ bar: PagerBar, atX x: CGFloat) -> Double {
+        let count = barCellCount(bar)
+        let raw: Double
+        switch bar {
+        case .dock:
+            guard let f = regions["dock"] else { return dockBubble }
+            let cell = (f.width - 10) / CGFloat(max(count, 1))
+            raw = Double((x - f.minX - 5) / cell) - 0.5
+        case .sub(let dock):
+            guard let f = regions["seg-\(dock)"] else {
+                return subBubble(dock: dock)
+            }
+            let cellW = (f.width - 8 - CGFloat(count - 1) * 3)
+                / CGFloat(max(count, 1))
+            raw = Double((x - f.minX - 4) / (cellW + 3)) - 0.5
+        }
+        return min(max(raw, 0), Double(count - 1))
+    }
+    private func endBubbleDrag(_ bar: PagerBar, cancelled: Bool) {
+        let count = barCellCount(bar)
+        let cell: Int
+        let leaf: Int
+        if cancelled {
+            // 取消回当前叶子所在格
+            leaf = index
+            cell = bar == .dock ? leaves[index].dock
+                : (leaves[index].sub ?? 0)
+        } else {
+            cell = min(max(Int((bubbleOverride?.value ?? 0).rounded()),
+                           0), count - 1)
+            switch bar {
+            case .dock:
+                leaf = remembered[cell]
+                    ?? groupRange(dock: cell)?.lowerBound ?? index
+            case .sub(let dock):
+                leaf = (groupRange(dock: dock)?.lowerBound ?? index)
+                    + cell
+            }
+        }
+        state = .snappingBubble
+        let from = bubbleOverride?.value ?? Double(cell)
+        startAnim(from: from, to: Double(cell),
+                  duration: max(0.08, 0.18 * abs(Double(cell) - from)),
+                  curve: (0.22, 0.61, 0.36, 1),
+                  kind: .snapBubble(bar: bar, leaf: leaf))
+    }
+}
+
+/// 仲裁区域 frame 上报（window 坐标）：只写引擎字典不触发
+/// SwiftUI 状态，hero 随滚动逐帧上报也不重绘壳层。
+struct PagerRegionKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect],
+                       nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+extension View {
+    func pagerRegion(_ id: String, engine: PagerEngine) -> some View {
+        background(GeometryReader { geo in
+            Color.clear.preference(key: PagerRegionKey.self,
+                                   value: [id: geo.frame(in: .global)])
+        })
+        .onPreferenceChange(PagerRegionKey.self) { frames in
+            if let f = frames[id] { engine.regions[id] = f }
         }
     }
 }
 
-
-// MARK: 横滑驱动（UIKit pan）
-// 根因：SwiftUI simultaneousGesture(DragGesture) 与封面 NavigationLink
-// 并行识别，横滑切底栏时手指落在封面上，抬手瞬间链接的点按照样触发
-// 误进详情——allowsHitTesting 滑动中关掉也取消不了已开始的触摸序列。
-// 改 UIKit UIPanGestureRecognizer 挂 window：横向主导才 begin，
-// cancelsTouchesInView=true，识别瞬间取消封面/按钮的点按（UIScrollView
-// 同机制）；与滚动手势同时识别只取消点按不挡滚动。门控：只在壳层
-// 根页（导航栈顶=宿主、无 sheet/cover）接管，深页/播放页不抢手势；
-// frameGate 时起手必须落在宿主 frame 内（子项轨道用，屏外页 frame
-// 在屏外自然不触发）；ignoreFrames 是 hero/分段等让位区。
-// 282 侧滑/返回钮失效的修法：门控必须前移到 shouldReceive（触摸
-// 落下时）——旧版只在 shouldBegin 判，深页上 window pan 照样收到
-// 触摸、子类 touchesMoved 先把 state 顶到 .began、cancelsTouches
-// 取消深页点按并与 interactivePop 抢同一触摸序列，shouldBegin
-// 返回 false 也已经把返回钮点按/边缘 pop 搅黄。shouldReceive
-// 返回 false 后该触摸根本不进驱动，深页侧滑与返回钮与驱动无关。
-struct SwipeDriverEnabledKey: EnvironmentKey {
-    static let defaultValue = true
-}
-extension EnvironmentValues {
-    var swipeDriverEnabled: Bool {
-        get { self[SwipeDriverEnabledKey.self] }
-        set { self[SwipeDriverEnabledKey.self] = newValue }
-    }
-}
-
-/// 轴锁定 pan：旧版靠 shouldBegin 一次性判轴，起手稍斜就整段判死
-/// （左右滑时灵时不灵、抬手还误进封面）。这里 touchesMoved 持续判：
-/// 横向主导（|dx|>8 且 >|dy|×1.1）才 begin 并取消点按；纵向主导
-/// （|dy|>16 且 >|dx|）才 fail 放行滚动；中间地带继续等不判死，
-/// 但总位移过 24pt 必须按较大轴定案，防对角拖动整段冻结
-/// （滚动被 failure requirement 扣住、横滑又不 begin）。
-///
-/// 292 根因修：位移/速度必须自跟踪，不能读 pan.translation——
-/// 未判轴前 touchesMoved 不喂 super（防默认阈值抢先 begin），
-/// super 内部质心从没更新，旧版判横向时先手动 state=.began
-/// 再喂 super，delegate shouldBegin 在 began 瞬间读到
-/// translation=0、被 abs(t.x)>4 守卫每把判死：281 起底栏/
-/// 子项横滑全灭，291 改独占仲裁没碰这层所以照样没用；边缘
-/// 返回 pan 同子类，松手阈值读 translation 同样拿不到真实
-/// 位移。修法：delta/velocity/startPoint 全程自跟踪供 delegate
-/// 与 handler 读；判横向那帧先喂 super（translation 变真实
-/// 位移、super 可能自行 begin），仍 .possible 再手动 .began。
-final class HorizontalPanGestureRecognizer: UIPanGestureRecognizer {
-    // 轴锁定参数（288 可调）：整页横滑默认严，边缘返回 pan 放宽
+/// 轴锁定 pan：touchesMoved 持续判轴——横向主导（|dx|>8 且
+/// >|dy|×1.1）才 begin 并取消点按（抬手不误进封面）；纵向主导
+/// 才 fail 放行滚动；中间地带继续等，总位移过 24pt 按较大轴
+/// 定案。位移/速度/起手点全程自跟踪（判轴前 touchesMoved 没喂
+/// super，translation/velocity 不可信，292 根因）；边缘返回 pan
+/// 共用本类（参数放宽）。
+final class AxisLockPanRecognizer: UIPanGestureRecognizer {
     var beginDx: CGFloat = 8
     var beginRatio: CGFloat = 1.1
     var failDy: CGFloat = 16
     var failRatio: CGFloat = 1.0
-    // 自跟踪量（view 坐标；本类只挂 window，即 window 坐标）
     private(set) var startPoint: CGPoint = .zero
     private(set) var delta: CGPoint = .zero
     private(set) var trackedVelocity: CGPoint = .zero
+    /// 触摸序列结束（含未 begin 的点按 fail）必回调：仲裁器
+    /// 据此清路由回 idle，每状态有出口不悬空
+    var onReset: (() -> Void)? = nil
     private var tracking = false
     private var lastPoint: CGPoint = .zero
     private var lastTime: TimeInterval = 0
 
-    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+    override func touchesBegan(_ touches: Set<UITouch>,
+                               with event: UIEvent) {
         super.touchesBegan(touches, with: event)
         if let t = touches.first, let v = view {
             startPoint = t.location(in: v)
@@ -548,7 +948,8 @@ final class HorizontalPanGestureRecognizer: UIPanGestureRecognizer {
             tracking = true
         }
     }
-    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+    override func touchesMoved(_ touches: Set<UITouch>,
+                               with event: UIEvent) {
         guard let t = touches.first, let v = view else {
             super.touchesMoved(touches, with: event)
             return
@@ -561,7 +962,6 @@ final class HorizontalPanGestureRecognizer: UIPanGestureRecognizer {
             if dt > 0.001 {
                 let vx = (loc.x - lastPoint.x) / CGFloat(dt)
                 let vy = (loc.y - lastPoint.y) / CGFloat(dt)
-                // 轻平滑：防单帧抖动把甩动速度打飞/虚高
                 trackedVelocity = CGPoint(
                     x: trackedVelocity.x * 0.35 + vx * 0.65,
                     y: trackedVelocity.y * 0.35 + vy * 0.65)
@@ -582,12 +982,12 @@ final class HorizontalPanGestureRecognizer: UIPanGestureRecognizer {
             } else if vertical {
                 state = .failed; tracking = false
             }
-            // 未分胜负：不喂 super，避免默认阈值先 begin
             return
         }
         super.touchesMoved(touches, with: event)
     }
-    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+    override func touchesEnded(_ touches: Set<UITouch>,
+                               with event: UIEvent) {
         if tracking, let t = touches.first, let v = view {
             let loc = t.location(in: v)
             delta = CGPoint(x: loc.x - startPoint.x,
@@ -600,370 +1000,7 @@ final class HorizontalPanGestureRecognizer: UIPanGestureRecognizer {
         tracking = false
         delta = .zero
         trackedVelocity = .zero
-    }
-}
-
-struct HorizontalPanDriver: UIViewRepresentable {
-    var name: String
-    var enabled: Bool
-    var axisRatio: CGFloat = 1.3
-    var edgeExclusion: CGFloat = EdgeBackMetrics.edgeWidth
-    var topExclusion: CGFloat = 0
-    var bottomExclusion: CGFloat = 100
-    var frameGate: Bool = false
-    var ignoreFrames: [CGRect] = []
-    var onChanged: (CGPoint, CGPoint) -> Void
-    var onEnded: (CGPoint, CGPoint) -> Void
-    var onCancelled: () -> Void = {}
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var driver: HorizontalPanDriver?
-        weak var hostView: UIView?
-        weak var window: UIWindow?
-        var fullName: String = ""
-        var startLocation: CGPoint = .zero
-
-        @objc func handle(_ pan: UIPanGestureRecognizer) {
-            guard let driver, let window = pan.view else { return }
-            // 位移/速度/起手点读识别器自跟踪量（见子类 292 注释：
-            // translation 在判轴前没喂 super，不可信）
-            let tracked = pan as? HorizontalPanGestureRecognizer
-            let t = tracked?.delta ?? pan.translation(in: window)
-            switch pan.state {
-            case .began:
-                startLocation = tracked?.startPoint
-                    ?? CGPoint(x: pan.location(in: window).x - t.x,
-                               y: pan.location(in: window).y - t.y)
-                Diag.log("nav", "横滑驱动[\(driver.name)] began "
-                    + "dx=\(Int(t.x)) dy=\(Int(t.y)) "
-                    + "起手x=\(Int(startLocation.x)) "
-                    + "y=\(Int(startLocation.y))")
-                driver.onChanged(t, startLocation)
-            case .changed:
-                driver.onChanged(t, startLocation)
-            case .ended:
-                Diag.log("nav", "横滑驱动[\(driver.name)] ended "
-                    + "dx=\(Int(t.x)) dy=\(Int(t.y))")
-                driver.onEnded(t, tracked?.trackedVelocity
-                               ?? pan.velocity(in: window))
-            case .cancelled, .failed:
-                driver.onCancelled()
-            default:
-                break
-            }
-        }
-
-        // 本驱动此刻是否允许接管一次起手于 start（window 坐标）的
-        // 触摸：启用中 + 宿主在 window 里 + 宿主是导航栈顶（深页
-        // push 后宿主在栈底，一律拒绝）+ 无 sheet/cover + 起手不在
-        // 左右边缘返回区/顶底排除区/让位区 + frameGate 命中。
-        private func canTakeTouch(start: CGPoint) -> Bool {
-            guard let driver, driver.enabled, let host = hostView,
-                  let window = host.window else { return false }
-            var responder: UIResponder? = host
-            var hostVC: UIViewController? = nil
-            while let r = responder {
-                if let vc = r as? UIViewController { hostVC = vc; break }
-                responder = r.next
-            }
-            guard let hostVC else { return false }
-            if let nav = hostVC.navigationController,
-               nav.topViewController !== hostVC { return false }
-            if hostVC.presentedViewController != nil { return false }
-            let w = window.bounds.width, h = window.bounds.height
-            guard start.x > driver.edgeExclusion,
-                  start.x < w - driver.edgeExclusion,
-                  start.y > driver.topExclusion,
-                  start.y < h - driver.bottomExclusion else { return false }
-            if driver.frameGate {
-                let f = host.convert(host.bounds, to: window)
-                guard f.insetBy(dx: -2, dy: -2).contains(start)
-                else { return false }
-            }
-            if driver.ignoreFrames.contains(where: {
-                $0.contains(start)
-            }) { return false }
-            return true
-        }
-
-        // 触摸落下就判：深页/边缘/让位区的触摸不进本驱动，不取消
-        // 返回钮点按、不与系统 interactivePop 抢序列。
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldReceive touch: UITouch) -> Bool {
-            canTakeTouch(start: touch.location(in: nil))
-        }
-
-        // 滚动 pan 须等本驱动判负才开始：横向主导本驱动 begin
-        // 独占切页，纵向主导本驱动 fail 后滚动照常（failDy 已
-        // 收紧到 12，竖滚起步延迟不可感）
-        func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
-            shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-            other.view is UIScrollView
-        }
-
-        func gestureRecognizerShouldBegin(
-            _ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            // 292：读自跟踪 delta/startPoint——旧版读 translation，
-            // 判轴前 touchesMoved 没喂 super、began 瞬间恒为 0，
-            // abs(t.x)>4 每把横滑判死（底栏/子项全灭根因）。
-            // 轴锁定在识别器子类，这里只复核接管门控（触摸落下
-            // 后导航栈/presented 可能已变）。
-            guard let pan = gestureRecognizer
-                as? HorizontalPanGestureRecognizer else { return false }
-            guard abs(pan.delta.x) > 4 else { return false }
-            return canTakeTouch(start: pan.startPoint)
-        }
-
-        func gestureRecognizer(
-            _ gestureRecognizer: UIGestureRecognizer,
-            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)
-            -> Bool {
-            // 与滚动/横滚同时识别；与另一横滑驱动互斥防双驱动；
-            // 与系统边缘返回（interactivePop 等 screen-edge pan）
-            // 绝不同时识别——边缘区本就不收触摸，这里再兜一层。
-            if other is UIScreenEdgePanGestureRecognizer { return false }
-            if other.name == "veyra.globalpop" { return false }
-            if other.name?.hasPrefix("veyra.hpan") ?? false { return false }
-            // 291：与 ScrollView pan 不同时识别——旧版 simultaneous
-            // 时滚动 pan 先 begin 把横滑驱动取消，全局横滑在可滚
-            // 页面上等于没用。轴锁定判横向后由本驱动独占，纵向
-            // 主导时本驱动 fail 放行滚动（见 shouldBeRequiredToFailBy）
-            if other.view is UIScrollView { return false }
-            return true
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> UIView {
-        let v = UIView()
-        v.isUserInteractionEnabled = false
-        v.backgroundColor = .clear
-        return v
-    }
-
-    func updateUIView(_ v: UIView, context: Context) {
-        context.coordinator.driver = self
-        context.coordinator.hostView = v
-        let coordinator = context.coordinator
-        let fullName = "veyra.hpan." + name
-        let isEnabled = enabled
-        DispatchQueue.main.async {
-            // dismantle 已把 driver 置 nil：旧 coordinator 排队的
-            // async 块不得顶掉新 coordinator 已装的 pan（闭包是
-            // 旧状态，顶掉后横滑读到过期 tab/pair）
-            guard coordinator.driver != nil,
-                  let window = v.window else { return }
-            coordinator.window = window
-            coordinator.fullName = fullName
-            if let existing = (window.gestureRecognizers ?? [])
-                .first(where: { $0.name == fullName })
-                as? UIPanGestureRecognizer {
-                if existing.delegate === coordinator {
-                    existing.isEnabled = isEnabled
-                    (existing as? HorizontalPanGestureRecognizer)?
-                        .failDy = 12
-                    return
-                }
-                window.removeGestureRecognizer(existing)
-            }
-            let pan = HorizontalPanGestureRecognizer(
-                target: coordinator,
-                action: #selector(Coordinator.handle(_:)))
-            pan.name = fullName
-            pan.delegate = coordinator
-            pan.cancelsTouchesInView = true
-            pan.delaysTouchesBegan = false
-            pan.failDy = 12
-            pan.isEnabled = isEnabled
-            window.addGestureRecognizer(pan)
-        }
-    }
-
-    static func dismantleUIView(_ v: UIView, coordinator: Coordinator) {
-        // dismantle 时 v 可能已脱离 window（push/pop 拆层），用
-        // update 时捕获的 window+名字摘除，防僵尸 window pan 残留
-        // 继续吞深页触摸（旧版 v.window 为 nil 就摘不掉）。
-        let window = coordinator.window ?? v.window
-        let fullName = coordinator.fullName.isEmpty
-            ? "veyra.hpan." + (coordinator.driver?.name ?? "")
-            : coordinator.fullName
-        if let window {
-            for g in window.gestureRecognizers ?? []
-            where g.name == fullName {
-                window.removeGestureRecognizer(g)
-            }
-        }
-        coordinator.driver = nil
-        coordinator.hostView = nil
-    }
-}
-
-// 双页轨道（安卓 libSetup/libApply + swipeOpenTrack inline）：当前页与
-// 目标页各占一整宽并排，offset 按 pos 平移，裁剪容器只露相邻两页对应
-// 部分。panes 由父视图在 pair 变化时一次性建好传入（AnyView 恒定），
-// 本视图每帧只改 offset/height 两个渲染属性，不重建列表与图片。
-// 手势：14pt 轴锁定 |dx|>|dy|×1.4，位移即 pos；松手 q>22% 或预测
-// 位移>60% 屏宽提交，否则滑回（安卓 librarySwipeEnd 口径）。
-struct SwipeTrack: View {
-    @ObservedObject var model: SwipePosModel
-    var current: Int
-    var pair: (from: Int, to: Int)? = nil
-    var panes: [Int: AnyView]
-    var heights: [Int: CGFloat]? = nil   // 我的页容器高度按 q 插值（libApply）
-    var defaultHeight: CGFloat = 320
-    var keepAlive: Bool = false          // 全部 pane 常驻（剧场双榜保滚动位置）
-    var count: Int? = nil                // 总格数（首尾阻尼判定）
-    var onBegin: (Int) -> Bool           // 目标下标 -> 是否接管（父视图建 pair）
-    var onEnd: (Bool, Int) -> Void       // (提交?, 目标下标)
-    var driverName: String = "track"     // window pan 驱动唯一名
-    @Environment(\.swipeDriverEnabled) private var driverEnabled
-    @State private var dragDest: Int? = nil
-    @State private var dragDead = false
-    @State private var dragBoundary = false
-
-    var body: some View {
-        GeometryReader { geo in
-            let width = geo.size.width
-            let activePair = pair ?? (current, current)
-            let dir = activePair.to >= activePair.from ? 1 : -1
-            let left = dir > 0 ? activePair.from : activePair.to
-            let right = dir > 0 ? activePair.to : activePair.from
-            let q = pair == nil ? 0 : model.q
-            Group {
-                if keepAlive {
-                    ZStack(alignment: .topLeading) {
-                        ForEach(panes.keys.sorted(), id: \.self) { i in
-                            pane(i)
-                                .frame(width: width, alignment: .top)
-                                .offset(x: CGFloat(Double(i) - model.pos)
-                                            * width)
-                                .opacity(abs(Double(i) - model.pos) < 1.01
-                                         ? 1 : 0)
-                                .allowsHitTesting(pair == nil && i == current)
-                        }
-                    }
-                } else {
-                    HStack(alignment: .top, spacing: 0) {
-                        pane(left).frame(width: width, alignment: .top)
-                        if pair != nil {
-                            pane(right).frame(width: width, alignment: .top)
-                        }
-                    }
-                    // pair 为空但 pos 被首尾阻尼推出界：单页橡皮筋
-                    // 位移（松手 SwipeTrack 内吸附回 current）
-                    .offset(x: pair == nil
-                            ? CGFloat(Double(current) - model.pos) * width
-                            : (dir > 0 ? -CGFloat(q) * width
-                                       : -CGFloat(1 - q) * width))
-                }
-            }
-            .frame(width: width, height: trackHeight(pair: activePair, q: q),
-                   alignment: .topLeading)
-            .clipped()
-            .contentShape(Rectangle())
-            .background(HorizontalPanDriver(
-                name: driverName, enabled: driverEnabled,
-                axisRatio: 1.4, frameGate: true,
-                onChanged: { t, _ in panChanged(t, width: width) },
-                onEnded: { t, v in panEnded(t, velocity: v, width: width) },
-                onCancelled: { panCancelled() }))
-        }
-        .frame(height: trackHeight(pair: pair ?? (current, current),
-                                   q: pair == nil ? 0 : model.q))
-    }
-
-    private func trackHeight(pair: (from: Int, to: Int), q: Double) -> CGFloat {
-        guard let heights else { return defaultHeight }
-        let hFrom = heights[pair.from] ?? defaultHeight
-        guard pair.from != pair.to else { return hFrom }
-        let hTo = heights[pair.to] ?? hFrom
-        return hFrom + (hTo - hFrom) * CGFloat(q)
-    }
-
-    private func pane(_ index: Int) -> some View {
-        // keepAlive 的 pane 自带 ScrollView，fixedSize 会把滚动区撑成
-        // 内容全高、懒加载失效；双页轨道的 pane 才需要固有高度
-        Group {
-            if keepAlive {
-                panes[index] ?? AnyView(Color.clear)
-            } else {
-                (panes[index] ?? AnyView(Color.clear))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
-
-    // UIKit pan 驱动（识别即取消封面点按，见 HorizontalPanDriver）：
-    // 轴锁定在驱动 shouldBegin 做（|dx|>|dy|×1.4），这里只管建 pair
-    // 与位移即进度；松手 q>22% 或预测位移>60% 屏宽提交，否则滑回。
-    private func panChanged(_ t: CGPoint, width: CGFloat) {
-        if dragDead { return }
-        if dragDest == nil {
-            guard pair == nil else { dragDead = true; return }
-            let dest = current + (t.x < 0 ? 1 : -1)
-            // 首尾阻尼（293 规格核对补）：已在首/末格还往外滑，
-            // 不建 pair、不切页，pos 以 0.3 阻尼推出界露橡皮筋，
-            // 松手吸附回当前格，绝不越界切到不存在的页
-            if let count, dest < 0 || dest >= count {
-                dragDest = dest
-                dragBoundary = true
-            } else {
-                guard onBegin(dest) else { dragDead = true; return }
-                dragDest = dest
-            }
-        }
-        guard let dest = dragDest else { return }
-        let raw = Double(current) - Double(t.x / max(1, width))
-        if dragBoundary, let count {
-            var pos = raw
-            if pos < 0 { pos *= 0.3 }
-            if pos > Double(count - 1) {
-                pos = Double(count - 1) + (pos - Double(count - 1)) * 0.3
-            }
-            // 反向拖回界内也只到当前格（本手势方向已定死）
-            pos = dest < current ? min(pos, Double(current))
-                                 : max(pos, Double(current))
-            model.drag(to: pos)
-            return
-        }
-        model.drag(to: min(max(raw, Double(min(current, dest))),
-                           Double(max(current, dest))))
-    }
-    private func settleBoundary() {
-        // 父视图 settle 守 pair 非空，边界回弹在轨道内完成：
-        // 同吸附曲线 0.2s 回当前格，指示器与页面同 pos 归位
-        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: 0.2)) {
-            model.pos = Double(current)
-            model.bubblePos = Double(current)
-        }
-    }
-    private func panEnded(_ t: CGPoint, velocity: CGPoint, width: CGFloat) {
-        defer { dragDead = false }
-        guard let dest = dragDest else { return }
-        dragDest = nil
-        if dragBoundary {
-            dragBoundary = false
-            settleBoundary()
-            return
-        }
-        let predicted = t.x + velocity.x * 0.22
-        let commit = model.q > 0.22
-            || (dest > current ? predicted < -width * 0.6
-                               : predicted > width * 0.6)
-        onEnd(commit, dest)
-    }
-    private func panCancelled() {
-        dragDead = false
-        guard let dest = dragDest else { return }
-        dragDest = nil
-        if dragBoundary {
-            dragBoundary = false
-            settleBoundary()
-            return
-        }
-        onEnd(false, dest)
+        onReset?()
     }
 }
 
@@ -1022,63 +1059,38 @@ struct HomeTagLabel: View {
 // segmented（高51 圆角19 内距4）：安卓 seg-glass 玻璃透镜——选中不是金底，
 // 是一枚玻璃气泡（top5/高-10/左右各内缩4/圆角15，白11%底+高光边+投影），
 // 选中字 var(--text) 粗体、未选中 var(--muted) 恒定不变淡。
-// pos 非空时气泡位置由外部 SwipePosModel 同一进度驱动（内容整页横滑
-// 同 q、无弹簧不回弹；pos 过半目标变深、出发格回未选中色）。
-// draggable = 安卓 seg-glass 本体手势（剧场榜单）：按住拖动气泡跟手、
-// 松手落最近格；我的页分段栏禁用（data-seg-no-gesture），只认点击与
-// 内容横滑。onSelect 非空时点击/拖放都交给外部走整页横滑轨道。
+// 气泡位置由 PagerEngine 单一 pos 派生传入（内容横滑同进度、拖气泡
+// 跟手指），本视图只画气泡与点击格：拖动由引擎 window pan 仲裁
+// （起手在本栏 frame 内即拖气泡），不再自带拖拽手势抢触摸。
 struct SegmentedTabs: View {
     var dark: Bool
     var titles: [String]
-    @Binding var index: Int
-    var pos: Double? = nil
-    var onSelect: ((Int) -> Void)? = nil
-    var draggable: Bool = false
+    var bubblePos: Double
     var liquid: Bool = true
-    // 拖动直接写外部模型 pos：气泡与内容轨道同一进度，松手吸附从
-    // 当前 pos 继续，不先跳回出发格再滑（安卓 seg follow 同理）
-    var model: SwipePosModel? = nil
-    var onDragBegin: ((Int) -> Bool)? = nil
-    // 291：拖气泡松手回调（目标格）：父视图先吸附气泡再滑页面；
-    // 为空时退回 onSelect 旧口径
-    var onDragEnd: ((Int) -> Void)? = nil
-    @State private var dragBegan = false
+    var onSelect: (Int) -> Void
 
-    private var bubblePos: Double { pos ?? Double(index) }
     private func textColor(_ i: Int) -> Color {
         i == Int(bubblePos.rounded()) ? T.text(dark) : T.muted(dark)
-    }
-    private func select(_ i: Int) {
-        if let onSelect {
-            onSelect(i)
-        } else if index != i {
-            // 安卓 .seg-blob transition .46s；内容轨道在时由 pos 驱动，
-            // 这里只剩无轨道场景，仍用无过冲曲线不用弹簧回弹
-            withAnimation(.timingCurve(0.32, 0.72, 0, 1, duration: 0.32)) {
-                index = i
-            }
-        }
     }
 
     var body: some View {
         GeometryReader { geo in
             let count = max(1, titles.count)
-            let cellW = (geo.size.width - 8 - CGFloat(count - 1) * 3) / CGFloat(count)
+            let cellW = (geo.size.width - 8
+                         - CGFloat(count - 1) * 3) / CGFloat(count)
             let blobW = max(0, cellW - 8)
             let pos = min(max(bubblePos, 0), Double(count - 1))
             ZStack(alignment: .topLeading) {
-                // 玻璃气泡（.seg-blob b：白11%底 + inset 高光 .72 + 投影；
-                // 尺寸恒定只做位移，拖动不撑大——安卓删掉 dragging 撑大）
                 LiquidGlassBackground(dark: dark, radius: 15,
                                       tintOpacity: dark ? 0.12 : 0.11,
                                       highlight: dark ? 0.34 : 0.72,
-                                      interactive: draggable,
+                                      interactive: true,
                                       liquid: liquid)
                     .frame(width: blobW, height: 41)
                     .offset(x: 4 + CGFloat(pos) * (cellW + 3) + 4, y: 5)
                 HStack(spacing: 3) {
                     ForEach(titles.indices, id: \.self) { i in
-                        Button { select(i) } label: {
+                        Button { onSelect(i) } label: {
                             Text(titles[i])
                                 .font(.system(size: 14, weight: .bold))
                                 .lineLimit(1)
@@ -1092,40 +1104,12 @@ struct SegmentedTabs: View {
                 .padding(4)
             }
             .contentShape(RoundedRectangle(cornerRadius: 19))
-            .gesture(dragGesture(cellW: cellW, count: count),
-                     including: draggable ? .all : .none)
         }
         .frame(height: 51)
         .background(T.surface(dark))
         .clipShape(RoundedRectangle(cornerRadius: 19))
         .overlay(RoundedRectangle(cornerRadius: 19)
             .stroke(T.line(dark), lineWidth: 1))
-    }
-
-    // seg-glass 拖动（291 Gy 口径）：超过 7pt 才进拖动态（否则是
-    // 点击），拖动时只有气泡跟手指、页面不动；松手气泡吸附到
-    // 最近格，然后页面才滑到对应子项（父视图 onDragEnd 两阶段）。
-    private func dragGesture(cellW: CGFloat, count: Int) -> some Gesture {
-        DragGesture(minimumDistance: 7)
-            .onChanged { v in
-                let x = v.location.x - 4
-                let raw = min(max(Double(x / (cellW + 3)) - 0.5, 0),
-                              Double(count - 1))
-                dragBegan = true
-                model?.dragBubble(to: raw)
-            }
-            .onEnded { _ in
-                guard dragBegan else { return }
-                dragBegan = false
-                let target = min(max(Int((model?.bubblePos
-                                            ?? Double(index))
-                                            .rounded()), 0), count - 1)
-                if let onDragEnd {
-                    onDragEnd(target)
-                } else {
-                    select(target)
-                }
-            }
     }
 }
 

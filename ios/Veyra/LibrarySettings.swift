@@ -8,229 +8,45 @@ import AVFoundation
 // library-count 12、empty-state 48/23 居中 13、settings-link 16/12、
 // appearance-pop 标题 16、ap-row 14/600、ap-switch 47x28、quality-chip 高40 胶囊。
 
-// MARK: 我的（真整页横滑：双页轨道整页平移 + 气泡同进度，无渐隐不回弹）
-// pos 模型只被分段栏与轨道两个子视图订阅，拖动每帧不重算本页 body、
-// 不重建子页列表/图片（旧版 anim 元组 @State 每帧整页重绘，pane 高度
-// preference 还无条件回写再触发一轮——卡顿不跟手根因）。
-struct LibraryView: View {
+// MARK: 我的叶子（历史/收藏/预约/下载各一叶，294 扁平序列）
+// 标题+分段栏由壳层 GroupChrome 钉住派生气泡，本叶只剩列表
+// 滚动；常驻保活，落定为当前叶时刷新片单（预约叶另拉预约）。
+struct LibraryLeaf: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
+    var id: String
+    var isCurrent: Bool = false
     var scrollLocked: Bool = false
-    @State private var tabId = "history"
-    @State private var pair: (from: Int, to: Int)? = nil
-    @State private var pendingTab: String? = nil
-    @State private var model = SwipePosModel()
-    @State private var paneHeights: [String: CGFloat] = [:]
     @State private var cancelling: Set<String> = []
-    @State private var settleSeq = 0
 
     private var dark: Bool { appearance.value.dark }
-    private var tabs: [(id: String, title: String)] {
-        app.libraryTabIds.map { id in
-            (id, ["history": "观看历史", "bookmarks": "我的收藏",
-                  "reservations": "我的预约", "downloads": "我的下载"][id] ?? id)
-        }
-    }
-    private var currentIndex: Int {
-        tabs.firstIndex { $0.id == tabId } ?? 0
-    }
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 0) {
-                HStack {
-                    Text("我的").font(.system(size: 26, weight: .bold))
-                        .foregroundColor(T.text(dark))
-                    Spacer()
-                }
-                .padding(.horizontal, 17).padding(.top, 68)
-                LibrarySegBar(model: model, dark: dark,
-                              titles: tabs.map { $0.title },
-                              index: currentIndex,
-                              liquid: appearance.value.liquidGlass,
-                              onSelect: { switchTo(index: $0) },
-                              onDragEnd: { dragEndTo(index: $0) })
-                    // 分段栏禁用壳层横滑（安卓 data-seg-no-gesture），
-                    // 点击与内容横滑是唯二入口
-                    .swipeIgnoreRegion()
-                    .padding(.horizontal, 17)
-                    .padding(.top, 18).padding(.bottom, 17)
-                SwipeTrack(model: model, current: currentIndex, pair: pair,
-                           panes: trackPanes, heights: trackHeights,
-                           count: tabs.count,
-                           onBegin: { beginDrag(dest: $0) },
-                           onEnd: { commit, dest in
-                               settle(to: commit ? dest : currentIndex)
-                           },
-                           driverName: "library")
-                    // 内容横滑先切子页，壳层跨底栏让位（滑到头溢出跨
-                    // 底栏需壳层协调撤让位区，见报告缺口）
-                    .swipeIgnoreRegion()
-                    .padding(.bottom, 110)
+            Group {
+                if id == "history" { historyPane }
+                else if id == "bookmarks" { bookmarksPane }
+                else if id == "reservations" { reservationsPane }
+                else { DownloadsList() }
             }
+            // 顶部让出壳层 chrome（标题 top68+分段栏），底部让出
+            // dock 且列表延伸到 dock 之下透玻璃
+            .padding(.top, 185).padding(.bottom, 110)
         }
-        .scrollLock(scrollLocked || pair != nil)
+        .scrollLock(scrollLocked)
         .background(T.bg(dark))
-        .task {
-            // 跨底栏落相邻子页：壳层写入的落点消费一次（前进第一格/后退最后一格）
-            if let entry = app.libraryEntryTab,
-               tabs.contains(where: { $0.id == entry }) {
-                tabId = entry
-            }
-            syncModel()
-            app.libraryEntryTab = nil
-            app.libraryTabId = tabId
-            await app.refreshLibrary(app.libSource)
-            await app.loadReservations()
+        .onChange(of: isCurrent) { now in
+            if now { refresh() }
         }
         .onChange(of: app.source) { _ in
-            // 切源：私密无预约分段，落在预约时钳到下载；轨道作废不残留
-            pair = nil; pendingTab = nil
-            if !tabs.contains(where: { $0.id == tabId }) {
-                tabId = tabs.last?.id ?? "history"
-            }
-            syncModel()
-            app.libraryTabId = tabId
-            Task {
-                await app.refreshLibrary(app.libSource)
-                await app.loadReservations()
-            }
-        }
-        .onChange(of: tabId) { next in
-            app.libraryTabId = next
-            if next == "reservations" { Task { await app.loadReservations() } }
-        }
-        .onChange(of: app.libraryEntryTab) { entry in
-            guard let entry, tabs.contains(where: { $0.id == entry })
-            else { return }
-            pair = nil; pendingTab = nil
-            tabId = entry
-            syncModel()
-            app.libraryEntryTab = nil
+            if isCurrent { refresh() }
         }
     }
 
-    private func syncModel() {
-        settleSeq += 1   // 作废在飞的吸附收尾（切源/跨底栏落点时）
-        model.from = currentIndex; model.to = currentIndex
-        model.drag(to: Double(currentIndex))
-    }
-
-    // 只建当前页与目标页两块 pane（其余子页不建不渲染）；pair 变化时
-    // 本页 body 重算一次建好，拖动中 AnyView 恒定不重建
-    private var trackPanes: [Int: AnyView] {
-        var panes = [currentIndex: AnyView(pane(tabs[currentIndex].id))]
-        if let pair, pair.to != currentIndex {
-            panes[pair.to] = AnyView(pane(tabs[pair.to].id))
-        }
-        return panes
-    }
-    private var trackHeights: [Int: CGFloat] {
-        Dictionary(uniqueKeysWithValues: tabs.enumerated().compactMap {
-            i, tab in paneHeights[tab.id].map { (i, $0) }
-        })
-    }
-
-    private func pane(_ id: String) -> some View {
-        Group {
-            if id == "history" { historyPane }
-            else if id == "bookmarks" { bookmarksPane }
-            else if id == "reservations" { reservationsPane }
-            else { DownloadsList() }
-        }
-        .background(GeometryReader { geo in
-            Color.clear.preference(key: PaneHeightKey.self,
-                                   value: [id: geo.size.height])
-        })
-        .onPreferenceChange(PaneHeightKey.self) { values in
-            // 高度没变不回写：旧版无条件写 @State，拖动中 preference
-            // 每帧触发整页重绘一轮
-            for (k, v) in values where v > 0
-                && abs((paneHeights[k] ?? 0) - v) > 0.5 {
-                paneHeights[k] = v
-            }
-        }
-    }
-
-    // 内容区横滑开始：建双页轨道，手指位移即 pos、气泡同 pos
-    private func beginDrag(dest: Int) -> Bool {
-        guard pair == nil, tabs.indices.contains(dest),
-              dest != currentIndex else { return false }
-        pair = (currentIndex, dest)
-        model.from = currentIndex; model.to = dest
-        model.drag(to: Double(currentIndex))
-        return true
-    }
-
-    private func switchTo(index: Int) {
-        guard tabs.indices.contains(index), index != currentIndex else {
-            return
-        }
-        if pair != nil { pendingTab = tabs[index].id; return }
-        guard appearance.value.motion else {
-            tabId = tabs[index].id; syncModel(); return
-        }
-        pair = (currentIndex, index)
-        model.from = currentIndex; model.to = index
-        model.drag(to: Double(currentIndex))
-        // 安卓 clickSubSwitch：300ms + 跨格每格 +80ms（上限 +160）
-        let dist = abs(index - currentIndex)
-        settle(to: index,
-               duration: 0.3 + min(0.16, Double(dist - 1) * 0.08))
-    }
-
-    // 291：拖气泡松手——气泡先吸附到最近子项，页面再滑过去；
-    // 吸附回当前子项只归位气泡
-    private func dragEndTo(index: Int) {
-        guard tabs.indices.contains(index) else { return }
-        settleSeq += 1
-        let seq = settleSeq
-        guard appearance.value.motion else {
-            if index != currentIndex { switchTo(index: index) }
-            else { syncModel() }
-            return
-        }
-        model.snapBubble(to: index)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) {
-            guard seq == settleSeq, index != currentIndex else { return }
-            if pair != nil { pendingTab = tabs[index].id; return }
-            pair = (currentIndex, index)
-            model.from = currentIndex; model.to = index
-            let dist = abs(index - currentIndex)
-            settle(to: index,
-                   duration: 0.3 + min(0.16, Double(dist - 1) * 0.08))
-        }
-    }
-
-    // 松手吸附：从当前 pos 继续滑完/滑回，不重置不回弹
-    // （安卓 libAnimate easeOutCubic，300ms×剩余进度）
-    private func settle(to target: Int, duration: Double? = nil) {
-        guard pair != nil else { return }
-        settleSeq += 1
-        let seq = settleSeq
-        let remaining = abs(Double(target) - model.pos)
-        let dur = duration ?? max(0.09, 0.3 * remaining)
-        if appearance.value.motion {
-            withAnimation(.timingCurve(0.215, 0.61, 0.355, 1,
-                                       duration: dur)) {
-                model.pos = Double(target)
-                model.bubblePos = Double(target)
-            }
-        } else {
-            model.drag(to: Double(target))
-        }
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + (appearance.value.motion ? dur : 0)) {
-            guard seq == settleSeq else { return }
-            if target != currentIndex { tabId = tabs[target].id }
-            pair = nil
-            if let pending = pendingTab {
-                pendingTab = nil
-                if pending != tabId,
-                   let idx = tabs.firstIndex(where: { $0.id == pending }) {
-                    switchTo(index: idx)
-                }
-            }
+    private func refresh() {
+        Task {
+            await app.refreshLibrary(app.libSource)
+            if id == "reservations" { await app.loadReservations() }
         }
     }
 
@@ -374,33 +190,6 @@ struct LibraryView: View {
             .disabled(cancelling.contains(entry.id))
             .padding(6)
         }
-    }
-}
-
-// 我的分段栏：单独订阅 pos，拖动/滑动每帧只刷新气泡
-private struct LibrarySegBar: View {
-    @ObservedObject var model: SwipePosModel
-    var dark: Bool
-    var titles: [String]
-    var index: Int
-    var liquid: Bool
-    var onSelect: (Int) -> Void
-    var onDragEnd: (Int) -> Void
-    var body: some View {
-        // 291：我的子项气泡可拖（拖时页面不动、松手吸附后滑页）
-        SegmentedTabs(dark: dark, titles: titles,
-                      index: Binding(get: { index }, set: { _ in }),
-                      pos: model.bubblePos, onSelect: onSelect,
-                      draggable: true, liquid: liquid,
-                      model: model, onDragEnd: onDragEnd)
-    }
-}
-
-private struct PaneHeightKey: PreferenceKey {
-    static var defaultValue: [String: CGFloat] = [:]
-    static func reduce(value: inout [String: CGFloat],
-                       nextValue: () -> [String: CGFloat]) {
-        value.merge(nextValue()) { _, new in new }
     }
 }
 

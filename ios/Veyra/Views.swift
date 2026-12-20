@@ -41,7 +41,7 @@ struct RootView: View {
         .environmentObject(appearance)
         .environment(\.veyraAppearance, appearance.value)
         .background(KeyboardDismissInstaller())
-        .background(EdgeBackInstaller())
+        .background(GestureArbiterInstaller())
         .preferredColorScheme(appearance.value.dark ? .dark : .light)
         .animation(appearance.value.motion ? .easeOut(duration: 0.22) : nil,
                    value: app.toast)
@@ -73,8 +73,8 @@ struct RootView: View {
 //    还原/播放页把 isEnabled 关掉后无人重钉，深页侧滑就死了。
 // 2) 旧 delegate simultaneous 返回 false，深页 ScrollView pan 能
 //    取消边缘 pop；须同时识别，pop 才能压过滚动。
-// 3) window 级 HorizontalPanDriver 只在 shouldBegin 门控，深页
-//    触摸照样进驱动并取消点按（修法见 Theme shouldReceive）。
+// 3) window 级横滑驱动只在 shouldBegin 门控，深页触摸照样进
+//    驱动并取消点按（294 起 PagerEngine shouldReceive 前置门控）。
 // 修法：单例 delegate 永不回收（weak delegate 不会变 nil）；
 // enabler 挂壳层根页 + 每个深页，viewWillAppear/viewDidAppear/
 // update 都重钉 isEnabled+delegate；只在宿主位于栈顶页内时钉，
@@ -105,7 +105,7 @@ final class InteractivePopDelegate: NSObject, UIGestureRecognizerDelegate {
                            other: UIGestureRecognizer) -> Bool {
         // 与深页滚动/横滚同时识别，边缘 pop 不被子视图手势取消；
         // 与 window 横滑驱动不同时（它本就不收边缘触摸，双保险）
-        !(other.name?.hasPrefix("veyra.hpan") ?? false)
+        other.name != "veyra.gesture"
     }
 }
 
@@ -140,7 +140,7 @@ enum EdgeBackMetrics {
 ///    已定决策，中途层变化不串层。
 /// 4) window pan 与 EdgeSwipeBack 共用 claimBack 防抖门：
 ///    同一次滑动两套机制都触发也只退一层，绝不双 pop 回桌面。
-final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
+final class EdgePopHandler: NSObject {
     static let shared = EdgePopHandler()
     private var lastClaimAt: Date = .distantPast
     private var lastEvent = "无"
@@ -252,7 +252,7 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
 
     var diagSummary: String {
         let pan = (installedWindow?.gestureRecognizers ?? [])
-            .first { $0.name == "veyra.globalpop" }
+            .first { $0.name == "veyra.gesture" }
         return "侧滑最近=\(lastEvent) "
             + "windowPan=\(pan == nil ? "未挂" : (pan!.isEnabled ? "已挂启用" : "已挂禁用")) "
             + "播放拦截=\(interceptAction != nil ? "已注册" : "无") "
@@ -268,40 +268,12 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
         return String(String(describing: type(of: vc)).prefix(36))
     }
 
-    /// window pan 安装/重钉：RootView 与每个 enabler/层安装器
-    /// 都调，缺失补挂、禁用重启用、重复去重——不再靠单次时机。
+    /// 单一仲裁器 pan 安装/重钉（294：边缘返回与分页共用一个
+    /// window pan，一次触摸一个归属）：RootView 与每个 enabler/
+    /// 层安装器都调，缺失补挂、重复去重、旧驱动名一并摘除。
     func ensureInstalled(in window: UIWindow?) {
-        guard let window else { return }
         installedWindow = window
-        var found: HorizontalPanGestureRecognizer? = nil
-        for g in window.gestureRecognizers ?? [] {
-            if g.name == "veyra.edgepop" {
-                window.removeGestureRecognizer(g)
-            } else if g.name == "veyra.globalpop" {
-                if found == nil, let pan = g as? HorizontalPanGestureRecognizer {
-                    found = pan
-                } else {
-                    window.removeGestureRecognizer(g)
-                }
-            }
-        }
-        let pan = found ?? HorizontalPanGestureRecognizer(
-            target: self, action: #selector(handle(_:)))
-        // 边缘 pan 早于滚动 pan 判定：5pt 内滑即 begin 并取消
-        // 点按；纵向明显占主导才 fail 放行滚动（竖滚不被劫）。
-        pan.beginDx = 5
-        pan.beginRatio = 0.85
-        pan.failDy = 18
-        pan.failRatio = 1.25
-        pan.name = "veyra.globalpop"
-        pan.delegate = self
-        pan.cancelsTouchesInView = true
-        pan.delaysTouchesBegan = false
-        pan.isEnabled = true
-        if found == nil {
-            window.addGestureRecognizer(pan)
-            note("双侧边缘内滑返回手势已挂 window")
-        }
+        GestureArbiter.shared.ensureInstalled(in: window)
     }
 
     private func presentedChain(in window: UIWindow?)
@@ -368,9 +340,9 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
         guard let view = g.view else { return }
         // 位移/速度/起手点读识别器自跟踪量：判轴前 touchesMoved
         // 没喂 super，translation/velocity 不可信（292 根因，
-        // 见 Theme HorizontalPanGestureRecognizer 注释）——旧版
+        // 见 Theme AxisLockPanRecognizer 注释）——旧版
         // 松手阈值拿不到真实位移，侧滑返回等于没用。
-        let tracked = g as? HorizontalPanGestureRecognizer
+        let tracked = g as? AxisLockPanRecognizer
         if g.state == .began {
             let startX = tracked?.startPoint.x
                 ?? g.location(in: view).x
@@ -408,7 +380,11 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
                     && inwardVX > EdgeBackMetrics.flickVX) else {
             note(head + "failed 原因=未达阈值"); return
         }
-        guard abs(t.y) < abs(t.x) + 16 else {
+        // 左上/右上角起手天然带下弧：顶部起手放宽纵向容差，
+        // 角落斜滑也算返回（Gy 294：左上角侧滑返回没用）
+        let startY = tracked?.startPoint.y ?? 999
+        let dyTolerance: CGFloat = startY < 140 ? 44 : 16
+        guard abs(t.y) < abs(t.x) + dyTolerance else {
             note(head + "failed 原因=纵向占主导"); return
         }
         switch decision {
@@ -438,10 +414,11 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
-    func gestureRecognizer(_ g: UIGestureRecognizer,
-                           shouldReceive touch: UITouch) -> Bool {
-        guard let window = g.view as? UIWindow ?? g.view?.window
-        else { return false }
+    /// 仲裁器在触摸落下时问一次：本触摸归边缘返回吗。归属即
+    /// 锁定；返回 false 表示无返回可退（根页），触摸再交分页
+    /// 路由判定——深页/presented 层边缘起手必归返回，分页
+    /// 绝不抢。
+    func decideEdge(touch: UITouch, window: UIWindow) -> Bool {
         let x = touch.location(in: window).x
         let inLeft = x <= EdgeBackMetrics.edgeWidth
         let inRight = x >= window.bounds.width - EdgeBackMetrics.edgeWidth
@@ -456,19 +433,6 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
         // 区摸到的是底层页，其栈不算数（防隔层误退底层详情）
         let navInTop = nav != nil && isInSubtree(nav, of: topmost)
         pendingTop = shortName(navInTop ? nav?.topViewController : topmost)
-        let head = "边缘触摸 起手侧=\(pendingSide) x=\(Int(x)) "
-            + "topVC=\(pendingTop) presented层数=\(pendingDepth) "
-            + "栈深=\(navInTop ? (nav?.viewControllers.count ?? 0) : 0) "
-        var v = touch.view
-        while let cur = v {
-            if cur is UITextField || cur is UITextView {
-                // 输入框起手不劫持（选字/光标）；本层
-                // EdgeSwipeBack simultaneous 拖拽仍可逐层退
-                note(head + "failed 原因=输入框交EdgeSwipeBack")
-                return false
-            }
-            v = cur.superview
-        }
         // 1) 播放拦截：拦截 VC 须在被摸栈顶页内（或无栈时在
         //    最上层子树内），面板/续作先关再退页
         if let ivc = interceptVC, interceptAction != nil,
@@ -496,17 +460,9 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
             pending = .layer(source: layer.source, action: layer.action)
             return true
         }
-        // 4) 根页/无层动作：不收触摸，绝不退桌面、不抢横滑切 tab
-        note(head + "failed 原因=根页不退/无本层动作")
+        // 4) 根页/无层动作：无返回可退，交分页路由（根页边缘
+        //    内滑切相邻叶子），绝不退桌面
         return false
-    }
-    func gestureRecognizer(_ g: UIGestureRecognizer,
-                           shouldRecognizeSimultaneouslyWith
-                           other: UIGestureRecognizer) -> Bool {
-        // 与滚动/横滚/SwiftUI 拖拽同时识别（播放手势层 min0
-        // 拖拽先 begin 也不能把边缘返回判死）；与整页横滑
-        // 驱动互斥（它本就排除边缘区，双保险防切 tab 串台）
-        !(other.name?.hasPrefix("veyra.hpan") ?? false)
     }
 }
 
@@ -561,9 +517,137 @@ struct LayerBackInstaller: UIViewControllerRepresentable {
     }
 }
 
-/// window pan 根安装器（289）：挂 RootView，登录页起就保证
-/// 双侧边缘手势在 window 上，不再等壳层/深页 enabler 时机。
-struct EdgeBackInstaller: UIViewRepresentable {
+// MARK: 单一手势仲裁器（294）
+// 全 app 只有一个 window pan。一次触摸一个归属，触摸落下
+// （shouldReceive）即判定并锁定，整段不中途翻转；每条路由
+// ended/cancelled/failed 必有出口，路由随即清零回 idle。
+// 判定顺序（逻辑闭环，无冲突）：
+// 1) 双侧边缘起手且有返回可退（深页 pop/播放拦截/本层动作）
+//    → 边缘返回。深页横滑绝不切 tab 抢返回。
+// 2) 壳层根页起手在 dock/分段栏 → 拖气泡；hero/顶栏/刷剧钮
+//    → 不收（内滚/点按自理）；其余 → 内容横滑切相邻叶子。
+// 3) 都不归 → 不收触摸，滚动/点按/深页自身手势照常。
+// 纵滚：内容/气泡路由时滚动 pan 等轴判定（横向独占、纵向
+// 放行）；边缘返回路由与滚动同时识别、begin 即取消点按。
+final class GestureArbiter: NSObject, UIGestureRecognizerDelegate {
+    static let shared = GestureArbiter()
+    weak var engine: PagerEngine?
+    private enum Route {
+        case edgeBack
+        case pager(PagerRoute)
+    }
+    private var route: Route? = nil
+
+    func ensureInstalled(in window: UIWindow?) {
+        guard let window else { return }
+        var found: AxisLockPanRecognizer? = nil
+        for g in window.gestureRecognizers ?? [] {
+            let name = g.name ?? ""
+            if name.hasPrefix("veyra.hpan") || name == "veyra.pager"
+                || name == "veyra.globalpop" || name == "veyra.edgepop" {
+                // 旧四驱动/双机制僵尸 pan 一并摘除
+                window.removeGestureRecognizer(g)
+            } else if name == "veyra.gesture" {
+                if found == nil,
+                   let pan = g as? AxisLockPanRecognizer,
+                   pan.delegate === self {
+                    found = pan
+                } else {
+                    window.removeGestureRecognizer(g)
+                }
+            }
+        }
+        if let found {
+            found.onReset = { [weak self] in self?.route = nil }
+            return
+        }
+        let pan = AxisLockPanRecognizer(
+            target: self, action: #selector(handle(_:)))
+        pan.name = "veyra.gesture"
+        pan.delegate = self
+        pan.cancelsTouchesInView = true
+        pan.delaysTouchesBegan = false
+        pan.onReset = { [weak self] in self?.route = nil }
+        window.addGestureRecognizer(pan)
+        Diag.log("nav", "单一手势仲裁器 pan 已挂 window")
+    }
+
+    @objc private func handle(_ g: UIPanGestureRecognizer) {
+        guard let route else { return }
+        switch route {
+        case .edgeBack:
+            EdgePopHandler.shared.handle(g)
+        case .pager(let pagerRoute):
+            engine?.handlePan(g, route: pagerRoute)
+        }
+        if g.state == .ended || g.state == .cancelled
+            || g.state == .failed {
+            self.route = nil   // 出口：回 idle，下次触摸重新判定
+        }
+    }
+
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldReceive touch: UITouch) -> Bool {
+        // 已有触摸在跟踪：第二指不抢归属，判定不中途翻转
+        guard route == nil else { return false }
+        guard let window = g.view as? UIWindow ?? g.view?.window,
+              let pan = g as? AxisLockPanRecognizer else { return false }
+        // 1) 边缘返回（有返回可退时最高优先，含左上/右上角）
+        if EdgePopHandler.shared.decideEdge(touch: touch,
+                                            window: window) {
+            route = .edgeBack
+            // 边缘轴参：5pt 内滑即 begin；角落斜滑容差放宽，
+            // 纵向明显占主导才 fail 放行滚动
+            pan.beginDx = 5; pan.beginRatio = 0.7
+            pan.failDy = 24; pan.failRatio = 1.6
+            return true
+        }
+        // 2) 分页（仅壳层根页；深页 engine 判定恒 nil）
+        if let engine,
+           let pagerRoute = engine.decideRoute(
+               at: touch.location(in: window), touchView: touch.view) {
+            route = .pager(pagerRoute)
+            pan.beginDx = 8; pan.beginRatio = 1.1
+            pan.failDy = 12; pan.failRatio = 1.0
+            return true
+        }
+        return false
+    }
+    func gestureRecognizerShouldBegin(
+        _ g: UIGestureRecognizer) -> Bool {
+        guard route != nil,
+              let pan = g as? AxisLockPanRecognizer else { return false }
+        return abs(pan.delta.x) > 4
+    }
+    func gestureRecognizer(
+        _ g: UIGestureRecognizer,
+        shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        // 只有分页路由让纵滚等轴判定；边缘返回不扣滚动
+        if case .pager = route { return other.view is UIScrollView }
+        return false
+    }
+    func gestureRecognizer(
+        _ g: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith
+        other: UIGestureRecognizer) -> Bool {
+        if other is UIScreenEdgePanGestureRecognizer { return false }
+        switch route {
+        case .edgeBack:
+            // 与滚动/横滚/播放手势层同时识别，边缘返回不被
+            // 子视图手势判死；同触摸双退由 claimBack 去重
+            return true
+        case .pager:
+            // 与滚动互斥（轴锁定判横向后独占切页）
+            return !(other.view is UIScrollView)
+        case nil:
+            return false
+        }
+    }
+}
+
+/// 仲裁器根安装器：挂 RootView，登录页起就保证单一 pan 在
+/// window 上（登录表单边缘返回靠它），不再等壳层/深页时机。
+struct GestureArbiterInstaller: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
         let v = UIView()
         v.isUserInteractionEnabled = false
@@ -572,7 +656,31 @@ struct EdgeBackInstaller: UIViewRepresentable {
     }
     func updateUIView(_ v: UIView, context: Context) {
         DispatchQueue.main.async { [weak v] in
-            EdgePopHandler.shared.ensureInstalled(in: v?.window)
+            GestureArbiter.shared.ensureInstalled(in: v?.window)
+        }
+    }
+}
+
+/// 壳层引擎注册：分页路由只在壳层存续期有效，拆层即注销，
+/// 深页/登录页触摸永不进分页路由。
+struct PagerEngineRegistration: UIViewRepresentable {
+    var engine: PagerEngine
+    func makeUIView(context: Context) -> UIView {
+        let v = UIView()
+        v.isUserInteractionEnabled = false
+        v.backgroundColor = .clear
+        return v
+    }
+    func updateUIView(_ v: UIView, context: Context) {
+        engine.hostView = v
+        GestureArbiter.shared.engine = engine
+        DispatchQueue.main.async { [weak v] in
+            GestureArbiter.shared.ensureInstalled(in: v?.window)
+        }
+    }
+    static func dismantleUIView(_ v: UIView, coordinator: ()) {
+        if GestureArbiter.shared.engine?.hostView === v {
+            GestureArbiter.shared.engine = nil
         }
     }
 }
@@ -622,58 +730,20 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
     }
 }
 
-// 双侧边缘返回（289 全层统一）：左缘右滑/右缘左滑、全高、
-/// 松手逐层退。挂每一层：深页 action=dismiss（pop 一层）、
-/// sheet/cover 根关本层、搜索/登录/刷剧关本层；根页不挂=
-/// 不退不回桌面。simultaneous 拖拽与滚动/横滚/播放手势并行
-/// 识别（设置二级/sheet 实证能触发），起手不在双侧 38pt
-/// 边缘区一律不理——整页横滑切 tab、横滚行、播放 seek/切集
-/// 的非边缘起手完全不受影响；边缘起手内滑即返回意图优先。
-/// 同时注册层动作给 window pan（遮罩区起手兜底），两机制
-/// 共用 claimBack 防双退，同触摸只退一层。
+// 双侧边缘返回层注册（294 单一仲裁）：本修饰符只把本层逐层
+// 退动作注册给 EdgePopHandler，触摸归属由 GestureArbiter 在
+// 落下时统一判定（左缘右滑/右缘左滑、全高含左上角、松手逐层
+// 退）——不再自带 SwiftUI 拖拽与 window pan 双机制抢同一触摸。
+// 深页 action=dismiss（pop 一层）、sheet/cover 根关本层、搜索/
+// 登录/刷剧关本层；根页不挂=不退不回桌面。
 struct EdgeSwipeBack: ViewModifier {
     var source: String = "sheet"
     var systemPop: Bool = true
     var action: () -> Void
     func body(content: Content) -> some View {
-        content
-            .background(LayerBackInstaller(source: source,
-                                           systemPop: systemPop,
-                                           action: action))
-            .simultaneousGesture(
-                DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                    .onEnded { v in
-                        let dx = v.translation.width
-                        let dy = v.translation.height
-                        let w = UIScreen.main.bounds.width
-                        let fromLeft = v.startLocation.x
-                            <= EdgeBackMetrics.edgeWidth
-                        let fromRight = v.startLocation.x
-                            >= w - EdgeBackMetrics.edgeWidth
-                        guard fromLeft || fromRight else { return }
-                        let side = fromLeft ? "左" : "右"
-                        let inward = fromLeft ? dx : -dx
-                        // 预测终点作甩动速度代理：与 window pan 同阈值
-                        let predicted = fromLeft
-                            ? v.predictedEndTranslation.width
-                            : -v.predictedEndTranslation.width
-                        let flick = inward > EdgeBackMetrics.flickDX
-                            && predicted - inward > 60
-                        let head = "EdgeSwipeBack 来源=\(source) 起手侧=\(side) "
-                            + "dx=\(Int(dx)) dy=\(Int(dy)) "
-                        guard inward > EdgeBackMetrics.commitDX || flick else {
-                            Diag.log("nav", head + "failed 原因=未达阈值")
-                            return
-                        }
-                        guard abs(dy) < abs(dx) + 16 else {
-                            Diag.log("nav", head + "failed 原因=纵向占主导")
-                            return
-                        }
-                        guard EdgePopHandler.shared.claimBack(
-                            source: "EdgeSwipeBack[\(source)]") else { return }
-                        Diag.log("nav", head + "触发逐层退")
-                        action()
-                    })
+        content.background(LayerBackInstaller(source: source,
+                                              systemPop: systemPop,
+                                              action: action))
     }
 }
 extension View {
@@ -731,24 +801,6 @@ struct KeyboardDismissInstaller: UIViewRepresentable {
             tap.delegate = context.coordinator
             window.addGestureRecognizer(tap)
         }
-    }
-}
-
-// 整页横滑让位区（安卓 SWIPE_IGNORE）：hero/hero-dots/segmented 等
-// 自带横滑语义的区域把自己的全局 frame 报上来，壳层横滑起手落在
-// 里面就不切 tab。frame 随滚动实时更新，hero 滚出屏后自动失效。
-struct SwipeIgnoreFrameKey: PreferenceKey {
-    static var defaultValue: [CGRect] = []
-    static func reduce(value: inout [CGRect], nextValue: () -> [CGRect]) {
-        value.append(contentsOf: nextValue())
-    }
-}
-extension View {
-    func swipeIgnoreRegion() -> some View {
-        background(GeometryReader { geo in
-            Color.clear.preference(key: SwipeIgnoreFrameKey.self,
-                                   value: [geo.frame(in: .global)])
-        })
     }
 }
 
@@ -1293,10 +1345,9 @@ final class LanLoginHost: ObservableObject {
 struct ShellView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
-    @State private var tab = 0
-    // 页面连续位置模型：只持有引用不订阅，拖动每帧只刷新轨道与 dock
-    // 两个子视图，壳层 body 不跟着重算（见 Theme SwipePosModel）
-    @State private var pageModel = SwipePosModel()
+    // 扁平叶子分页引擎：只持有引用不订阅，拖动每帧只刷新轨道/
+    // dock/chrome 子视图，壳层 body 不跟着重算（见 Theme PagerEngine）
+    @State private var engine = PagerEngine()
     // 呈现层单 item 枚举：同一视图挂多个 .sheet/.fullScreenCover 时
     // SwiftUI 只认其中一个（点头像设置页打不开的根因），必须合并。
     enum ShellSheet: Identifiable {
@@ -1316,8 +1367,6 @@ struct ShellView: View {
     @State private var suggestTask: Task<Void, Never>? = nil
     @State private var resultFilter = "全部"
     @FocusState private var searchFocused: Bool
-    @State private var swipeIgnoreFrames: [CGRect] = []
-    @State private var selectSeq = 0   // 气泡两阶段切换防竞态
     // 切源（头像长按下拉）：未解锁先验动态码，再 18+ 确认 → intro → 切源
     @State private var unlockTarget: String? = nil
     @State private var unlockCode = ""
@@ -1341,7 +1390,39 @@ struct ShellView: View {
             : [("house", "首页"), ("film", "剧场"),
                ("sparkles", "漫剧"), ("person", "我的")]
     }
-    private var effectiveTab: Int { min(max(tab, 0), dockItems.count - 1) }
+    // 扁平叶子序列（294）：公开 首页/热播/真人/漫剧榜/AI榜/
+    // 历史/收藏/预约/下载；私密 首页/历史/收藏/下载
+    enum LeafKind {
+        case home
+        case rank(kind: String, rank: Int)
+        case library(String)
+    }
+    private var leafKinds: [LeafKind] {
+        isPrivate
+            ? [.home, .library("history"), .library("bookmarks"),
+               .library("downloads")]
+            : [.home, .rank(kind: "short", rank: 0),
+               .rank(kind: "short", rank: 1),
+               .rank(kind: "comic", rank: 0),
+               .rank(kind: "comic", rank: 1),
+               .library("history"), .library("bookmarks"),
+               .library("reservations"), .library("downloads")]
+    }
+    private var pagerLeaves: [PagerLeaf] {
+        isPrivate
+            ? [PagerLeaf(dock: 0, sub: nil),
+               PagerLeaf(dock: 1, sub: 0), PagerLeaf(dock: 1, sub: 1),
+               PagerLeaf(dock: 1, sub: 2)]
+            : [PagerLeaf(dock: 0, sub: nil),
+               PagerLeaf(dock: 1, sub: 0), PagerLeaf(dock: 1, sub: 1),
+               PagerLeaf(dock: 2, sub: 0), PagerLeaf(dock: 2, sub: 1),
+               PagerLeaf(dock: 3, sub: 0), PagerLeaf(dock: 3, sub: 1),
+               PagerLeaf(dock: 3, sub: 2), PagerLeaf(dock: 3, sub: 3)]
+    }
+    private var pagerEnabled: Bool {
+        results == nil && !searchLoading && !searchFocused
+            && suggestions.isEmpty
+    }
     private var suggestVisible: Bool {
         results == nil && !searchLoading
             && (!suggestions.isEmpty
@@ -1355,7 +1436,15 @@ struct ShellView: View {
             GeometryReader { geo in
                 ZStack(alignment: .bottom) {
                     T.bg(dark).ignoresSafeArea()
-                    pageStack(width: geo.size.width)
+                    LeafTrack(engine: engine, kinds: leafKinds,
+                              isPrivate: isPrivate,
+                              width: geo.size.width,
+                              interactive: pagerEnabled)
+                    GroupChrome(engine: engine, isPrivate: isPrivate,
+                                dark: dark,
+                                liquid: appearance.value.liquidGlass,
+                                width: geo.size.width,
+                                interactive: pagerEnabled)
                     if searchLoading || results != nil {
                         searchPage
                     }
@@ -1363,9 +1452,8 @@ struct ShellView: View {
                     if suggestVisible {
                         searchOverlay
                     }
-                    if effectiveTab == 0 && !isPrivate && results == nil
-                        && !searchLoading {
-                        bingeFab
+                    if !isPrivate && results == nil && !searchLoading {
+                        BingeFabGate(engine: engine) { bingeFab }
                     }
                     if let alert = app.reservationAlerts.first {
                         reservationBubble(alert)
@@ -1376,16 +1464,10 @@ struct ShellView: View {
                         Spacer()
                         AndroidDock(
                             dark: dark, items: dockItems,
-                            index: effectiveTab, model: pageModel,
+                            engine: engine,
                             showText: appearance.value.navText,
                             liquid: appearance.value.liquidGlass,
-                            safeBottom: geo.safeAreaInsets.bottom,
-                            onSelect: { next, settle in
-                                // settle=true 只来自拖透镜松手：
-                                // 气泡先吸附、页面再滑（291）
-                                selectTab(next, settle: settle,
-                                          bubbleFirst: settle)
-                            })
+                            safeBottom: geo.safeAreaInsets.bottom)
                     }
                     .ignoresSafeArea(.container, edges: .bottom)
                     tagLink
@@ -1393,18 +1475,11 @@ struct ShellView: View {
             }
             .background(InteractivePopEnabler())
             .navigationBarHidden(true)
-            .onPreferenceChange(SwipeIgnoreFrameKey.self) { frames in
-                // hero 滚动时 frame 逐帧变，全存会让壳层跟着逐帧重绘；
-                // 移动超过 24pt 才更新，命中判定同步外扩 24pt 补偿
-                let stale = frames.count != swipeIgnoreFrames.count
-                    || zip(frames, swipeIgnoreFrames).contains {
-                        abs($0.origin.x - $1.origin.x) > 24
-                            || abs($0.origin.y - $1.origin.y) > 24
-                            || abs($0.width - $1.width) > 24
-                            || abs($0.height - $1.height) > 24
-                    }
-                if stale { swipeIgnoreFrames = frames }
-            }
+            .background(PagerEngineRegistration(engine: engine))
+            .onAppear { syncEngine() }
+            .onChange(of: app.source) { _ in syncEngine() }
+            .onChange(of: appearance.value.motion) { _ in syncEngine() }
+            .onChange(of: pagerEnabled) { _ in syncEngine() }
             .sheet(item: $activeSheet) { sheet in
                 switch sheet {
                 case .settings:
@@ -1470,10 +1545,9 @@ struct ShellView: View {
                 Text("动态码每 30 秒更换，从后端状态页获取")
             }
             .onChange(of: app.sourceEpoch) { _ in
-                // 切源/切网络模式：搜索联想与结果全清，不留上一源残留
-                if isPrivate && tab > 1 { tab = 1 }
-                pageModel.from = tab; pageModel.to = tab
-                pageModel.drag(to: Double(tab))
+                // 切源/切网络模式：搜索联想与结果全清，不留上一源残留；
+                // 叶子序列随源重建回首页（同序列 configure 不重置）
+                syncEngine()
                 clearSearch()
             }
             .onChange(of: searchFocused) { focused in
@@ -1486,66 +1560,10 @@ struct ShellView: View {
         .navigationViewStyle(.stack)
     }
 
-    // 底栏页常驻保活（切 tab 不销毁滚动/数据）+ 整页横滑跟手轨道。
-    // 页面延伸到顶栏/dock 之下（各页内部留 58 顶/110 底内距），玻璃
-    // 才有真实内容可透可折射——旧版 pageStack 上下 padding 把内容截在
-    // dock 上方，dock 下方只有纯色底，玻璃效果自然看不见。
-    private func pageStack(width: CGFloat) -> some View {
-        ShellPageTrack(
-            model: pageModel, tab: effectiveTab, count: dockItems.count,
-            isPrivate: isPrivate, width: width,
-            gestureEnabled: results == nil && !searchLoading
-                && !searchFocused && suggestions.isEmpty,
-            ignoreFrames: swipeIgnoreFrames,
-            onCommit: { target in selectTab(target, settle: true) })
-    }
-
-    // 切底栏页：页面与 dock 透镜共用 pageModel.pos 同一进度滑动。
-    // 点击 = 安卓 VT 320ms cubic-bezier(.32,.72,0,1)；拖放/横滑松手 =
-    // swipeCloseTrack 200ms×剩余进度 cubic-bezier(.22,.61,.36,1)。
-    // 都无过冲不回弹（旧版页面 easeInOut + 透镜弹簧两套动画打架）。
-    private func selectTab(_ next: Int, settle: Bool,
-                           bubbleFirst: Bool = false) {
-        let target = min(max(next, 0), dockItems.count - 1)
-        let from = tab
-        selectSeq += 1
-        let seq = selectSeq
-        guard appearance.value.motion else {
-            tab = target
-            pageModel.from = target; pageModel.to = target
-            pageModel.jump = false
-            pageModel.drag(to: Double(target))
-            return
-        }
-        if bubbleFirst {
-            // 291：拖透镜松手——第一阶段气泡吸附到目标格（页面
-            // 不动），吸附完第二阶段页面才滑过去，气泡停在目标格
-            pageModel.snapBubble(to: target)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) {
-                guard seq == selectSeq else { return }
-                tab = target
-                pageModel.from = from; pageModel.to = target
-                pageModel.jump = abs(target - from) > 1
-                withAnimation(.timingCurve(0.32, 0.72, 0, 1,
-                                           duration: 0.32)) {
-                    pageModel.pos = Double(target)
-                }
-            }
-            return
-        }
-        tab = target
-        pageModel.from = settle ? Int(pageModel.pos.rounded()) : from
-        pageModel.to = target
-        pageModel.jump = !settle && abs(target - from) > 1
-        let remaining = abs(Double(target) - pageModel.pos)
-        let duration = settle ? max(0.09, 0.2 * remaining)
-                              : 0.32 * min(1, remaining)
-        withAnimation(settle
-            ? .timingCurve(0.22, 0.61, 0.36, 1, duration: duration)
-            : .timingCurve(0.32, 0.72, 0, 1, duration: duration)) {
-            pageModel.pos = Double(target)
-            pageModel.bubblePos = Double(target)
-        }
+    private func syncEngine() {
+        engine.motion = appearance.value.motion
+        engine.enabled = pagerEnabled
+        engine.configure(leaves: pagerLeaves)
     }
 
     private var tagLink: some View {
@@ -1586,9 +1604,7 @@ struct ShellView: View {
     }
     private func applySource(_ id: String) {
         app.switchSource(id)
-        tab = 0
-        pageModel.from = 0; pageModel.to = 0
-        pageModel.drag(to: 0)
+        syncEngine()   // 叶子序列重建回首页
         let name = id == "hongguo" ? "红果"
             : (app.sites.first { $0.id == id }?.name ?? id)
         app.showToast("已切换到 \(name)")
@@ -1680,6 +1696,7 @@ struct ShellView: View {
                 .glassPanel(dark: dark, radius: 15,
                             liquid: appearance.value.liquidGlass)
             }
+            .pagerRegion("topbar", engine: engine)
             .padding(.horizontal, 18)
             .padding(.top, 7).padding(.bottom, 8)
             Spacer()
@@ -1784,6 +1801,7 @@ struct ShellView: View {
                                     liquid: appearance.value.liquidGlass)
                         .contentShape(Circle())
                 }
+                .pagerRegion("fab", engine: engine)
                 .padding(.trailing, 16)
                 .padding(.bottom, 64)
             }
@@ -1865,7 +1883,6 @@ struct ShellView: View {
                                 }
                             }
                         }
-                        .swipeIgnoreRegion()
                         .padding(.top, 18).padding(.bottom, 3)
                         if shown.isEmpty {
                             Text("没有找到匹配的影片")
@@ -2126,126 +2143,132 @@ struct ShellView: View {
     }
 }
 
-// MARK: 底栏页轨道（整页横滑跟手）
-// 四页常驻保活（私密两页），offset 由 pageModel.pos 连续驱动：手指
-// 位移实时平移当前页与相邻页，dock 透镜读同一 pos 同步滑动。拖动
-// 每帧只重算本轨道（改 offset/opacity 渲染属性），各页 body 输入
-// 不变不重算、列表图片不重建；非相邻页 opacity 0 不参与合成。
-// 手势口径对齐安卓全局滑动 v3：10px 轴锁定、|dx|>=|dy|*1.3、
-// 过屏宽 22% 或快速甩动（>0.45px/ms 且 >=40px，900ms 内）提交，
-// 否则滑回；边界阻尼 dx*0.3。起手在 hero/segmented 让位区、屏幕
-// 左右缘 24pt（系统返回区）、搜索层打开时不切——banner 上滑只翻
-// banner，不滑底栏。
-struct ShellPageTrack: View {
-    @ObservedObject var model: SwipePosModel
-    var tab: Int
-    var count: Int
+// MARK: 扁平叶子轨道 + 组 chrome（294）
+// 全部叶子常驻保活（滚动/数据不销毁），offset 由 engine.pos
+// 连续驱动：手指位移实时平移相邻叶子，dock 透镜与子项气泡读
+// 同一 pos 派生。拖动每帧只重算本轨道与 chrome/dock（改 offset/
+// opacity 渲染属性），各叶子 body 输入不变不重算；非相邻叶子
+// opacity 0 不参与合成。页面延伸到顶栏/dock 之下，玻璃才有
+// 真实内容可透。
+struct LeafTrack: View {
+    @ObservedObject var engine: PagerEngine
+    var kinds: [ShellView.LeafKind]
     var isPrivate: Bool
     var width: CGFloat
-    var gestureEnabled: Bool
-    var ignoreFrames: [CGRect]
-    var onCommit: (Int) -> Void
-    @State private var dragFrom: Int? = nil
-    @State private var dragDead = false
-
-    private var sliding: Bool { model.pos != Double(tab) }
+    var interactive: Bool
 
     var body: some View {
         ZStack {
-            page(0) { HomeView(isActive: tab == 0, scrollLocked: sliding) }
+            ForEach(kinds.indices, id: \.self) { i in
+                leaf(i)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .offset(x: CGFloat(Double(i) - engine.pos) * width)
+                    .opacity(abs(Double(i) - engine.pos) < 1.01 ? 1 : 0)
+                    .allowsHitTesting(interactive
+                                      && engine.state == .idle
+                                      && i == engine.index)
+                    .accessibilityHidden(i != engine.index)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func leaf(_ i: Int) -> some View {
+        let locked = engine.state != .idle
+        switch kinds[i] {
+        case .home:
+            HomeView(isActive: engine.index == i, scrollLocked: locked,
+                     engine: engine)
+        case .rank(let kind, let rank):
+            RankLeaf(kind: kind, rank: rank,
+                     active: abs(Double(i) - engine.pos) < 1.5,
+                     scrollLocked: locked)
+        case .library(let id):
+            LibraryLeaf(id: id, isCurrent: engine.index == i,
+                        scrollLocked: locked)
+        }
+    }
+}
+
+/// 组 chrome：剧场/漫剧/我的分段栏钉在组内、跨组时随页面滑入
+/// 滑出（offset = 组内钳位 pos 与真实 pos 之差 × 屏宽）。气泡
+/// 由 engine.subBubble 派生，拖气泡由引擎 window pan 仲裁
+/// （起手在本栏 frame 内），点击走 engine.selectSub 同源动画。
+struct GroupChrome: View {
+    @ObservedObject var engine: PagerEngine
+    var isPrivate: Bool
+    var dark: Bool
+    var liquid: Bool
+    var width: CGFloat
+    var interactive: Bool
+
+    var body: some View {
+        ZStack(alignment: .top) {
             if !isPrivate {
-                page(1) { TheaterView(kind: "short", title: "剧场",
-                                      scrollLocked: sliding) }
-                page(2) { TheaterView(kind: "comic", title: "漫剧",
-                                      scrollLocked: sliding) }
+                chrome(dock: 1, titles: ["热播榜", "真人榜"],
+                       topPadding: 70, header: nil)
+                chrome(dock: 2, titles: ["漫剧榜", "AI榜"],
+                       topPadding: 70, header: nil)
             }
-            page(isPrivate ? 1 : 3) { LibraryView(scrollLocked: sliding) }
+            chrome(dock: isPrivate ? 1 : 3,
+                   titles: isPrivate
+                       ? ["观看历史", "我的收藏", "我的下载"]
+                       : ["观看历史", "我的收藏", "我的预约", "我的下载"],
+                   topPadding: 18, header: "我的")
         }
-        .background(HorizontalPanDriver(
-            name: "shell", enabled: gestureEnabled,
-            axisRatio: 1.3, topExclusion: 100, bottomExclusion: 100,
-            ignoreFrames: ignoreFrames,
-            onChanged: { t, start in panChanged(t, start: start) },
-            onEnded: { t, v in panEnded(t, velocity: v) },
-            onCancelled: { panCancelled() }))
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .top)
     }
 
-    private func page<Content: View>(_ index: Int,
-                                     @ViewBuilder content: () -> Content)
-        -> some View {
-        content()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .offset(x: offset(index))
-            .opacity(visible(index) ? 1 : 0)
-            .allowsHitTesting(index == tab && !sliding && gestureEnabled)
-            .accessibilityHidden(index != tab)
-            // 子项轨道 pan 驱动只在当前底栏页且壳层手势可用时接管
-            .environment(\.swipeDriverEnabled,
-                         gestureEnabled && index == tab)
-    }
-
-    // 跨多格点击（0->3）：只让出发/目标两页对滑，中间页停在目标侧
-    // 屏外不横穿画面（安卓 VT 只有旧页出、新页入）；相邻滑动与拖动
-    // 按 pos 连续平移，中间页自然接续。
-    private func offset(_ index: Int) -> CGFloat {
-        let from = model.from, to = model.to
-        if model.jump && abs(to - from) > 1 {
-            let dir: CGFloat = to > from ? 1 : -1
-            if index == from { return -dir * CGFloat(model.q) * width }
-            if index == to { return dir * CGFloat(1 - model.q) * width }
-            return dir * width
-        }
-        return CGFloat(Double(index) - model.pos) * width
-    }
-    private func visible(_ index: Int) -> Bool {
-        if model.jump && abs(model.to - model.from) > 1 {
-            return index == model.from || index == model.to
-        }
-        // 静止时只渲染当前页，屏外页不参与合成（保活只保状态不保绘制）
-        if model.pos == Double(tab) { return index == tab }
-        return abs(Double(index) - model.pos) < 1.01
-    }
-
-    // UIKit pan 驱动（识别即取消封面点按，抬手不再误进详情；轴锁定/
-    // 左缘/让位区/顶底栏排除在驱动 shouldBegin 做）。提交口径不变：
-    // 过屏宽 22% 或快速甩动（>450pt/s 且 >=40pt），否则滑回；边界阻尼。
-    private func panChanged(_ t: CGPoint, start: CGPoint) {
-        if dragDead { return }
-        if dragFrom == nil {
-            guard gestureEnabled, model.pos == Double(tab) else {
-                dragDead = true; return
+    @ViewBuilder
+    private func chrome(dock: Int, titles: [String],
+                        topPadding: CGFloat,
+                        header: String?) -> some View {
+        if let range = engine.groupRange(dock: dock) {
+            let clamped = min(max(engine.pos,
+                                  Double(range.lowerBound)),
+                              Double(range.upperBound))
+            let offsetX = CGFloat(clamped - engine.pos) * width
+            VStack(spacing: 0) {
+                if let header {
+                    HStack {
+                        Text(header)
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundColor(T.text(dark))
+                        Spacer()
+                    }
+                    .padding(.horizontal, 17).padding(.top, 68)
+                }
+                SegmentedTabs(dark: dark, titles: titles,
+                              bubblePos: engine.subBubble(dock: dock),
+                              liquid: liquid,
+                              onSelect: {
+                                  engine.selectSub(dock: dock, sub: $0)
+                              })
+                    .pagerRegion("seg-\(dock)", engine: engine)
+                    .padding(.horizontal, 17)
+                    .padding(.top, topPadding)
+                    .padding(.bottom, header == nil ? 19 : 17)
             }
-            dragFrom = tab
-            model.jump = false
-            model.from = tab
-            model.to = min(max(tab + (t.x < 0 ? 1 : -1), 0), count - 1)
+            .frame(maxWidth: .infinity)
+            .background(T.bg(dark))
+            .offset(x: offsetX)
+            .opacity(abs(offsetX) < width ? 1 : 0)
+            .allowsHitTesting(interactive && engine.state == .idle
+                              && range.contains(engine.index))
+            .accessibilityHidden(!range.contains(engine.index))
         }
-        guard let from = dragFrom else { return }
-        model.to = min(max(from + (t.x < 0 ? 1 : -1), 0), count - 1)
-        var pos = Double(from) - Double(t.x / max(1, width))
-        if pos < 0 { pos *= 0.3 }
-        if pos > Double(count - 1) {
-            pos = Double(count - 1) + (pos - Double(count - 1)) * 0.3
+    }
+}
+
+/// 刷剧钮只在首页叶子落定时出现（单独订阅引擎，不拖壳层重绘）
+struct BingeFabGate<Content: View>: View {
+    @ObservedObject var engine: PagerEngine
+    @ViewBuilder var content: Content
+    var body: some View {
+        if engine.index == 0 && engine.state == .idle {
+            content
         }
-        model.drag(to: pos)
-    }
-    private func panEnded(_ t: CGPoint, velocity: CGPoint) {
-        defer { dragDead = false }
-        guard let from = dragFrom else { return }
-        dragFrom = nil
-        let fling = abs(velocity.x) > 450 && abs(t.x) >= 40
-        let commit = abs(t.x) >= abs(t.y) * 1.3
-            && (abs(t.x) >= width * 0.22 || fling)
-        let target = commit
-            ? min(max(from + (t.x < 0 ? 1 : -1), 0), count - 1)
-            : from
-        onCommit(target)
-    }
-    private func panCancelled() {
-        dragDead = false
-        guard let from = dragFrom else { return }
-        dragFrom = nil
-        onCommit(from)
     }
 }
 
@@ -2253,31 +2276,34 @@ struct ShellPageTrack: View {
 // 高64 圆角22 左右边距14 内距5、按钮高49、图标19+文字10、选中玻璃
 // 透镜（白6%底+高光描边、圆角17、高54、左右各内缩4）滑动跟随、按住
 // 拖动透镜撑大（左右各扩8/上下溢出）且其它项变淡、松手落位。透镜
-// 位置与页面共用 SwipePosModel.pos：内容横滑时透镜同进度跟手，拖
-// dock 时页面同进度跟手，点击两者同曲线滑动——不再各滑各的。
+// 位置由 engine.pos 派生：内容横滑时透镜同进度跟手，拖 dock 时
+// 只有透镜跟手指页面不动、松手吸附后页面滑过去（引擎仲裁起手
+// 在 dock frame 内即拖气泡），点击走引擎同源动画落上次子项。
 // dock 本体与透镜都是 LiquidGlassBackground（iOS26 glassEffect /
 // 低版本满材质+高光描边），下方页面内容延伸到 dock 之下可透可折射。
 struct AndroidDock: View {
     var dark: Bool
     var items: [(icon: String, title: String)]
-    var index: Int
-    @ObservedObject var model: SwipePosModel
+    @ObservedObject var engine: PagerEngine
     var showText: Bool = true
     var liquid: Bool = true
     var safeBottom: CGFloat = 0
-    var onSelect: (Int, Bool) -> Void   // (目标, 是否拖放吸附)
-    @State private var dragging = false
     @State private var bounce: Int? = nil
+
+    private var dragging: Bool {
+        engine.state == .bubbleDragging
+            && engine.bubbleOverride?.bar == .dock
+    }
 
     var body: some View {
         GeometryReader { geo in
             let inner = geo.size.width - 10 // 内距 5x2
             let cell = inner / CGFloat(max(items.count, 1))
-            let pos = min(max(model.bubblePos, 0),
+            let pos = min(max(engine.dockBubble, 0),
                           Double(items.count - 1))
-            let active = min(max(Int(pos.rounded()), 0), items.count - 1)
+            let active = min(max(Int(pos.rounded()), 0),
+                             items.count - 1)
             ZStack(alignment: .topLeading) {
-                // 透镜：中心跟 pos（拖动时即跟手指），拖动撑大溢出 dock
                 LiquidGlassBackground(dark: dark,
                                       radius: dragging ? 22 : 17,
                                       tintOpacity: 0.06,
@@ -2290,27 +2316,29 @@ struct AndroidDock: View {
                             y: 5 - (dragging ? 12 : 0))
                 HStack(spacing: 0) {
                     ForEach(items.indices, id: \.self) { i in
-                        VStack(spacing: 3) {
-                            Image(systemName: items[i].icon)
-                                .font(.system(size: 19,
-                                              weight: active == i
-                                                  ? .bold : .regular))
-                                .scaleEffect(bounce == i ? 1.18 : 1)
-                            if showText {
-                                Text(items[i].title)
-                                    .font(.system(size: 10,
-                                                  weight: active == i
-                                                      ? .bold : .regular))
+                        Button { tap(i) } label: {
+                            VStack(spacing: 3) {
+                                Image(systemName: items[i].icon)
+                                    .font(.system(
+                                        size: 19,
+                                        weight: active == i
+                                            ? .bold : .regular))
+                                    .scaleEffect(bounce == i ? 1.18 : 1)
+                                if showText {
+                                    Text(items[i].title)
+                                        .font(.system(
+                                            size: 10,
+                                            weight: active == i
+                                                ? .bold : .regular))
+                                }
                             }
+                            .frame(width: cell, height: 49)
+                            .foregroundColor(color(active: active == i))
+                            .opacity(dragging && active != i ? 0.62 : 1)
+                            .contentShape(Rectangle())
                         }
-                        .frame(width: cell, height: 49)
-                        .foregroundColor(color(active: active == i))
-                        .opacity(dragging && active != i ? 0.62 : 1)
-                        .contentShape(Rectangle())
-                        .accessibilityElement(children: .ignore)
+                        .buttonStyle(.plain)
                         .accessibilityLabel(items[i].title)
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { onSelect(i, false) }
                     }
                 }
                 .frame(height: 64)
@@ -2322,52 +2350,28 @@ struct AndroidDock: View {
             .background(LiquidGlassBackground(dark: dark, radius: 22,
                                               liquid: liquid))
             .contentShape(RoundedRectangle(cornerRadius: 22))
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { v in
-                    // 7pt 内算点按不进拖动态（安卓 DRAG_SLOP=7）
-                    guard abs(v.translation.width) > 7 || dragging else {
-                        return
-                    }
-                    if !dragging { dragging = true }
-                    // 291：透镜中心跟手指，页面不动；松手吸附后
-                    // 页面才滑（selectTab bubbleFirst 两阶段）
-                    let raw = Double((v.location.x - 5) / cell) - 0.5
-                    let clamped = min(max(raw, 0),
-                                      Double(items.count - 1))
-                    model.dragBubble(to: clamped)
-                }
-                .onEnded { v in
-                    if dragging {
-                        dragging = false
-                        // 松手吸附到气泡所在的最近格（不按预测落点）
-                        let target = min(max(
-                            Int(model.bubblePos.rounded()), 0),
-                            items.count - 1)
-                        onSelect(target, true)
-                    } else {
-                        let x = min(max(v.location.x - 5, 0), inner - 1)
-                        let target = min(max(Int(x / cell), 0),
-                                         items.count - 1)
-                        if target == index {
-                            // 点当前项：图标弹一下（安卓双击回顶的回顶
-                            // 部分需各页 ScrollView 配合，见报告缺口）
-                            withAnimation(.spring(response: 0.22,
-                                                  dampingFraction: 0.45)) {
-                                bounce = target
-                            }
-                            DispatchQueue.main.asyncAfter(
-                                deadline: .now() + 0.22) {
-                                withAnimation { bounce = nil }
-                            }
-                        } else {
-                            onSelect(target, false)
-                        }
-                    }
-                })
         }
         .frame(height: 64)
+        .pagerRegion("dock", engine: engine)
         .padding(.horizontal, 14)
         .padding(.bottom, safeBottom > 0 ? 18 : 12)
+    }
+
+    private func tap(_ i: Int) {
+        if engine.state == .idle && engine.activeDock == i
+            && engine.pos == Double(engine.index) {
+            // 点当前项：图标弹一下（回顶需各页 ScrollView 配合，
+            // 见报告缺口）
+            withAnimation(.spring(response: 0.22,
+                                  dampingFraction: 0.45)) {
+                bounce = i
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+                withAnimation { bounce = nil }
+            }
+        } else {
+            engine.selectDock(i)
+        }
     }
 
     private func color(active: Bool) -> Color {
@@ -2600,7 +2604,8 @@ struct SectionHeading: View {
 // 无下方无限墙。私密双板块 = 源站前两个分类，标题/更多按分类走）
 struct HomeView: View {
     var isActive: Bool = true
-    var scrollLocked: Bool = false   // 整页横滑中锁纵滚（安卓 overflowY hidden）
+    var scrollLocked: Bool = false   // 横滑中锁纵滚（安卓 overflowY hidden）
+    var engine: PagerEngine
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
     @State private var loading = false
@@ -2916,8 +2921,8 @@ struct HomeView: View {
     }
 
     // hero 轮播：3s 自动切（手动滑后重新计时）、圆点居中（安卓
-    // .hero-dots 高29 居中，序号在 hero 内右下）。整块是整页横滑
-    // 让位区：在 banner 上滑只翻 banner，不切 tab/底栏。
+    // .hero-dots 高29 居中，序号在 hero 内右下）。hero 整块内滚
+    // （294 默认）：起手在 hero/圆点区只翻 banner，不切叶子。
     private var heroCarousel: some View {
         VStack(spacing: 0) {
             TabView(selection: $heroIndex) {
@@ -2943,7 +2948,7 @@ struct HomeView: View {
             .frame(maxWidth: .infinity)
             .frame(height: 29)
         }
-        .swipeIgnoreRegion()
+        .pagerRegion("hero", engine: engine)
         .task(id: "\(heroIndex)-\(isActive)") {
             guard isActive, slides.count > 1 else { return }
             try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -3074,95 +3079,34 @@ struct AgeGateView: View {
     }
 }
 
-// MARK: 剧场 / 漫剧（安卓分类页：无大标题/题材行，SegmentedTabs 双榜
-// 热播榜+真人榜 / 漫剧榜+AI榜 + 瀑布墙。注：wallPage/后端 category
-// 接口只有 type=short/comic 两档（short=精选、comic=hot-comic-drama），
-// 表达不了 hot-drama/hot-real-drama/hot-ai-drama 三榜，第二档暂同走
-// kind 数据——真分榜需 API/后端加 rank 参数，见报告缺口，不造假数据）
-struct TheaterView: View {
+// MARK: 榜单叶子（热播/真人/漫剧榜/AI榜各一叶，294 扁平序列）
+// 分段栏由壳层 GroupChrome 钉住派生气泡，本叶只剩瀑布墙滚动；
+// 常驻保活（滚动位置/已加载页数不丢），相邻时预取、滑到不转圈。
+struct RankLeaf: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
     let kind: String // short / comic
-    let title: String
+    let rank: Int
+    var active: Bool = false     // 当前或相邻叶子：触发首拉/预取
     var scrollLocked: Bool = false
-    @State private var rank = 0
-    @State private var pair: (from: Int, to: Int)? = nil
-    @State private var pendingRank: Int? = nil
-    @State private var model = SwipePosModel()
-    // 双榜各自缓存+常驻保活（滚动位置/已加载页数不丢），另一榜预取
-    // 好再滑，滑动中不出现加载圈。旧版单 items 切榜整墙销毁重拉，
-    // 气泡弹簧滑、内容瞬切——就是「子项动画不是滑动」。
-    @State private var itemsByRank: [Int: [Item]] = [:]
-    @State private var nextByRank: [Int: Int] = [:]  // 0 = 已到底
-    @State private var loadingRanks: Set<Int> = []
-    @State private var errorByRank: [Int: String] = [:]
+    @State private var items: [Item] = []
+    @State private var nextPage: Int? = nil  // nil = 未拉/已到底看 loaded
+    @State private var loaded = false
+    @State private var loading = false
+    @State private var error: String? = nil
     @State private var generation = 0
-    @State private var settleSeq = 0
 
     private var dark: Bool { appearance.value.dark }
-    private var rankTitles: [String] {
-        kind == "short" ? ["热播榜", "真人榜"] : ["漫剧榜", "AI榜"]
-    }
 
     var body: some View {
-        GeometryReader { geo in
-            // 分段栏钉住（安卓滚动后 compact-tabs 吸顶同理），双榜墙
-            // 各自滚动、整页横滑跟手；墙延伸到 dock 之下透玻璃
-            let trackH = max(200, geo.size.height - 140)
+        ScrollView {
             VStack(spacing: 0) {
-                TheaterSegBar(model: model, dark: dark, titles: rankTitles,
-                              rank: rank,
-                              liquid: appearance.value.liquidGlass,
-                              onSelect: { selectRank($0) },
-                              onDragEnd: { dragEndRank($0) })
-                    .swipeIgnoreRegion()
-                    .padding(.horizontal, 17)
-                    .padding(.top, 70).padding(.bottom, 19)
-                SwipeTrack(model: model, current: rank, pair: pair,
-                           panes: [0: AnyView(wallPane(0, height: trackH)),
-                                   1: AnyView(wallPane(1, height: trackH))],
-                           heights: [0: trackH, 1: trackH],
-                           defaultHeight: trackH, keepAlive: true,
-                           count: 2,
-                           onBegin: { beginRankDrag($0) },
-                           onEnd: { commit, dest in
-                               settleRank(commit ? dest : rank)
-                           },
-                           driverName: "theater-\(kind)")
-                    // 子项横滑优先于壳层跨底栏（安卓 swipeSubTabs 先行；
-                    // 滑到头跨底栏需壳层协调，见报告缺口）
-                    .swipeIgnoreRegion()
-            }
-        }
-        .background(T.bg(dark))
-        .task {
-            if itemsByRank[rank] == nil {
-                await load(rank: rank, page: 1)
-                prefetchOther()
-            }
-        }
-        .onChange(of: app.sourceEpoch) { _ in
-            // 切源双榜全清，不残留一帧；轨道作废归位
-            itemsByRank = [:]; nextByRank = [:]; errorByRank = [:]
-            pair = nil; pendingRank = nil; settleSeq += 1
-            model.from = rank; model.to = rank
-            model.drag(to: Double(rank))
-            generation += 1
-            Task { await load(rank: rank, page: 1); prefetchOther() }
-        }
-    }
-
-    private func wallPane(_ r: Int, height: CGFloat) -> some View {
-        let items = itemsByRank[r] ?? []
-        let loading = loadingRanks.contains(r)
-        return ScrollView {
-            VStack(spacing: 0) {
-                if let error = errorByRank[r], items.isEmpty {
+                if let error, items.isEmpty {
                     VStack(spacing: 10) {
                         Text(error).foregroundColor(T.muted(dark))
                             .multilineTextAlignment(.center)
                         Button {
-                            Task { await load(rank: r, page: 1) }
+                            Task { await load(page: 1) }
                         } label: {
                             Text("加载失败，点击重试")
                                 .font(.system(size: 13, weight: .bold))
@@ -3176,7 +3120,6 @@ struct TheaterView: View {
                     }
                     .padding(.horizontal, 18).padding(.top, 60)
                 } else if items.isEmpty && loading {
-                    // 满宽居中：旧版 VStack 收缩把菊花挤成中间一条竖条
                     ProgressView().tint(T.muted(dark))
                         .frame(maxWidth: .infinity).padding(.top, 60)
                 } else if items.isEmpty {
@@ -3185,14 +3128,14 @@ struct TheaterView: View {
                         .padding(.top, 60)
                 } else {
                     WallGrid(items: items) {
-                        Task { await loadMore(rank: r) }
+                        Task { await loadMore() }
                     }
                     if loading {
                         ProgressView().tint(T.muted(dark))
                             .padding(.vertical, 12)
-                    } else if errorByRank[r] != nil {
+                    } else if error != nil {
                         Button {
-                            Task { await loadMore(rank: r) }
+                            Task { await loadMore() }
                         } label: {
                             Text("加载失败，点击重试")
                                 .font(.system(size: 13))
@@ -3201,155 +3144,75 @@ struct TheaterView: View {
                         }
                         .buttonStyle(.plain).foregroundColor(T.accent2)
                         .padding(.vertical, 12)
-                    } else if nextByRank[r] == 0 {
+                    } else if loaded && nextPage == nil {
                         Text("已经到底了").font(.system(size: 11))
                             .foregroundColor(T.muted(dark))
                             .padding(.vertical, 12)
                     }
                 }
             }
-            .padding(.bottom, 110)
+            // 顶部让出壳层 chrome（分段栏 top70+高51+下距19），
+            // 底部让出 dock 且墙延伸到 dock 之下透玻璃
+            .padding(.top, 140).padding(.bottom, 110)
         }
-        .frame(height: height)
-        .scrollLock(scrollLocked || pair != nil)
-    }
-
-    // 点击/拖放分段：气泡与双榜墙同一 pos 整页滑动（安卓
-    // clickSubSwitch 300ms easeOutCubic；拖放从当前 pos 吸附）
-    private func selectRank(_ target: Int) {
-        if pair != nil { settleRank(target); return }
-        guard target != rank else { return }
-        pair = (rank, target)
-        model.from = rank; model.to = target
-        model.drag(to: Double(rank))
-        if itemsByRank[target] == nil {
-            Task { await load(rank: target, page: 1) }
+        .scrollLock(scrollLocked)
+        .background(T.bg(dark))
+        .task {
+            if active && !loaded && !loading { await load(page: 1) }
         }
-        settleRank(target, duration: 0.3)
-    }
-    // 291：拖气泡松手——气泡先吸附，页面再滑；吸附回原格只归位
-    private func dragEndRank(_ target: Int) {
-        settleSeq += 1
-        let seq = settleSeq
-        guard appearance.value.motion else {
-            if target != rank { selectRank(target) }
-            else { model.drag(to: Double(rank)) }
-            return
-        }
-        model.snapBubble(to: target)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) {
-            guard seq == settleSeq, target != rank else { return }
-            pair = (rank, target)
-            model.from = rank; model.to = target
-            if itemsByRank[target] == nil {
-                Task { await load(rank: target, page: 1) }
+        .onChange(of: active) { now in
+            if now && !loaded && !loading {
+                Task { await load(page: 1) }
             }
-            settleRank(target, duration: 0.3)
         }
-    }
-    private func beginRankDrag(_ dest: Int) -> Bool {
-        guard pair == nil, (0...1).contains(dest), dest != rank else {
-            return false
-        }
-        pair = (rank, dest)
-        model.from = rank; model.to = dest
-        model.drag(to: Double(rank))
-        if itemsByRank[dest] == nil {
-            Task { await load(rank: dest, page: 1) }
-        }
-        return true
-    }
-    private func settleRank(_ target: Int, duration: Double? = nil) {
-        guard pair != nil else { return }
-        settleSeq += 1
-        let seq = settleSeq
-        let remaining = abs(Double(target) - model.pos)
-        let dur = duration ?? max(0.09, 0.3 * remaining)
-        if appearance.value.motion {
-            withAnimation(.timingCurve(0.215, 0.61, 0.355, 1,
-                                       duration: dur)) {
-                model.pos = Double(target)
-                model.bubblePos = Double(target)
-            }
-        } else {
-            model.drag(to: Double(target))
-        }
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + (appearance.value.motion ? dur : 0)) {
-            guard seq == settleSeq else { return }
-            rank = target
-            pair = nil
-            if let pending = pendingRank {
-                pendingRank = nil
-                if pending != rank { selectRank(pending) }
-            }
+        .onChange(of: app.sourceEpoch) { _ in
+            // 切源全清，不残留一帧；当前/相邻叶立即重拉
+            items = []; nextPage = nil; loaded = false; error = nil
+            generation += 1
+            if active { Task { await load(page: 1) } }
         }
     }
 
-    private func prefetchOther() {
-        let other = 1 - rank
-        if itemsByRank[other] == nil {
-            Task { await load(rank: other, page: 1) }
-        }
-    }
-    private func loadMore(rank r: Int) async {
-        guard !loadingRanks.contains(r),
-              let next = nextByRank[r], next > 1 else { return }
-        await load(rank: r, page: next)
+    private func loadMore() async {
+        guard !loading, let next = nextPage, next > 1 else { return }
+        await load(page: next)
     }
     // 代次守卫：切源时在飞的旧请求回来直接丢弃，不追加、不清新状态
-    private func load(rank r: Int, page: Int) async {
+    private func load(page: Int) async {
         let gen = generation
         let epoch = app.sourceEpoch
-        loadingRanks.insert(r)
+        loading = true
         do {
             // 真分榜：热播/真人、漫剧/AI 各走自己的榜（本地榜单页）
             let board = kind == "short"
-                ? (r == 0 ? "hot-drama" : "hot-real-drama")
-                : (r == 0 ? "hot-comic-drama" : "hot-ai-drama")
+                ? (rank == 0 ? "hot-drama" : "hot-real-drama")
+                : (rank == 0 ? "hot-comic-drama" : "hot-ai-drama")
             let result = app.source == "hongguo"
-                ? try await app.wallPage(kind: "board", slug: board, page: page)
-                : try await app.wallPage(kind: kind, slug: "", page: page)
+                ? try await app.wallPage(kind: "board", slug: board,
+                                         page: page)
+                : try await app.wallPage(kind: kind, slug: "",
+                                         page: page)
             guard gen == generation, epoch == app.sourceEpoch else {
-                loadingRanks.remove(r); return
+                loading = false; return
             }
             if page == 1 {
-                itemsByRank[r] = result.items
+                items = result.items
             } else {
-                var items = itemsByRank[r] ?? []
                 var seen = Set(items.map { $0.id })
                 for it in result.items where seen.insert(it.id).inserted {
                     items.append(it)
                 }
-                itemsByRank[r] = items
             }
-            nextByRank[r] = result.next ?? 0
-            errorByRank[r] = nil
+            nextPage = result.next
+            loaded = true
+            error = nil
         } catch let e {
             guard gen == generation, epoch == app.sourceEpoch else {
-                loadingRanks.remove(r); return
+                loading = false; return
             }
-            errorByRank[r] = e.localizedDescription
+            error = e.localizedDescription
         }
-        loadingRanks.remove(r)
-    }
-}
-
-// 剧场分段栏：单独订阅 pos，拖动/滑动每帧只刷新气泡不刷新双榜墙
-private struct TheaterSegBar: View {
-    @ObservedObject var model: SwipePosModel
-    var dark: Bool
-    var titles: [String]
-    var rank: Int
-    var liquid: Bool
-    var onSelect: (Int) -> Void
-    var onDragEnd: (Int) -> Void
-    var body: some View {
-        SegmentedTabs(dark: dark, titles: titles,
-                      index: Binding(get: { rank }, set: { _ in }),
-                      pos: model.bubblePos, onSelect: onSelect,
-                      draggable: true, liquid: liquid,
-                      model: model, onDragEnd: onDragEnd)
+        loading = false
     }
 }
 
