@@ -756,46 +756,150 @@ extension View {
 }
 
 // 点输入框外收键盘（HIG/系统惯例：iOS 键盘不会自己消失，点框外、
-// 回车、滚动都应能收）。此前全 app 没有任何收键盘路径，搜索/登录
-// 输入法弹起就收不回去。window 级 tap：cancelsTouchesInView=false
-// 不吞按钮/滚动触摸，与其它手势同时识别；点在输入框本身不收
-// （hitTest 命中 UITextField/UITextView 时跳过，换框输入不受扰）。
+// 回车、滚动都应能收）。299 重写，旧病灶（Gy 录屏逐帧：点搜索框
+// 7 次 5 次无反应、第二次收键盘后持续不应答、点顶部框外 ≥10 次
+// 不收）：
+// 1) shouldReceive 以「有框聚焦」为门：聚焦状态一旦与 FocusState
+//    脱节（resign 不回写 searchFocused），门恒关、再也收不掉，
+//    且脱节的 searchFocused 让下一次点按被当成「已聚焦」吞掉。
+//    改恒收：点在可见输入框/整框命中区内除外，其余一律收。
+// 2) walk 不查可见性：保活页/已消失 sheet 的隐藏输入框 frame
+//    仍能挡收键盘。改只认可见框（祖先链无 hidden/近透明且在窗内）。
+// 3) installer 非单例：RootView 重建后旧 coordinator 被回收、
+//    window 上留僵尸 recognizer（delegate 弱引用变 nil、target
+//    已死），新 installer 见同名 recognizer 又跳过安装。改单例
+//    coordinator 永不回收，update 时把已有 recognizer 的
+//    delegate/target 重绑到单例并清重复，僵尸自愈。
+// 4) dismiss 后发通知回写各 FocusState（搜索/登录），状态与
+//    键盘同生共死，不再脱节。
+// 整框命中区（搜索 pill / AndroidField）经 KeyboardDismissCenter
+// 上报 frame：点框内死区（图标/内边距）是聚焦不是收键盘，
+// 收键盘 recognizer 必须让开，否则与整框聚焦手势竞速互吞。
+extension Notification.Name {
+    static let veyraKeyboardDismissed =
+        Notification.Name("veyra.keyboardDismissed")
+}
+
+final class KeyboardDismissCenter {
+    static let shared = KeyboardDismissCenter()
+    private var frames: [String: CGRect] = [:]
+    func setFrame(_ id: String, _ frame: CGRect) { frames[id] = frame }
+    func removeFrame(_ id: String) { frames[id] = nil }
+    /// 点在整框命中区内且框内确有可见输入框才让开：深页压栈/
+    /// sheet 盖住后旧 frame 仍在登记表里，不能挡住新页收键盘。
+    func contains(_ point: CGPoint,
+                  visibleFieldCenters: [CGPoint]) -> Bool {
+        frames.values.contains { rect in
+            rect.contains(point)
+                && visibleFieldCenters.contains { rect.contains($0) }
+        }
+    }
+    static func isVisible(_ v: UIView) -> Bool {
+        var cur: UIView? = v
+        while let c = cur {
+            if c.isHidden || c.alpha < 0.01 { return false }
+            cur = c.superview
+        }
+        return v.window != nil
+    }
+    /// 整框点按聚焦：按上报 frame 找框内可见 UITextField 并
+    /// becomeFirstResponder（AndroidField 无自有 FocusState，
+    /// 不能与外部 .focused 枚举绑定抢同一输入框）。
+    func focusField(id: String) {
+        guard let rect = frames[id] else { return }
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+        for window in windows {
+            var found: UITextField? = nil
+            func walk(_ v: UIView) {
+                if found != nil { return }
+                if let field = v as? UITextField, Self.isVisible(field) {
+                    let f = field.convert(field.bounds, to: window)
+                    if rect.contains(CGPoint(x: f.midX, y: f.midY)) {
+                        found = field; return
+                    }
+                }
+                v.subviews.forEach(walk)
+            }
+            walk(window)
+            if let found {
+                found.becomeFirstResponder()
+                return
+            }
+        }
+    }
+}
+
+/// 整框命中区上报：frame 随滚动/布局变化同步，消失即注销，
+/// 不留陈旧 frame 挡收键盘。
+struct KeyboardDismissExclusion: ViewModifier {
+    let id: String
+    func body(content: Content) -> some View {
+        content.background(GeometryReader { geo in
+            Color.clear
+                .onAppear {
+                    KeyboardDismissCenter.shared
+                        .setFrame(id, geo.frame(in: .global))
+                }
+                .onChange(of: geo.frame(in: .global)) { frame in
+                    KeyboardDismissCenter.shared.setFrame(id, frame)
+                }
+                .onDisappear {
+                    KeyboardDismissCenter.shared.removeFrame(id)
+                }
+        })
+    }
+}
+extension View {
+    func keyboardDismissExclusion(id: String) -> some View {
+        modifier(KeyboardDismissExclusion(id: id))
+    }
+}
+
 struct KeyboardDismissInstaller: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        static let shared = Coordinator()
         func gestureRecognizer(_ g: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             true
         }
         func gestureRecognizer(_ g: UIGestureRecognizer,
                                shouldReceive touch: UITouch) -> Bool {
-            // SwiftUI TextField 的 touch.view 常是 hosting view 而非
-            // UITextField 本体，旧判定漏检→点搜索框聚焦后 tap 立刻
-            // resign，表现为输入框总点不出来。改按坐标查窗内所有
-            // 输入框 frame，点在框内一律不收；无框聚焦也不收。
+            // 恒收：只让开可见输入框本体与整框命中区（点那里是
+            // 聚焦/换框），不再以聚焦状态为门——状态脱节时旧门
+            // 恒关，键盘收不掉、搜索框也再点不出来。
             guard let window = g.view as? UIWindow ?? g.view?.window
             else { return false }
             let point = touch.location(in: window)
-            var focused = false
-            func walk(_ v: UIView) -> Bool {
-                if v is UITextField || v is UITextView {
-                    if v.isFirstResponder { focused = true }
+            var insideField = false
+            var centers: [CGPoint] = []
+            func walk(_ v: UIView) {
+                if (v is UITextField || v is UITextView),
+                   KeyboardDismissCenter.isVisible(v) {
                     let f = v.convert(v.bounds, to: window)
+                    centers.append(CGPoint(x: f.midX, y: f.midY))
                     if f.insetBy(dx: -8, dy: -8).contains(point) {
-                        return true
+                        insideField = true
                     }
                 }
-                return v.subviews.contains { walk($0) }
+                v.subviews.forEach(walk)
             }
-            if walk(window) { return false }
-            return focused
+            walk(window)
+            if insideField { return false }
+            return !KeyboardDismissCenter.shared.contains(
+                point, visibleFieldCenters: centers)
         }
         @objc func dismissKeyboard() {
             UIApplication.shared.sendAction(
                 #selector(UIResponder.resignFirstResponder),
                 to: nil, from: nil, for: nil)
+            // 回写 FocusState：resign 本身不保证同步 SwiftUI
+            // 焦点状态，脱节正是「收过一次后搜索框不应答」根因。
+            NotificationCenter.default.post(
+                name: .veyraKeyboardDismissed, object: nil)
         }
     }
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeCoordinator() -> Coordinator { Coordinator.shared }
     func makeUIView(context: Context) -> UIView {
         let v = UIView()
         v.isUserInteractionEnabled = false
@@ -803,16 +907,29 @@ struct KeyboardDismissInstaller: UIViewRepresentable {
     }
     func updateUIView(_ v: UIView, context: Context) {
         DispatchQueue.main.async {
-            guard let window = v.window,
-                  !(window.gestureRecognizers ?? []).contains(where: {
-                      $0.name == "veyra.keyboardDismiss"
-                  }) else { return }
+            guard let window = v.window else { return }
+            let existing = (window.gestureRecognizers ?? []).filter {
+                $0.name == "veyra.keyboardDismiss"
+            }
+            if let tap = existing.first {
+                // 僵尸自愈：旧 installer 留下的 recognizer 重绑
+                // 单例 delegate/target，重复的清掉，只留一个。
+                tap.delegate = Coordinator.shared
+                tap.removeTarget(nil, action: nil)
+                tap.addTarget(Coordinator.shared,
+                              action: #selector(Coordinator.dismissKeyboard))
+                tap.cancelsTouchesInView = false
+                existing.dropFirst().forEach {
+                    window.removeGestureRecognizer($0)
+                }
+                return
+            }
             let tap = UITapGestureRecognizer(
-                target: context.coordinator,
+                target: Coordinator.shared,
                 action: #selector(Coordinator.dismissKeyboard))
             tap.name = "veyra.keyboardDismiss"
             tap.cancelsTouchesInView = false
-            tap.delegate = context.coordinator
+            tap.delegate = Coordinator.shared
             window.addGestureRecognizer(tap)
         }
     }
@@ -881,6 +998,7 @@ struct AuthBackdrop<Content: View>: View {
                     Spacer(minLength: 30)
                 }
             }
+            .keyboardDismissOnScroll()
         }
     }
 
@@ -1035,6 +1153,13 @@ struct LoginView: View {
         }
         .onAppear { startLanQr() }
         .onDisappear { qrTask?.cancel(); lanHost.stop() }
+        // 收键盘回写焦点状态，防 FocusState 与键盘脱节后点框不应答
+        .onReceive(NotificationCenter.default.publisher(
+            for: .veyraKeyboardDismissed)) { _ in focus = nil }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillHideNotification)) { _ in
+            focus = nil
+        }
     }
 
 
@@ -1463,10 +1588,12 @@ struct ShellView: View {
                     if searchLoading || results != nil {
                         searchPage
                     }
-                    topBar
+                    // 联想层在顶栏之下且自身不盖顶栏区：旧版全屏
+                    // 背景盖住顶栏吃点按，点搜索框/扫码只关面板。
                     if suggestVisible {
                         searchOverlay
                     }
+                    topBar
                     if !isPrivate && results == nil && !searchLoading {
                         BingeFabGate(engine: engine) { bingeFab }
                     }
@@ -1571,6 +1698,17 @@ struct ShellView: View {
                     && !query.trimmingCharacters(in: .whitespaces).isEmpty {
                     onQuery(query)
                 }
+            }
+            // 收键盘（点框外/滚动收）回写 searchFocused：旧版
+            // resign 不回写，状态脱节后第二次点搜索框被当成
+            // 已聚焦吞掉、持续不应答。
+            .onReceive(NotificationCenter.default.publisher(
+                for: .veyraKeyboardDismissed)) { _ in
+                if searchFocused { searchFocused = false }
+            }
+            .onReceive(NotificationCenter.default.publisher(
+                for: UIResponder.keyboardWillHideNotification)) { _ in
+                if searchFocused { searchFocused = false }
             }
         }
         .navigationViewStyle(.stack)
@@ -1694,9 +1832,18 @@ struct ShellView: View {
                 if results == nil && !searchLoading {
                     avatarButton
                 }
-                HStack(spacing: 9) {
+                // 整框可点聚焦：旧版 pill 高 43 但 TextField 只有
+                // 文字行高，上下/左右内边距/图标区全是死区（点
+                // 搜索框 7 次 5 次无反应）。TextField 撑满框高，
+                // pill 整块 contentShape+点按聚焦兜住全部死区；
+                // 命中区上报收键盘中心，点框内不被收键盘手势吞。
+                // 扫码不可见命中框扩到 pill 右段（左邻 9 间距+
+                // 原 44+右 13 内边距=66 宽整高），图标位置与
+                // 视觉尺寸不变，只是命中矩形变大，不必点准图标。
+                HStack(spacing: 0) {
                     Image(systemName: "magnifyingglass")
                         .font(.system(size: 16)).foregroundColor(T.muted(dark))
+                        .padding(.trailing, 9)
                     TextField("", text: $query,
                               prompt: Text("搜索剧名").foregroundColor(T.muted(dark)))
                         .font(.system(size: 13))
@@ -1706,27 +1853,41 @@ struct ShellView: View {
                         .focused($searchFocused)
                         .onSubmit { Task { await doSearch() } }
                         .onChange(of: query) { q in onQuery(q) }
+                        .frame(maxWidth: .infinity, height: 43)
                     if !query.isEmpty {
                         Button { clearSearch() } label: {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundColor(T.muted(dark))
                                 .frame(width: 32, height: 43)
+                                .padding(.horizontal, 9)
                                 .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
                     }
-                    Button { activeSheet = .scanner } label: {
+                    Button {
+                        searchFocused = false
+                        activeSheet = .scanner
+                    } label: {
                         // 安卓 search-scan 原图标：四角框+横线 17px accent
                         ScanIcon().stroke(T.accent, style: StrokeStyle(
                             lineWidth: 2, lineCap: .round, lineJoin: .round))
                             .frame(width: 17, height: 17)
-                            .frame(width: 44, height: 43)
+                            .padding(.leading, 22.5)
+                            .frame(width: 66, height: 43,
+                                   alignment: .leading)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("扫码登录")
                 }
-                .padding(.horizontal, 13)
+                .padding(.leading, 13)
                 .frame(height: 43)
+                // 背景层整框点按：只接子控件没接住的死区点按，
+                // 不与扫码/清除钮和输入框自身点按竞速互吞。
+                .background(Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { searchFocused = true })
+                .keyboardDismissExclusion(id: "search-pill")
                 .glassPanel(dark: dark, radius: 15,
                             liquid: appearance.value.liquidGlass)
             }
@@ -1933,6 +2094,7 @@ struct ShellView: View {
                     .padding(.horizontal, 17)
                     .padding(.top, 64).padding(.bottom, 110)
                 }
+                .keyboardDismissOnScroll()
             }
         }
         .background(T.bg(dark).ignoresSafeArea())
@@ -1942,7 +2104,21 @@ struct ShellView: View {
     // 搜索联想/历史面板（top58 左右18 圆角16 玻璃，300ms 防抖；
     // 无联想/无历史时整块不出现，安卓 hideSearchSuggest 同口径）
     private var searchOverlay: some View {
-        VStack {
+        // 不盖顶栏：顶部留出顶栏高 58 的透明不吃触摸区，暗幕与
+        // 面板只占顶栏以下。旧版全屏暗幕盖住顶栏，联想面板开着
+        // 时点搜索框/扫码全被暗幕吃掉只关面板（扫码须点准图标
+        // 的另一半根因）。ZStack 里本层亦在 topBar 之下。
+        VStack(spacing: 0) {
+            Color.clear.frame(height: 58)
+                .allowsHitTesting(false)
+            ZStack(alignment: .top) {
+                Color.black.opacity(0.18)
+                    .ignoresSafeArea(.container,
+                                     edges: [.horizontal, .bottom])
+                    .onTapGesture {
+                        searchFocused = false
+                        suggestions = []
+                    }
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     if !suggestions.isEmpty {
@@ -2036,14 +2212,11 @@ struct ShellView: View {
             .frame(maxHeight: 560)
             .glassPanel(dark: dark, radius: 16)
             .padding(.horizontal, 18)
-            .padding(.top, 58)
-            Spacer()
+            .keyboardDismissOnScroll()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity,
+                   alignment: .top)
         }
-        .background(Color.black.opacity(0.18).ignoresSafeArea()
-            .onTapGesture {
-                searchFocused = false
-                suggestions = []
-            })
         .edgeSwipeBack(source: "搜索联想") {
             searchFocused = false
             suggestions = []

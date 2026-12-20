@@ -746,6 +746,7 @@ struct AccountSettingsView: View {
             }
             .padding(16)
         }
+            .keyboardDismissOnScroll()
         .background(T.bg(dark).ignoresSafeArea())
         .sheet(isPresented: $showAvatarPicker) {
             AvatarPicker { image in
@@ -978,6 +979,7 @@ struct PrivateNetworkView: View {
             }
             .padding(16)
         }
+            .keyboardDismissOnScroll()
         .background(T.bg(dark).ignoresSafeArea())
         .onAppear { proxyText = app.proxyAddress }
         .onDisappear {
@@ -1166,6 +1168,7 @@ struct BackendSettingsView: View {
             }
             .padding(16)
         }
+            .keyboardDismissOnScroll()
         .background(T.bg(dark).ignoresSafeArea())
     }
 }

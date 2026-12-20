@@ -418,6 +418,15 @@ extension View {
             self
         }
     }
+    // 滚动收键盘（部署目标 iOS15，scrollDismissesKeyboard 需
+    // iOS16 守卫）：拖动列表跟手收键盘，iOS15 靠点框外恒收兜底。
+    @ViewBuilder func keyboardDismissOnScroll() -> some View {
+        if #available(iOS 16.0, *) {
+            self.scrollDismissesKeyboard(.interactively)
+        } else {
+            self
+        }
+    }
     // 安卓 sheet 形态：底部抽屉大圆角 + 抓手
     func androidSheet(dark: Bool) -> some View {
         self.background(T.bg(dark).ignoresSafeArea())
@@ -1202,6 +1211,8 @@ struct AndroidField: View {
     var auth: Bool = false // 登录卡字段：白底 #fff / 边框 #dfe3ea / 高 42（安卓 auth-panel input）
     var submitLabel: SubmitLabel = .return
     var onSubmit: (() -> Void)? = nil
+    // 整框命中区 id（299）：上报收键盘中心 + 整框点按找框聚焦
+    @State private var exclusionID = UUID().uuidString
     var body: some View {
         Group {
             if secure {
@@ -1216,6 +1227,10 @@ struct AndroidField: View {
         .keyboardType(keyboard)
         .submitLabel(submitLabel)
         .onSubmit { onSubmit?() }
+        // 整框可点（与搜索 pill 同病同修）：输入框撑满框高，
+        // 旧版只有文字行高、上下与左右内边距全是死区。
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .leading)
         .padding(.horizontal, 12)
         .frame(height: auth ? 42 : 43)
         // 框底凹陷：比页面底色再压一档（浅 #e2e4e8 / 暗 #1e1d26），
@@ -1229,6 +1244,13 @@ struct AndroidField: View {
                     : (dark ? T.hex(0x3D3B4A) : T.hex(0xC6CBD3)), lineWidth: 1))
         .shadow(color: Color.white.opacity(dark ? 0.06 : 0.55),
                 radius: 0, x: 0, y: 1)
+        // 内边距死区点按也聚焦（同时识别不吞输入框自身点按/
+        // 光标定位）；命中区上报后收键盘手势对框内点按让开。
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded {
+            KeyboardDismissCenter.shared.focusField(id: exclusionID)
+        })
+        .keyboardDismissExclusion(id: exclusionID)
     }
     // 自定义 placeholder 色：muted（auth 为安卓 #9aa2b1）
     private var promptText: Text {
