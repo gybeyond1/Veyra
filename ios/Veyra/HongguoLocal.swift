@@ -30,6 +30,25 @@ func hgHex(_ s: String) -> HGBytes {
     return out
 }
 func hgHexText(_ d: HGBytes) -> String { d.map { String(format: "%02x", $0) }.joined() }
+/// 宽松 base64（安卓 Bytes.decode64 / Node Buffer 同口径）：url-safe 字母表
+/// 归一、跳过空白与非法字符、缺 padding 自动补。Swift Data(base64Encoded:)
+/// 是严格模式，spade_a/key_seed 带 -_ 或缺 padding 时整串返回 nil，
+/// key 派生失败会把 CENC 加密流当明文塞给 AVPlayer（选集正常播不了）。
+func hgDecode64(_ value: String) -> HGBytes? {
+    var cleaned = ""
+    for c in value {
+        switch c {
+        case "-": cleaned.append("+")
+        case "_": cleaned.append("/")
+        case "A"..."Z", "a"..."z", "0"..."9", "+", "/", "=":
+            cleaned.append(c)
+        default: break
+        }
+    }
+    while cleaned.count % 4 != 0 { cleaned.append("=") }
+    guard let data = Data(base64Encoded: cleaned) else { return nil }
+    return Array(data)
+}
 func hgLE32(_ v: UInt32) -> HGBytes {
     [UInt8(v & 255), UInt8((v >> 8) & 255), UInt8((v >> 16) & 255), UInt8((v >> 24) & 255)]
 }
@@ -243,7 +262,9 @@ enum HGAES {
         for i in 0..<16 { state[i] ^= rk[i] }
     }
     static func encryptBlock(key: HGBytes, _ block: HGBytes) -> HGBytes {
-        let rks = expandKey(key)
+        encryptBlock(rks: expandKey(key), block)
+    }
+    private static func encryptBlock(rks: [HGBytes], _ block: HGBytes) -> HGBytes {
         var s = block
         addRoundKey(&s, rks[0])
         for round in 1..<10 {
@@ -293,8 +314,9 @@ enum HGAES {
         var out = HGBytes(repeating: 0, count: data.count)
         var counter = iv
         var at = 0
+        let rks = expandKey(key)
         while at < data.count {
-            let stream = encryptBlock(key: key, counter)
+            let stream = encryptBlock(rks: rks, counter)
             let take = min(16, data.count - at)
             for i in 0..<take { out[at + i] = data[at + i] ^ stream[i] }
             at += take
@@ -1230,6 +1252,8 @@ enum HongguoLocal {
         "https://api5-normal-sinfonlineb.fqnovel.com",
         "https://api5-normal-sinfonlinec.fqnovel.com"]
     private static let playerPath = "/novel/player/multi_video_model/player/v1"
+    private static let playerPathV5 = "/novel/player/multi_video_model/v1/"
+    private static let playerPathFlat = "/novel/player/multi_video_model/player/v1/"
     private static let tabPath = "/reading/bookapi/video_tab/multi_video_model/v1/"
     private static let detailPath = "/novel/player/video_detail/v1/"
     private static let albumPath = "/novel/player/album_detail/v1/"
@@ -1323,14 +1347,11 @@ enum HongguoLocal {
             lock.lock(); persist(registered); lock.unlock()
             return registered
         }
-        let fallback = HGDevice(deviceId: randomDeviceId(),
-                                iid: randomDeviceId(),
-                                cdid: randomHexUpper(32))
-        lock.lock()
-        cachedDevice = fallback
-        cachedAt = Date().timeIntervalSince1970 * 1000
-        lock.unlock()
-        return fallback
+        // 注册失败的随机身份绝不缓存：随机身份分集能过、播放接口 200+0B，
+        // 缓存 7 天等于整个进程本地播放全灭且永不重试注册。
+        return HGDevice(deviceId: randomDeviceId(),
+                        iid: randomDeviceId(),
+                        cdid: randomHexUpper(32))
     }
 
     /// 注册匿名设备（log.snssdk.com device_register，明文 JSON 版与桌面
@@ -1730,58 +1751,79 @@ extension HongguoLocal {
     /// "auto" 或档位数字串（360/480/720/1080），本地按档选片源。
     static func play(vid: String, album: Bool,
                      quality: String) async -> HGStream? {
-        guard isNumericId(vid) else { return nil }
-        let device = await identity()
-        for attempt in 0..<2 {
-            let preferTab = Date().timeIntervalSince1970 * 1000
-                - primaryEmptyAt < 90_000
-            var info: HGStream? = nil
-            if !preferTab {
-                info = await fetchModel(host: hosts[0], vid: vid,
-                                        device: device, album: album,
-                                        quality: quality)
-                if info == nil {
-                    primaryEmptyAt = Date().timeIntervalSince1970 * 1000
+        await playCandidates(vid: vid, album: album, quality: quality).first
+    }
+    /// 候选片源列表：主选在前、其余档位/编码在后，prepare 失败逐个换，
+    /// 不再单候选一次机会。全空当场丢身份重注册重试一轮（身份判死是
+    /// 反复出现的根因，等连续三次才换用户早放弃了）。
+    static func playCandidates(vid: String, album: Bool,
+                               quality: String) async -> [HGStream] {
+        guard isNumericId(vid) else { return [] }
+        for round in 0..<2 {
+            let device = await identity()
+            for attempt in 0..<2 {
+                let preferTab = Date().timeIntervalSince1970 * 1000
+                    - primaryEmptyAt < 90_000
+                var infos: [HGStream] = []
+                if !preferTab {
+                    infos = await fetchModel(host: hosts[0], vid: vid,
+                                             device: device, album: album,
+                                             quality: quality, shape: 0)
+                    if infos.isEmpty {
+                        primaryEmptyAt = Date().timeIntervalSince1970 * 1000
+                    }
+                }
+                if infos.isEmpty {
+                    infos = await fetchTab(vid: vid, device: device,
+                                           quality: quality)
+                }
+                if infos.isEmpty && preferTab {
+                    infos = await fetchModel(host: hosts[0], vid: vid,
+                                             device: device, album: album,
+                                             quality: quality, shape: 0)
+                }
+                if infos.isEmpty {
+                    infos = await fetchModel(host: hosts[1], vid: vid,
+                                             device: device, album: album,
+                                             quality: quality, shape: 0)
+                }
+                // 三 shape 兜底（桌面 playDirect 同序）：legacy 全空再试
+                // v5 路径与扁平体，别只押一种形态。
+                if infos.isEmpty {
+                    infos = await fetchModel(host: hosts[0], vid: vid,
+                                             device: device, album: album,
+                                             quality: quality, shape: 1)
+                }
+                if infos.isEmpty {
+                    infos = await fetchModel(host: hosts[0], vid: vid,
+                                             device: device, album: album,
+                                             quality: quality, shape: 2)
+                }
+                if !infos.isEmpty {
+                    consecutiveEmpty = 0
+                    return infos
+                }
+                if attempt == 0 {
+                    try? await Task.sleep(nanoseconds: 500_000_000)
                 }
             }
-            if info == nil {
-                info = await fetchTab(vid: vid, device: device,
-                                      quality: quality)
-            }
-            if info == nil && preferTab {
-                info = await fetchModel(host: hosts[0], vid: vid,
-                                        device: device, album: album,
-                                        quality: quality)
-            }
-            if info == nil {
-                info = await fetchModel(host: hosts[1], vid: vid,
-                                        device: device, album: album,
-                                        quality: quality)
-            }
-            if let info {
-                consecutiveEmpty = 0
-                return info
-            }
-            if attempt == 0 {
-                try? await Task.sleep(nanoseconds: 500_000_000)
+            if round == 0 {
+                dropIdentity()
             }
         }
         consecutiveEmpty += 1
-        if consecutiveEmpty >= 3 {
-            consecutiveEmpty = 0
-            dropIdentity()
-        }
-        lastMode = "本地取流三层均为空片源"
-        return nil
+        lastMode = "本地取流各层均为空片源（已换身份重试）"
+        return []
     }
 
     private static func fetchModel(host: String, vid: String,
                                    device: HGDevice, album: Bool,
-                                   quality: String) async -> HGStream? {
+                                   quality: String,
+                                   shape: Int) async -> [HGStream] {
         let now = nowMs()
         let values = playerQuery(device, now: now)
         let group = album ? "1001" : "1004"
-        let payload = "{\"biz_param\":{\"detail_page_version\":0,"
+        let grouped = "{\"biz_param\":{\"detail_page_version\":0,"
             + "\"device_level\":\(modelLevel),"
             + "\"disable_digg_stat\":false,\"disable_video_relate_book\":false,"
             + "\"need_all_video_definition\":true,\"need_mp4_align\":false,"
@@ -1789,10 +1831,31 @@ extension HongguoLocal {
             + "\"video_platform\":1024},"
             + "\"mixed_video_id_map\":{\"\(group)\":[\"\(vid)\"]},"
             + "\"dr_scene\":\"player\"}"
+        let endpoint: String
+        let payload: String
+        switch shape {
+        case 1:
+            endpoint = host + playerPathV5
+            payload = grouped
+        case 2:
+            endpoint = host + playerPathFlat
+            payload = "{\"video_id\":\"\(vid)\",\"biz_param\":{"
+                + "\"detail_page_version\":0,\"device_level\":1,"
+                + "\"disable_digg_stat\":false,"
+                + "\"disable_video_relate_book\":false,"
+                + "\"from_video_id\":\"\",\"need_all_video_definition\":true,"
+                + "\"need_mp4_align\":false,\"use_os_player\":false,"
+                + "\"use_server_dns\":false,"
+                + "\"video_id_type\":\(album ? 1 : 0),"
+                + "\"video_platform\":3,\"source\":0}}"
+        default:
+            endpoint = host + playerPath
+            payload = grouped
+        }
         let body = gzipStored(Array(payload.utf8))
         guard let signed = HongguoV5.signPlayback(
-            base: host + playerPath, values: values, body: body, nowMs: now)
-        else { return nil }
+            base: endpoint, values: values, body: body, nowMs: now)
+        else { return [] }
         var headers = signed.headers
         headers.append(("User-Agent", playbackUA))
         headers.append(("x-ss-dp", "8662"))
@@ -1807,19 +1870,19 @@ extension HongguoLocal {
         headers.append(("x-xs-from-web", "0"))
         guard let text = await httpText(url: signed.url, method: "POST",
                                         headers: headers, body: Data(body),
-                                        timeout: 20) else { return nil }
-        let info = await parsePlay(text, vid: vid, quality: quality)
-        if info != nil { lastMode = "v5 主接口 · \(shortHost(host))" }
-        return info
+                                        timeout: 20) else { return [] }
+        let infos = await parsePlay(text, vid: vid, quality: quality)
+        if !infos.isEmpty { lastMode = "v5 主接口 · \(shortHost(host))" }
+        return infos
     }
 
     private static func fetchTab(vid: String, device: HGDevice,
-                                 quality: String) async -> HGStream? {
+                                 quality: String) async -> [HGStream] {
         let now = nowMs()
         let values = tabQuery(device, vid: vid, now: now)
         guard let signed = HongguoV5.signPlayback(
             base: hosts[0] + tabPath, values: values,
-            body: HGBytes(), nowMs: now) else { return nil }
+            body: HGBytes(), nowMs: now) else { return [] }
         // video_tab 是 GET，绝不能带 POST 专用头（x-ss-stub/Content-Type 等），
         // signPlayback 本来就不生成这些头，这里只补 UA/Accept。
         var headers = signed.headers
@@ -1828,26 +1891,26 @@ extension HongguoLocal {
         headers.append(("Accept-Language", "zh-CN,zh;q=0.9"))
         guard let text = await httpText(url: signed.url, method: "GET",
                                         headers: headers, body: nil,
-                                        timeout: 20) else { return nil }
-        let info = await parsePlay(text, vid: vid, quality: quality)
-        if info != nil { lastMode = "v5 video_tab" }
-        return info
+                                        timeout: 20) else { return [] }
+        let infos = await parsePlay(text, vid: vid, quality: quality)
+        if !infos.isEmpty { lastMode = "v5 video_tab" }
+        return infos
     }
 
     /// 解析 multi_video_model 响应并按画质选档。auto=最高档；指定档位时
     /// 精确命中优先，没有则取不高于目标的最高档，再没有取最低档。
     private static func parsePlay(_ text: String, vid: String,
-                                  quality: String) async -> HGStream? {
-        guard let json = parseJSON(text) else { return nil }
+                                  quality: String) async -> [HGStream] {
+        guard let json = parseJSON(text) else { return [] }
         let code = (json["code"] as? NSNumber)?.intValue
             ?? (json["Code"] as? NSNumber)?.intValue ?? 0
         guard code == 0, let data = json["data"] as? [String: Any]
-        else { return nil }
+        else { return [] }
         var entries = data["1004"] as? [String: Any]
         if entries == nil { entries = data["1001"] as? [String: Any] }
         if entries == nil { entries = data["video_model_data"] as? [String: Any] }
         if entries == nil { entries = data }
-        guard let entries else { return nil }
+        guard let entries else { return [] }
         var entry = entries[vid] as? [String: Any]
         if entry == nil {
             // 有些响应按唯一 key 挂，vid 找不到时取第一个对象（桌面同口径）。
@@ -1860,11 +1923,11 @@ extension HongguoLocal {
             }
         }
         guard let entry, let model = asObject(entry["video_model"])
-        else { return nil }
+        else { return [] }
         var source = model
         if !hasInlineList(model) {
             let fallback = model["fallback_api"] as? String ?? ""
-            if fallback.isEmpty { return nil }
+            if fallback.isEmpty { return [] }
             guard let outerText = await httpText(
                 url: fallback, method: "GET",
                 headers: [("User-Agent", playbackUA)], body: nil,
@@ -1874,22 +1937,20 @@ extension HongguoLocal {
                 ((outer["Code"] as? NSNumber)?.intValue ?? 0) == 0,
                 ((info["Code"] as? NSNumber)?.intValue ?? 0) == 0,
                 let inner = info["data"] as? [String: Any]
-            else { return nil }
+            else { return [] }
             source = inner
         }
         var seed: HGBytes? = nil
         let seedText = (model["key_seed"] as? String)
             ?? (source["key_seed"] as? String) ?? ""
-        if !seedText.isEmpty, let raw = Data(base64Encoded: seedText) {
-            seed = Array(raw)
-        }
+        if !seedText.isEmpty { seed = hgDecode64(seedText) }
         var rows: [[String: Any]] = []
         if let list = source["video_list"] as? [Any] {
             rows = list.compactMap { $0 as? [String: Any] }
         } else if let map = source["video_list"] as? [String: Any] {
             rows = map.values.compactMap { $0 as? [String: Any] }
         }
-        if rows.isEmpty { return nil }
+        if rows.isEmpty { return [] }
         struct Candidate {
             var row: [String: Any]
             var height: Int
@@ -1900,60 +1961,76 @@ extension HongguoLocal {
             let meta = row["video_meta"] as? [String: Any]
             let codec = ((row["codec_type"] as? String)
                 ?? (meta?["codec_type"] as? String) ?? "").lowercased()
+            let gear = (row["gear_des_key"] as? String ?? "").lowercased()
             if codec.contains("bytevc2") || codec.contains("h266")
-                || codec.contains("vvc") { continue }
-            var height = (meta?["vheight"] as? NSNumber)?.intValue ?? 0
+                || codec.contains("vvc") || gear.contains("bytevc2")
+                || gear.contains("h266") { continue }
+            // 档位按 effectiveDefinition（definition 数字/短边），竖屏
+            // 1080 档 vheight=1920，拿 vheight 比档位会选错档。
+            var height = qualityNumber(
+                (meta?["definition"] as? String)
+                ?? (row["definition"] as? String) ?? "")
             if height <= 0 {
-                height = (meta?["vwidth"] as? NSNumber)?.intValue ?? 0
-            }
-            if height <= 0 {
-                height = (row["vheight"] as? NSNumber)?.intValue
-                    ?? (row["height"] as? NSNumber)?.intValue ?? 0
-            }
-            if height <= 0 {
-                height = qualityNumber(
-                    (meta?["definition"] as? String)
-                    ?? (row["definition"] as? String) ?? "")
+                let w = (meta?["vwidth"] as? NSNumber)?.intValue ?? 0
+                let h = (meta?["vheight"] as? NSNumber)?.intValue ?? 0
+                height = (w > 0 && h > 0) ? min(w, h) : max(w, h)
             }
             candidates.append(Candidate(
                 row: row, height: height,
                 h264: codec == "h264" || codec == "avc" || codec == "avc1"))
         }
-        if candidates.isEmpty { return nil }
+        if candidates.isEmpty { return [] }
         let target = quality == "auto" ? 0 : (Int(quality) ?? 0)
         let sorted = candidates.sorted {
             if $0.height != $1.height { return $0.height > $1.height }
             return $0.h264 && !$1.h264
         }
-        let best: Candidate
+        // 主选按目标档，其余候选按档位降序跟在后面供 prepare 失败换档；
+        // h264 候选提前一位作编码兜底（HEVC 机型/profile 被拒时换）。
+        var ordered: [Candidate] = []
         if target <= 0 {
-            best = sorted[0]
+            ordered = sorted
         } else if let exact = sorted.first(where: { $0.height == target }) {
-            best = exact
+            ordered = [exact] + sorted.filter { $0.height != target }
         } else if let under = sorted.first(where: { $0.height < target }) {
-            best = under
+            ordered = [under] + sorted.filter { $0.height != under.height }
         } else {
-            best = sorted[sorted.count - 1]
+            ordered = Array(sorted.reversed())
         }
-        guard var url = firstUrl(best.row) else { return nil }
-        if let seed, let decrypted = decryptUrl(url, seed: seed) {
-            url = decrypted
+        var streams: [HGStream] = []
+        for cand in ordered {
+            guard var url = firstUrl(cand.row) else { continue }
+            if let seed, let decrypted = decryptUrl(url, seed: seed) {
+                url = decrypted
+            }
+            var spade = cand.row["spade_a"] as? String ?? ""
+            var encrypted = false
+            if let encrypt = cand.row["encrypt_info"] as? [String: Any] {
+                encrypted = true
+                if spade.isEmpty { spade = encrypt["spade_a"] as? String ?? "" }
+            }
+            var key: HGBytes? = nil
+            if !spade.isEmpty { key = deriveKey(spade) }
+            // 加密流没派生出 key 绝不降级明文：跳过该候选走下一档/下一层。
+            if (encrypted || !spade.isEmpty) && key == nil { continue }
+            let meta = cand.row["video_meta"] as? [String: Any]
+            var qualityText = (meta?["definition"] as? String)
+                ?? (cand.row["definition"] as? String) ?? ""
+            let number = qualityText.filter { $0.isNumber }
+            qualityText = number.isEmpty ? String(cand.height) : number
+            if !streams.contains(where: { $0.url == url }) {
+                streams.append(HGStream(url: url, key: key,
+                                        quality: qualityText, vid: vid))
+            }
+            // backup_url 也作独立候选（主 CDN 403 时换备线）
+            if let backup = cand.row["backup_url"] as? String,
+               backup.hasPrefix("http"), backup != url,
+               !streams.contains(where: { $0.url == backup }) {
+                streams.append(HGStream(url: backup, key: key,
+                                        quality: qualityText, vid: vid))
+            }
         }
-        var spade = best.row["spade_a"] as? String ?? ""
-        if spade.isEmpty,
-           let encrypt = best.row["encrypt_info"] as? [String: Any] {
-            spade = encrypt["spade_a"] as? String ?? ""
-        }
-        var key: HGBytes? = nil
-        if !spade.isEmpty { key = deriveKey(spade) }
-        let meta = best.row["video_meta"] as? [String: Any]
-        var qualityText = (meta?["definition"] as? String)
-            ?? (best.row["definition"] as? String) ?? ""
-        let number = qualityText.filter { $0.isNumber }
-        qualityText = number.isEmpty
-            ? String((meta?["vheight"] as? NSNumber)?.intValue ?? best.height)
-            : number
-        return HGStream(url: url, key: key, quality: qualityText, vid: vid)
+        return streams
     }
     private static func hasInlineList(_ model: [String: Any]) -> Bool {
         if let list = model["video_list"] as? [Any] { return !list.isEmpty }
@@ -1969,8 +2046,8 @@ extension HongguoLocal {
             if trimmed.hasPrefix("{"), let json = parseJSON(trimmed) {
                 return json
             }
-            if let raw = Data(base64Encoded: trimmed),
-               let decoded = String(data: raw, encoding: .utf8) {
+            if let raw = hgDecode64(trimmed),
+               let decoded = String(bytes: raw, encoding: .utf8) {
                 return parseJSON(decoded)
             }
         }
@@ -1979,8 +2056,8 @@ extension HongguoLocal {
     private static func firstUrl(_ row: [String: Any]) -> String? {
         let main = row["main_url"] as? String ?? ""
         if main.hasPrefix("http") { return main }
-        if !main.isEmpty, let raw = Data(base64Encoded: main),
-           let decoded = String(data: raw, encoding: .utf8)?
+        if !main.isEmpty, let raw = hgDecode64(main),
+           let decoded = String(bytes: raw, encoding: .utf8)?
             .trimmingCharacters(in: .whitespaces),
            decoded.hasPrefix("http") {
             return decoded
@@ -2011,8 +2088,7 @@ extension HongguoLocal {
     static func deriveKey(_ value: String) -> HGBytes? {
         let s = value.trimmingCharacters(in: .whitespaces)
         guard !s.isEmpty, s.count <= 1024,
-              let rawData = Data(base64Encoded: s) else { return nil }
-        let raw = Array(rawData)
+              let raw = hgDecode64(s) else { return nil }
         guard raw.count >= 3 else { return nil }
         func popcount(_ v: Int) -> Int { v.nonzeroBitCount }
         // 新算法
@@ -2066,8 +2142,7 @@ extension HongguoLocal {
 
     /// key_seed 加密的 main_url 解密（安卓 MediaCrypto.decryptUrl 同算法）。
     static func decryptUrl(_ value: String, seed: HGBytes) -> String? {
-        guard let rawData = Data(base64Encoded: value) else { return nil }
-        let raw = Array(rawData)
+        guard let raw = hgDecode64(value) else { return nil }
         guard raw.count >= 20, raw[0] == 0xa8, raw[2] == 1, raw[3] == 0
         else { return nil }
         let constants = hgHex(
@@ -2349,6 +2424,25 @@ enum HGMediaCrypto {
                 for i in sinf.body..<sinf.end { header[i] = 0 }
                 at = sinf.end
             }
+            // senc/saiz/saio 样本已解析完，改 free 消掉 AVFoundation
+            // 仍按 CENC 保护流处理的变量（ExoPlayer/mpv 容忍不代表 AVF）。
+            for type in ["senc", "saiz", "saio"] {
+                var scan = stbl.body
+                while scan + 8 <= stbl.end {
+                    guard let b = find(data, type, scan, stbl.end) else { break }
+                    header.replaceSubrange((b.start + 4)..<(b.start + 8),
+                                           with: Array("free".utf8))
+                    scan = b.end
+                }
+            }
+        }
+        // moov 级 pssh 同样改 free
+        var psshScan = moov.body
+        while psshScan + 8 <= moov.end {
+            guard let b = find(data, "pssh", psshScan, moov.end) else { break }
+            header.replaceSubrange((b.start + 4)..<(b.start + 8),
+                                   with: Array("free".utf8))
+            psshScan = b.end
         }
         if samples.isEmpty {
             throw APIError(message: "视频加密索引不可用")
@@ -2450,6 +2544,14 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
     /// 验证直链可播并返回播放 URL；明文流直接返回 https 直链。
     static func prepare(stream: HGStream) async throws -> URL {
         guard let key = stream.key else {
+            // 无 key 先验头部：带 encv/sinf 的是 CENC 加密流，当明文
+            // 直给 AVPlayer 必 failed，抛错让上层换候选/回退。
+            let head = try await rangeFetch(url: stream.url, start: 0,
+                                            end: 256 * 1024 - 1)
+            let text = String(bytes: head.bytes, encoding: .isoLatin1) ?? ""
+            if text.contains("encv") || text.contains("sinf") {
+                throw APIError(message: "加密流缺少内容密钥")
+            }
             guard let url = URL(string: stream.url) else {
                 throw APIError(message: "播放地址无效")
             }
@@ -2510,12 +2612,37 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
     private static func rangeFetch(url: String, start: Int64,
                                    end: Int64) async throws
         -> (bytes: HGBytes, total: Int64) {
+        // 红果 CDN 对 Referer 态度分域名：先不带拉，被拒再带（安卓
+        // pullHead 同序）；网络抖动退避重试，别一次失败就回退死后端。
+        var lastError: Error = APIError(message: "视频服务器无响应")
+        for attempt in 0..<3 {
+            for referer in [false, true] {
+                do {
+                    return try await rangeFetchOnce(
+                        url: url, start: start, end: end, referer: referer)
+                } catch {
+                    lastError = error
+                }
+            }
+            if attempt < 2 {
+                try? await Task.sleep(
+                    nanoseconds: UInt64(attempt + 1) * 400_000_000)
+            }
+        }
+        throw lastError
+    }
+    private static func rangeFetchOnce(url: String, start: Int64,
+                                       end: Int64, referer: Bool) async throws
+        -> (bytes: HGBytes, total: Int64) {
         guard let u = URL(string: url) else {
             throw APIError(message: "播放地址无效")
         }
         var req = URLRequest(url: u, timeoutInterval: 20)
         req.setValue(videoUA, forHTTPHeaderField: "User-Agent")
-        req.setValue("https://novel.snssdk.com/", forHTTPHeaderField: "Referer")
+        if referer {
+            req.setValue("https://novel.snssdk.com/",
+                         forHTTPHeaderField: "Referer")
+        }
         req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
         req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
@@ -2554,11 +2681,17 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
             loadingRequest.finishLoading()
             return true
         }
-        let start = dataRequest.requestedOffset
+        let start = max(dataRequest.requestedOffset,
+                        dataRequest.currentOffset)
         let length: Int64 = dataRequest.requestsAllDataToEndOfResource
-            ? total - start : Int64(dataRequest.requestedLength)
+            ? total - start
+            : Int64(dataRequest.requestedLength)
+                - (start - dataRequest.requestedOffset)
         let id = ObjectIdentifier(loadingRequest)
         Task {
+            // 取消集必须随任务结束清理：ObjectIdentifier 地址会被新请求
+            // 复用，残留条目会让新请求被误判取消、永不 finishLoading。
+            defer { clearCancelled(id) }
             do {
                 var offset = start
                 var remaining = length
@@ -2591,6 +2724,11 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
         stateLock.lock(); defer { stateLock.unlock() }
         return cancelled.contains(id)
     }
+    private func clearCancelled(_ id: ObjectIdentifier) {
+        stateLock.lock()
+        cancelled.remove(id)
+        stateLock.unlock()
+    }
 
     /// 拉一段并解密；头部命中内存，顺序读命中上一段窗口缓存。
     private func decryptedRange(start: Int64,
@@ -2616,6 +2754,15 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
         } else {
             raw = try await Self.rangeFetch(url: stream.url, start: start,
                                             end: end - 1).bytes
+        }
+        // CDN 短读补齐到请求长度（真 EOF 除外），截断流报成功会让
+        // AVPlayer 拿到半截样本直接 failed。
+        while Int64(raw.count) < end - start {
+            let more = try await Self.rangeFetch(
+                url: stream.url, start: start + Int64(raw.count),
+                end: end - 1)
+            if more.bytes.isEmpty { break }
+            raw.append(contentsOf: more.bytes)
         }
         if Int64(raw.count) > end - start {
             raw = Array(raw[0..<Int(end - start)])

@@ -744,14 +744,20 @@ final class AppState: ObservableObject {
                 vid = local.vids[episode.number - 1]
             }
             if localFirst && !forDownload {
-                if !vid.isEmpty,
-                   let stream = await HongguoLocal.play(
-                       vid: vid, album: isAlbum, quality: quality),
-                   let url = try? await HongguoStreamLoader.prepare(
-                       stream: stream) {
-                    return url
+                if !vid.isEmpty {
+                    // 候选逐个 prepare：主选 CDN 403/编码被拒/密钥异常
+                    // 换下一档/备线，不再单候选失败就回退（关后端时
+                    // 回退地址必死且掩盖本地真因）。
+                    let candidates = await HongguoLocal.playCandidates(
+                        vid: vid, album: isAlbum, quality: quality)
+                    for stream in candidates {
+                        if let url = try? await HongguoStreamLoader.prepare(
+                            stream: stream) {
+                            return url
+                        }
+                    }
                 }
-                // 本地三层全空或直链不可播：回退后端，画质参数一并传过去。
+                // 本地各层全空或直链全不可播：回退后端，画质参数一并传过去。
             }
             var q: [String] = []
             if !vid.isEmpty { q.append("vid=\(vid)") }
