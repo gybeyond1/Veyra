@@ -1715,11 +1715,15 @@ struct ShellView: View {
                         }
                     }
                     Button { activeSheet = .scanner } label: {
-                        Image(systemName: "qrcode.viewfinder")
-                            .font(.system(size: 17)).foregroundColor(T.accent)
-                            .frame(width: 32, height: 43)
+                        // 安卓 search-scan 原图标：四角框+横线 17px accent
+                        ScanIcon().stroke(T.accent, style: StrokeStyle(
+                            lineWidth: 2, lineCap: .round, lineJoin: .round))
+                            .frame(width: 17, height: 17)
+                            .frame(width: 44, height: 43)
                             .contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("扫码登录")
                 }
                 .padding(.horizontal, 13)
                 .frame(height: 43)
@@ -2170,6 +2174,33 @@ struct ShellView: View {
                                  : "扫码登录失败，检查是否同一后端")
             }
         }.resume()
+    }
+}
+
+/// 安卓扫码图标（app.html search-scan svg viewBox24 原样）：
+/// 四角框 M4 8V5a1 1 0 0 1 1-1h3 / M16 4h3a1 1 0 0 1 1 1v3 /
+/// M20 16v3a1 1 0 0 1-1 1h-3 / M8 20H5a1 1 0 0 1-1-1v-3 + M4 12h16
+struct ScanIcon: Shape {
+    func path(in rect: CGRect) -> Path {
+        let u = rect.width / 24
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + x * u, y: rect.minY + y * u)
+        }
+        var p = Path()
+        p.move(to: pt(4, 8)); p.addLine(to: pt(4, 5))
+        p.addQuadCurve(to: pt(5, 4), control: pt(4, 4))
+        p.addLine(to: pt(8, 4))
+        p.move(to: pt(16, 4)); p.addLine(to: pt(19, 4))
+        p.addQuadCurve(to: pt(20, 5), control: pt(20, 4))
+        p.addLine(to: pt(20, 8))
+        p.move(to: pt(20, 16)); p.addLine(to: pt(20, 19))
+        p.addQuadCurve(to: pt(19, 20), control: pt(20, 20))
+        p.addLine(to: pt(16, 20))
+        p.move(to: pt(8, 20)); p.addLine(to: pt(5, 20))
+        p.addQuadCurve(to: pt(4, 19), control: pt(4, 20))
+        p.addLine(to: pt(4, 16))
+        p.move(to: pt(4, 12)); p.addLine(to: pt(20, 12))
+        return p
     }
 }
 
