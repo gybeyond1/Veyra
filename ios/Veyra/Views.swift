@@ -300,9 +300,15 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
 
     @objc func handle(_ g: UIPanGestureRecognizer) {
         guard let view = g.view else { return }
+        // 位移/速度/起手点读识别器自跟踪量：判轴前 touchesMoved
+        // 没喂 super，translation/velocity 不可信（292 根因，
+        // 见 Theme HorizontalPanGestureRecognizer 注释）——旧版
+        // 松手阈值拿不到真实位移，侧滑返回等于没用。
+        let tracked = g as? HorizontalPanGestureRecognizer
         if g.state == .began {
-            let loc = g.location(in: view)
-            note("边缘内滑 began 起手侧=\(pendingSide) x=\(Int(loc.x)) "
+            let startX = tracked?.startPoint.x
+                ?? g.location(in: view).x
+            note("边缘内滑 began 起手侧=\(pendingSide) x=\(Int(startX)) "
                 + "topVC=\(pendingTop) presented层数=\(pendingDepth) "
                 + "决策=\(pending.desc) 来源=window-pan")
             return
@@ -316,9 +322,11 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
         guard g.state == .ended else { return }
         let decision = pending
         pending = .none
-        let t = g.translation(in: view)
-        let vx = g.velocity(in: view).x
-        let startX = g.location(in: view).x - t.x
+        let t = tracked?.delta ?? g.translation(in: view)
+        let vx = tracked?.trackedVelocity.x
+            ?? g.velocity(in: view).x
+        let startX = tracked?.startPoint.x
+            ?? (g.location(in: view).x - t.x)
         let side = pendingSide != "?" ? pendingSide
             : (startX <= EdgeBackMetrics.edgeWidth ? "左" : "右")
         let inward = side == "左" ? t.x : -t.x

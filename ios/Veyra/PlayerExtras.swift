@@ -1504,10 +1504,16 @@ struct BingeView: View {
         let shorts = tags.filter { $0.group == "short" }.shuffled().prefix(3)
         let comics = tags.filter { $0.group == "comic" }.shuffled().prefix(3)
         let picked = Array(shorts) + Array(comics)
+        Diag.log("feed", "随机池 tags=\(tags.count) 抽中="
+            + picked.map(\.slug).joined(separator: ","))
         if picked.isEmpty {
+            Diag.log("feed", "随机池无题材标签，兜底 all 第一页")
             if let page = try? await app.wallPage(kind: "all", slug: "", page: 1) {
-                return dedupe(page.items).shuffled()
+                let items = dedupe(page.items).shuffled()
+                Diag.log("feed", "随机池兜底 all 第一页 条数=\(items.count)")
+                return items
             }
+            Diag.log("feed", "随机池兜底 all 第一页也失败")
             return []
         }
         var merged: [Item] = []
@@ -1531,7 +1537,19 @@ struct BingeView: View {
                 merged.append(contentsOf: items)
             }
         }
-        return Array(dedupe(merged).shuffled().prefix(300))
+        let pool = Array(dedupe(merged).shuffled().prefix(300))
+        Diag.log("feed", "随机池题材合并 原始=\(merged.count) 去重后=\(pool.count)")
+        if !pool.isEmpty { return pool }
+        // 池空兜底 all 第一页：题材链全挂（slug 失效/上游改版）时
+        // 刷剧页也永不空白，先有剧播，题材链靠 Diag 追根因
+        Diag.log("feed", "随机池为空，兜底 all 第一页")
+        if let page = try? await app.wallPage(kind: "all", slug: "", page: 1) {
+            let items = dedupe(page.items).shuffled()
+            Diag.log("feed", "随机池兜底 all 第一页 条数=\(items.count)")
+            return items
+        }
+        Diag.log("feed", "随机池兜底 all 第一页也失败")
+        return []
     }
 
     private func maybeRefill() {

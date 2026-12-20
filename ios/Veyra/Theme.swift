@@ -509,37 +509,98 @@ extension EnvironmentValues {
 /// 轴锁定 pan：旧版靠 shouldBegin 一次性判轴，起手稍斜就整段判死
 /// （左右滑时灵时不灵、抬手还误进封面）。这里 touchesMoved 持续判：
 /// 横向主导（|dx|>8 且 >|dy|×1.1）才 begin 并取消点按；纵向主导
-/// （|dy|>16 且 >|dx|）才 fail 放行滚动；中间地带继续等不判死。
+/// （|dy|>16 且 >|dx|）才 fail 放行滚动；中间地带继续等不判死，
+/// 但总位移过 24pt 必须按较大轴定案，防对角拖动整段冻结
+/// （滚动被 failure requirement 扣住、横滑又不 begin）。
+///
+/// 292 根因修：位移/速度必须自跟踪，不能读 pan.translation——
+/// 未判轴前 touchesMoved 不喂 super（防默认阈值抢先 begin），
+/// super 内部质心从没更新，旧版判横向时先手动 state=.began
+/// 再喂 super，delegate shouldBegin 在 began 瞬间读到
+/// translation=0、被 abs(t.x)>4 守卫每把判死：281 起底栏/
+/// 子项横滑全灭，291 改独占仲裁没碰这层所以照样没用；边缘
+/// 返回 pan 同子类，松手阈值读 translation 同样拿不到真实
+/// 位移。修法：delta/velocity/startPoint 全程自跟踪供 delegate
+/// 与 handler 读；判横向那帧先喂 super（translation 变真实
+/// 位移、super 可能自行 begin），仍 .possible 再手动 .began。
 final class HorizontalPanGestureRecognizer: UIPanGestureRecognizer {
     // 轴锁定参数（288 可调）：整页横滑默认严，边缘返回 pan 放宽
     var beginDx: CGFloat = 8
     var beginRatio: CGFloat = 1.1
     var failDy: CGFloat = 16
     var failRatio: CGFloat = 1.0
-    private var startPoint: CGPoint = .zero
+    // 自跟踪量（view 坐标；本类只挂 window，即 window 坐标）
+    private(set) var startPoint: CGPoint = .zero
+    private(set) var delta: CGPoint = .zero
+    private(set) var trackedVelocity: CGPoint = .zero
     private var tracking = false
+    private var lastPoint: CGPoint = .zero
+    private var lastTime: TimeInterval = 0
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesBegan(touches, with: event)
         if let t = touches.first, let v = view {
-            startPoint = t.location(in: v); tracking = true
+            startPoint = t.location(in: v)
+            delta = .zero
+            trackedVelocity = .zero
+            lastPoint = startPoint
+            lastTime = t.timestamp
+            tracking = true
         }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
-        if state == .possible, tracking, let t = touches.first,
-           let v = view {
-            let loc = t.location(in: v)
-            let dx = loc.x - startPoint.x, dy = loc.y - startPoint.y
-            if abs(dx) > beginDx, abs(dx) > abs(dy) * beginRatio {
-                state = .began
-            } else if abs(dy) > failDy, abs(dy) > abs(dx) * failRatio {
-                state = .failed; tracking = false; return
-            } else {
-                return // 未分胜负：不喂 super，避免默认阈值先 begin
+        guard let t = touches.first, let v = view else {
+            super.touchesMoved(touches, with: event)
+            return
+        }
+        let loc = t.location(in: v)
+        if tracking {
+            delta = CGPoint(x: loc.x - startPoint.x,
+                            y: loc.y - startPoint.y)
+            let dt = t.timestamp - lastTime
+            if dt > 0.001 {
+                let vx = (loc.x - lastPoint.x) / CGFloat(dt)
+                let vy = (loc.y - lastPoint.y) / CGFloat(dt)
+                // 轻平滑：防单帧抖动把甩动速度打飞/虚高
+                trackedVelocity = CGPoint(
+                    x: trackedVelocity.x * 0.35 + vx * 0.65,
+                    y: trackedVelocity.y * 0.35 + vy * 0.65)
             }
+            lastPoint = loc
+            lastTime = t.timestamp
+        }
+        if state == .possible, tracking {
+            let ax = abs(delta.x), ay = abs(delta.y)
+            let horizontal = (ax > beginDx && ax > ay * beginRatio)
+                || (max(ax, ay) > 24 && ax >= ay)
+            let vertical = !horizontal
+                && ((ay > failDy && ay > ax * failRatio)
+                    || (max(ax, ay) > 24 && ay > ax))
+            if horizontal {
+                super.touchesMoved(touches, with: event)
+                if state == .possible { state = .began }
+            } else if vertical {
+                state = .failed; tracking = false
+            }
+            // 未分胜负：不喂 super，避免默认阈值先 begin
+            return
         }
         super.touchesMoved(touches, with: event)
     }
-    override func reset() { super.reset(); tracking = false }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        if tracking, let t = touches.first, let v = view {
+            let loc = t.location(in: v)
+            delta = CGPoint(x: loc.x - startPoint.x,
+                            y: loc.y - startPoint.y)
+        }
+        super.touchesEnded(touches, with: event)
+    }
+    override func reset() {
+        super.reset()
+        tracking = false
+        delta = .zero
+        trackedVelocity = .zero
+    }
 }
 
 struct HorizontalPanDriver: UIViewRepresentable {
@@ -564,16 +625,27 @@ struct HorizontalPanDriver: UIViewRepresentable {
 
         @objc func handle(_ pan: UIPanGestureRecognizer) {
             guard let driver, let window = pan.view else { return }
-            let t = pan.translation(in: window)
+            // 位移/速度/起手点读识别器自跟踪量（见子类 292 注释：
+            // translation 在判轴前没喂 super，不可信）
+            let tracked = pan as? HorizontalPanGestureRecognizer
+            let t = tracked?.delta ?? pan.translation(in: window)
             switch pan.state {
             case .began:
-                let loc = pan.location(in: window)
-                startLocation = CGPoint(x: loc.x - t.x, y: loc.y - t.y)
+                startLocation = tracked?.startPoint
+                    ?? CGPoint(x: pan.location(in: window).x - t.x,
+                               y: pan.location(in: window).y - t.y)
+                Diag.log("nav", "横滑驱动[\(driver.name)] began "
+                    + "dx=\(Int(t.x)) dy=\(Int(t.y)) "
+                    + "起手x=\(Int(startLocation.x)) "
+                    + "y=\(Int(startLocation.y))")
                 driver.onChanged(t, startLocation)
             case .changed:
                 driver.onChanged(t, startLocation)
             case .ended:
-                driver.onEnded(t, pan.velocity(in: window))
+                Diag.log("nav", "横滑驱动[\(driver.name)] ended "
+                    + "dx=\(Int(t.x)) dy=\(Int(t.y))")
+                driver.onEnded(t, tracked?.trackedVelocity
+                               ?? pan.velocity(in: window))
             case .cancelled, .failed:
                 driver.onCancelled()
             default:
@@ -632,13 +704,15 @@ struct HorizontalPanDriver: UIViewRepresentable {
 
         func gestureRecognizerShouldBegin(
             _ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
-                  let window = pan.view else { return false }
-            let t = pan.translation(in: window)
-            guard abs(t.x) > 4 else { return false } // 轴锁定在识别器子类
-            let loc = pan.location(in: window)
-            let start = CGPoint(x: loc.x - t.x, y: loc.y - t.y)
-            return canTakeTouch(start: start)
+            // 292：读自跟踪 delta/startPoint——旧版读 translation，
+            // 判轴前 touchesMoved 没喂 super、began 瞬间恒为 0，
+            // abs(t.x)>4 每把横滑判死（底栏/子项全灭根因）。
+            // 轴锁定在识别器子类，这里只复核接管门控（触摸落下
+            // 后导航栈/presented 可能已变）。
+            guard let pan = gestureRecognizer
+                as? HorizontalPanGestureRecognizer else { return false }
+            guard abs(pan.delta.x) > 4 else { return false }
+            return canTakeTouch(start: pan.startPoint)
         }
 
         func gestureRecognizer(
@@ -676,7 +750,11 @@ struct HorizontalPanDriver: UIViewRepresentable {
         let fullName = "veyra.hpan." + name
         let isEnabled = enabled
         DispatchQueue.main.async {
-            guard let window = v.window else { return }
+            // dismantle 已把 driver 置 nil：旧 coordinator 排队的
+            // async 块不得顶掉新 coordinator 已装的 pan（闭包是
+            // 旧状态，顶掉后横滑读到过期 tab/pair）
+            guard coordinator.driver != nil,
+                  let window = v.window else { return }
             coordinator.window = window
             coordinator.fullName = fullName
             if let existing = (window.gestureRecognizers ?? [])
@@ -684,6 +762,8 @@ struct HorizontalPanDriver: UIViewRepresentable {
                 as? UIPanGestureRecognizer {
                 if existing.delegate === coordinator {
                     existing.isEnabled = isEnabled
+                    (existing as? HorizontalPanGestureRecognizer)?
+                        .failDy = 12
                     return
                 }
                 window.removeGestureRecognizer(existing)

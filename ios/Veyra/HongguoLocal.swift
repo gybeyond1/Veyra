@@ -3855,9 +3855,27 @@ extension HongguoLocal {
         -> (items: [Item], next: Int?)? {
         if kind == "genre" {
             let parts = slug.split(separator: ":", maxSplits: 1).map(String.init)
-            guard parts.count == 2 else { return nil }
+            guard parts.count == 2 else {
+                Diag.log("feed", "genre slug 无前缀 slug=\(slug) page=\(page)")
+                return nil
+            }
+            // 防御剥重复前缀：旧版 genreTags 双重前缀 short:short:xxx
+            // （selector_item_id 已带前缀又拼一层）落盘/缓存后仍会
+            // 传进来，parts[1] 带冒号拼进 URL 必空页、刷剧整页空白。
+            var bare = parts[1]
+            while bare.hasPrefix("short:") || bare.hasPrefix("comic:") {
+                bare = String(bare.dropFirst(6)) // short:/comic: 均 6 字符
+            }
+            if bare != parts[1] {
+                Diag.log("feed", "genre slug 剥重复前缀 \(slug) -> "
+                    + "\(parts[0]):\(bare) page=\(page)")
+            }
+            guard Self.isValidGenreSlug(bare) else {
+                Diag.log("feed", "genre slug 无效 slug=\(slug) page=\(page)")
+                return nil
+            }
             let route = parts[0] == "comic" ? "comic-drama" : "real-drama"
-            return await genrePage(path: route + "/" + parts[1],
+            return await genrePage(path: route + "/" + bare,
                                    category: parts[0], page: page)
         }
         if kind == "board" {
@@ -3975,28 +3993,57 @@ extension HongguoLocal {
         }
         return (slides, rec, newest)
     }
-    /// 题材标签（安卓 HongguoGenres.tags：real-drama + comic-drama 两页 selector）
+    /// 题材 slug 校验（Go cgReSlug ^[a-z0-9-]{1,80}$ 同口径）
+    private static func isValidGenreSlug(_ slug: String) -> Bool {
+        !slug.isEmpty && slug.count <= 80 && slug.allSatisfy {
+            ($0 >= "a" && $0 <= "z") || ($0 >= "0" && $0 <= "9") || $0 == "-"
+        }
+    }
+    /// 题材标签（照 Go server/go/content.go cgParseTags：real-drama +
+    /// comic-drama 两页 selector row_id=1；selector_item_id 站方已带
+    /// short:/comic: 前缀，先剥一层再拼 type:slug——旧版没剥拼成
+    /// short:short:xxx，genre 页 URL 带冒号必空、刷剧随机池全空空白；
+    /// slug 过正则、category_json_ids 非空才收，name 兜底
+    /// selector_item_name，与 Go 逐项对齐）
     static func genreTags() async -> [CategoryTag] {
         var out: [CategoryTag] = []
         for (type, route) in [("short", "real-drama"), ("comic", "comic-drama")] {
             guard let html = await webText(site + "/category/" + route),
-                  let loader = routerData(html) else { continue }
+                  let loader = routerData(html) else {
+                Diag.log("feed", "genreTags \(type) 页面拿不到 route=\(route)")
+                continue
+            }
+            var seen = Set<String>()
+            var dropped = 0
             for value in loader.values {
                 guard let section = value as? JSONDict,
                       section["selectorList"] != nil else { continue }
-                var seen = Set<String>()
                 for row in section.arr("selectorList") where row.int("row_id") == 1 {
                     for entry in row.arr("items") {
-                        let slug = entry.str("selector_item_id")
-                        let name = entry.str("show_name")
-                        guard !slug.isEmpty, !name.isEmpty,
-                              seen.insert(slug).inserted else { continue }
+                        var slug = entry.str("selector_item_id")
+                        if slug.hasPrefix("short:") || slug.hasPrefix("comic:") {
+                            slug = String(slug.dropFirst(6))
+                        }
+                        var name = entry.str("show_name")
+                        if name.isEmpty { name = entry.str("selector_item_name") }
+                        // category_json_ids 是数字/字符串数组，不能用
+                        // arr()（只留字典元素会恒空），查原始数组非空
+                        let ids = entry["category_json_ids"] as? [Any]
+                        guard isValidGenreSlug(slug), !name.isEmpty,
+                              !(ids?.isEmpty ?? true),
+                              seen.insert(slug).inserted else {
+                            dropped += 1
+                            continue
+                        }
                         out.append(CategoryTag(["slug": type + ":" + slug,
                                                 "name": name, "group": type]))
                     }
                 }
             }
+            Diag.log("feed", "genreTags \(type) 收=\(seen.count) 丢=\(dropped) "
+                + "样例=\(out.filter { $0.group == type }.prefix(3).map(\.slug).joined(separator: ","))")
         }
+        Diag.log("feed", "genreTags 合计=\(out.count)")
         return out
     }
     /// 联想（官网 incent_resource/suggestion 单请求，安卓 suggestionItemsSingle）
