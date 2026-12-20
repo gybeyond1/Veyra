@@ -412,12 +412,25 @@ final class AppState: ObservableObject {
 
     func wallPage(kind: String, slug: String, page: Int) async throws -> (items: [Item], next: Int?) {
         if source == "hongguo" {
-            let q = kind == "genre"
-                ? "slug=\(slug.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? slug)"
-                : "type=\(kind == "short" ? "short" : kind == "comic" ? "comic" : "all")"
-            let d = try await request("/api/web/hongguo/category?\(q)&page=\(page)", auth: false)
-            let next = d.int("nextPage")
-            return (d.arr("items").map { Item($0) }, next > 0 ? next : nil)
+            // 本地优先：首页/榜单/题材本地出（官网分类/榜单/题材页解析），
+            // 关后端照常加载；本地拿不到再问后端。关本地优先则反序。
+            func local() async -> (items: [Item], next: Int?)? {
+                await HongguoLocal.catalog(kind: kind, slug: slug, page: page)
+            }
+            func backend() async throws -> (items: [Item], next: Int?) {
+                let q = kind == "genre"
+                    ? "slug=\(slug.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? slug)"
+                    : "type=\(kind == "short" ? "short" : kind == "comic" ? "comic" : "all")"
+                let d = try await request("/api/web/hongguo/category?\(q)&page=\(page)", auth: false)
+                let next = d.int("nextPage")
+                return (d.arr("items").map { Item($0) }, next > 0 ? next : nil)
+            }
+            if localFirst {
+                if let got = await local() { return got }
+                return try await backend()
+            }
+            do { return try await backend() }
+            catch { if let got = await local() { return got }; throw error }
         }
         let site = privateSite()
         if privateNetMode != 3 {
@@ -451,7 +464,12 @@ final class AppState: ObservableObject {
     }
 
     func tags() async -> [CategoryTag] {
-        guard let d = try? await request("/api/web/hongguo/tags", auth: false) else { return [] }
+        if localFirst {
+            let local = await HongguoLocal.genreTags()
+            if !local.isEmpty { return local }
+        }
+        guard let d = try? await request("/api/web/hongguo/tags", auth: false)
+        else { return await HongguoLocal.genreTags() }
         return d.arr("items").map(CategoryTag.init)
             .filter { !$0.slug.isEmpty && ($0.group == "short" || $0.group == "comic") }
     }
@@ -476,8 +494,12 @@ final class AppState: ObservableObject {
     func suggest(_ q: String) async -> [Item] {
         let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? q
         if source == "hongguo" {
+            if localFirst {
+                let local = await HongguoLocal.suggest(q)
+                if !local.isEmpty { return local }
+            }
             guard let d = try? await request("/api/suggest?q=\(enc)", auth: false, timeout: 8)
-            else { return [] }
+            else { return await HongguoLocal.suggest(q) }
             return d.arr("items").map { Item($0) }
         }
         // 私密源无轻量联想接口，用源搜索第一页作联想（与手机端同策略）
@@ -493,9 +515,19 @@ final class AppState: ObservableObject {
     func search(_ q: String) async throws -> [Item] {
         let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? q
         if source == "hongguo" {
-            let d = try await request("/api/web/hongguo/search?q=\(enc)",
-                                      auth: false, timeout: 60)
-            return SeriesSort.sorted(d.arr("items").map { Item($0) })
+            if localFirst, let local = await HongguoLocal.search(q) {
+                return SeriesSort.sorted(local)
+            }
+            do {
+                let d = try await request("/api/web/hongguo/search?q=\(enc)",
+                                          auth: false, timeout: 60)
+                return SeriesSort.sorted(d.arr("items").map { Item($0) })
+            } catch {
+                if let local = await HongguoLocal.search(q) {
+                    return SeriesSort.sorted(local)
+                }
+                throw error
+            }
         }
         if privateNetMode != 3 {
             let list = try await PrivateLocal.search(
@@ -640,8 +672,12 @@ final class AppState: ObservableObject {
         let enc = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
         var items: [Item] = []
         if source == "hongguo" {
-            if let d = try? await request("/api/web/hongguo/search?q=\(enc)", auth: false, timeout: 45) {
+            if localFirst, let local = await HongguoLocal.search(query) {
+                items = local
+            } else if let d = try? await request("/api/web/hongguo/search?q=\(enc)", auth: false, timeout: 45) {
                 items = d.arr("items").map { Item($0) }
+            } else if let local = await HongguoLocal.search(query) {
+                items = local
             }
         } else if privateNetMode != 3 {
             if let list = try? await PrivateLocal.search(
@@ -1084,10 +1120,20 @@ final class AppState: ObservableObject {
     }
     func homeSections() async throws -> (slides: [Item], recommend: [Item], newest: [Item]) {
         if source == "hongguo" {
-            let d = try await request("/api/web/hongguo/home", auth: false, timeout: 30)
-            return (d.arr("slides").map { Item($0) },
-                    d.arr("homepageRecommend").map { Item($0) },
-                    d.arr("homepageNewest").map { Item($0) })
+            // 首页本地优先：轮播四榜+推荐分类流+漫剧榜本地出，关后端照常；
+            // 本地全空才问后端（后端优先时反序）。
+            if localFirst, let local = await HongguoLocal.homeSections() {
+                return local
+            }
+            do {
+                let d = try await request("/api/web/hongguo/home", auth: false, timeout: 30)
+                return (d.arr("slides").map { Item($0) },
+                        d.arr("homepageRecommend").map { Item($0) },
+                        d.arr("homepageNewest").map { Item($0) })
+            } catch {
+                if let local = await HongguoLocal.homeSections() { return local }
+                throw error
+            }
         }
         let site = privateSite()
         if privateNetMode != 3 {

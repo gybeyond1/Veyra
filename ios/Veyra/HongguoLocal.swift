@@ -2630,4 +2630,334 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
         return decrypted
     }
 }
+
+// MARK: 本地目录链（首页/榜单/题材/搜索/联想，安卓 HongguoRepository 同源）
+// 此前 iOS 红果首页/搜索/联想全走后端，本地优先只做了详情+取流——关后端
+// 首页啥都加载不出来（Gy 2026-12-20 实测）。现按安卓同链本地出：
+// 官网分类页/榜单页/题材页 _ROUTER_DATA 解析 + 联想接口 + App 签名搜索。
+extension HongguoLocal {
+    private static let site = "https://hongguoduanju.com"
+    private static let webUA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+
+    private static func webText(_ url: String) async -> String? {
+        await httpText(url: url, method: "GET",
+                       headers: [("User-Agent", webUA),
+                                 ("Referer", site + "/"),
+                                 ("Accept-Language", "zh-CN,zh;q=0.9")],
+                       body: nil, timeout: 20)
+    }
+    /// _ROUTER_DATA JSON 提取（安卓 ContentRepository.extractRouter 同算法）
+    private static func routerData(_ html: String) -> JSONDict? {
+        guard let marker = html.range(of: "_ROUTER_DATA"),
+              let brace = html.range(of: "{", range: marker.upperBound..<html.endIndex)
+        else { return nil }
+        var depth = 0, quoted = false, escaped = false
+        var idx = brace.lowerBound
+        while idx < html.endIndex {
+            let c = html[idx]
+            if quoted {
+                if escaped { escaped = false }
+                else if c == "\\" { escaped = true }
+                else if c == "\"" { quoted = false }
+            } else if c == "\"" { quoted = true }
+            else if c == "{" || c == "[" { depth += 1 }
+            else if c == "}" || c == "]" {
+                depth -= 1
+                if depth == 0 {
+                    let json = String(html[brace.lowerBound...idx])
+                    guard let data = json.data(using: .utf8),
+                          let obj = try? JSONSerialization.jsonObject(with: data)
+                    else { return nil }
+                    return (obj as? JSONDict)?.dict("loaderData")
+                }
+            }
+            idx = html.index(after: idx)
+        }
+        return nil
+    }
+    private static func cleanCover(_ s: String) -> String {
+        var v = s.replacingOccurrences(of: "\\/", with: "/")
+            .replacingOccurrences(of: "&amp;", with: "&")
+        if v.hasPrefix("//") { v = "https:" + v }
+        return v
+    }
+    private static func cardItem(_ row: JSONDict, category: String) -> Item? {
+        let o = row["video_data"] as? JSONDict ?? row
+        let id = o.str("series_id")
+        let title = [o.str("series_name"), o.str("series_title"), row.str("name")]
+            .first { !$0.isEmpty } ?? ""
+        guard isNumericId(id), !title.isEmpty else { return nil }
+        var item = Item(id: id, title: title,
+                        cover: cleanCover(o.str("series_cover")))
+        item.description = o.str("series_intro")
+        let count = o.int("episode_cnt") > 0 ? o.int("episode_cnt")
+            : o.dict("series_episode_info").int("episode_cnt")
+        item.episodeCount = count
+        item.badge = o.str("episode_right_text").isEmpty
+            ? (count > 0 ? "全 \(count) 集" : "") : o.str("episode_right_text")
+        item.score = o.dbl("rating") > 0
+            ? String(format: "%.1f", o.dbl("rating")) : ""
+        item.type = category
+        item.tags = o.arr("tags").compactMap {
+            let n = $0.str("name"); return n.isEmpty ? nil : n
+        }
+        if item.tags.isEmpty { item.tags = o.strArr("tags") }
+        item.upcoming = count == 0 && o.int("accessible_episode_cnt") == 0
+            && item.badge.contains("待上线")
+        return item
+    }
+    private static func dedup(_ items: [Item]) -> [Item] {
+        var seen = Set<String>()
+        return items.filter { seen.insert($0.id).inserted }
+    }
+    /// 分类墙一页：short=官网分类推荐流，comic=漫剧榜，genre slug=题材页，
+    /// board slug=四榜（hot-drama/hot-real-drama/hot-comic-drama/hot-ai-drama）。
+    static func catalog(kind: String, slug: String, page: Int) async
+        -> (items: [Item], next: Int?)? {
+        if kind == "genre" {
+            let parts = slug.split(separator: ":", maxSplits: 1).map(String.init)
+            guard parts.count == 2 else { return nil }
+            let route = parts[0] == "comic" ? "comic-drama" : "real-drama"
+            return await genrePage(path: route + "/" + parts[1],
+                                   category: parts[0], page: page)
+        }
+        if kind == "board" {
+            return await rankPage(board: slug, page: page)
+        }
+        if kind == "comic" {
+            return await rankPage(board: "hot-comic-drama", page: page)
+        }
+        let url = site + "/category?tab=1&sort_type=1"
+            + (page > 1 ? "&page=\(page)" : "")
+        guard let html = await webText(url), let loader = routerData(html)
+        else { return nil }
+        let section = loader["category_page"] as? JSONDict
+            ?? loader["category_$"] as? JSONDict
+        guard let section else { return nil }
+        var rows = section.arr("recommendList")
+        if rows.isEmpty {
+            rows = section.dict("categoryData").arr("recommendList")
+        }
+        let items = dedup(rows.compactMap { cardItem($0, category: "short") })
+        guard !items.isEmpty else { return nil }
+        let total = section.dict("pagination").int("totalPages")
+        let next = page < min(total > 0 ? total : 100, 100) ? page + 1 : nil
+        return (items, next)
+    }
+    private static func genrePage(path: String, category: String, page: Int)
+        async -> (items: [Item], next: Int?)? {
+        let url = site + "/category/" + path + (page > 1 ? "?page=\(page)" : "")
+        guard let html = await webText(url), let loader = routerData(html)
+        else { return nil }
+        for value in loader.values {
+            guard let section = value as? JSONDict,
+                  section["recommendList"] != nil,
+                  section["selectorList"] != nil else { continue }
+            let items = dedup(section.arr("recommendList")
+                .compactMap { cardItem($0, category: category) })
+            guard !items.isEmpty else { return nil }
+            let total = section.dict("pagination").int("totalPages")
+            return (items, page < min(total > 0 ? total : page, 100)
+                    ? page + 1 : nil)
+        }
+        return nil
+    }
+    private static func rankPage(board: String, page: Int) async
+        -> (items: [Item], next: Int?)? {
+        let url = site + "/rank/" + board + (page > 1 ? "?page=\(page)" : "")
+        guard let html = await webText(url), let loader = routerData(html)
+        else { return nil }
+        for value in loader.values {
+            guard let section = value as? JSONDict else { continue }
+            let content = section.dict("content")
+            let rows = content.arr("rankList")
+            if rows.isEmpty { continue }
+            var items: [Item] = []
+            for row in rows {
+                let id = row.str("seriesId").isEmpty
+                    ? row.str("id") : row.str("seriesId")
+                guard isNumericId(id), !row.str("title").isEmpty else { continue }
+                var item = Item(id: id, title: row.str("title"),
+                                cover: cleanCover(row.str("cover")))
+                item.description = row.str("description")
+                item.badge = row.str("heatText").isEmpty
+                    ? row.str("primaryMetricText") : row.str("heatText")
+                item.type = board
+                item.tags = row.strArr("tags")
+                items.append(item)
+            }
+            items = dedup(items)
+            guard !items.isEmpty else { return nil }
+            let total = content.dict("pagination").int("totalPages")
+            // 榜单固定 5 页，之后接分类流由上层翻页续排（安卓同口径：
+            // 第 5 页仍报有下一页，page>5 时 catalog 走分类流）
+            if page > 5 {
+                return await catalog(kind: board.contains("comic")
+                                     || board.contains("ai") ? "genre" : "short",
+                                     slug: "comic:ai", page: page - 5)
+            }
+            return (items, page + 1)
+        }
+        return nil
+    }
+    /// 首页三段：轮播=四榜各取前 2 去重满 6（安卓 boardFeatured），
+    /// 推荐=短剧分类流，最新=漫剧榜。
+    static func homeSections() async
+        -> (slides: [Item], recommend: [Item], newest: [Item])? {
+        async let shorts = catalog(kind: "short", slug: "", page: 1)
+        async let comics = catalog(kind: "comic", slug: "", page: 1)
+        let boards = ["hot-drama", "hot-comic-drama",
+                      "hot-real-drama", "hot-ai-drama"]
+        var boardItems: [[Item]] = []
+        await withTaskGroup(of: (Int, [Item]).self) { group in
+            for (i, board) in boards.enumerated() {
+                group.addTask {
+                    (i, await rankPage(board: board, page: 1)?.items ?? [])
+                }
+            }
+            var collected: [Int: [Item]] = [:]
+            for await (i, items) in group { collected[i] = items }
+            boardItems = boards.indices.map { collected[$0] ?? [] }
+        }
+        let rec = await shorts?.items ?? []
+        let newest = await comics?.items ?? []
+        guard !rec.isEmpty || !newest.isEmpty else { return nil }
+        var slides: [Item] = []
+        var seen = Set<String>()
+        for items in boardItems {
+            var taken = 0
+            for item in items.prefix(6)
+            where taken < 2 && slides.count < 6 && seen.insert(item.id).inserted {
+                slides.append(item); taken += 1
+            }
+        }
+        for item in rec where slides.count < 6 && seen.insert(item.id).inserted {
+            slides.append(item)
+        }
+        return (slides, rec, newest)
+    }
+    /// 题材标签（安卓 HongguoGenres.tags：real-drama + comic-drama 两页 selector）
+    static func genreTags() async -> [CategoryTag] {
+        var out: [CategoryTag] = []
+        for (type, route) in [("short", "real-drama"), ("comic", "comic-drama")] {
+            guard let html = await webText(site + "/category/" + route),
+                  let loader = routerData(html) else { continue }
+            for value in loader.values {
+                guard let section = value as? JSONDict,
+                      section["selectorList"] != nil else { continue }
+                var seen = Set<String>()
+                for row in section.arr("selectorList") where row.int("row_id") == 1 {
+                    for entry in row.arr("items") {
+                        let slug = entry.str("selector_item_id")
+                        let name = entry.str("show_name")
+                        guard !slug.isEmpty, !name.isEmpty,
+                              seen.insert(slug).inserted else { continue }
+                        out.append(CategoryTag(["slug": type + ":" + slug,
+                                                "name": name, "group": type]))
+                    }
+                }
+            }
+        }
+        return out
+    }
+    /// 联想（官网 incent_resource/suggestion 单请求，安卓 suggestionItemsSingle）
+    static func suggest(_ q: String) async -> [Item] {
+        let enc = q.addingPercentEncoding(
+            withAllowedCharacters: .urlQueryAllowed) ?? q
+        guard let text = await webText(
+            site + "/incent_resource/suggestion?app_id=8662&query=" + enc),
+              let json = parseJSON(text) else { return [] }
+        var rows = json.arr("suggest_list")
+        if rows.isEmpty { rows = json.arr("suggestionList") }
+        var items: [Item] = []
+        for row in rows {
+            if let item = cardItem(row, category: "short") {
+                items.append(item)
+            } else if !row.str("name").isEmpty {
+                // 未上线项 video_data 为空只有剧名：以剧名作 id 占位，
+                // 点进去走搜索同名（与后端联想同形态）
+                items.append(Item(id: "", title: row.str("name"), cover: ""))
+            }
+        }
+        return dedup(items.filter { !$0.id.isEmpty })
+            + items.filter { $0.id.isEmpty }
+    }
+    /// App 签名搜索（安卓 ContentRepository.appSearch：search/tab/v，
+    /// 短剧+漫剧两 tab 合并；签名身份与详情同一套）
+    static func search(_ keyword: String) async -> [Item]? {
+        var all: [Item] = []
+        for tabType in [11, 19] {
+            if let items = await appSearch(keyword, tabType: tabType) {
+                all += items
+            }
+        }
+        let merged = dedup(all)
+        return merged.isEmpty ? nil : merged
+    }
+    private static func appSearch(_ keyword: String, tabType: Int) async
+        -> [Item]? {
+        let device = await identity()
+        var values = detailValues(device)
+        for (k, v) in [("query", keyword), ("count", "20"), ("offset", "0"),
+                       ("tab_type", String(tabType)),
+                       ("bookshelf_search_plan", "4"),
+                       ("use_correct", "true"), ("user_is_login", "0")] {
+            HongguoV5.setParam(&values, k, v)
+        }
+        let now = nowMs()
+        for host in hosts {
+            guard let signed = HongguoV5.sign(
+                base: host + "/reading/bookapi/search/tab/v",
+                values: values, body: nil, nowMs: now) else { continue }
+            var headers = signed.headers
+            headers.append(("User-Agent", detailUA))
+            headers.append(("Accept", "application/json"))
+            guard let text = await httpText(url: signed.url, method: "GET",
+                                            headers: headers, body: nil,
+                                            timeout: 20),
+                  let json = parseJSON(text),
+                  json.int("code") == 0 else { continue }
+            var tabs = json.arr("search_tabs")
+            if tabs.isEmpty { tabs = json.dict("data").arr("search_tabs") }
+            guard let tab = tabs.first(where: { $0.int("tab_type") == tabType })
+            else { continue }
+            var items: [Item] = []
+            for cell in tab.arr("data") {
+                var cells = [cell]
+                if let lynx = parseJSON(cell.str("lynx_data")) {
+                    cells += lynx.arr("cell_data")
+                }
+                for row in cells {
+                    guard let video = row.arr("video_data").first else { continue }
+                    let id = video.str("series_id").isEmpty
+                        ? (row.str("book_id").isEmpty
+                           ? row.str("search_result_id") : row.str("book_id"))
+                        : video.str("series_id")
+                    let title = row.dict("search_high_light")
+                        .dict("title").str("text").isEmpty
+                        ? (video.str("title").isEmpty
+                           ? row.str("cell_name") : video.str("title"))
+                        : row.dict("search_high_light").dict("title").str("text")
+                    guard isNumericId(id), !title.isEmpty else { continue }
+                    var item = Item(
+                        id: id, title: title,
+                        cover: cleanCover(video.str("cover").isEmpty
+                                          ? video.str("cover_url")
+                                          : video.str("cover")))
+                    item.description = video.str("video_desc")
+                    let count = video.int("episode_cnt")
+                    item.episodeCount = count
+                    item.badge = count > 0 ? "全 \(count) 集"
+                        : video.str("rec_text")
+                    item.tags = video.str("sub_title").isEmpty
+                        ? [] : [video.str("sub_title")]
+                    items.append(item)
+                }
+            }
+            return dedup(items)
+        }
+        return nil
+    }
+}
+
 #endif

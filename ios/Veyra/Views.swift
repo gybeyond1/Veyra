@@ -2648,8 +2648,13 @@ struct TheaterView: View {
         let epoch = app.sourceEpoch
         loadingRanks.insert(r)
         do {
-            let result = try await app.wallPage(kind: kind, slug: "",
-                                                page: page)
+            // 真分榜：热播/真人、漫剧/AI 各走自己的榜（本地榜单页）
+            let board = kind == "short"
+                ? (r == 0 ? "hot-drama" : "hot-real-drama")
+                : (r == 0 ? "hot-comic-drama" : "hot-ai-drama")
+            let result = app.source == "hongguo"
+                ? try await app.wallPage(kind: "board", slug: board, page: page)
+                : try await app.wallPage(kind: kind, slug: "", page: page)
             guard gen == generation, epoch == app.sourceEpoch else {
                 loadingRanks.remove(r); return
             }
