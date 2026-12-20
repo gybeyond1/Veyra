@@ -1337,6 +1337,10 @@ enum HongguoLocal {
     private static var cachedDevice: HGDevice? = nil
     private static var cachedAt: Double = 0
     private static var consecutiveEmpty = 0
+    // 题材标签内存缓存 10 分钟（安卓 HongguoRandomFeed TAGS_TTL 同口径）：
+    // 刷剧每次进都重拉两页官网是准备慢的一截，缓存后只剩池页请求。
+    private static var genreTagsCache: [CategoryTag] = []
+    private static var genreTagsAt: Double = 0
     private static var primaryEmptyAt: Double = 0
     private static var lastAllEmptyAt: Double = 0
     private static var identityInFlight: Task<HGDevice?, Never>? = nil
@@ -3875,8 +3879,10 @@ extension HongguoLocal {
                 return nil
             }
             let route = parts[0] == "comic" ? "comic-drama" : "real-drama"
-            return await genrePage(path: route + "/" + bare,
-                                   category: parts[0], page: page)
+            guard let got = await genrePage(path: route + "/" + bare,
+                                            category: parts[0], page: page)
+            else { return nil }
+            return (got.items, got.next)
         }
         if kind == "board" {
             return await rankPage(board: slug, page: page)
@@ -3901,8 +3907,27 @@ extension HongguoLocal {
         let next = page < min(total > 0 ? total : 100, 100) ? page + 1 : nil
         return (items, next)
     }
+    /// 刷剧随机池专用：题材一页 + 总页数（安卓 genres.listing 回
+    /// totalPages，随机跳页必须先知道边界，盲跳 2...50 越界 404 后
+    /// 再走后端兜底等 30 秒正是刷剧准备久的根因）。本地直连，
+    /// 不问后端；slug 形态与 catalog genre 同（type:bare）。
+    static func genrePoolPage(slug: String, page: Int)
+        async -> (items: [Item], totalPages: Int)? {
+        let parts = slug.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return nil }
+        var bare = parts[1]
+        while bare.hasPrefix("short:") || bare.hasPrefix("comic:") {
+            bare = String(bare.dropFirst(6))
+        }
+        guard isValidGenreSlug(bare) else { return nil }
+        let route = parts[0] == "comic" ? "comic-drama" : "real-drama"
+        guard let got = await genrePage(path: route + "/" + bare,
+                                        category: parts[0], page: page)
+        else { return nil }
+        return (got.items, got.totalPages)
+    }
     private static func genrePage(path: String, category: String, page: Int)
-        async -> (items: [Item], next: Int?)? {
+        async -> (items: [Item], next: Int?, totalPages: Int)? {
         let url = site + "/category/" + path + (page > 1 ? "?page=\(page)" : "")
         guard let html = await webText(url), let loader = routerData(html)
         else { return nil }
@@ -3915,7 +3940,7 @@ extension HongguoLocal {
             guard !items.isEmpty else { return nil }
             let total = section.dict("pagination").int("totalPages")
             return (items, page < min(total > 0 ? total : page, 100)
-                    ? page + 1 : nil)
+                    ? page + 1 : nil, max(1, total))
         }
         return nil
     }
@@ -4006,44 +4031,63 @@ extension HongguoLocal {
     /// slug 过正则、category_json_ids 非空才收，name 兜底
     /// selector_item_name，与 Go 逐项对齐）
     static func genreTags() async -> [CategoryTag] {
-        var out: [CategoryTag] = []
-        for (type, route) in [("short", "real-drama"), ("comic", "comic-drama")] {
-            guard let html = await webText(site + "/category/" + route),
-                  let loader = routerData(html) else {
-                Diag.log("feed", "genreTags \(type) 页面拿不到 route=\(route)")
-                continue
+        // 10 分钟内存缓存（安卓 TAGS_TTL）：刷剧/分类反复进不再重拉两页
+        let now = Date().timeIntervalSince1970
+        if !genreTagsCache.isEmpty, now - genreTagsAt < 600 {
+            return genreTagsCache
+        }
+        // 短剧/漫剧两页并行拉（旧版串行，慢网时准备时间翻倍）
+        var byType: [String: [CategoryTag]] = [:]
+        await withTaskGroup(of: (String, [CategoryTag]).self) { group in
+            for (type, route) in [("short", "real-drama"),
+                                  ("comic", "comic-drama")] {
+                group.addTask { (type, await genreTagsPage(type: type, route: route)) }
             }
-            var seen = Set<String>()
-            var dropped = 0
-            for value in loader.values {
-                guard let section = value as? JSONDict,
-                      section["selectorList"] != nil else { continue }
-                for row in section.arr("selectorList") where row.int("row_id") == 1 {
-                    for entry in row.arr("items") {
-                        var slug = entry.str("selector_item_id")
-                        if slug.hasPrefix("short:") || slug.hasPrefix("comic:") {
-                            slug = String(slug.dropFirst(6))
-                        }
-                        var name = entry.str("show_name")
-                        if name.isEmpty { name = entry.str("selector_item_name") }
-                        // category_json_ids 是数字/字符串数组，不能用
-                        // arr()（只留字典元素会恒空），查原始数组非空
-                        let ids = entry["category_json_ids"] as? [Any]
-                        guard isValidGenreSlug(slug), !name.isEmpty,
-                              !(ids?.isEmpty ?? true),
-                              seen.insert(slug).inserted else {
-                            dropped += 1
-                            continue
-                        }
-                        out.append(CategoryTag(["slug": type + ":" + slug,
-                                                "name": name, "group": type]))
+            for await (type, tags) in group { byType[type] = tags }
+        }
+        let out = (byType["short"] ?? []) + (byType["comic"] ?? [])
+        Diag.log("feed", "genreTags 合计=\(out.count)")
+        if !out.isEmpty {
+            genreTagsCache = out
+            genreTagsAt = now
+        }
+        return out
+    }
+    private static func genreTagsPage(type: String, route: String)
+        async -> [CategoryTag] {
+        guard let html = await webText(site + "/category/" + route),
+              let loader = routerData(html) else {
+            Diag.log("feed", "genreTags \(type) 页面拿不到 route=\(route)")
+            return []
+        }
+        var out: [CategoryTag] = []
+        var seen = Set<String>()
+        var dropped = 0
+        for value in loader.values {
+            guard let section = value as? JSONDict,
+                  section["selectorList"] != nil else { continue }
+            for row in section.arr("selectorList") where row.int("row_id") == 1 {
+                for entry in row.arr("items") {
+                    var slug = entry.str("selector_item_id")
+                    if slug.hasPrefix("short:") || slug.hasPrefix("comic:") {
+                        slug = String(slug.dropFirst(6))
                     }
+                    var name = entry.str("show_name")
+                    if name.isEmpty { name = entry.str("selector_item_name") }
+                    let ids = entry["category_json_ids"] as? [Any]
+                    guard isValidGenreSlug(slug), !name.isEmpty,
+                          !(ids?.isEmpty ?? true),
+                          seen.insert(slug).inserted else {
+                        dropped += 1
+                        continue
+                    }
+                    out.append(CategoryTag(["slug": type + ":" + slug,
+                                            "name": name, "group": type]))
                 }
             }
-            Diag.log("feed", "genreTags \(type) 收=\(seen.count) 丢=\(dropped) "
-                + "样例=\(out.filter { $0.group == type }.prefix(3).map(\.slug).joined(separator: ","))")
         }
-        Diag.log("feed", "genreTags 合计=\(out.count)")
+        Diag.log("feed", "genreTags \(type) 收=\(seen.count) 丢=\(dropped) "
+            + "样例=\(out.prefix(3).map(\.slug).joined(separator: ","))")
         return out
     }
     /// 联想（官网 incent_resource/suggestion 单请求，安卓 suggestionItemsSingle）

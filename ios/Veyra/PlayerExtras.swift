@@ -23,9 +23,9 @@ import UIKit
 //              download 两类指令），停止只能清本机状态，见 CastPanelView 注释。
 //   刷剧  后端没有 random/binge 路由。安卓 binge-random 是原生桥：从官网分类
 //              题材里随机抽题材（短剧/漫剧各 3 个）再随机跳页取样
-//              （HongguoRandomFeed）。iOS 用现有 app.tags() + app.wallPage(genre:)
-//              复刻同一抽样；后端分类接口只回 nextPage 不回 totalPages，随机页
-//              取 2...50 并容错空页。私密源安卓返回空池退回首页内容，这里退回
+//              （HongguoRandomFeed）。iOS 本地直连题材页复刻同一抽样：
+//              第 1 页并行学 totalPages 先播，随机页界内跳后台补池，
+//              每页 8 秒封顶。私密源安卓返回空池退回首页内容，这里退回
 //              私密首页第一页洗牌。
 //   私密过渡 GET <backend>/intro.mp4（免登录，Range 可播），规则同 intro.js：
 //              全屏黑底、contain、吞全部输入、播完/出错/9 秒超时淡出回调。
@@ -1489,9 +1489,14 @@ struct BingeView: View {
         await loadShow()
     }
 
-    /// 随机池：短剧/漫剧题材各抽 3 个，先取第 1 页再随机跳 2 页
-    /// （安卓 HongguoRandomFeed 6 题材 x 3 页）。后端不回 totalPages，
-    /// 随机页取 2...50，空页/失败直接丢弃；去重洗牌后截 300。
+    /// 随机池（安卓 HongguoRandomFeed 同口径，秒开版）：
+    /// 短剧/漫剧题材各抽 3 个，第一轮 6 题材第 1 页并行拉、每页
+    /// 8 秒封顶（安卓 future.get(8s)），拿到就先播——旧版等全部
+    /// 18 页才出画面，且随机页盲跳 2...50 越界 404 后每页再走
+    /// 后端兜底等 30 秒、每题材串行 3 页，后端不通时准备几十秒
+    /// 起步。随机跳页改后台补：按第 1 页学到的 totalPages 在界内
+    /// 随机跳 2 页/题材并行补进池尾，不挡首帧。池页本地直连
+    /// （genrePoolPage），不问后端；本地全挂才兜底 all 第一页。
     private func fetchRandomPool() async -> [Item] {
         if app.source != "hongguo" {
             // 私密源无随机池（安卓返回空退回首页），这里退回私密首页洗牌
@@ -1500,56 +1505,108 @@ struct BingeView: View {
             }
             return []
         }
-        let tags = await app.tags()
+        let t0 = Date()
+        let tags = await capped(8) { await self.app.tags() } ?? []
         let shorts = tags.filter { $0.group == "short" }.shuffled().prefix(3)
         let comics = tags.filter { $0.group == "comic" }.shuffled().prefix(3)
         let picked = Array(shorts) + Array(comics)
         Diag.log("feed", "随机池 tags=\(tags.count) 抽中="
             + picked.map(\.slug).joined(separator: ","))
         if picked.isEmpty {
-            Diag.log("feed", "随机池无题材标签，兜底 all 第一页")
-            if let page = try? await app.wallPage(kind: "all", slug: "", page: 1) {
-                let items = dedupe(page.items).shuffled()
-                Diag.log("feed", "随机池兜底 all 第一页 条数=\(items.count)")
-                return items
-            }
-            Diag.log("feed", "随机池兜底 all 第一页也失败")
-            return []
+            return await fallbackPool()
         }
-        var merged: [Item] = []
-        await withTaskGroup(of: [Item].self) { group in
+        // 第一轮：第 1 页并行 + 学总页数
+        var firstItems: [Item] = []
+        var totals: [(slug: String, total: Int)] = []
+        await withTaskGroup(of: (String, [Item], Int).self) { group in
             for tag in picked {
                 group.addTask { @MainActor in
-                    var items: [Item] = []
-                    if let first = try? await app.wallPage(kind: "genre", slug: tag.slug, page: 1) {
-                        items.append(contentsOf: first.items)
-                    }
-                    for _ in 0..<2 {
-                        let page = Int.random(in: 2...50)
-                        if let result = try? await app.wallPage(kind: "genre", slug: tag.slug, page: page) {
-                            items.append(contentsOf: result.items)
-                        }
-                    }
-                    return items
+                    let got = await self.capped(8) {
+                        await HongguoLocal.genrePoolPage(slug: tag.slug, page: 1)
+                    } ?? nil
+                    return (tag.slug, got?.items ?? [], got?.totalPages ?? 1)
                 }
             }
-            for await items in group {
-                merged.append(contentsOf: items)
+            for await (slug, items, total) in group {
+                firstItems.append(contentsOf: items)
+                totals.append((slug, total))
             }
         }
-        let pool = Array(dedupe(merged).shuffled().prefix(300))
-        Diag.log("feed", "随机池题材合并 原始=\(merged.count) 去重后=\(pool.count)")
-        if !pool.isEmpty { return pool }
-        // 池空兜底 all 第一页：题材链全挂（slug 失效/上游改版）时
-        // 刷剧页也永不空白，先有剧播，题材链靠 Diag 追根因
-        Diag.log("feed", "随机池为空，兜底 all 第一页")
-        if let page = try? await app.wallPage(kind: "all", slug: "", page: 1) {
-            let items = dedupe(page.items).shuffled()
-            Diag.log("feed", "随机池兜底 all 第一页 条数=\(items.count)")
-            return items
+        let pool = dedupe(firstItems).shuffled()
+        Diag.log("feed", "随机池首轮 条数=\(pool.count) 耗时="
+            + "\(Int(Date().timeIntervalSince(t0) * 1000))ms")
+        if pool.isEmpty {
+            return await fallbackPool()
+        }
+        appendRandomPages(totals)
+        return pool
+    }
+
+    /// 后台随机跳页补池：每题材在 totalPages 界内随机 2 页并行，
+    /// 每页 8 秒封顶，补进池尾去重；不挡首帧（安卓第二轮同抽样，
+    /// 只是不等它播）。池尾补拉 maybeRefill 仍在。
+    private func appendRandomPages(_ totals: [(slug: String, total: Int)]) {
+        Task { @MainActor in
+            var extra: [Item] = []
+            await withTaskGroup(of: [Item].self) { group in
+                for (slug, total) in totals where total > 1 {
+                    for _ in 0..<2 {
+                        let page = Int.random(in: 2...total)
+                        group.addTask { @MainActor in
+                            let got = await self.capped(8) {
+                                await HongguoLocal.genrePoolPage(
+                                    slug: slug, page: page)
+                            } ?? nil
+                            return got?.items ?? []
+                        }
+                    }
+                }
+                for await items in group { extra.append(contentsOf: items) }
+            }
+            let known = Set(pool.map(\.id))
+            let fresh = dedupe(extra).filter { !known.contains($0.id) }
+                .shuffled()
+            if !fresh.isEmpty {
+                pool.append(contentsOf: fresh)
+                Diag.log("feed", "随机池后台补页 +\(fresh.count) 池=\(pool.count)")
+            }
+        }
+    }
+
+    /// 池空兜底 all 第一页：题材链全挂时刷剧也不空白。
+    /// 本地直连先行 8 秒封顶，本地拿不到才问后端（同样封顶），
+    /// 不再无上限等后端 30 秒。
+    private func fallbackPool() async -> [Item] {
+        Diag.log("feed", "随机池兜底 all 第一页")
+        if let got = await capped(8, {
+            await HongguoLocal.catalog(kind: "all", slug: "", page: 1)
+        }) ?? nil {
+            let items = dedupe(got.items).shuffled()
+            if !items.isEmpty { return items }
+        }
+        if let items = await capped(8, {
+            (try? await self.app.wallPage(kind: "all", slug: "", page: 1))?.items
+        }) ?? nil {
+            return dedupe(items).shuffled()
         }
         Diag.log("feed", "随机池兜底 all 第一页也失败")
         return []
+    }
+
+    /// 单请求封顶（安卓 future.get(8s)）：超时丢弃这一页，
+    /// 不让一页慢请求拖住整池准备。
+    private func capped<T>(_ seconds: Double,
+                           _ op: @escaping () async -> T?) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask { await op() }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
     }
 
     private func maybeRefill() {
