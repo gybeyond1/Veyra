@@ -200,7 +200,13 @@ final class EdgePopHandler: NSObject {
                         allow: Bool, source: String) {
         guard let nav else { return }
         let depth = nav.viewControllers.count
-        let enabled = allow && depth > 1
+        // 305：系统双 pop 恒关，只留自带双侧边缘+中央 goBack
+        // 单一机制。iOS 26 content pop 在内容区任意右滑都会
+        // began 并取消点按，与 window pan/返回钮抢同一触摸，
+        // 取消后让行门又吞自带侧滑——详情返回时灵时不灵的
+        // 主竞态。allow 参数保留兼容调用方，不再启用系统手势。
+        _ = allow
+        let enabled = false
         let edge = nav.interactivePopGestureRecognizer
         edge?.isEnabled = enabled
         edge?.delegate = InteractivePopDelegate.shared
@@ -231,11 +237,6 @@ final class EdgePopHandler: NSObject {
     /// 自带侧滑全被让行门吞掉，体感时灵时不灵；同触摸双退
     /// 还有 0.4s 防双退+转场检查兜底）。
     func claimBack(source: String) -> Bool {
-        if systemPopInFlight, let began = systemPopBeganAt,
-           Date().timeIntervalSince(began) < 0.7 {
-            note("逐层退去重 来源=\(source) failed 原因=系统pop进行中")
-            return false
-        }
         // 303：防双退 0.4s→0.18s。0.4s 会吞连退第二下（关面板
         // 后立刻再滑退页、详情连退两层），转场中排队见 goBack。
         guard Date().timeIntervalSince(lastClaimAt) > 0.18 else {
@@ -706,6 +707,7 @@ final class GestureArbiter: NSObject, UIGestureRecognizerDelegate {
         case pager(PagerRoute)
     }
     private var route: Route? = nil
+    private var routeAt: Date = .distantPast
 
     func ensureInstalled(in window: UIWindow?) {
         guard let window else { return }
@@ -773,7 +775,14 @@ final class GestureArbiter: NSObject, UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ g: UIGestureRecognizer,
                            shouldReceive touch: UITouch) -> Bool {
-        // 已有触摸在跟踪：第二指不抢归属，判定不中途翻转
+        // 已有触摸在跟踪：第二指不抢归属，判定不中途翻转。
+        // 305：路由过期自愈——上一触摸被系统取消/转场吞掉时
+        // reset 可能不回调，route 悬空会让之后所有边缘触摸
+        // 被拒（时灵时不灵且无日志）。超 2 秒视为僵尸清掉。
+        if route != nil, Date().timeIntervalSince(routeAt) > 2 {
+            Diag.log("nav", "手势路由过期自愈 清僵尸路由")
+            route = nil
+        }
         guard route == nil else { return false }
         guard let window = g.view as? UIWindow ?? g.view?.window,
               let pan = g as? AxisLockPanRecognizer else { return false }
@@ -781,6 +790,7 @@ final class GestureArbiter: NSObject, UIGestureRecognizerDelegate {
         if EdgePopHandler.shared.decideEdge(touch: touch,
                                             window: window) {
             route = .edgeBack
+            routeAt = Date()
             // 301：边缘路由不取消原触摸。返回钮就在边缘区内
             // （x 8–64），pan 一 begin 就 cancelsTouches 把
             // 点按取消，手指稍有漂移、位移又没达侧滑阈值时
@@ -799,6 +809,7 @@ final class GestureArbiter: NSObject, UIGestureRecognizerDelegate {
            let pagerRoute = engine.decideRoute(
                at: touch.location(in: window), touchView: touch.view) {
             route = .pager(pagerRoute)
+            routeAt = Date()
             pan.cancelsTouchesInView = true
             pan.beginDx = 8; pan.beginRatio = 1.1
             pan.failDy = 12; pan.failRatio = 1.0

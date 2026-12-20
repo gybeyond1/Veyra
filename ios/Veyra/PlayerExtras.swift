@@ -211,6 +211,10 @@ final class DanmakuController: ObservableObject {
     private var items: [DanmakuItem] = []
     private var seenIds: Set<String> = []
     private var cursorMS: Double = 0
+    /// 已拉覆盖起点：切集 reset 时 player 还是旧集位置、按旧位置
+    /// 对齐段起拉，新集从 0 播时覆盖起点之前是空洞，只看游标
+    /// 会误判已覆盖、整集不补拉（305 根因）。
+    private var coverageStartMS: Double = .infinity
     private var busy = false
     private var exhausted = false
     private var failCount = 0
@@ -293,6 +297,7 @@ final class DanmakuController: ObservableObject {
         seenIds = []
         laidOut = []
         cursorMS = 0
+        coverageStartMS = .infinity
         busy = false
         exhausted = false
         failCount = 0
@@ -316,6 +321,7 @@ final class DanmakuController: ObservableObject {
         let startMS = posMS.isFinite
             ? (posMS / 30_000).rounded(.down) * 30_000 : 0
         cursorMS = startMS
+        coverageStartMS = startMS
         fetch(startMS: startMS, durationMS: startMS + 180_000)
     }
 
@@ -333,6 +339,20 @@ final class DanmakuController: ObservableObject {
 
     private func maybeFetch(positionSec: Double, durationSec: Double) {
         guard let settings, settings.enabled, !busy else { return }
+        let positionMS = positionSec * 1000
+        // 305 覆盖空洞自愈：位置在已拉覆盖起点之前（切集按旧集
+        // 位置起拉/回拖到覆盖段之前），游标再靠前也不算覆盖。
+        // 排在判死之前：空洞批已置 loadedAny，判死复活门会挡死。
+        if positionMS + 12_000 < cursorMS,
+           positionMS < coverageStartMS - 12_000 {
+            exhausted = false
+            failCount = 0
+            lastFailAt = nil
+            cursorMS = (positionMS / 30_000).rounded(.down) * 30_000
+            coverageStartMS = min(coverageStartMS, cursorMS)
+            Diag.log("danmaku", "覆盖空洞回拉 pos=\(Int(positionMS)) "
+                + "覆盖起点=\(Int(coverageStartMS))")
+        }
         if exhausted {
             // 303：从未加载到过弹幕却已判死（首拉撞取流身份轮换
             // 连败/空段误判）时，播放进入新 30 秒段就复活重拉，
@@ -349,7 +369,6 @@ final class DanmakuController: ObservableObject {
             exhausted = true
             return
         }
-        let positionMS = positionSec * 1000
         var durationMS = durationSec * 1000
         if durationMS > 0 && cursorMS >= durationMS - 1_500 {
             exhausted = true
@@ -423,6 +442,7 @@ final class DanmakuController: ObservableObject {
                 next = startMS + 30_000
             }
             cursorMS = next
+            coverageStartMS = min(coverageStartMS, startMS)
             if !batch.isEmpty { loadedAny = true }
             Diag.log("danmaku", "拉取完成 start=\(Int(startMS)) "
                 + "批=\(batch.count) 游标=\(Int(cursorMS)) "
@@ -619,14 +639,21 @@ struct DanmakuOverlayView: View {
                 // 四向细描边（安卓 stroke 约字号 7.5%、保底 1.2，描边不跟填充一起淡）
                 let cx = x + item.textWidth / 2
                 let o = Double(max(1.2, fontSize * 0.075))
+                // 305：Canvas 上色走 ResolvedText.shading，不靠
+                // Text.foregroundColor（被忽略时回落 .primary，
+                // 浅色外观黑字压视频等于不可见）；锚点显式 center
+                var stroke = context.resolve(text)
+                stroke.shading = .color(.black.opacity(max(alpha, 0.92)))
                 for (dx, dy) in [(-o, 0.0), (o, 0.0), (0.0, -o), (0.0, o)] {
-                    context.draw(
-                        text.foregroundColor(Color.black.opacity(max(alpha, 0.92))),
-                        at: CGPoint(x: cx + CGFloat(dx), y: y + CGFloat(dy)))
+                    context.draw(stroke,
+                                 at: CGPoint(x: cx + CGFloat(dx),
+                                             y: y + CGFloat(dy)),
+                                 anchor: .center)
                 }
-                context.draw(
-                    text.foregroundColor(Color.white.opacity(alpha)),
-                    at: CGPoint(x: cx, y: y))
+                var fill = context.resolve(text)
+                fill.shading = .color(.white.opacity(alpha))
+                context.draw(fill, at: CGPoint(x: cx, y: y),
+                             anchor: .center)
             }
         }
         .frame(width: size.width, height: size.height)
@@ -1321,6 +1348,17 @@ struct BingeView: View {
             if isCurrent {
                 PlayerLayerView(player: playerBox.player, gravity: gravity)
                     .ignoresSafeArea()
+                // 305：刷剧此前根本没挂弹幕层。detail 须确属当前剧
+                // 才挂，防切剧间隙拿上一部 vid 拉错；开关共用单例
+                if app.source == "hongguo",
+                   let ep = detail?.episodes.first,
+                   detail?.item.id == item.id {
+                    DanmakuOverlayView(item: item, episode: ep,
+                                       player: playerBox.player,
+                                       settings: .shared)
+                        .ignoresSafeArea()
+                        .allowsHitTesting(false)
+                }
                 infoCard(item: item)
             }
             // 邻页只有海报（安卓 neighbor），信息卡滑定后才随当前页出现

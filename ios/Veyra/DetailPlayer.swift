@@ -1034,10 +1034,15 @@ final class PlayerController: ObservableObject {
             if self.hasStartedPlayback {
                 self.position = self.positionSec
             }
-            if self.durationSec > 0 {
+            // 305：同值不发布。@Published 同值赋值也发通知，
+            // 0.5s 节拍让 PlayerView/installer 高频重算，
+            // pop 转场中重算撑大返回竞态窗口。
+            if self.durationSec > 0,
+               abs(self.duration - self.durationSec) > 0.01 {
                 self.duration = self.durationSec
             }
-            self.playing = self.player.timeControlStatus == .playing
+            let nowPlaying = self.player.timeControlStatus == .playing
+            if self.playing != nowPlaying { self.playing = nowPlaying }
             if Date().timeIntervalSince(lastSave) > 8, self.positionSec > 0 {
                 lastSave = Date()
                 self.onTick?(self.positionSec, self.durationSec)
