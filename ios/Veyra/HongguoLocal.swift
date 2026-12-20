@@ -1,11 +1,13 @@
 import Foundation
+import Compression
 #if canImport(AVFoundation)
 import AVFoundation
 #endif
 
 // 红果本地优先（iOS）：v5 签名 + 匿名设备注册 + 详情/取流直连 + CENC 边下边解。
 // 协议与安卓 HongguoDirect/HongguoAppApi/HongguoV5、桌面 desktop/server/hongguo-{v5,local,app}.js 同源：
-//   1) log.snssdk.com 注册匿名设备，身份落盘复用 7 天，签名两轮全空丢身份重注册；
+//   1) log5-applog-lf ttEncrypt 注册匿名设备（照抄安卓 HongguoDirect.register，含激活步），
+//      身份落盘复用 7 天，克制重试：同身份重试一次、连续三轮全空才丢身份、6 秒冷却；
 //   2) 详情 video_detail/album_detail 走 v5 全套签名（sign）三域名 + 模拟器布局（signPlayback）两轮，
 //      再不行回退旧无签名读接口（与安卓 HongguoAppApi.post 同序）；
 //   3) 取流 multi_video_model 主接口（gzip 正文 + signPlayback）→ video_tab GET → b 域主接口，
@@ -30,6 +32,20 @@ func hgHex(_ s: String) -> HGBytes {
     return out
 }
 func hgHexText(_ d: HGBytes) -> String { d.map { String(format: "%02x", $0) }.joined() }
+/// 严格 hex（安卓 Bytes.hex 同口径）：任一对非 hex 返回 nil。
+/// hgHex 静默填 0 会把错 key 当成功，样本解成垃圾、AVPlayer failed 且无回退。
+func hgHexStrict(_ s: String) -> HGBytes? {
+    guard s.count % 2 == 0 else { return nil }
+    var out: HGBytes = []
+    var idx = s.startIndex
+    while idx < s.endIndex {
+        let next = s.index(idx, offsetBy: 2)
+        guard let byte = UInt8(s[idx..<next], radix: 16) else { return nil }
+        out.append(byte)
+        idx = next
+    }
+    return out
+}
 /// 宽松 base64（安卓 Bytes.decode64 / Node Buffer 同口径）：url-safe 字母表
 /// 归一、跳过空白与非法字符、缺 padding 自动补。Swift Data(base64Encoded:)
 /// 是严格模式，spade_a/key_seed 带 -_ 或缺 padding 时整串返回 nil，
@@ -309,12 +325,24 @@ enum HGAES {
         addRoundKey(&s, rks[0])
         return s
     }
+    // 轮密钥缓存：subsample 小段密集时每段 expandKey 开销放大（安卓走原生 AES）。
+    private static var rkCacheKey: HGBytes = []
+    private static var rkCache: [HGBytes] = []
+    private static let rkLock = NSLock()
+    private static func roundKeys(_ key: HGBytes) -> [HGBytes] {
+        rkLock.lock(); defer { rkLock.unlock() }
+        if rkCacheKey == key, !rkCache.isEmpty { return rkCache }
+        let rks = expandKey(key)
+        rkCacheKey = key
+        rkCache = rks
+        return rks
+    }
     /// AES-CTR（大端计数器，与 CENC 一致）：加解密同操作。
     static func ctr(key: HGBytes, iv: HGBytes, data: HGBytes) -> HGBytes {
         var out = HGBytes(repeating: 0, count: data.count)
         var counter = iv
         var at = 0
-        let rks = expandKey(key)
+        let rks = roundKeys(key)
         while at < data.count {
             let stream = encryptBlock(rks: rks, counter)
             let take = min(16, data.count - at)
@@ -326,6 +354,21 @@ enum HGAES {
                 if counter[i] != 0 { break }
                 i -= 1
             }
+        }
+        return out
+    }
+    /// AES-CBC 加密（ttEncrypt 注册报文，data 须已 PKCS#7 补齐到 16 倍数）。
+    static func cbcEncrypt(key: HGBytes, iv: HGBytes, data: HGBytes) -> HGBytes {
+        var out: HGBytes = []
+        var prev = iv
+        var at = 0
+        while at + 16 <= data.count {
+            var block = Array(data[at..<(at + 16)])
+            for i in 0..<16 { block[i] ^= prev[i] }
+            let enc = encryptBlock(key: key, block)
+            out.append(contentsOf: enc)
+            prev = enc
+            at += 16
         }
         return out
     }
@@ -1260,7 +1303,8 @@ enum HongguoLocal {
     private static let playbackUA = "com.phoenix.read/74532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
     private static let tabUA = "com.phoenix.read/73932 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
     private static let detailUA = "com.phoenix.read/71532 (Linux; U; Android 9; SM-N9860; Build/PQ3A.190705.10241111;tt-ok/3.12.13.20)"
-    private static let registerUA = "com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3; Cronet/TTNetVersion:04657795 2026-01-23 QuicVersion:c67e9834 2025-09-08)"
+    /// 注册 UA 照抄安卓 REGISTER_UA：72232 且无 Cronet 尾巴。
+    private static let registerUA = "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)"
     private static let versionName = "7.4.5.32"
     private static let modelLevel = 4
     private static let playerLevel = 1
@@ -1273,6 +1317,9 @@ enum HongguoLocal {
     private static var cachedAt: Double = 0
     private static var consecutiveEmpty = 0
     private static var primaryEmptyAt: Double = 0
+    private static var lastAllEmptyAt: Double = 0
+    private static var identityInFlight: Task<HGDevice?, Never>? = nil
+    private static var identityFlightSeq = 0
     private static let lock = NSLock()
 
     private static func nowMs() -> Int64 {
@@ -1290,12 +1337,13 @@ enum HongguoLocal {
         let iid = d.string(forKey: "hongguoIid") ?? ""
         let cdid = d.string(forKey: "hongguoCdid") ?? ""
         let savedAt = d.double(forKey: "hongguoIdentitySavedAt")
-        guard isNumericId(deviceId), isNumericId(iid),
+        // 旧版明文注册的 cdid 是 32 位大写 hex，与安卓 UUID 形态不一致，
+        // 身份画像对不上正是风控判的点：作废旧身份，按 ttEncrypt 重注册一次。
+        guard isNumericId(deviceId), isNumericId(iid), cdid.contains("-"),
               Date().timeIntervalSince1970 * 1000 - savedAt < identityTTLms
         else { return nil }
         cachedAt = savedAt
-        return HGDevice(deviceId: deviceId, iid: iid,
-                        cdid: cdid.isEmpty ? randomHexUpper(32) : cdid)
+        return HGDevice(deviceId: deviceId, iid: iid, cdid: cdid)
     }
     private static func persist(_ device: HGDevice) {
         cachedDevice = device
@@ -1317,20 +1365,12 @@ enum HongguoLocal {
             d.removeObject(forKey: key)
         }
     }
-    private static func randomHexUpper(_ count: Int) -> String {
-        (0..<count).map { _ in String(format: "%X", hgRandom32() & 15) }
-            .joined()
-    }
-    private static func randomDeviceId() -> String {
-        // 1e18 + rand%8e18（桌面 randomDeviceId 同款），注册失败时的兜底身份
-        let v = UInt64(1_000_000_000_000_000_000)
-            + UInt64(hgRandom32() & 0x7fffffff) % 8_000_000_000_000_000_000
-        return String(v)
-    }
 
-    /// 现用身份：缓存/落盘未过期直接用，否则注册一台并落盘；注册失败退回随机
-    /// 身份（分集读接口仍可能过，播放失败再回退后端，与桌面 ensureIdentity 同口径）。
-    static func identity() async -> HGDevice {
+    /// 现用身份：缓存/落盘未过期直接用，否则注册一台并落盘。
+    /// 单飞：并发冷启动只注册一台（安卓 identity() synchronized 同口径），
+    /// 各注册一台立刻取址正是安卓注释警告的判死形态。
+    /// 注册失败返回 nil 明确报错，绝不造随机身份（随机身份播放接口 200+0B）。
+    static func identity() async -> HGDevice? {
         lock.lock()
         if let cached = cachedDevice,
            Date().timeIntervalSince1970 * 1000 - cachedAt < identityTTLms {
@@ -1342,70 +1382,59 @@ enum HongguoLocal {
             lock.unlock()
             return loaded
         }
-        lock.unlock()
-        if let registered = await registerDevice() {
+        if let inFlight = identityInFlight {
+            lock.unlock()
+            return await inFlight.value
+        }
+        let task = Task<HGDevice?, Never> {
+            guard let registered = await registerDevice() else { return nil }
             lock.lock(); persist(registered); lock.unlock()
             return registered
         }
-        // 注册失败的随机身份绝不缓存：随机身份分集能过、播放接口 200+0B，
-        // 缓存 7 天等于整个进程本地播放全灭且永不重试注册。
-        return HGDevice(deviceId: randomDeviceId(),
-                        iid: randomDeviceId(),
-                        cdid: randomHexUpper(32))
+        identityFlightSeq += 1
+        let seq = identityFlightSeq
+        identityInFlight = task
+        lock.unlock()
+        let result = await task.value
+        lock.lock()
+        if identityFlightSeq == seq { identityInFlight = nil }
+        lock.unlock()
+        return result
     }
 
-    /// 注册匿名设备（log.snssdk.com device_register，明文 JSON 版与桌面
-    /// hongguo-app.registerDevice 逐项一致，2026-12-18 实测注册身份可出 1080p）。
+    /// 注册匿名设备：照抄安卓 HongguoDirect.register —— log5-applog-lf
+    /// 端点 + ttEncrypt 加密报文 + 73932 header 全字段 + UUID cdid +
+    /// 注册后 app_alert_check 激活。旧版抄的是桌面明文 JSON 注册
+    /// （log.snssdk/73532/32 位 hex cdid/无激活），身份画像与播放
+    /// query（74532）对不上，正是风控判的点、关后端播不了的第一嫌疑。
     private static func registerDevice() async -> HGDevice? {
-        let openudid = (0..<16).map { _ in
-            String(format: "%x", hgRandom32() & 15)
-        }.joined()
-        let cdid = randomHexUpper(32)
         let now = nowMs()
-        let header: [String: Any] = [
-            "display_name": "红果免费短剧", "aid": 8662,
-            "app_version": "7.3.5.32", "version_code": 73532,
-            "manifest_version_code": 73532, "update_version_code": 73532,
-            "channel": "update_64", "package": "com.phoenix.read",
-            "app_language": "zh", "os": "Android", "os_version": "16",
-            "os_api": 36, "device_model": "25053RT47C",
-            "device_brand": "Redmi", "device_manufacturer": "Xiaomi",
-            "cpu_abi": "arm64-v8a", "density_dpi": 520,
-            "display_density": "xxhdpi", "resolution": "2772x1280",
-            "language": "zh", "timezone": 8, "access": "wifi",
-            "openudid": openudid, "clientudid": randomHexUpper(32),
-            "cdid": cdid, "region": "CN", "tz_name": "Asia/Shanghai",
-            "tz_offset": 28800, "sim_region": "cn",
-            "device_platform": "android", "not_request_sender": 0,
-            "is_system_app": 0, "sdk_flavor": "china", "rom": "OS2.0",
-            "rom_version": "BP2A.250605.031.A3"]
-        let payload: [String: Any] = ["magic_tag": "ss_app_log",
-                                      "header": header, "_gen_time": now]
-        guard let body = try? JSONSerialization.data(withJSONObject: payload)
+        let cdid = UUID().uuidString.lowercased()
+        guard let body = buildRegisterBody(now: now, cdid: cdid) else {
+            return nil
+        }
+        let url = "https://log5-applog-lf.fqnovel.com/service/2/device_register/"
+            + "?tt_data=a&cronet_version=8d40f833_2026-03-03"
+            + "&ttnet_version=4.2.243.31-douyin&use_store_region_cookie=1"
+        let headers: [(String, String)] = [
+            ("User-Agent", registerUA),
+            ("Accept", "application/json"),
+            ("Content-Type", "application/octet-stream;tt-data=a"),
+            ("log-encode-type", "gzip"),
+            ("x-ss-dp", "8662"),
+            ("x-ss-req-ticket", String(now)),
+            ("x-vc-bdturing-sdk-version", "4.0.3.cn"),
+            ("lc", "101"),
+            ("sdk-version", "2"),
+            ("passport-sdk-version", "5051452"),
+            ("x-neptune", "-8|50:51:59:30:40:47:49:39"),
+            ("x-ss-stub", hgHexText(hgMD5(body)).uppercased())]
+        guard let text = await httpText(url: url, method: "POST",
+                                        headers: headers,
+                                        body: Data(body), timeout: 20)
         else { return nil }
-        let fixed: [(String, String)] = [
-            ("ac", "wifi"), ("aid", "8662"), ("app_name", "novelread"),
-            ("channel", "update_64"), ("device_brand", "Redmi"),
-            ("device_platform", "android"), ("device_type", "25053RT47C"),
-            ("dpi", "520"), ("language", "zh"),
-            ("manifest_version_code", "73532"), ("os", "android"),
-            ("os_api", "36"), ("os_version", "16"),
-            ("resolution", "1280*2772"), ("ssmix", "a"),
-            ("update_version_code", "73532"), ("version_code", "73532"),
-            ("version_name", "7.3.5.32")]
-        var query = fixed.map { "\($0.0)=\(goEscape($0.1))" }
-        query.append("req_id=\(randomHexUpper(32))")
-        query.append("_rticket=\(now)")
-        query.sort()
-        let url = "https://log.snssdk.com/service/2/device_register/?"
-            + query.joined(separator: "&")
-        guard let text = await httpText(
-            url: url, method: "POST",
-            headers: [("User-Agent", registerUA),
-                      ("Content-Type", "application/json; charset=utf-8"),
-                      ("Accept", "application/json")],
-            body: body, timeout: 20) else { return nil }
         // 19 位 id 超 Double 精度，用正则从原文提取，绝不经 NSNumber。
+        // 安卓 responseId：device_id_str 优先、拒全零。
         func extract(_ names: [String]) -> String {
             for name in names {
                 let pattern = "\"\(name)\"\\s*:\\s*\"?([0-9]{1,32})\"?"
@@ -1423,7 +1452,124 @@ enum HongguoLocal {
         let deviceId = extract(["device_id_str", "device_id"])
         let iid = extract(["install_id_str", "install_id"])
         guard !deviceId.isEmpty, !iid.isEmpty else { return nil }
-        return HGDevice(deviceId: deviceId, iid: iid, cdid: cdid)
+        let device = HGDevice(deviceId: deviceId, iid: iid, cdid: cdid)
+        await activate(device)
+        return device
+    }
+
+    /// 注册完补一次 app_alert_check（安卓 activate 同参数，2 秒预算、
+    /// 失败静默）：让设备走完一次激活，别注册完直奔 player 接口。
+    private static func activate(_ device: HGDevice) async {
+        let now = nowMs()
+        let pairs: [(String, String)] = [
+            ("tt_data", "a"), ("os_api", "29"),
+            ("device_type", "PGT-AN10"), ("ssmix", "a"),
+            ("manifest_version_code", "73932"), ("dpi", "520"),
+            ("version_name", versionName), ("ts", String(now / 1000)),
+            ("cpu_support64", "true"), ("app_type", "normal"),
+            ("appTheme", "light"), ("ac", "wifi"),
+            ("host_abi", "arm64-v8a"), ("update_version_code", "73932"),
+            ("channel", "update_64"), ("_rticket", String(now)),
+            ("device_platform", "android"), ("version_code", "73932"),
+            ("cdid", device.cdid), ("os", "android"),
+            ("is_android_pad", "0"), ("package", "com.phoenix.read"),
+            ("resolution", "1280*2772"), ("os_version", "12"),
+            ("language", "zh"), ("device_brand", "Redmi"),
+            ("need_personal_recommend", "1"), ("aid", "8662"),
+            ("minor_status", "0"), ("app_name", "novel"),
+            ("mcc_mnc", "46000"), ("device_id", device.deviceId),
+            ("iid", device.iid)]
+        let query = pairs.map { "\($0.0)=\($0.1)" }.joined(separator: "&")
+        _ = await httpText(
+            url: "https://ichannel.snssdk.com/service/2/app_alert_check/?"
+                + query,
+            method: "GET",
+            headers: [("content-type", "application/octet-stream;tt-data=a"),
+                      ("log-encode-type", "gzip"),
+                      ("x-ss-req-ticket", String(now)),
+                      ("sdk-version", "2"),
+                      ("passport-sdk-version", "73932"),
+                      ("user-agent", registerUA)],
+            body: nil, timeout: 2)
+    }
+
+    /// ttEncrypt 注册报文（安卓 buildRegisterBody 逐字段照抄）：
+    /// gzip(JSON) 前拼 SHA512、AES-CBC（KDF 同盐）、头 746305100000+random32。
+    private static func buildRegisterBody(now: Int64, cdid: String)
+        -> HGBytes? {
+        let header: [String: Any] = [
+            "display_name": "红果免费短剧",
+            "update_version_code": 73932, "manifest_version_code": 73932,
+            "app_version_minor": "7.3.9.32", "aid": 8662,
+            "channel": "update_64", "package": "com.phoenix.read",
+            "app_version": "7.3.9.32", "version_code": 73932,
+            "sdk_version": "3.7.0-rc.34-fanqie-xiaoshuo",
+            "sdk_target_version": 29, "git_hash": "3a88f4e",
+            "os": "Android", "os_version": "16", "os_api": 36,
+            "device_model": "25053RT47C", "device_brand": "Redmi",
+            "device_manufacturer": "Redmi", "cpu_abi": "arm64-v8a",
+            "release_build": "b5e187f", "density_dpi": 520,
+            "display_density": "mdpi", "resolution": "1280x2772",
+            "language": "zh", "timezone": 8, "access": "wifi",
+            "not_request_sender": 0, "carrier": "CHINA MOBILE",
+            "mcc_mnc": "46000", "rom": "eng.root.20231116.160340",
+            "rom_version": "W528JS release-keys", "cdid": cdid,
+            "sig_hash": "56a962410c494bbaf0b58dba20cae56f",
+            "openudid": hgHexText((0..<8).map { _ in
+                UInt8(hgRandom32() & 255) }),
+            "clientudid": UUID().uuidString.lowercased(),
+            "ipv6_list": [Any](), "region": "CN",
+            "tz_name": "Asia/Shanghai", "tz_offset": 28800,
+            "sim_region": "cn", "sim_serial_number": [Any](),
+            "oaid_may_support": false,
+            "req_id": UUID().uuidString.lowercased(),
+            "device_platform": "android",
+            "custom": ["account_region_src": "fallback",
+                       "account_region": "cn", "host_bit": 64,
+                       "dragon_device_type": "phone"],
+            "pre_installed_channel": "", "apk_first_install_time": now,
+            "is_system_app": 0, "sdk_flavor": "china", "guest_mode": 0]
+        let payload: [String: Any] = ["magic_tag": "ss_app_log",
+                                      "header": header, "_gen_time": now]
+        guard let json = try? JSONSerialization.data(
+            withJSONObject: payload) else { return nil }
+        let compressed = gzip(Array(json))
+        let random: HGBytes = (0..<32).map { _ in UInt8(hgRandom32() & 255) }
+        let salt = hgHex(
+            "4dd4c2e6b83162090e52b3c7a6733ba41cb2462b829ab58a196b39db57177524"
+            + "f49baf7f08e8d68d26a72e37c1a95a2f1f05a51892aef2949732b62a38aadd58")
+        let derived = hgSHA512(hgSHA512(random) + salt)
+        var plain = hgSHA512(compressed) + compressed
+        let pad = 16 - plain.count % 16
+        plain.append(contentsOf: HGBytes(repeating: UInt8(pad), count: pad))
+        let sealed = HGAES.cbcEncrypt(key: Array(derived[0..<16]),
+                                      iv: Array(derived[16..<32]),
+                                      data: plain)
+        return hgHex("746305100000") + random + sealed
+    }
+
+    /// 真 gzip（Compression 框架 raw deflate + gzip 头尾），安卓
+    /// GZIPOutputStream 同形态；stored 块指纹与真客户端不同。
+    static func gzip(_ data: HGBytes) -> HGBytes {
+        var out: HGBytes = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255]
+        let capacity = data.count + 64
+        var buffer = HGBytes(repeating: 0, count: capacity)
+        let written = data.withUnsafeBufferPointer { src in
+            buffer.withUnsafeMutableBufferPointer { dst in
+                compression_encode_buffer(
+                    dst.baseAddress!, capacity,
+                    src.baseAddress!, data.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        if written > 0 {
+            out.append(contentsOf: buffer[0..<written])
+        } else {
+            // 压缩失败退回 stored 块（合法 gzip，上游照常解）。
+            return gzipStored(data)
+        }
+        out.append(contentsOf: hgLE32(crc32(data)))
+        out.append(contentsOf: hgLE32(UInt32(data.count)))
+        return out
     }
 
     /// Go url.QueryEscape：字母数字 -_.~ 保留，空格→+，其余 %XX 大写。
@@ -1567,7 +1713,7 @@ extension HongguoLocal {
         return await detailPlain(seriesId: seriesId)
     }
     private static func detailOnce(seriesId: String) async -> HGDetail? {
-        let device = await identity()
+        guard let device = await identity() else { return nil }
         let payload = Array("{\"series_id\":\"\(seriesId)\"}".utf8)
         if let json = await postSigned(path: detailPath, payload: payload,
                                        device: device),
@@ -1657,6 +1803,13 @@ extension HongguoLocal {
         return ""
     }
 
+    /// 详情成功判定（安卓验 data.video_data 存在才算成功）：
+    /// 任何可解析 JSON 就停会把风控空壳当成功、永不换轮次。
+    private static func hasDetailData(_ json: [String: Any]) -> Bool {
+        guard let data = json["data"] as? [String: Any] else { return false }
+        return data["video_data"] != nil || data["album_data"] != nil
+    }
+
     /// 签名 POST：第一轮全套签名（sign）三域名，第二轮模拟器布局（signPlayback）三域名。
     private static func postSigned(path: String, payload: HGBytes,
                                    device: HGDevice) async -> [String: Any]? {
@@ -1666,16 +1819,12 @@ extension HongguoLocal {
             guard let signed = HongguoV5.sign(base: host + path, values: values,
                                               body: payload, nowMs: now)
             else { continue }
-            var headers = signed.headers
-            headers.append(("User-Agent", detailUA))
-            headers.append(("Accept", "application/json"))
-            headers.append(("Content-Type", "application/json; charset=UTF-8"))
-            headers.append(("x-ss-stub",
-                            hgHexText(hgMD5(payload)).uppercased()))
+            // 第一轮原样发 sign 的头（安卓 HongguoAppApi 同口径）：
+            // 再 append UA/Accept 会被 setValue 后到覆盖、改样被判。
             if let text = await httpText(url: signed.url, method: "POST",
-                                         headers: headers,
+                                         headers: signed.headers,
                                          body: Data(payload), timeout: 20),
-               let json = parseJSON(text) {
+               let json = parseJSON(text), hasDetailData(json) {
                 lastMode = "v5 全套签名 · \(shortHost(host))"
                 return json
             }
@@ -1695,7 +1844,7 @@ extension HongguoLocal {
             if let text = await httpText(url: signed.url, method: "POST",
                                          headers: headers,
                                          body: Data(payload), timeout: 20),
-               let json = parseJSON(text) {
+               let json = parseJSON(text), hasDetailData(json) {
                 lastMode = "v5 模拟器布局签名 · \(shortHost(host))"
                 return json
             }
@@ -1753,66 +1902,65 @@ extension HongguoLocal {
                      quality: String) async -> HGStream? {
         await playCandidates(vid: vid, album: album, quality: quality).first
     }
-    /// 候选片源列表：主选在前、其余档位/编码在后，prepare 失败逐个换，
-    /// 不再单候选一次机会。全空当场丢身份重注册重试一轮（身份判死是
-    /// 反复出现的根因，等连续三次才换用户早放弃了）。
+    /// 候选片源列表：主选在前、其余档位/编码在后，prepare 失败逐个换。
+    /// 重试策略照抄安卓 HongguoDirect.fetch：同一身份重试一次（间隔
+    /// 500ms）、三层（主接口→video_tab→b 域）、全空 6 秒冷却、
+    /// 连续三轮全空才丢身份。绝不全空当场换新设备连打——刚注册就
+    /// 取址的新设备判得极严，越换越坏（安卓注释原话）。
     static func playCandidates(vid: String, album: Bool,
                                quality: String) async -> [HGStream] {
         guard isNumericId(vid) else { return [] }
-        for round in 0..<2 {
-            let device = await identity()
-            for attempt in 0..<2 {
-                let preferTab = Date().timeIntervalSince1970 * 1000
-                    - primaryEmptyAt < 90_000
-                var infos: [HGStream] = []
-                if !preferTab {
-                    infos = await fetchModel(host: hosts[0], vid: vid,
-                                             device: device, album: album,
-                                             quality: quality, shape: 0)
-                    if infos.isEmpty {
-                        primaryEmptyAt = Date().timeIntervalSince1970 * 1000
-                    }
-                }
+        let now = Date().timeIntervalSince1970 * 1000
+        if lastAllEmptyAt > 0, now - lastAllEmptyAt < 6000 {
+            lastMode = "上游刚连续返回空片源，冷却中"
+            return []
+        }
+        guard let device = await identity() else {
+            lastMode = "匿名设备注册失败"
+            return []
+        }
+        for attempt in 0..<2 {
+            let preferTab = Date().timeIntervalSince1970 * 1000
+                - primaryEmptyAt < 90_000
+            var infos: [HGStream] = []
+            if !preferTab {
+                infos = await fetchModel(host: hosts[0], vid: vid,
+                                         device: device, album: album,
+                                         quality: quality, shape: 0)
                 if infos.isEmpty {
-                    infos = await fetchTab(vid: vid, device: device,
-                                           quality: quality)
-                }
-                if infos.isEmpty && preferTab {
-                    infos = await fetchModel(host: hosts[0], vid: vid,
-                                             device: device, album: album,
-                                             quality: quality, shape: 0)
-                }
-                if infos.isEmpty {
-                    infos = await fetchModel(host: hosts[1], vid: vid,
-                                             device: device, album: album,
-                                             quality: quality, shape: 0)
-                }
-                // 三 shape 兜底（桌面 playDirect 同序）：legacy 全空再试
-                // v5 路径与扁平体，别只押一种形态。
-                if infos.isEmpty {
-                    infos = await fetchModel(host: hosts[0], vid: vid,
-                                             device: device, album: album,
-                                             quality: quality, shape: 1)
-                }
-                if infos.isEmpty {
-                    infos = await fetchModel(host: hosts[0], vid: vid,
-                                             device: device, album: album,
-                                             quality: quality, shape: 2)
-                }
-                if !infos.isEmpty {
-                    consecutiveEmpty = 0
-                    return infos
-                }
-                if attempt == 0 {
-                    try? await Task.sleep(nanoseconds: 500_000_000)
+                    primaryEmptyAt = Date().timeIntervalSince1970 * 1000
                 }
             }
-            if round == 0 {
-                dropIdentity()
+            if infos.isEmpty {
+                infos = await fetchTab(vid: vid, device: device,
+                                       quality: quality)
+            }
+            if infos.isEmpty && preferTab {
+                infos = await fetchModel(host: hosts[0], vid: vid,
+                                         device: device, album: album,
+                                         quality: quality, shape: 0)
+            }
+            if infos.isEmpty {
+                infos = await fetchModel(host: hosts[1], vid: vid,
+                                         device: device, album: album,
+                                         quality: quality, shape: 0)
+            }
+            if !infos.isEmpty {
+                consecutiveEmpty = 0
+                lastAllEmptyAt = 0
+                return infos
+            }
+            if attempt == 0 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
             }
         }
+        lastAllEmptyAt = Date().timeIntervalSince1970 * 1000
         consecutiveEmpty += 1
-        lastMode = "本地取流各层均为空片源（已换身份重试）"
+        if consecutiveEmpty >= 3 {
+            dropIdentity()
+            consecutiveEmpty = 0
+        }
+        lastMode = "本地取流三层均为空片源"
         return []
     }
 
@@ -1852,7 +2000,7 @@ extension HongguoLocal {
             endpoint = host + playerPath
             payload = grouped
         }
-        let body = gzipStored(Array(payload.utf8))
+        let body = gzip(Array(payload.utf8))
         guard let signed = HongguoV5.signPlayback(
             base: endpoint, values: values, body: body, nowMs: now)
         else { return [] }
@@ -1997,6 +2145,14 @@ extension HongguoLocal {
         } else {
             ordered = Array(sorted.reversed())
         }
+        // h264 候选提前到第二位作编码兜底：auto 最高 HEVC 若被
+        // AVFoundation 拒（profile/level），下一候选就是 h264，不用
+        // 一路降档试到最后才轮到。
+        if ordered.count > 2, !ordered[0].h264, !ordered[1].h264,
+           let at = ordered.firstIndex(where: { $0.h264 }) {
+            let h264 = ordered.remove(at: at)
+            ordered.insert(h264, at: 1)
+        }
         var streams: [HGStream] = []
         for cand in ordered {
             guard var url = firstUrl(cand.row) else { continue }
@@ -2004,15 +2160,17 @@ extension HongguoLocal {
                 url = decrypted
             }
             var spade = cand.row["spade_a"] as? String ?? ""
-            var encrypted = false
-            if let encrypt = cand.row["encrypt_info"] as? [String: Any] {
-                encrypted = true
-                if spade.isEmpty { spade = encrypt["spade_a"] as? String ?? "" }
+            if spade.isEmpty,
+               let encrypt = cand.row["encrypt_info"] as? [String: Any] {
+                spade = encrypt["spade_a"] as? String ?? ""
             }
+            // encrypt_info 占位但无 spade 的明文流不丢弃（安卓同口径）；
+            // 真加密流 prepare 验头部 encv/sinf 拦住，不会当明文播。
+            let encrypted = !spade.isEmpty
             var key: HGBytes? = nil
             if !spade.isEmpty { key = deriveKey(spade) }
             // 加密流没派生出 key 绝不降级明文：跳过该候选走下一档/下一层。
-            if (encrypted || !spade.isEmpty) && key == nil { continue }
+            if encrypted && key == nil { continue }
             let meta = cand.row["video_meta"] as? [String: Any]
             var qualityText = (meta?["definition"] as? String)
                 ?? (cand.row["definition"] as? String) ?? ""
@@ -2022,9 +2180,21 @@ extension HongguoLocal {
                 streams.append(HGStream(url: url, key: key,
                                         quality: qualityText, vid: vid))
             }
-            // backup_url 也作独立候选（主 CDN 403 时换备线）
-            if let backup = cand.row["backup_url"] as? String,
-               backup.hasPrefix("http"), backup != url,
+            // backup_url 也作独立候选（主 CDN 403 时换备线），与主 URL
+            // 同口径解 key_seed/base64，seed 加密场景下裸 backup 是坏的。
+            var backup = cand.row["backup_url"] as? String ?? ""
+            if !backup.hasPrefix("http"), !backup.isEmpty,
+               let raw = hgDecode64(backup),
+               let decoded = String(bytes: raw, encoding: .utf8)?
+                   .trimmingCharacters(in: .whitespaces),
+               decoded.hasPrefix("http") {
+                backup = decoded
+            }
+            if let seed, backup.hasPrefix("http"),
+               let decrypted = decryptUrl(backup, seed: seed) {
+                backup = decrypted
+            }
+            if backup.hasPrefix("http"), backup != url,
                !streams.contains(where: { $0.url == backup }) {
                 streams.append(HGStream(url: backup, key: key,
                                         quality: qualityText, vid: vid))
@@ -2116,9 +2286,9 @@ extension HongguoLocal {
                     : (0x61...0x7a).contains(c0) ? c0 - 0x61 + 10 : nil
                 if let padding, contentLength - padding - 1 == 32,
                    let hexKey = String(bytes: Array(decoded[1..<33]),
-                                       encoding: .ascii) {
-                    let key = hgHex(hexKey)
-                    if key.count == 16 { return key }
+                                       encoding: .ascii),
+                   let key = hgHexStrict(hexKey), key.count == 16 {
+                    return key
                 }
             }
         }
@@ -2135,9 +2305,10 @@ extension HongguoLocal {
             work[i] = UInt8((-21 - popcount(i) + (previous ^ old)) & 255)
         }
         guard let hexKey = String(bytes: Array(work[1..<33]),
-                                  encoding: .ascii) else { return nil }
-        let key = hgHex(hexKey)
-        return key.count == 16 ? key : nil
+                                  encoding: .ascii),
+              let key = hgHexStrict(hexKey), key.count == 16
+        else { return nil }
+        return key
     }
 
     /// key_seed 加密的 main_url 解密（安卓 MediaCrypto.decryptUrl 同算法）。
@@ -2525,6 +2696,9 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
     private let queue = DispatchQueue(label: "veyra.hongguo.loader")
     private let stateLock = NSLock()
     private var cancelled: Set<ObjectIdentifier> = []
+    /// 强引用持有进行中的 loadingRequest：防 ObjectIdentifier 地址
+    /// 复用导致新请求被误判取消、永不 finishLoading。
+    private var active: [ObjectIdentifier: AVAssetResourceLoadingRequest] = [:]
     private var cacheStart: Int64 = -1
     private var cacheData: HGBytes = []
 
@@ -2541,26 +2715,22 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
     private static var registryOrder: [String] = []
     private static let registryLock = NSLock()
 
-    /// 验证直链可播并返回播放 URL；明文流直接返回 https 直链。
+    /// 验证直链可播并返回播放 URL。明文流也走 loader 代取（安卓
+    /// RemoteVideo 同口径：恒带 VIDEO_UA+Referer），裸直链给
+    /// AVPlayer 无头必被 CDN 403。prepare 末尾验 AVFoundation
+    /// 可播性（轨道/时长），不过抛错让上层换候选——只验容器索引
+    /// 时 HEVC profile/错 key 等拒绝全是终局黑屏、无回退。
     static func prepare(stream: HGStream) async throws -> URL {
-        guard let key = stream.key else {
-            // 无 key 先验头部：带 encv/sinf 的是 CENC 加密流，当明文
-            // 直给 AVPlayer 必 failed，抛错让上层换候选/回退。
-            let head = try await rangeFetch(url: stream.url, start: 0,
-                                            end: 256 * 1024 - 1)
-            let text = String(bytes: head.bytes, encoding: .isoLatin1) ?? ""
-            if text.contains("encv") || text.contains("sinf") {
-                throw APIError(message: "加密流缺少内容密钥")
-            }
-            guard let url = URL(string: stream.url) else {
-                throw APIError(message: "播放地址无效")
-            }
-            return url
-        }
         let first = try await rangeFetch(url: stream.url, start: 0,
                                          end: 256 * 1024 - 1)
         let total = first.total
         guard total > 0 else { throw APIError(message: "视频大小未知") }
+        if stream.key == nil {
+            let text = String(bytes: first.bytes, encoding: .isoLatin1) ?? ""
+            if text.contains("encv") || text.contains("sinf") {
+                throw APIError(message: "加密流缺少内容密钥")
+            }
+        }
         let headerEnd = try HGMediaCrypto.headerEnd(first: first.bytes,
                                                     total: total)
         var header = first.bytes
@@ -2570,8 +2740,12 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
                 end: Int64(headerEnd) - 1)
             header.append(contentsOf: rest.bytes)
         }
+        guard header.count >= headerEnd else {
+            throw APIError(message: "视频索引短读")
+        }
         header = Array(header[0..<headerEnd])
-        let prepared = try HGMediaCrypto.prepare(data: header, key: key)
+        let prepared = try HGMediaCrypto.prepare(data: header,
+                                                 key: stream.key)
         if prepared.samples.contains(where: { $0.end > total }) {
             throw APIError(message: "视频样本超出资源大小")
         }
@@ -2587,7 +2761,31 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
         registryLock.unlock()
         guard let url = URL(string: "\(scheme)://stream/\(token).mp4")
         else { throw APIError(message: "播放地址无效") }
+        try await validatePlayable(url: url)
         return url
+    }
+
+    /// 建 asset 验轨道与时长（带超时）：AVF 拒的编码/残留 CENC/
+    /// 错 key 解出的垃圾样本在这里现形，抛错换下一候选。
+    private static func validatePlayable(url: URL) async throws {
+        let asset = makeAsset(url: url)
+        let ok = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                guard let tracks = try? await asset.loadTracks(
+                    withMediaType: .video), !tracks.isEmpty,
+                      let duration = try? await asset.load(.duration),
+                      duration.seconds > 0 else { return false }
+                return true
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        if !ok { throw APIError(message: "该档位无法解码") }
     }
 
     /// 播放器建 asset 的统一入口：红果本地 scheme 挂解密 loader，
@@ -2601,6 +2799,11 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
             let token = url.deletingPathExtension().lastPathComponent
             registryLock.lock()
             let loader = registry[token]
+            if loader != nil, let at = registryOrder.firstIndex(of: token) {
+                // LRU 触碰：正在播的 loader 不被 FIFO 淘汰中途断供。
+                registryOrder.remove(at: at)
+                registryOrder.append(token)
+            }
             registryLock.unlock()
             if let loader {
                 asset.resourceLoader.setDelegate(loader, queue: loader.queue)
@@ -2612,57 +2815,80 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
     private static func rangeFetch(url: String, start: Int64,
                                    end: Int64) async throws
         -> (bytes: HGBytes, total: Int64) {
-        // 红果 CDN 对 Referer 态度分域名：先不带拉，被拒再带（安卓
-        // pullHead 同序）；网络抖动退避重试，别一次失败就回退死后端。
+        // 恒带 Referer（安卓 RemoteVideo 播放路径同口径），网络抖动
+        // 退避重试一次；确定性 HTTP 错误不重试风暴。
         var lastError: Error = APIError(message: "视频服务器无响应")
-        for attempt in 0..<3 {
-            for referer in [false, true] {
-                do {
-                    return try await rangeFetchOnce(
-                        url: url, start: start, end: end, referer: referer)
-                } catch {
-                    lastError = error
+        for attempt in 0..<2 {
+            do {
+                return try await rangeFetchOnce(url: url, start: start,
+                                                end: end)
+            } catch let error as APIError {
+                throw error
+            } catch {
+                lastError = error
+                if attempt == 0 {
+                    try? await Task.sleep(nanoseconds: 400_000_000)
                 }
-            }
-            if attempt < 2 {
-                try? await Task.sleep(
-                    nanoseconds: UInt64(attempt + 1) * 400_000_000)
             }
         }
         throw lastError
     }
     private static func rangeFetchOnce(url: String, start: Int64,
-                                       end: Int64, referer: Bool) async throws
+                                       end: Int64) async throws
         -> (bytes: HGBytes, total: Int64) {
         guard let u = URL(string: url) else {
             throw APIError(message: "播放地址无效")
         }
         var req = URLRequest(url: u, timeoutInterval: 20)
         req.setValue(videoUA, forHTTPHeaderField: "User-Agent")
-        if referer {
-            req.setValue("https://novel.snssdk.com/",
-                         forHTTPHeaderField: "Referer")
-        }
+        req.setValue("https://novel.snssdk.com/",
+                     forHTTPHeaderField: "Referer")
         req.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
         req.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (bytes, resp) = try await URLSession.shared.bytes(for: req)
         let http = resp as? HTTPURLResponse
         let status = http?.statusCode ?? 0
         if status == 206 {
+            // 校验 Content-Range 起始与请求一致，错位字节按请求偏移
+            // 解密必成垃圾（安卓按 Content-Range 读满同口径）。
             var total: Int64 = 0
-            if let range = http?.value(forHTTPHeaderField: "Content-Range"),
-               let slash = range.lastIndex(of: "/") {
-                total = Int64(range[range.index(after: slash)...]) ?? 0
+            var begin: Int64 = -1
+            if let range = http?.value(forHTTPHeaderField: "Content-Range") {
+                // bytes <begin>-<end>/<total>
+                let parts = range.split(separator: "/")
+                if parts.count == 2 {
+                    total = Int64(parts[1]) ?? 0
+                    let span = parts[0].split(separator: " ").last ?? ""
+                    begin = Int64(span.split(separator: "-").first ?? "") ?? -1
+                }
             }
-            return (Array(data), total)
+            guard begin == start else {
+                throw APIError(message: "视频服务器分段错位")
+            }
+            var out: HGBytes = []
+            out.reserveCapacity(Int(end - start + 1))
+            for try await byte in bytes {
+                out.append(byte)
+                if Int64(out.count) >= end - start + 1 { break }
+            }
+            return (out, total)
         }
         if status == 200 {
-            // 服务器忽略 Range 整段返回：切出需要的部分。
-            let total = Int64(data.count)
-            let from = Int(min(start, total))
-            let to = Int(min(end + 1, total))
-            return (Array(data[from..<to]), total)
+            // CDN 忽略 Range 整段返回：流式丢弃 start 之前、只取所需段，
+            // 绝不整集下载进内存（安卓 RemoteVideo 同口径）。
+            let total = http?.expectedContentLength ?? -1
+            var out: HGBytes = []
+            var skipped: Int64 = 0
+            for try await byte in bytes {
+                if skipped < start {
+                    skipped += 1
+                    continue
+                }
+                out.append(byte)
+                if Int64(out.count) >= end - start + 1 { break }
+            }
+            return (out, total > 0 ? total : start + Int64(out.count))
         }
         throw APIError(message: "视频服务器错误 HTTP \(status)")
     }
@@ -2688,10 +2914,16 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
             : Int64(dataRequest.requestedLength)
                 - (start - dataRequest.requestedOffset)
         let id = ObjectIdentifier(loadingRequest)
+        stateLock.lock()
+        active[id] = loadingRequest
+        stateLock.unlock()
         Task {
-            // 取消集必须随任务结束清理：ObjectIdentifier 地址会被新请求
-            // 复用，残留条目会让新请求被误判取消、永不 finishLoading。
-            defer { clearCancelled(id) }
+            defer {
+                stateLock.lock()
+                active.removeValue(forKey: id)
+                cancelled.remove(id)
+                stateLock.unlock()
+            }
             do {
                 var offset = start
                 var remaining = length
@@ -2706,7 +2938,14 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
                     remaining -= Int64(chunk.count)
                     if Int64(chunk.count) < take { break }
                 }
-                loadingRequest.finishLoading()
+                // 交付不足且非 EOF：报错让 AVF 重试/失败，截断报成功
+                // 会拿到半截样本直接 failed（安卓空读抛 IOException）。
+                if remaining > 0, offset < total {
+                    loadingRequest.finishLoading(
+                        with: APIError(message: "视频分段短读"))
+                } else {
+                    loadingRequest.finishLoading()
+                }
             } catch {
                 loadingRequest.finishLoading(with: error)
             }
@@ -2724,12 +2963,6 @@ final class HongguoStreamLoader: NSObject, AVAssetResourceLoaderDelegate {
         stateLock.lock(); defer { stateLock.unlock() }
         return cancelled.contains(id)
     }
-    private func clearCancelled(_ id: ObjectIdentifier) {
-        stateLock.lock()
-        cancelled.remove(id)
-        stateLock.unlock()
-    }
-
     /// 拉一段并解密；头部命中内存，顺序读命中上一段窗口缓存。
     private func decryptedRange(start: Int64,
                                 length: Int64) async throws -> HGBytes {
@@ -3043,7 +3276,7 @@ extension HongguoLocal {
     }
     private static func appSearch(_ keyword: String, tabType: Int) async
         -> [Item]? {
-        let device = await identity()
+        guard let device = await identity() else { return nil }
         var values = detailValues(device)
         for (k, v) in [("query", keyword), ("count", "20"), ("offset", "0"),
                        ("tab_type", String(tabType)),
@@ -3056,9 +3289,7 @@ extension HongguoLocal {
             guard let signed = HongguoV5.sign(
                 base: host + "/reading/bookapi/search/tab/v",
                 values: values, body: nil, nowMs: now) else { continue }
-            var headers = signed.headers
-            headers.append(("User-Agent", detailUA))
-            headers.append(("Accept", "application/json"))
+            let headers = signed.headers
             guard let text = await httpText(url: signed.url, method: "GET",
                                             headers: headers, body: nil,
                                             timeout: 20),

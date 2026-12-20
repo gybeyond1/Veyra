@@ -732,6 +732,21 @@ final class AppState: ObservableObject {
     /// 转好的明文流（与安卓下载走后端任务同口径）。
     func streamURL(item: Item, episode: Episode, album: Bool,
                    forDownload: Bool = false) async throws -> URL {
+        let urls = try await streamURLs(item: item, episode: episode,
+                                        album: album,
+                                        forDownload: forDownload)
+        guard let first = urls.first else {
+            throw APIError(message: "播放地址无效")
+        }
+        return first
+    }
+
+    /// 候选播放地址列表：本地候选（逐个 prepare 验可播）+ 后端地址，
+    /// 按本地/后端优先排序。播放器 item failed 时逐个换下一候选，
+    /// 不再单候选黑屏终局；后端优先时后端拿不到/播不了也回落本地
+    /// （安卓两种优先级最终都跑本地三层同口径）。
+    func streamURLs(item: Item, episode: Episode, album: Bool,
+                    forDownload: Bool = false) async throws -> [URL] {
         if source == "hongguo" {
             // vid 非数字（网页预览令牌）/为空：先走全集链补真 vid，
             // 绝不把预览令牌送去取流（上游报「分集编号无效」）。
@@ -743,21 +758,18 @@ final class AppState: ObservableObject {
                 isAlbum = local.album
                 vid = local.vids[episode.number - 1]
             }
-            if localFirst && !forDownload {
-                if !vid.isEmpty {
-                    // 候选逐个 prepare：主选 CDN 403/编码被拒/密钥异常
-                    // 换下一档/备线，不再单候选失败就回退（关后端时
-                    // 回退地址必死且掩盖本地真因）。
-                    let candidates = await HongguoLocal.playCandidates(
-                        vid: vid, album: isAlbum, quality: quality)
-                    for stream in candidates {
-                        if let url = try? await HongguoStreamLoader.prepare(
-                            stream: stream) {
-                            return url
-                        }
+            var localURLs: [URL] = []
+            if !forDownload, !vid.isEmpty {
+                // 候选逐个 prepare 验可播，最多备 3 个供播放器失败换档。
+                let candidates = await HongguoLocal.playCandidates(
+                    vid: vid, album: isAlbum, quality: quality)
+                for stream in candidates {
+                    if localURLs.count >= 3 { break }
+                    if let url = try? await HongguoStreamLoader.prepare(
+                        stream: stream) {
+                        localURLs.append(url)
                     }
                 }
-                // 本地各层全空或直链全不可播：回退后端，画质参数一并传过去。
             }
             var q: [String] = []
             if !vid.isEmpty { q.append("vid=\(vid)") }
@@ -768,9 +780,21 @@ final class AppState: ObservableObject {
             q.append("episode=\(episode.number)")
             if isAlbum { q.append("album=1") }
             q.append("quality=\(quality)")
-            guard let url = URL(string: "\(backend)/api/web/hongguo/stream?\(q.joined(separator: "&"))")
-            else { throw APIError(message: "播放地址无效") }
-            return url
+            let backendURL = URL(
+                string: "\(backend)/api/web/hongguo/stream?\(q.joined(separator: "&"))")
+            if forDownload {
+                guard let backendURL else {
+                    throw APIError(message: "播放地址无效")
+                }
+                return [backendURL]
+            }
+            let ordered = localFirst
+                ? localURLs + [backendURL].compactMap { $0 }
+                : [backendURL].compactMap { $0 } + localURLs
+            if ordered.isEmpty {
+                throw APIError(message: "本地取流失败：\(HongguoLocal.lastMode)")
+            }
+            return ordered
         }
         let site = privateSite(for: item)
         if privateNetMode != 3 {
@@ -783,7 +807,7 @@ final class AppState: ObservableObject {
                 stream: stream, config: privateNetConfig) else {
                 throw APIError(message: "播放地址无效")
             }
-            return url
+            return [url]
         }
         // 后端转发（仅管理员/特权组，privateNetMode 已门控）：net=3 后端令牌流
         let d = try await request("/api/sources/\(site)/episode?id=\(item.id)&episode=\(episode.number)&net=3",
@@ -792,7 +816,7 @@ final class AppState: ObservableObject {
         if s.isEmpty { throw APIError(message: "后端没有返回播放地址") }
         if s.hasPrefix("/") { s = backend + s }
         guard let url = URL(string: s) else { throw APIError(message: "播放地址无效") }
-        return url
+        return [url]
     }
 
     // MARK: 片单（历史/收藏，多端同步）

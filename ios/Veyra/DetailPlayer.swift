@@ -745,6 +745,10 @@ final class PlayerController: ObservableObject {
     private var playGeneration = 0
     /// 用户意图播放（缓冲等待中也算）；暂停/停播时清掉。
     private var wantsPlay = false
+    /// 候选地址队列：item failed 自动换下一候选（换档/备线/后端），
+    /// 不再单候选黑屏终局。
+    private var fallbackURLs: [URL] = []
+    private var fallbackResumeSec: Double = 0
     /// 本集是否已真正出画播放过；之前进度条钉在续播点，不许时钟先跑。
     private var hasStartedPlayback = false
     var onTick: ((Double, Double) -> Void)? = nil
@@ -758,6 +762,13 @@ final class PlayerController: ObservableObject {
     }
 
     func play(url: URL, resumeSec: Double) {
+        play(urls: [url], resumeSec: resumeSec)
+    }
+
+    func play(urls: [URL], resumeSec: Double) {
+        guard let url = urls.first else { return }
+        fallbackURLs = Array(urls.dropFirst())
+        fallbackResumeSec = resumeSec
         playGeneration += 1
         let generation = playGeneration
         wantsPlay = true
@@ -813,6 +824,13 @@ final class PlayerController: ObservableObject {
                         self.player.play()
                     }
                 case .failed:
+                    if !self.fallbackURLs.isEmpty {
+                        // 换下一候选重播（HEVC 被拒换 h264/备线/后端）。
+                        let next = self.fallbackURLs
+                        let resume = self.fallbackResumeSec
+                        self.play(urls: next, resumeSec: resume)
+                        return
+                    }
                     self.loading = false
                     self.playing = false
                     self.wantsPlay = false
@@ -1847,8 +1865,9 @@ struct PlayerView: View {
         controller.loading = true
         controller.error = nil
         do {
-            let url = try await app.streamURL(item: item, episode: ep, album: album)
-            controller.play(url: url, resumeSec: resume)
+            let urls = try await app.streamURLs(item: item, episode: ep,
+                                                album: album)
+            controller.play(urls: urls, resumeSec: resume)
         } catch {
             controller.loading = false
             controller.error = "播放失败：\(error.localizedDescription)"
