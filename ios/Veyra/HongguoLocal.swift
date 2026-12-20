@@ -1389,6 +1389,14 @@ enum HongguoLocal {
     /// 各注册一台立刻取址正是安卓注释警告的判死形态。
     /// 注册失败返回 nil 明确报错，绝不造随机身份（随机身份播放接口 200+0B）。
     static func identity() async -> HGDevice? {
+        // 285 一次性身份重置：282 身份自毁循环可能已把判死/未养熟
+        // 身份落盘，284 每次失败又换新身份永不复用。只清这一次，
+        // 之后身份稳定复用（安卓克制策略），不再每轮丢。
+        if !UserDefaults.standard.bool(forKey: "veyra.identityReset285") {
+            UserDefaults.standard.set(true, forKey: "veyra.identityReset285")
+            dropIdentity()
+            Diag.log("identity", "285 一次性重置落盘身份")
+        }
         lock.lock()
         if let cached = cachedDevice,
            Date().timeIntervalSince1970 * 1000 - cachedAt < identityTTLms {
@@ -1736,7 +1744,9 @@ extension HongguoLocal {
     static func detail(seriesId: String,
                        forceFreshIdentity: Bool = false) async -> HGDetail? {
         guard isNumericId(seriesId) else { return nil }
-        if forceFreshIdentity { dropIdentity() }
+        if forceFreshIdentity {
+            Diag.log("detail", "forceFresh 已禁用（防身份自毁）\(Diag.tail(seriesId))")
+        }
         let key = seriesId + (forceFreshIdentity ? "|fresh" : "")
         lock.lock()
         if let inFlight = detailInFlight[key] {
@@ -1759,8 +1769,10 @@ extension HongguoLocal {
                                       budget: TimeInterval) async -> HGDetail? {
         let deadline = Date().addingTimeInterval(budget)
         if let got = await detailOnce(seriesId: seriesId, deadline: deadline) {
+            Diag.log("detail", "本地首轮 \(Diag.tail(seriesId)) 集数=\(got.vids.count) cnt=\(got.episodeCnt) 标题=\(!got.title.isEmpty)")
             return got
         }
+        Diag.log("detail", "本地首轮全空 \(Diag.tail(seriesId))")
         // 签名两轮全空：落盘身份可能已被上游判死，预算内换新身份
         // 再试一轮；预算不足直接无签名兜底，不再无限续命。
         if deadline.timeIntervalSinceNow > 6 {

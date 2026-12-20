@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 
 // 我的（观看历史/我的收藏/我的预约/我的下载）+ 设置（安卓 settings 弹窗形态）+ 扫码。
@@ -670,7 +671,7 @@ struct SettingsView: View {
     @Environment(\.presentationMode) var presentationMode
     // 单 item 呈现（同视图多 .sheet 只认一个，设置行点了没反应的根因）
     enum SettingsSheet: Identifiable {
-        case account, route, proxy, remote, appearance, about, devices, backend
+        case account, route, proxy, remote, appearance, about, devices, backend, diag
         var id: Int { hashValue }
     }
     @State private var activeSheet: SettingsSheet? = nil
@@ -705,6 +706,9 @@ struct SettingsView: View {
                     settingsRow("我的设备", "同账号设备与下载目标") {
                         activeSheet = .devices
                     }
+                    settingsRow("诊断", "链路日志 · 可复制发给开发者") {
+                        activeSheet = .diag
+                    }
                 }
                 .padding(.horizontal, 17).padding(.bottom, 24)
             }
@@ -724,6 +728,7 @@ struct SettingsView: View {
                 case .about: AboutView()
                 case .devices: DeviceListView()
                 case .backend: BackendSettingsView()
+                case .diag: DiagnosticsView()
                 }
             }
         }
@@ -1426,6 +1431,7 @@ struct AppearanceView: View {
                         showText: appearance.value.navText,
                         liquid: appearance.value.liquidGlass)
                     .allowsHitTesting(false)
+                    .environment(\.veyraAppearance, appearance.value)
                     .padding(.horizontal, -14)
                     .padding(.top, 22)
             }
@@ -1559,5 +1565,44 @@ struct AvatarPicker: UIViewControllerRepresentable {
             onPick((info[.editedImage] ?? info[.originalImage]) as? UIImage)
         }
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { onPick(nil) }
+    }
+}
+
+
+// MARK: 诊断（285：真机证据页，设置→诊断，复制全文发回）
+struct DiagnosticsView: View {
+    @EnvironmentObject var appearance: AppearanceStore
+    @State private var text = ""
+    @State private var copied = false
+    private var dark: Bool { appearance.value.dark }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            PopHeader(title: "诊断")
+            Text("先复现问题（选集/侧滑/玻璃），再回来复制全文发给开发者。")
+                .font(.system(size: 13)).foregroundColor(T.muted(dark))
+            ScrollView {
+                Text(text)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(T.text(dark))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+            }
+            HStack(spacing: 12) {
+                Button(copied ? "已复制" : "复制诊断") {
+                    UIPasteboard.general.string = text
+                    copied = true
+                }
+                Button("清空") { Diag.clear(); refresh() }
+                Button("刷新") { refresh() }
+            }
+            .font(.system(size: 15, weight: .semibold))
+        }
+        .padding(16)
+        .background(T.bg(dark).ignoresSafeArea())
+        .onAppear { refresh() }
+    }
+    private func refresh() {
+        Diag.log("glass", NativeGlassBackground.diagSummary)
+        text = Diag.text()
     }
 }

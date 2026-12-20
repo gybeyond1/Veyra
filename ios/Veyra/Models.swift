@@ -306,3 +306,34 @@ enum SeriesSort {
         }.map { $0.element }
     }
 }
+
+// MARK: 内置诊断（285：停止盲改，真机证据先行）
+// 环形日志落 UserDefaults，设置→诊断可看可复制。只记链路结果
+// 与状态，不记账号/密码/token/完整 id（series 只记尾 4 位）。
+enum Diag {
+    private static let key = "veyra.diag.v1"
+    private static let lock = NSLock()
+    static func log(_ tag: String, _ msg: String) {
+        lock.lock(); defer { lock.unlock() }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "HH:mm:ss"
+        var lines = UserDefaults.standard.stringArray(forKey: key) ?? []
+        lines.append("\(fmt.string(from: Date())) [\(tag)] \(msg)")
+        if lines.count > 300 { lines.removeFirst(lines.count - 300) }
+        UserDefaults.standard.set(lines, forKey: key)
+    }
+    static func text() -> String {
+        let lines = UserDefaults.standard.stringArray(forKey: key) ?? []
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"]
+            as? String ?? "?"
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return "Veyra iOS \(v) · iOS \(os.majorVersion).\(os.minorVersion)"
+            + ".\(os.patchVersion)\n" + lines.joined(separator: "\n")
+    }
+    static func clear() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+    static func tail(_ id: String) -> String {
+        id.count > 4 ? "…\(id.suffix(4))" : id
+    }
+}

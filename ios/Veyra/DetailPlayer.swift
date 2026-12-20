@@ -451,7 +451,7 @@ struct DetailView: View {
                     app.prefetchStream(item: detail.item, episode: ep,
                                        album: detail.album)
                 }
-                related = await app.related(detail.item)
+                Task { related = await app.related(detail.item) }
             }
         } catch let e {
             error = e.localizedDescription

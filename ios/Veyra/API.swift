@@ -577,7 +577,7 @@ final class AppState: ObservableObject {
     }
     private func backendDetailData(_ item: Item) async throws -> DetailData {
         let d = try await request("/api/web/hongguo/detail?id=\(item.id)",
-                                  auth: false, timeout: 45)
+                                  auth: false, timeout: 12)
         let raw = d.dict("raw")
         let sd = raw.dict("detail_page").dict("seriesDetail")
         var it = item
@@ -620,6 +620,7 @@ final class AppState: ObservableObject {
                     do { candidate = try await backendDetailData(item) }
                     catch { backendError = error; candidate = nil }
                 }
+                Diag.log("detail", "层=\(isLocal ? "本地" : "后端") \(Diag.tail(item.id)) 集数=\(candidate?.episodes.count ?? -1) localFirst=\(localFirst)")
                 guard let candidate else { continue }
                 if Self.usableEpisodes(candidate.episodes) { return candidate }
                 if best == nil

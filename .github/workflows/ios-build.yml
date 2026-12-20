@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   ios:
-    runs-on: macos-15
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
@@ -40,6 +40,7 @@ jobs:
         shell: bash
         run: |
           set -e
+          xcodebuild -version
           xcodebuild -project ios/Veyra.xcodeproj -scheme Veyra \
             -configuration Release -sdk iphoneos \
             -derivedDataPath ios/build \

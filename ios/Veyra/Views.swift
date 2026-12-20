@@ -102,6 +102,41 @@ final class InteractivePopDelegate: NSObject, UIGestureRecognizerDelegate {
     }
 }
 
+final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
+    static let shared = EdgePopHandler()
+    @objc func handle(_ g: UIScreenEdgePanGestureRecognizer) {
+        guard g.state == .ended || g.state == .changed else { return }
+        var responder: UIResponder? = g.view
+        var nav: UINavigationController?
+        while let r = responder {
+            if let n = r as? UINavigationController { nav = n; break }
+            responder = r.next
+        }
+        // nav.view 的 responder 链未必含 nav 本身，退而遍历 window
+        if nav == nil {
+            func find(_ vc: UIViewController?) -> UINavigationController? {
+                guard let vc else { return nil }
+                if let n = vc as? UINavigationController { return n }
+                for c in vc.children { if let n = find(c) { return n } }
+                return find(vc.presentedViewController)
+            }
+            nav = find(g.view?.window?.rootViewController)
+        }
+        guard let nav, nav.viewControllers.count > 1 else {
+            Diag.log("nav", "左缘手势触发但栈深=\(nav?.viewControllers.count ?? -1) 不pop")
+            return
+        }
+        let dx = g.translation(in: g.view).x
+        if g.state == .ended && dx > 40 {
+            Diag.log("nav", "左缘手势 pop 栈深=\(nav.viewControllers.count) dx=\(Int(dx))")
+            nav.popViewController(animated: true)
+        }
+    }
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith
+                           other: UIGestureRecognizer) -> Bool { true }
+}
+
 struct InteractivePopEnabler: UIViewControllerRepresentable {
     final class EnablerVC: UIViewController {
         override func viewWillAppear(_ animated: Bool) {
@@ -115,6 +150,22 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
                   let top = nav.topViewController,
                   let pop = nav.interactivePopGestureRecognizer
             else { return }
+            Diag.log("nav", "enabler 栈深=\(nav.viewControllers.count) popEnabled=\(pop.isEnabled)")
+            // iOS 26 导航栏隐藏时系统 pop 手势在入口被门控，
+            // delegate 钉多少次都不问 shouldBegin（284 侧滑没用
+            // 根因）。自带左缘 pan 直接 pop，不依赖系统手势；
+            // 只在 nav.view 挂一份（按 name 去重）。
+            if !(nav.view.gestureRecognizers ?? []).contains(
+                where: { $0.name == "veyra.edgepop" }) {
+                let edge = UIScreenEdgePanGestureRecognizer(
+                    target: EdgePopHandler.shared,
+                    action: #selector(EdgePopHandler.handle(_:)))
+                edge.edges = .left
+                edge.name = "veyra.edgepop"
+                edge.delegate = EdgePopHandler.shared
+                nav.view.addGestureRecognizer(edge)
+                Diag.log("nav", "自带左缘返回手势已挂")
+            }
             // 只钉自己所在的那一页是栈顶时：根页 enabler 在深页/
             // 播放页压栈期间不许把 pop 重新打开搅局
             guard top === self || view.isDescendant(of: top.view)

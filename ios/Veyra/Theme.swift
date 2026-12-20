@@ -123,7 +123,8 @@ struct LiquidGlassBackground: View {
         min(highlight * appearance.specularFactor, 0.95)
     }
     private var effTint: Double {
-        min(tintOpacity * (0.4 + 0.6 * appearance.refractFactor), 0.4)
+        // 滑杆全行程 tint 0.02→0.35 量级，肉眼可见（旧 0.016→0.046 无感）
+        min(0.02 + tintOpacity * 4 * appearance.refractFactor, 0.35)
     }
 
     var body: some View {
@@ -154,7 +155,12 @@ struct LiquidGlassBackground: View {
                     // （UIGlassEffect 本身只有 style/tint/interactive
                     // 三个开关，没有高光/折射参数可调）。
                     sheenAndEdge(native: true)
+                    RoundedRectangle(cornerRadius: radius)
+                        .stroke(Color.black.opacity(dark ? 0.35 : 0.14),
+                                lineWidth: 0.75)
                 }
+                .shadow(color: Color.black.opacity(shadow ? 0.18 : 0),
+                        radius: 13, x: 0, y: 10)
             } else {
                 fallback
             }
@@ -241,7 +247,23 @@ struct NativeGlassBackground: UIViewRepresentable {
     var tintAlpha: Double
 
     static var isAvailable: Bool {
-        NSClassFromString("UIGlassEffect") != nil
+        // 旧 SDK 链接的 app 在 iOS 26 跑兼容设计模式：反射拿得到
+        // UIGlassEffect 类但系统不给真玻璃材质，且误判 true 会顶掉
+        // 材质 fallback（284 真机无玻璃根因之一）。只有 Xcode 26
+        // (Swift 6.2) 链接才走原生分支，旧构建走可见的材质兜底。
+        #if compiler(>=6.2)
+        return NSClassFromString("UIGlassEffect") != nil
+        #else
+        return false
+        #endif
+    }
+    static var diagSummary: String {
+        #if compiler(>=6.2)
+        let sdk = "Xcode26+"
+        #else
+        let sdk = "旧SDK(兼容模式,走材质兜底)"
+        #endif
+        return "玻璃桥 SDK=\(sdk) UIGlassEffect类=\(NSClassFromString("UIGlassEffect") != nil) 原生分支=\(isAvailable)"
     }
 
     final class Coordinator {
@@ -249,8 +271,17 @@ struct NativeGlassBackground: UIViewRepresentable {
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
 
+    final class GlassView: UIVisualEffectView {
+        var pending: (() -> Void)?
+        override func didMoveToWindow() {
+            super.didMoveToWindow(); pending?()
+        }
+        override func layoutSubviews() {
+            super.layoutSubviews(); pending?()
+        }
+    }
     func makeUIView(context: Context) -> UIVisualEffectView {
-        let view = UIVisualEffectView(effect: nil)
+        let view = GlassView(effect: nil)
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
         return view
@@ -262,11 +293,21 @@ struct NativeGlassBackground: UIViewRepresentable {
         let sig = "\(radius)|\(dark)|\(interactive)|\(clearStyle)|"
             + "\(Int(tintAlpha * 200))"
         guard sig != context.coordinator.signature else { return }
-        context.coordinator.signature = sig
-        view.effect = Self.makeGlassEffect(clear: clearStyle,
-                                           interactive: interactive,
-                                           dark: dark, tintAlpha: tintAlpha)
-        Self.applyCorner(radius: radius, to: view)
+        // 未上窗/未布局时装 UIGlassEffect 会被 UIKit 静默跳过且
+        // 永不补装（284 无玻璃根因之二）：等 window+bounds 就绪
+        // 才装、装成功才记 signature。
+        let install = {
+            guard view.window != nil, !view.bounds.isEmpty else { return }
+            view.effect = Self.makeGlassEffect(clear: clearStyle,
+                                               interactive: interactive,
+                                               dark: dark,
+                                               tintAlpha: tintAlpha)
+            Self.applyCorner(radius: radius, to: view)
+            context.coordinator.signature = sig
+            Diag.log("glass", "原生玻璃已装 effect=\(view.effect != nil) bounds=\(Int(view.bounds.width))x\(Int(view.bounds.height))")
+        }
+        if let gv = view as? GlassView { gv.pending = install }
+        install()
     }
 
     private static func makeGlassEffect(clear: Bool, interactive: Bool,
