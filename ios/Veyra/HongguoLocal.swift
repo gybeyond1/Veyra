@@ -1740,8 +1740,14 @@ extension HongguoLocal {
             if let album = await albumDetail(albumId: seriesId, device: device) {
                 return album
             }
-            // 待播剧：有标题/标签但还没分集，原样返回让上层显示待播，不必问后端。
-            if !detail.title.isEmpty || !detail.label.isEmpty {
+            // 待播剧才原样返回零集：episode_cnt=0 且标签不是「共N集」。
+            // 旧逻辑有标题就返回——身份被风控时上游回有标题无分集的空壳，
+            // 被当待播落页、永不换身份，选集又获取不到（282 防回归）。
+            // 已上线剧（集数>0 或标签带集数）零分集一律判失败，触发
+            // detail() 清身份重注册再试 + 无签名兜底。
+            let aired = detail.episodeCnt > 0
+                || detail.label.contains("集")
+            if !aired, !detail.title.isEmpty || !detail.label.isEmpty {
                 return detail
             }
             return nil
@@ -1759,10 +1765,19 @@ extension HongguoLocal {
             ?? (video["video_desc"] as? String) ?? ""
         detail.label = video["episode_right_text"] as? String ?? ""
         detail.episodeCnt = (video["episode_cnt"] as? NSNumber)?.intValue ?? 0
-        if let list = video["video_list"] as? [Any] {
-            for item in list {
-                guard let row = item as? [String: Any] else { continue }
-                let vid = idString(row["vid"])
+        // 分集列表键名兜底：video_list 为主，episode_list/vid_list 备选，
+        // 行内 vid/id/video_id 任一（上游换键名不再整表丢集）
+        let list = (video["video_list"] as? [Any])
+            ?? (video["episode_list"] as? [Any])
+            ?? (video["vid_list"] as? [Any]) ?? []
+        for item in list {
+            if let row = item as? [String: Any] {
+                var vid = idString(row["vid"])
+                if vid.isEmpty { vid = idString(row["video_id"]) }
+                if vid.isEmpty { vid = idString(row["id"]) }
+                if !vid.isEmpty { detail.vids.append(vid) }
+            } else {
+                let vid = idString(item)
                 if !vid.isEmpty { detail.vids.append(vid) }
             }
         }
