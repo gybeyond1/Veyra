@@ -2563,8 +2563,10 @@ struct OfflinePackPlayerView: View {
 /// 本机直下、本机下完上传、后端 NAS、在线设备、后端登记的远程存储。
 struct DownloadTargetPickerView: View {
     @EnvironmentObject var app: AppState
-    @EnvironmentObject var appearance: AppearanceStore
-    private var dark: Bool { appearance.value.dark }
+    // 恒深色：本页只从详情下载 sheet 进入，详情层 preferredColorScheme(.dark)
+    // 把 List 渲染成深底；旧版按外观设置取色，外观浅色时文字 #18212E 落在
+    // 深灰行底上整页像禁用（308 真机截图全灰）。与 DetailDark 同口径。
+    private var dark: Bool { true }
     @Environment(\.presentationMode) private var presentationMode
     let item: Item
     let episodes: [Episode]
@@ -2639,6 +2641,7 @@ struct DownloadTargetPickerView: View {
                 }
             }
             .background(T.bg(dark).ignoresSafeArea())
+            .preferredColorScheme(.dark)
             .edgeSwipeBack(source: "下载目标sheet根") {
                 presentationMode.wrappedValue.dismiss()
             }
@@ -2672,13 +2675,25 @@ struct DownloadTargetPickerView: View {
                 busy = false
             }
         } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).foregroundColor(T.text(dark))
-                Text(note).font(.caption).foregroundColor(T.text(dark).opacity(0.55))
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).foregroundColor(T.text(dark))
+                    Text(note).font(.caption).foregroundColor(T.text(dark).opacity(0.55))
+                }
+                Spacer()
+                if busy {
+                    ProgressView()
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(T.text(dark).opacity(0.4))
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .listRowBackground(T.surface(dark))
         .disabled(busy)
     }
 
