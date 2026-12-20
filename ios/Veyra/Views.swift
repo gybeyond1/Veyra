@@ -1237,6 +1237,7 @@ struct ShellView: View {
     @State private var resultFilter = "全部"
     @FocusState private var searchFocused: Bool
     @State private var swipeIgnoreFrames: [CGRect] = []
+    @State private var selectSeq = 0   // 气泡两阶段切换防竞态
     // 切源（头像长按下拉）：未解锁先验动态码，再 18+ 确认 → intro → 切源
     @State private var unlockTarget: String? = nil
     @State private var unlockCode = ""
@@ -1300,7 +1301,10 @@ struct ShellView: View {
                             liquid: appearance.value.liquidGlass,
                             safeBottom: geo.safeAreaInsets.bottom,
                             onSelect: { next, settle in
-                                selectTab(next, settle: settle)
+                                // settle=true 只来自拖透镜松手：
+                                // 气泡先吸附、页面再滑（291）
+                                selectTab(next, settle: settle,
+                                          bubbleFirst: settle)
                             })
                     }
                     .ignoresSafeArea(.container, edges: .bottom)
@@ -1420,16 +1424,36 @@ struct ShellView: View {
     // 点击 = 安卓 VT 320ms cubic-bezier(.32,.72,0,1)；拖放/横滑松手 =
     // swipeCloseTrack 200ms×剩余进度 cubic-bezier(.22,.61,.36,1)。
     // 都无过冲不回弹（旧版页面 easeInOut + 透镜弹簧两套动画打架）。
-    private func selectTab(_ next: Int, settle: Bool) {
+    private func selectTab(_ next: Int, settle: Bool,
+                           bubbleFirst: Bool = false) {
         let target = min(max(next, 0), dockItems.count - 1)
         let from = tab
-        tab = target
+        selectSeq += 1
+        let seq = selectSeq
         guard appearance.value.motion else {
+            tab = target
             pageModel.from = target; pageModel.to = target
             pageModel.jump = false
             pageModel.drag(to: Double(target))
             return
         }
+        if bubbleFirst {
+            // 291：拖透镜松手——第一阶段气泡吸附到目标格（页面
+            // 不动），吸附完第二阶段页面才滑过去，气泡停在目标格
+            pageModel.snapBubble(to: target)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) {
+                guard seq == selectSeq else { return }
+                tab = target
+                pageModel.from = from; pageModel.to = target
+                pageModel.jump = abs(target - from) > 1
+                withAnimation(.timingCurve(0.32, 0.72, 0, 1,
+                                           duration: 0.32)) {
+                    pageModel.pos = Double(target)
+                }
+            }
+            return
+        }
+        tab = target
         pageModel.from = settle ? Int(pageModel.pos.rounded()) : from
         pageModel.to = target
         pageModel.jump = !settle && abs(target - from) > 1
@@ -1440,6 +1464,7 @@ struct ShellView: View {
             ? .timingCurve(0.22, 0.61, 0.36, 1, duration: duration)
             : .timingCurve(0.32, 0.72, 0, 1, duration: duration)) {
             pageModel.pos = Double(target)
+            pageModel.bubblePos = Double(target)
         }
     }
 
@@ -2168,7 +2193,8 @@ struct AndroidDock: View {
         GeometryReader { geo in
             let inner = geo.size.width - 10 // 内距 5x2
             let cell = inner / CGFloat(max(items.count, 1))
-            let pos = min(max(model.pos, 0), Double(items.count - 1))
+            let pos = min(max(model.bubblePos, 0),
+                          Double(items.count - 1))
             let active = min(max(Int(pos.rounded()), 0), items.count - 1)
             ZStack(alignment: .topLeading) {
                 // 透镜：中心跟 pos（拖动时即跟手指），拖动撑大溢出 dock
@@ -2222,27 +2248,21 @@ struct AndroidDock: View {
                     guard abs(v.translation.width) > 7 || dragging else {
                         return
                     }
-                    if !dragging {
-                        dragging = true
-                        model.jump = false
-                        model.from = index
-                    }
-                    // 透镜中心跟手指，页面 pos 同步跟手
+                    if !dragging { dragging = true }
+                    // 291：透镜中心跟手指，页面不动；松手吸附后
+                    // 页面才滑（selectTab bubbleFirst 两阶段）
                     let raw = Double((v.location.x - 5) / cell) - 0.5
                     let clamped = min(max(raw, 0),
                                       Double(items.count - 1))
-                    model.to = min(max(Int(clamped.rounded()), 0),
-                                   items.count - 1)
-                    model.drag(to: clamped)
+                    model.dragBubble(to: clamped)
                 }
                 .onEnded { v in
                     if dragging {
                         dragging = false
-                        // 按预测落点吸附最近格（甩动可跨格）
-                        let predicted = Double(
-                            (v.predictedEndLocation.x - 5) / cell) - 0.5
-                        let target = min(max(Int(predicted.rounded()), 0),
-                                         items.count - 1)
+                        // 松手吸附到气泡所在的最近格（不按预测落点）
+                        let target = min(max(
+                            Int(model.bubblePos.rounded()), 0),
+                            items.count - 1)
                         onSelect(target, true)
                     } else {
                         let x = min(max(v.location.x - 5, 0), inner - 1)
@@ -3014,7 +3034,7 @@ struct TheaterView: View {
                               rank: rank,
                               liquid: appearance.value.liquidGlass,
                               onSelect: { selectRank($0) },
-                              onDragBegin: { beginRankDrag($0) })
+                              onDragEnd: { dragEndRank($0) })
                     .swipeIgnoreRegion()
                     .padding(.horizontal, 17)
                     .padding(.top, 70).padding(.bottom, 19)
@@ -3126,6 +3146,26 @@ struct TheaterView: View {
         }
         settleRank(target, duration: 0.3)
     }
+    // 291：拖气泡松手——气泡先吸附，页面再滑；吸附回原格只归位
+    private func dragEndRank(_ target: Int) {
+        settleSeq += 1
+        let seq = settleSeq
+        guard appearance.value.motion else {
+            if target != rank { selectRank(target) }
+            else { model.drag(to: Double(rank)) }
+            return
+        }
+        model.snapBubble(to: target)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) {
+            guard seq == settleSeq, target != rank else { return }
+            pair = (rank, target)
+            model.from = rank; model.to = target
+            if itemsByRank[target] == nil {
+                Task { await load(rank: target, page: 1) }
+            }
+            settleRank(target, duration: 0.3)
+        }
+    }
     private func beginRankDrag(_ dest: Int) -> Bool {
         guard pair == nil, (0...1).contains(dest), dest != rank else {
             return false
@@ -3148,6 +3188,7 @@ struct TheaterView: View {
             withAnimation(.timingCurve(0.215, 0.61, 0.355, 1,
                                        duration: dur)) {
                 model.pos = Double(target)
+                model.bubblePos = Double(target)
             }
         } else {
             model.drag(to: Double(target))
@@ -3221,13 +3262,13 @@ private struct TheaterSegBar: View {
     var rank: Int
     var liquid: Bool
     var onSelect: (Int) -> Void
-    var onDragBegin: (Int) -> Bool
+    var onDragEnd: (Int) -> Void
     var body: some View {
         SegmentedTabs(dark: dark, titles: titles,
                       index: Binding(get: { rank }, set: { _ in }),
-                      pos: model.pos, onSelect: onSelect,
+                      pos: model.bubblePos, onSelect: onSelect,
                       draggable: true, liquid: liquid,
-                      model: model, onDragBegin: onDragBegin)
+                      model: model, onDragEnd: onDragEnd)
     }
 }
 

@@ -434,7 +434,11 @@ extension View {
 // 我的页 @State，每帧整页重绘 + pane 高度 preference 回写再重绘一轮，
 // 这是子项切换卡顿不跟手的根因。
 final class SwipePosModel: ObservableObject {
-    @Published var pos: Double = 0
+    @Published var pos: Double = 0        // 页面位置（轨道 offset）
+    // 气泡/透镜位置（291 拆分）：拖气泡时只有 bubblePos 跟手指、
+    // 页面 pos 不动；松手气泡先吸附到目标格，页面再滑过去。
+    // 内容全局横滑/点击切换时两者同步（drag/settle 同时写）。
+    @Published var bubblePos: Double = 0
     var from: Int = 0   // 本次滑动出发格（非发布：pos 变化时读者顺带读到）
     var to: Int = 0     // 本次滑动目标格
     var jump: Bool = false  // 跨多格点击：只出发/目标两页对滑（拖动时为假）
@@ -446,7 +450,21 @@ final class SwipePosModel: ObservableObject {
     func drag(to value: Double) {
         var t = Transaction()
         t.disablesAnimations = true
-        withTransaction(t) { pos = value }
+        withTransaction(t) { pos = value; bubblePos = value }
+    }
+    // 只拖气泡：页面不动（Gy 291 口径）
+    func dragBubble(to value: Double) {
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { bubblePos = value }
+    }
+    // 松手第一阶段：气泡吸附到目标格，页面仍不动
+    func snapBubble(to target: Int, duration: Double = 0.18) {
+        guard duration > 0.01 else { dragBubble(to: Double(target)); return }
+        withAnimation(.timingCurve(0.22, 0.61, 0.36, 1,
+                                   duration: duration)) {
+            bubblePos = Double(target)
+        }
     }
     // 吸附：安卓 swipeCloseTrack .2s cubic-bezier(.22,.61,.36,1)，
     // 点击切页 VT 320ms cubic-bezier(.32,.72,0,1)，子项 easeOutCubic
@@ -456,7 +474,7 @@ final class SwipePosModel: ObservableObject {
         to = target
         guard motion, duration > 0.01 else { drag(to: Double(target)); return }
         withAnimation(.timingCurve(0.22, 0.61, 0.36, 1, duration: duration)) {
-            pos = Double(target)
+            pos = Double(target); bubblePos = Double(target)
         }
     }
 }
@@ -603,6 +621,15 @@ struct HorizontalPanDriver: UIViewRepresentable {
             canTakeTouch(start: touch.location(in: nil))
         }
 
+        // 滚动 pan 须等本驱动判负才开始：横向主导本驱动 begin
+        // 独占切页，纵向主导本驱动 fail 后滚动照常（failDy 已
+        // 收紧到 12，竖滚起步延迟不可感）
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            other.view is UIScrollView
+        }
+
         func gestureRecognizerShouldBegin(
             _ gestureRecognizer: UIGestureRecognizer) -> Bool {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
@@ -623,7 +650,13 @@ struct HorizontalPanDriver: UIViewRepresentable {
             // 绝不同时识别——边缘区本就不收触摸，这里再兜一层。
             if other is UIScreenEdgePanGestureRecognizer { return false }
             if other.name == "veyra.globalpop" { return false }
-            return !(other.name?.hasPrefix("veyra.hpan") ?? false)
+            if other.name?.hasPrefix("veyra.hpan") ?? false { return false }
+            // 291：与 ScrollView pan 不同时识别——旧版 simultaneous
+            // 时滚动 pan 先 begin 把横滑驱动取消，全局横滑在可滚
+            // 页面上等于没用。轴锁定判横向后由本驱动独占，纵向
+            // 主导时本驱动 fail 放行滚动（见 shouldBeRequiredToFailBy）
+            if other.view is UIScrollView { return false }
+            return true
         }
     }
 
@@ -662,6 +695,7 @@ struct HorizontalPanDriver: UIViewRepresentable {
             pan.delegate = coordinator
             pan.cancelsTouchesInView = true
             pan.delaysTouchesBegan = false
+            pan.failDy = 12
             pan.isEnabled = isEnabled
             window.addGestureRecognizer(pan)
         }
@@ -882,6 +916,9 @@ struct SegmentedTabs: View {
     // 当前 pos 继续，不先跳回出发格再滑（安卓 seg follow 同理）
     var model: SwipePosModel? = nil
     var onDragBegin: ((Int) -> Bool)? = nil
+    // 291：拖气泡松手回调（目标格）：父视图先吸附气泡再滑页面；
+    // 为空时退回 onSelect 旧口径
+    var onDragEnd: ((Int) -> Void)? = nil
     @State private var dragBegan = false
 
     private var bubblePos: Double { pos ?? Double(index) }
@@ -942,30 +979,29 @@ struct SegmentedTabs: View {
             .stroke(T.line(dark), lineWidth: 1))
     }
 
-    // seg-glass 拖动：超过 7pt 才进拖动态（否则是点击），气泡中心跟手
-    // 夹取在栏内，松手落最近格走 select（内容轨道同进度滑动）。
+    // seg-glass 拖动（291 Gy 口径）：超过 7pt 才进拖动态（否则是
+    // 点击），拖动时只有气泡跟手指、页面不动；松手气泡吸附到
+    // 最近格，然后页面才滑到对应子项（父视图 onDragEnd 两阶段）。
     private func dragGesture(cellW: CGFloat, count: Int) -> some Gesture {
         DragGesture(minimumDistance: 7)
             .onChanged { v in
                 let x = v.location.x - 4
                 let raw = min(max(Double(x / (cellW + 3)) - 0.5, 0),
                               Double(count - 1))
-                if !dragBegan {
-                    let dest = raw >= Double(index)
-                        ? min(index + 1, count - 1) : max(index - 1, 0)
-                    guard dest != index, onDragBegin?(dest) ?? true else {
-                        return
-                    }
-                    dragBegan = true
-                }
-                model?.drag(to: raw)
+                dragBegan = true
+                model?.dragBubble(to: raw)
             }
             .onEnded { _ in
                 guard dragBegan else { return }
                 dragBegan = false
-                let target = min(max(Int((model?.pos ?? Double(index))
+                let target = min(max(Int((model?.bubblePos
+                                            ?? Double(index))
                                             .rounded()), 0), count - 1)
-                select(target)
+                if let onDragEnd {
+                    onDragEnd(target)
+                } else {
+                    select(target)
+                }
             }
     }
 }

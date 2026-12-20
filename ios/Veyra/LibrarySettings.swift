@@ -48,7 +48,8 @@ struct LibraryView: View {
                               titles: tabs.map { $0.title },
                               index: currentIndex,
                               liquid: appearance.value.liquidGlass,
-                              onSelect: { switchTo(index: $0) })
+                              onSelect: { switchTo(index: $0) },
+                              onDragEnd: { dragEndTo(index: $0) })
                     // 分段栏禁用壳层横滑（安卓 data-seg-no-gesture），
                     // 点击与内容横滑是唯二入口
                     .swipeIgnoreRegion()
@@ -177,6 +178,29 @@ struct LibraryView: View {
                duration: 0.3 + min(0.16, Double(dist - 1) * 0.08))
     }
 
+    // 291：拖气泡松手——气泡先吸附到最近子项，页面再滑过去；
+    // 吸附回当前子项只归位气泡
+    private func dragEndTo(index: Int) {
+        guard tabs.indices.contains(index) else { return }
+        settleSeq += 1
+        let seq = settleSeq
+        guard appearance.value.motion else {
+            if index != currentIndex { switchTo(index: index) }
+            else { syncModel() }
+            return
+        }
+        model.snapBubble(to: index)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.19) {
+            guard seq == settleSeq, index != currentIndex else { return }
+            if pair != nil { pendingTab = tabs[index].id; return }
+            pair = (currentIndex, index)
+            model.from = currentIndex; model.to = index
+            let dist = abs(index - currentIndex)
+            settle(to: index,
+                   duration: 0.3 + min(0.16, Double(dist - 1) * 0.08))
+        }
+    }
+
     // 松手吸附：从当前 pos 继续滑完/滑回，不重置不回弹
     // （安卓 libAnimate easeOutCubic，300ms×剩余进度）
     private func settle(to target: Int, duration: Double? = nil) {
@@ -189,6 +213,7 @@ struct LibraryView: View {
             withAnimation(.timingCurve(0.215, 0.61, 0.355, 1,
                                        duration: dur)) {
                 model.pos = Double(target)
+                model.bubblePos = Double(target)
             }
         } else {
             model.drag(to: Double(target))
@@ -359,10 +384,14 @@ private struct LibrarySegBar: View {
     var index: Int
     var liquid: Bool
     var onSelect: (Int) -> Void
+    var onDragEnd: (Int) -> Void
     var body: some View {
+        // 291：我的子项气泡可拖（拖时页面不动、松手吸附后滑页）
         SegmentedTabs(dark: dark, titles: titles,
                       index: Binding(get: { index }, set: { _ in }),
-                      pos: model.pos, onSelect: onSelect, liquid: liquid)
+                      pos: model.bubblePos, onSelect: onSelect,
+                      draggable: true, liquid: liquid,
+                      model: model, onDragEnd: onDragEnd)
     }
 }
 
