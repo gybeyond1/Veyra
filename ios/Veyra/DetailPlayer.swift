@@ -1119,7 +1119,11 @@ struct PlayerEdgeBackView: UIViewRepresentable {
             let dx = pan.translation(in: view).x
             let dy = pan.translation(in: view).y
             let vx = pan.velocity(in: view).x
-            if (dx > 56 || vx > 600), abs(dy) < max(dx, 1) * 0.6 {
+            // 左条右滑 / 右条左滑都返回（按条在屏幕哪侧判方向）
+            let onLeft = view.frame.minX < UIScreen.main.bounds.width / 2
+            let inward = onLeft ? (dx > 56 || vx > 600)
+                                : (dx < -56 || vx < -600)
+            if inward, abs(dy) < max(abs(dx), 1) * 0.6 {
                 action()
             }
         }
@@ -1130,7 +1134,8 @@ struct PlayerEdgeBackView: UIViewRepresentable {
             guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
                   let view = pan.view else { return false }
             let v = pan.velocity(in: view)
-            return v.x > 0 && abs(v.x) > abs(v.y)
+            let onLeft = view.frame.minX < UIScreen.main.bounds.width / 2
+            return (onLeft ? v.x > 0 : v.x < 0) && abs(v.x) > abs(v.y)
         }
     }
 
@@ -1386,8 +1391,12 @@ struct PlayerView: View {
             // 后返回钮整区可点，控件隐藏时左缘滑动照常接管。
             HStack(spacing: 0) {
                 PlayerEdgeBackView { handleBack() }
-                    .frame(width: 24)
+                    .frame(width: 28)
+                    .frame(maxHeight: .infinity)
                 Spacer(minLength: 0)
+                PlayerEdgeBackView { handleBack() }
+                    .frame(width: 28)
+                    .frame(maxHeight: .infinity)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .padding(.bottom, 120)

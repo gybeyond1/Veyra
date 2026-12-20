@@ -1785,25 +1785,35 @@ extension HongguoLocal {
     private static func detailBounded(seriesId: String,
                                       budget: TimeInterval) async -> HGDetail? {
         let deadline = Date().addingTimeInterval(budget)
-        if let got = await detailOnce(seriesId: seriesId, deadline: deadline) {
-            Diag.log("detail", "本地首轮 \(Diag.tail(seriesId)) 集数=\(got.vids.count) cnt=\(got.episodeCnt) 标题=\(!got.title.isEmpty)")
+        let first = await detailOnce(seriesId: seriesId, deadline: deadline)
+        if let got = first, !got.vids.isEmpty {
+            Diag.log("detail", "本地首轮 \(Diag.tail(seriesId)) 集数=\(got.vids.count) cnt=\(got.episodeCnt)")
             return got
         }
-        Diag.log("detail", "本地首轮全空 \(Diag.tail(seriesId))")
-        // 286：首轮全空不再 dropIdentity。285 一次性重置已把 277
-        // 能用的落盘身份清掉、新身份立刻打详情被严判全空，这里再
-        // 丢再注册只会连环新身份永不养熟（诊断：本地/后端都 -1）。
-        // 同身份隔 500ms 重试一轮（安卓克制口径），身份保留复用。
-        if deadline.timeIntervalSinceNow > 6 {
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            if let got = await detailOnce(seriesId: seriesId,
-                                          deadline: deadline) {
-                Diag.log("detail", "本地同身份重试成功 集数=\(got.vids.count)")
-                return got
-            }
-            Diag.log("detail", "本地同身份重试仍全空，保留身份不丢")
+        // 真待播（有标题、cnt=0、无分集）直接返回，不探针不烧请求。
+        if let got = first, got.episodeCnt == 0, !got.title.isEmpty {
+            return got
         }
-        return await detailPlain(seriesId: seriesId, deadline: deadline)
+        // 287 固定身份探针（演员链同法）：286 诊断签名轮1 三域名
+        // 125B code=? 是大写 Code=110001 未知异常——落盘新身份被
+        // 风控判死，不是参数错；同身份重试只会再烧 12 个请求。
+        // 演员链用固定 HongguoV5.device 身份打同一 video_detail
+        // 能出（安卓 HongguoCaster 实测），这里同法探针拿分集，
+        // 不碰落盘身份、不 dropIdentity。101001 已下架是旧版把
+        // series_id 当 album_id 误打 album_detail 的产物，已停。
+        Diag.log("detail", "本地首轮无分集，切固定身份探针 \(Diag.tail(seriesId))")
+        if let got = await detailFixedProbe(seriesId: seriesId,
+                                            deadline: deadline),
+           !got.vids.isEmpty {
+            Diag.log("detail", "固定身份探针成功 集数=\(got.vids.count)")
+            return got
+        }
+        Diag.log("detail", "固定身份探针仍无分集，保留落盘身份不丢")
+        if let plain = await detailPlain(seriesId: seriesId,
+                                         deadline: deadline) {
+            return plain
+        }
+        return first
     }
     private static func detailOnce(seriesId: String,
                                    deadline: Date) async -> HGDetail? {
@@ -1828,8 +1838,48 @@ extension HongguoLocal {
             }
             return nil
         }
-        return await albumDetail(albumId: seriesId, device: device,
-                                 deadline: deadline)
+        // 签名全空绝不拿 series_id 当 album_id 打 album_detail：
+        // 普通剧必回 101001 该剧集已下架（286 诊断），白烧 6 个
+        // 请求还误导定位。album 只在 cnt=0 空壳（UGC 合集）时问。
+        return nil
+    }
+    /// 固定身份探针：与 castRequest 完全同法（固定 device 身份、
+    /// 73532 档、a→c→b、sign+覆盖 UA/Accept+x-ss-dp/lc），只把
+    /// video_detail 响应按 parseDetail 解析分集。
+    private static func detailFixedProbe(seriesId: String,
+                                         deadline: Date) async -> HGDetail? {
+        let payload = Array("{\"series_id\":\"\(seriesId)\"}".utf8)
+        for host in castHosts {
+            let left = deadline.timeIntervalSinceNow
+            guard left > 1.5 else { return nil }
+            var values = HongguoV5.device
+            for key in ["version_code", "manifest_version_code",
+                        "update_version_code", "pv_player"] {
+                HongguoV5.setParam(&values, key, "73532")
+            }
+            HongguoV5.setParam(&values, "version_name", "7.3.5.32")
+            guard let signed = HongguoV5.sign(base: host + detailPath,
+                                              values: values, body: payload,
+                                              nowMs: nowMs())
+            else { continue }
+            var headers = signed.headers
+            headers.append(("User-Agent", castUA))
+            headers.append(("Accept", "application/json"))
+            headers.append(("x-ss-dp", "8662"))
+            headers.append(("lc", "101"))
+            headers.append(("Content-Type", "application/json"))
+            let text = await httpText(url: signed.url, method: "POST",
+                                      headers: headers,
+                                      body: Data(payload),
+                                      timeout: min(6, left))
+            if let text, let json = parseJSON(quoteLongIntegers(text)),
+               let detail = parseDetail(json), !detail.vids.isEmpty {
+                lastMode = "固定身份探针 · \(shortHost(host))"
+                return detail
+            }
+            Diag.log("detail", "固定探针 \(shortHost(host)) \(lastHTTP) \(diagCode(text))")
+        }
+        return nil
     }
     private static func parseDetail(_ json: [String: Any]) -> HGDetail? {
         guard let data = json["data"] as? [String: Any],
@@ -1924,10 +1974,16 @@ extension HongguoLocal {
     private static func diagCode(_ text: String?) -> String {
         guard let text else { return "无正文" }
         guard let json = parseJSON(text) else { return "非JSON \(text.count)字" }
+        // 上游风控形态是大写 Code/Message/BaseResp（110001 未知异常），
+        // 旧版只认小写 code/message，诊断里一律 code=? 看不出判死。
         let code = (json["code"] as? NSNumber)?.intValue
+            ?? (json["Code"] as? NSNumber)?.intValue
             ?? (json["status_code"] as? NSNumber)?.intValue
+            ?? (json["err_no"] as? NSNumber)?.intValue
         let msg = (json["message"] as? String)
-            ?? (json["msg"] as? String) ?? ""
+            ?? (json["Message"] as? String)
+            ?? (json["msg"] as? String)
+            ?? (json["err_tips"] as? String) ?? ""
         return "code=\(code.map(String.init) ?? "?") \(String(msg.prefix(40)))"
     }
 

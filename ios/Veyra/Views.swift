@@ -105,45 +105,69 @@ final class InteractivePopDelegate: NSObject, UIGestureRecognizerDelegate {
 final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
     static let shared = EdgePopHandler()
     private var lastPopAt: Date = .distantPast
-    @objc func handle(_ g: UIScreenEdgePanGestureRecognizer) {
+    // 双侧边缘内滑返回（Gy 287 纠正）：左缘右滑、右缘左滑逐层退，不只
+    // 左缘、更不回桌面。window 级 pan，shouldReceive 只在导航栈
+    // 深>1 且无 sheet/cover 压顶时收触摸（根页切 tab 不受影响，
+    // 根页右滑绝不退桌面）；横向主导才 begin 并取消点按，深页
+    // 优先于横滚/横滑切集，竖向滚动照常。
+    private func findNav(in window: UIWindow?) -> UINavigationController? {
+        func find(_ vc: UIViewController?) -> UINavigationController? {
+            guard let vc else { return nil }
+            if let n = vc as? UINavigationController { return n }
+            for c in vc.children { if let n = find(c) { return n } }
+            return find(vc.presentedViewController)
+        }
+        return find(window?.rootViewController)
+    }
+    @objc func handle(_ g: UIPanGestureRecognizer) {
+        guard let view = g.view else { return }
         if g.state == .began {
-            Diag.log("nav", "左缘手势 began")
+            let loc = g.location(in: view)
+            Diag.log("nav", "边缘内滑 began x=\(Int(loc.x)) y=\(Int(loc.y))")
         }
-        guard g.state == .ended || g.state == .changed else { return }
-        var responder: UIResponder? = g.view
-        var nav: UINavigationController?
-        while let r = responder {
-            if let n = r as? UINavigationController { nav = n; break }
-            responder = r.next
-        }
-        // nav.view 的 responder 链未必含 nav 本身，退而遍历 window
-        if nav == nil {
-            func find(_ vc: UIViewController?) -> UINavigationController? {
-                guard let vc else { return nil }
-                if let n = vc as? UINavigationController { return n }
-                for c in vc.children { if let n = find(c) { return n } }
-                return find(vc.presentedViewController)
-            }
-            nav = find(g.view?.window?.rootViewController)
-        }
-        guard let nav, nav.viewControllers.count > 1 else {
-            Diag.log("nav", "左缘手势触发但栈深=\(nav?.viewControllers.count ?? -1) 不pop")
+        guard g.state == .ended else { return }
+        let t = g.translation(in: view)
+        let vx = g.velocity(in: view).x
+        // 左缘右滑 dx>0、右缘左滑 dx<0，起手侧在 shouldReceive 已判
+        guard (abs(t.x) > 64 || (abs(t.x) > 32 && abs(vx) > 600)),
+              abs(t.y) < abs(t.x) * 0.6 else {
+            Diag.log("nav", "边缘内滑 ended dx=\(Int(t.x)) 未达阈值")
             return
         }
-        let dx = g.translation(in: g.view).x
-        if g.state == .ended && dx > 40 {
-            // 防连发双 pop：1 秒内只退一层
-            guard Date().timeIntervalSince(lastPopAt) > 1 else { return }
-            lastPopAt = Date()
-            Diag.log("nav", "左缘手势 pop 栈深=\(nav.viewControllers.count) dx=\(Int(dx))")
-            nav.popViewController(animated: true)
-        } else if g.state == .ended {
-            Diag.log("nav", "左缘手势 ended dx=\(Int(dx)) 未达阈值")
+        guard let nav = findNav(in: view as? UIWindow ?? view.window),
+              nav.viewControllers.count > 1,
+              nav.topViewController?.presentedViewController == nil else {
+            Diag.log("nav", "边缘内滑触发但栈深不足/有cover 不pop")
+            return
         }
+        guard Date().timeIntervalSince(lastPopAt) > 1 else { return }
+        lastPopAt = Date()
+        Diag.log("nav", "边缘内滑 pop 栈深=\(nav.viewControllers.count) dx=\(Int(t.x))")
+        nav.popViewController(animated: true)
+    }
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldReceive touch: UITouch) -> Bool {
+        guard let window = g.view as? UIWindow ?? g.view?.window,
+              let nav = findNav(in: window),
+              nav.viewControllers.count > 1,
+              nav.topViewController?.presentedViewController == nil
+        else { return false }
+        var v = touch.view
+        while let cur = v {
+            if cur is UITextField || cur is UITextView { return false }
+            v = cur.superview
+        }
+        // 双侧边缘全高：左缘 28pt 内或右缘 28pt 内起手才收
+        let x = touch.location(in: window).x
+        return x <= 28 || x >= window.bounds.width - 28
     }
     func gestureRecognizer(_ g: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith
-                           other: UIGestureRecognizer) -> Bool { true }
+                           other: UIGestureRecognizer) -> Bool {
+        // 深页优先返回：与横滚/滚动同时识别；与整页横滑驱动互斥
+        // （驱动只在根页接管，本手势只在深页收触摸，本就不重叠）
+        !(other.name?.hasPrefix("veyra.hpan") ?? false)
+    }
 }
 
 struct InteractivePopEnabler: UIViewControllerRepresentable {
@@ -164,16 +188,24 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
             // delegate 钉多少次都不问 shouldBegin（284 侧滑没用
             // 根因）。自带左缘 pan 直接 pop，不依赖系统手势；
             // 只在 nav.view 挂一份（按 name 去重）。
-            if !(nav.view.gestureRecognizers ?? []).contains(
-                where: { $0.name == "veyra.edgepop" }) {
-                let edge = UIScreenEdgePanGestureRecognizer(
+            // 全局右滑返回挂 window 全高全宽（旧左缘 edge pan 只在
+            // 左上角灵：nav.view 层级/滚动手势互斥把大半区域吞了）。
+            if let window = nav.view.window,
+               !(window.gestureRecognizers ?? []).contains(
+                where: { $0.name == "veyra.globalpop" }) {
+                for g in window.gestureRecognizers ?? []
+                where g.name == "veyra.edgepop" {
+                    window.removeGestureRecognizer(g)
+                }
+                let pan = HorizontalPanGestureRecognizer(
                     target: EdgePopHandler.shared,
                     action: #selector(EdgePopHandler.handle(_:)))
-                edge.edges = .left
-                edge.name = "veyra.edgepop"
-                edge.delegate = EdgePopHandler.shared
-                nav.view.addGestureRecognizer(edge)
-                Diag.log("nav", "自带左缘返回手势已挂")
+                pan.name = "veyra.globalpop"
+                pan.delegate = EdgePopHandler.shared
+                pan.cancelsTouchesInView = true
+                pan.delaysTouchesBegan = false
+                window.addGestureRecognizer(pan)
+                Diag.log("nav", "双侧边缘内滑返回手势已挂")
             }
             // 286：只留自带左缘 pan 一套机制，系统 interactivePop
             // 恒关。285 两套同时开：同一触摸系统交互 pop 转场中，
@@ -207,8 +239,11 @@ struct EdgeSwipeBack: ViewModifier {
             DragGesture(minimumDistance: 12, coordinateSpace: .global)
                 .onEnded { v in
                     let dx = v.translation.width, dy = v.translation.height
-                    guard v.startLocation.x <= 24, dx > 64,
-                          abs(dy) < dx * 0.6 else { return }
+                    let w = UIScreen.main.bounds.width
+                    let fromLeft = v.startLocation.x <= 28 && dx > 64
+                    let fromRight = v.startLocation.x >= w - 28 && dx < -64
+                    guard fromLeft || fromRight,
+                          abs(dy) < abs(dx) * 0.6 else { return }
                     action()
                 })
     }
