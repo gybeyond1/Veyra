@@ -1329,6 +1329,8 @@ enum HongguoLocal {
 
     /// 最近一次详情/取流实际走的路径，只给链路诊断显示。
     static var lastMode = "未请求"
+    /// 最近一次 httpText 结果（状态码/字节/错误），诊断定位全空断点。
+    static var lastHTTP = "未请求"
 
     private static var cachedDevice: HGDevice? = nil
     private static var cachedAt: Double = 0
@@ -1458,7 +1460,10 @@ enum HongguoLocal {
         guard let text = await httpText(url: url, method: "POST",
                                         headers: headers,
                                         body: Data(body), timeout: 10)
-        else { return nil }
+        else {
+            Diag.log("identity", "注册失败 \(lastHTTP)")
+            return nil
+        }
         // 19 位 id 超 Double 精度，用正则从原文提取，绝不经 NSNumber。
         // 安卓 responseId：device_id_str 优先、拒全零。
         func extract(_ names: [String]) -> String {
@@ -1477,7 +1482,11 @@ enum HongguoLocal {
         }
         let deviceId = extract(["device_id_str", "device_id"])
         let iid = extract(["install_id_str", "install_id"])
-        guard !deviceId.isEmpty, !iid.isEmpty else { return nil }
+        guard !deviceId.isEmpty, !iid.isEmpty else {
+            Diag.log("identity", "注册无id \(lastHTTP) \(diagCode(text))")
+            return nil
+        }
+        Diag.log("identity", "注册成功 device尾\(Diag.tail(deviceId))")
         let device = HGDevice(deviceId: deviceId, iid: iid, cdid: cdid)
         await activate(device)
         return device
@@ -1622,17 +1631,25 @@ enum HongguoLocal {
                                  headers: [(String, String)],
                                  body: Data?,
                                  timeout: TimeInterval) async -> String? {
-        guard let u = URL(string: url) else { return nil }
+        guard let u = URL(string: url) else {
+            lastHTTP = "URL无效"; return nil
+        }
         var req = URLRequest(url: u, timeoutInterval: timeout)
         req.httpMethod = method
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         req.httpBody = body
         // 不手动设 Accept-Encoding，URLSession 才会自动解 gzip。
-        guard let (data, resp) = try? await URLSession.shared.data(for: req)
-        else { return nil }
-        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard status >= 200, status < 300, !data.isEmpty else { return nil }
-        return String(data: data, encoding: .utf8)
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            lastHTTP = "HTTP\(status) \(data.count)B"
+            guard status >= 200, status < 300, !data.isEmpty
+            else { return nil }
+            return String(data: data, encoding: .utf8)
+        } catch {
+            lastHTTP = "网络错误 \((error as NSError).code)"
+            return nil
+        }
     }
     private static func parseJSON(_ text: String?) -> [String: Any]? {
         guard let text, let data = text.data(using: .utf8),
@@ -1773,14 +1790,18 @@ extension HongguoLocal {
             return got
         }
         Diag.log("detail", "本地首轮全空 \(Diag.tail(seriesId))")
-        // 签名两轮全空：落盘身份可能已被上游判死，预算内换新身份
-        // 再试一轮；预算不足直接无签名兜底，不再无限续命。
+        // 286：首轮全空不再 dropIdentity。285 一次性重置已把 277
+        // 能用的落盘身份清掉、新身份立刻打详情被严判全空，这里再
+        // 丢再注册只会连环新身份永不养熟（诊断：本地/后端都 -1）。
+        // 同身份隔 500ms 重试一轮（安卓克制口径），身份保留复用。
         if deadline.timeIntervalSinceNow > 6 {
-            dropIdentity()
+            try? await Task.sleep(nanoseconds: 500_000_000)
             if let got = await detailOnce(seriesId: seriesId,
                                           deadline: deadline) {
+                Diag.log("detail", "本地同身份重试成功 集数=\(got.vids.count)")
                 return got
             }
+            Diag.log("detail", "本地同身份重试仍全空，保留身份不丢")
         }
         return await detailPlain(seriesId: seriesId, deadline: deadline)
     }
@@ -1899,6 +1920,17 @@ extension HongguoLocal {
         return data["video_data"] != nil || data["album_data"] != nil
     }
 
+    /// 诊断用：上游 JSON 的 code/message 摘要（无正文/解析失败也标明）。
+    private static func diagCode(_ text: String?) -> String {
+        guard let text else { return "无正文" }
+        guard let json = parseJSON(text) else { return "非JSON \(text.count)字" }
+        let code = (json["code"] as? NSNumber)?.intValue
+            ?? (json["status_code"] as? NSNumber)?.intValue
+        let msg = (json["message"] as? String)
+            ?? (json["msg"] as? String) ?? ""
+        return "code=\(code.map(String.init) ?? "?") \(String(msg.prefix(40)))"
+    }
+
     /// 签名 POST：第一轮全套签名（sign）三域名，第二轮模拟器布局（signPlayback）三域名。
     private static func postSigned(path: String, payload: HGBytes,
                                    device: HGDevice,
@@ -1919,13 +1951,14 @@ extension HongguoLocal {
             else { continue }
             // 第一轮原样发 sign 的头（安卓 HongguoAppApi 同口径）：
             // 再 append UA/Accept 会被 setValue 后到覆盖、改样被判。
-            if let text = await httpText(url: signed.url, method: "POST",
-                                         headers: signed.headers,
-                                         body: Data(payload), timeout: timeout),
-               let json = parseJSON(text), hasDetailData(json) {
+            let text = await httpText(url: signed.url, method: "POST",
+                                      headers: signed.headers,
+                                      body: Data(payload), timeout: timeout)
+            if let text, let json = parseJSON(text), hasDetailData(json) {
                 lastMode = "v5 全套签名 · \(shortHost(host))"
                 return json
             }
+            Diag.log("detail", "签名轮1 \(shortHost(host)) \(lastHTTP) \(diagCode(text))")
         }
         for host in hosts {
             guard let timeout = budget(),
@@ -1940,13 +1973,14 @@ extension HongguoLocal {
                             hgHexText(hgMD5(payload)).uppercased()))
             headers.append(("sdk-version", "2"))
             headers.append(("x-xs-from-web", "0"))
-            if let text = await httpText(url: signed.url, method: "POST",
-                                         headers: headers,
-                                         body: Data(payload), timeout: timeout),
-               let json = parseJSON(text), hasDetailData(json) {
+            let text = await httpText(url: signed.url, method: "POST",
+                                      headers: headers,
+                                      body: Data(payload), timeout: timeout)
+            if let text, let json = parseJSON(text), hasDetailData(json) {
                 lastMode = "v5 模拟器布局签名 · \(shortHost(host))"
                 return json
             }
+            Diag.log("detail", "签名轮2 \(shortHost(host)) \(lastHTTP) \(diagCode(text))")
         }
         lastMode = "v5 签名三域名均无正文"
         return nil

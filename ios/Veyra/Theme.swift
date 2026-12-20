@@ -123,8 +123,11 @@ struct LiquidGlassBackground: View {
         min(highlight * appearance.specularFactor, 0.95)
     }
     private var effTint: Double {
-        // 滑杆全行程 tint 0.02→0.35 量级，肉眼可见（旧 0.016→0.046 无感）
-        min(0.02 + tintOpacity * 4 * appearance.refractFactor, 0.35)
+        // 286 诊断后修正：285 默认 tint dock=0.18/透镜=0.26/气泡=0.35，
+        // 奶油色 tint 把原生玻璃的透明与折射全盖住，effect 装上也像
+        // 实底（Gy 真机「没生效」）。原生玻璃 tint 只做轻微染色：
+        // 以调用方 tintOpacity 为基数随折射滑杆缩放，封顶 0.12。
+        min(tintOpacity * (0.5 + appearance.refractFactor), 0.12)
     }
 
     var body: some View {
@@ -144,21 +147,15 @@ struct LiquidGlassBackground: View {
                 // glassEffect 同一系统材质——用 NSClassFromString +
                 // ObjC 运行时反射创建，旧 SDK 可编译、iOS 26 真机
                 // 运行时拿到真玻璃，低版本自动落 fallback。
-                ZStack {
-                    NativeGlassBackground(
-                        radius: radius, dark: dark,
-                        interactive: interactive,
-                        clearStyle: appearance.blur < 1.0,
-                        tintAlpha: effTint)
-                    // 高光/折射滑杆在原生玻璃上的可见作用面：顶部
-                    // sheen + 边缘高光描边随 specular/refract 缩放
-                    // （UIGlassEffect 本身只有 style/tint/interactive
-                    // 三个开关，没有高光/折射参数可调）。
-                    sheenAndEdge(native: true)
-                    RoundedRectangle(cornerRadius: radius)
-                        .stroke(Color.black.opacity(dark ? 0.35 : 0.14),
-                                lineWidth: 0.75)
-                }
+                // 286：原生分支裸玻璃。285 诊断 effect=true 却看不见：
+                // 近白 tint 0.18~0.35 + 白 sheen + 黑描边把系统玻璃
+                // 洗成实底。tint 封顶 0.05 只轻染，不叠自绘 sheen，
+                // 边缘高光/折射交给系统材质本身。
+                NativeGlassBackground(
+                    radius: radius, dark: dark,
+                    interactive: interactive,
+                    clearStyle: appearance.blur < 1.0,
+                    tintAlpha: min(effTint, 0.05))
                 .shadow(color: Color.black.opacity(shadow ? 0.18 : 0),
                         radius: 13, x: 0, y: 10)
             } else {
@@ -297,14 +294,18 @@ struct NativeGlassBackground: UIViewRepresentable {
         // 永不补装（284 无玻璃根因之二）：等 window+bounds 就绪
         // 才装、装成功才记 signature。
         let install = {
-            guard view.window != nil, !view.bounds.isEmpty else { return }
+            guard view.window != nil, !view.bounds.isEmpty,
+                  context.coordinator.signature != sig else { return }
             view.effect = Self.makeGlassEffect(clear: clearStyle,
                                                interactive: interactive,
                                                dark: dark,
                                                tintAlpha: tintAlpha)
             Self.applyCorner(radius: radius, to: view)
             context.coordinator.signature = sig
-            Diag.log("glass", "原生玻璃已装 effect=\(view.effect != nil) bounds=\(Int(view.bounds.width))x\(Int(view.bounds.height))")
+            // 装成功清 pending：旧版每次 layout 都重装新 effect，
+            // 玻璃长期重走 materialize 显得更雾（诊断多条已装）。
+            if let gv = view as? GlassView { gv.pending = nil }
+            Diag.log("glass", "原生玻璃已装 effect=\(view.effect != nil) style=\(clearStyle ? "clear" : "regular") tint=\(String(format: "%.2f", tintAlpha)) bounds=\(Int(view.bounds.width))x\(Int(view.bounds.height)) 降低透明度=\(UIAccessibility.isReduceTransparencyEnabled)")
         }
         if let gv = view as? GlassView { gv.pending = install }
         install()

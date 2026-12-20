@@ -1161,7 +1161,7 @@ struct PlayerEdgeBackView: UIViewRepresentable {
             guard let host, let nav = host.navigationController,
                   let pop = nav.interactivePopGestureRecognizer else { return }
             context.coordinator.nav = nav
-            pop.isEnabled = nav.topViewController !== host
+            pop.isEnabled = false // 286 单机制：系统 pop 恒关，自带左缘 pan 负责
             if nav.topViewController !== host {
                 pop.delegate = InteractivePopDelegate.shared
             }
@@ -1185,7 +1185,7 @@ struct PlayerEdgeBackView: UIViewRepresentable {
             }
         }
         if let pop = nav?.interactivePopGestureRecognizer {
-            pop.isEnabled = true
+            pop.isEnabled = false // 286 单机制，勿恢复系统 pop 双开
             pop.delegate = InteractivePopDelegate.shared
         }
         coordinator.nav = nil

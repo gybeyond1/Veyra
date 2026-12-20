@@ -618,7 +618,10 @@ final class AppState: ObservableObject {
                     candidate = await localDetailData(item)
                 } else {
                     do { candidate = try await backendDetailData(item) }
-                    catch { backendError = error; candidate = nil }
+                    catch {
+                        backendError = error; candidate = nil
+                        Diag.log("detail", "后端失败 \(error.localizedDescription)")
+                    }
                 }
                 Diag.log("detail", "层=\(isLocal ? "本地" : "后端") \(Diag.tail(item.id)) 集数=\(candidate?.episodes.count ?? -1) localFirst=\(localFirst)")
                 guard let candidate else { continue }

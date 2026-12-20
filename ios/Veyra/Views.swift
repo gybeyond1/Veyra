@@ -104,7 +104,11 @@ final class InteractivePopDelegate: NSObject, UIGestureRecognizerDelegate {
 
 final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
     static let shared = EdgePopHandler()
+    private var lastPopAt: Date = .distantPast
     @objc func handle(_ g: UIScreenEdgePanGestureRecognizer) {
+        if g.state == .began {
+            Diag.log("nav", "左缘手势 began")
+        }
         guard g.state == .ended || g.state == .changed else { return }
         var responder: UIResponder? = g.view
         var nav: UINavigationController?
@@ -128,8 +132,13 @@ final class EdgePopHandler: NSObject, UIGestureRecognizerDelegate {
         }
         let dx = g.translation(in: g.view).x
         if g.state == .ended && dx > 40 {
+            // 防连发双 pop：1 秒内只退一层
+            guard Date().timeIntervalSince(lastPopAt) > 1 else { return }
+            lastPopAt = Date()
             Diag.log("nav", "左缘手势 pop 栈深=\(nav.viewControllers.count) dx=\(Int(dx))")
             nav.popViewController(animated: true)
+        } else if g.state == .ended {
+            Diag.log("nav", "左缘手势 ended dx=\(Int(dx)) 未达阈值")
         }
     }
     func gestureRecognizer(_ g: UIGestureRecognizer,
@@ -166,12 +175,12 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
                 nav.view.addGestureRecognizer(edge)
                 Diag.log("nav", "自带左缘返回手势已挂")
             }
-            // 只钉自己所在的那一页是栈顶时：根页 enabler 在深页/
-            // 播放页压栈期间不许把 pop 重新打开搅局
-            guard top === self || view.isDescendant(of: top.view)
-            else { return }
-            pop.isEnabled = true
-            pop.delegate = InteractivePopDelegate.shared
+            // 286：只留自带左缘 pan 一套机制，系统 interactivePop
+            // 恒关。285 两套同时开：同一触摸系统交互 pop 转场中，
+            // 自带手势 ended 再 popViewController 一次，双重 pop
+            // 可致转场崩溃回桌面（诊断栈深2→1、无自带 pop 日志）。
+            pop.isEnabled = false
+            _ = top
         }
     }
     func makeUIViewController(context: Context) -> EnablerVC {
