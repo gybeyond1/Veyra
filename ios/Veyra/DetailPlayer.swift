@@ -26,7 +26,7 @@ struct DetailView: View {
     @State private var reserved = false
     @State private var epGroup: Int? = nil
     @State private var showDownload = false
-    @State private var sheetActor: Actor? = nil
+    @State private var navActor: Actor? = nil
 
     private var current: Item { detail?.item ?? item }
     private var producer: Actor? { cast.first { $0.isProducer } }
@@ -100,12 +100,18 @@ struct DetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .preferredColorScheme(.dark)
         .task { await load() }
-        .sheet(item: $sheetActor) { actor in
-            // 作品卡是 NavigationLink：sheet 内必须自带导航栈，
-            // 否则点参演/出品作品毫无反应（逐层返回也无从谈起）
-            NavigationView { ActorView(actor: actor) }
-                .navigationViewStyle(.stack)
-        }
+        .background(
+            // 出品方/演员作品压主导航栈整页进（旧版 sheet 弹窗，
+            // 点具体剧详情与立即播放全困在悬浮样式里）
+            NavigationLink(
+                destination: Group {
+                    if let actor = navActor { ActorView(actor: actor) }
+                },
+                isActive: Binding(get: { navActor != nil },
+                                  set: { if !$0 { navActor = nil } })) {
+                EmptyView()
+            }
+            .hidden())
         .sheet(isPresented: $showDownload) {
             if let detail {
                 DownloadSheet(item: detail.item, episodes: detail.episodes, album: detail.album)
@@ -161,7 +167,7 @@ struct DetailView: View {
     /// 出品方卡（安卓 .dpcard）：56 圆头像圆心压矩形左边缘、左半露在矩形外，
     /// 矩形贴屏幕右边框，金色渐变左浓右透明，文字区恒宽 91 不随名字跳动。
     private func producerCard(_ producer: Actor) -> some View {
-        Button { sheetActor = producer } label: {
+        Button { navActor = producer } label: {
             HStack(spacing: 0) {
                 Spacer(minLength: 0)
                 ZStack(alignment: .leading) {
@@ -354,7 +360,7 @@ struct DetailView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 13) {
                     ForEach(actors) { actor in
-                        Button { sheetActor = actor } label: {
+                        Button { navActor = actor } label: {
                             VStack(spacing: 0) {
                                 AvatarView(actor: actor, size: 62)
                                 Text(actor.name)
@@ -558,7 +564,7 @@ struct ActorView: View {
         }
         .background(DetailDark.bg.ignoresSafeArea())
         .background(InteractivePopEnabler())
-        .edgeSwipeBack(source: "演员sheet根") {
+        .edgeSwipeBack(source: "演员页") {
             if openGroup != nil { openGroup = nil }
             else { presentationMode.wrappedValue.dismiss() }
         }

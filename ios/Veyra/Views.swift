@@ -768,12 +768,26 @@ struct KeyboardDismissInstaller: UIViewRepresentable {
         }
         func gestureRecognizer(_ g: UIGestureRecognizer,
                                shouldReceive touch: UITouch) -> Bool {
-            var v = touch.view
-            while let cur = v {
-                if cur is UITextField || cur is UITextView { return false }
-                v = cur.superview
+            // SwiftUI TextField 的 touch.view 常是 hosting view 而非
+            // UITextField 本体，旧判定漏检→点搜索框聚焦后 tap 立刻
+            // resign，表现为输入框总点不出来。改按坐标查窗内所有
+            // 输入框 frame，点在框内一律不收；无框聚焦也不收。
+            guard let window = g.view as? UIWindow ?? g.view?.window
+            else { return false }
+            let point = touch.location(in: window)
+            var focused = false
+            func walk(_ v: UIView) -> Bool {
+                if v is UITextField || v is UITextView {
+                    if v.isFirstResponder { focused = true }
+                    let f = v.convert(v.bounds, to: window)
+                    if f.insetBy(dx: -8, dy: -8).contains(point) {
+                        return true
+                    }
+                }
+                return v.subviews.contains { walk($0) }
             }
-            return true
+            if walk(window) { return false }
+            return focused
         }
         @objc func dismissKeyboard() {
             UIApplication.shared.sendAction(
@@ -1372,6 +1386,7 @@ struct ShellView: View {
     @State private var unlockCode = ""
     @State private var pendingPrivate: String? = nil
     @State private var tagTarget: TagTarget? = nil
+    @State private var suggestTarget: Item? = nil
     // 头像点按/长按判定（见 avatarButton）：长按切源菜单开关与按压计时
     @State private var showSourceMenu = false
     @State private var avatarPressStart: Date? = nil
@@ -1471,6 +1486,7 @@ struct ShellView: View {
                     }
                     .ignoresSafeArea(.container, edges: .bottom)
                     tagLink
+                    suggestLink
                 }
             }
             .background(InteractivePopEnabler())
@@ -1564,6 +1580,20 @@ struct ShellView: View {
         engine.motion = appearance.value.motion
         engine.enabled = pagerEnabled
         engine.configure(leaves: pagerLeaves)
+    }
+
+    // 联想点选走状态驱动压栈：旧版 NavigationLink+simultaneous
+    // 清空 suggestions，链接随面板一起销毁、点击毫无反应。
+    private var suggestLink: some View {
+        NavigationLink(
+            destination: Group {
+                if let item = suggestTarget { DetailView(item: item) }
+            },
+            isActive: Binding(get: { suggestTarget != nil },
+                              set: { if !$0 { suggestTarget = nil } })) {
+            EmptyView()
+        }
+        .hidden()
     }
 
     private var tagLink: some View {
@@ -1920,7 +1950,11 @@ struct ShellView: View {
                         // 联想行（安卓 .search-suggest-card：34 方图圆角8 +
                         // 13px 标题两行 + 右侧集数 10px muted，截 8 条）
                         ForEach(Array(suggestions.prefix(8))) { item in
-                            NavigationLink(destination: DetailView(item: item)) {
+                            Button {
+                                searchFocused = false
+                                suggestions = []
+                                suggestTarget = item
+                            } label: {
                                 HStack(spacing: 10) {
                                     CoverImage(item: item, square: true)
                                         .frame(width: 34, height: 34)
@@ -1949,10 +1983,6 @@ struct ShellView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .simultaneousGesture(TapGesture().onEnded {
-                                searchFocused = false
-                                suggestions = []
-                            })
                         }
                     } else {
                         HStack {
