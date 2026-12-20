@@ -227,6 +227,9 @@ struct LiquidGlassBackground: View {
 // UIView.cornerConfiguration（capsuleConfigurationWithMaximumRadius:
 // 封顶半径=指定圆角；layer.cornerRadius 在 iOS 26 不再塑造玻璃形状）。
 // 全部 respondsToSelector 守卫，任一步失败降级 layer 圆角，绝不崩。
+// 工厂方法（effectWithStyle:/capsuleConfiguration…）返回 +0
+// autoreleased，必须 takeUnretainedValue——283 用 takeRetainedValue
+// 过度释放，view.effect 指向已释放对象，iOS 26 启动即闪退。
 // isUserInteractionEnabled=false：玻璃只是背景，绝不能挡底栏/搜索框
 // 的点按（interactive 只写进 effect，背景层不接触摸，形变由 dock
 // 自有拖动透镜承担）。
@@ -278,7 +281,7 @@ struct NativeGlassBackground: UIViewRepresentable {
                 -> Unmanaged<AnyObject>?
             let fn = unsafeBitCast(method_getImplementation(method),
                                    to: IMP.self)
-            effect = fn(cls, sel, clear ? 1 : 0)?.takeRetainedValue()
+            effect = fn(cls, sel, clear ? 1 : 0)?.takeUnretainedValue()
                 as? NSObject
         }
         if effect == nil, let type = cls as? NSObject.Type {
@@ -313,7 +316,7 @@ struct NativeGlassBackground: UIViewRepresentable {
                 let fn = unsafeBitCast(method_getImplementation(method),
                                        to: IMP.self)
                 if let config = fn(configCls, capSel, radius)?
-                    .takeRetainedValue() {
+                    .takeUnretainedValue() {
                     view.setValue(config, forKey: "cornerConfiguration")
                     view.clipsToBounds = false
                     view.layer.cornerRadius = 0
@@ -328,7 +331,7 @@ struct NativeGlassBackground: UIViewRepresentable {
                 let fn = unsafeBitCast(method_getImplementation(method),
                                        to: IMP.self)
                 if let config = fn(configCls, capsuleSel)?
-                    .takeRetainedValue() {
+                    .takeUnretainedValue() {
                     view.setValue(config, forKey: "cornerConfiguration")
                     view.clipsToBounds = false
                     view.layer.cornerRadius = 0
