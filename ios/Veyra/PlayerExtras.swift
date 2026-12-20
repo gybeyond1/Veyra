@@ -215,6 +215,8 @@ final class DanmakuController: ObservableObject {
     private var exhausted = false
     private var failCount = 0
     private var lastFailAt: Date? = nil
+    private var loadedAny = false
+    private var exhaustedSegment: Double = -1
     private var token = 0
     private var laneCount = 6
     private var viewportWidth: CGFloat = 390
@@ -268,9 +270,15 @@ final class DanmakuController: ObservableObject {
         exhausted = false
         failCount = 0
         lastFailAt = nil
+        loadedAny = false
+        exhaustedSegment = -1
+        Diag.log("danmaku", "重置 enabled=\(settings.enabled) "
+            + "source=\(app.source) vid尾=\(Diag.tail(episode.vid)) "
+            + "集=\(episode.number)")
         guard settings.enabled else { return }
         guard app.source == "hongguo", !episode.vid.isEmpty else {
             exhausted = true
+            Diag.log("danmaku", "不拉取：非红果源或 vid 为空")
             return
         }
         // 302 冷启动/续播时序：重进软件续播到中段时旧版恒从
@@ -297,7 +305,19 @@ final class DanmakuController: ObservableObject {
     func refreshLayout() { relayout() }
 
     private func maybeFetch(positionSec: Double, durationSec: Double) {
-        guard let settings, settings.enabled, !busy, !exhausted else { return }
+        guard let settings, settings.enabled, !busy else { return }
+        if exhausted {
+            // 303：从未加载到过弹幕却已判死（首拉撞取流身份轮换
+            // 连败/空段误判）时，播放进入新 30 秒段就复活重拉，
+            // 不整集判死等用户开关弹幕。已加载过则尊重判死。
+            let segment = (positionSec * 1000 / 30_000).rounded(.down)
+            guard !loadedAny, segment != exhaustedSegment else { return }
+            exhausted = false
+            failCount = 0
+            lastFailAt = nil
+            cursorMS = segment * 30_000
+            Diag.log("danmaku", "判死复活 段=\(Int(segment)) 重拉")
+        }
         guard let app, let episode, app.source == "hongguo", !episode.vid.isEmpty else {
             exhausted = true
             return
@@ -316,9 +336,13 @@ final class DanmakuController: ObservableObject {
         if positionMS - cursorMS > 60_000 {
             cursorMS = (positionMS / 30_000).rounded(.down) * 30_000
         }
-        // 首拉失败重试门控：间隔 4 秒、最多 3 次，不轰炸也不判死
-        if let lastFailAt, Date().timeIntervalSince(lastFailAt) < 4 {
-            return
+        // 303：重试门控拉长。首拉与取流并发撞身份轮换时连败
+        // 可持续十几秒，旧版 4 秒×3 次就判死整集无弹幕（评论
+        // 手动打开晚、能通）。未加载到过：最多 8 次、间隔
+        // 3/4/6/8/10…秒覆盖轮换窗口；已加载过：3 次防轰炸。
+        if let lastFailAt {
+            let gap = min(3 + Double(failCount) * 1.5, 12)
+            if Date().timeIntervalSince(lastFailAt) < gap { return }
         }
         fetch(startMS: cursorMS, durationMS: durationMS)
     }
@@ -335,13 +359,16 @@ final class DanmakuController: ObservableObject {
             guard myToken == token else { return }
             busy = false
             guard let result else {
-                // 300：首拉与取流并发易撞身份/网络抖动，一次失败
-                // 就判死整集无弹幕（评论手动打开晚、能通）。重试
-                // 3 次（maybeFetch 4 秒门控）再停，不弹提示。
                 failCount += 1
                 lastFailAt = Date()
-                if failCount >= 3 { exhausted = true }
-                Diag.log("danmaku", "本地弹幕拉取失败 第\(failCount)次")
+                let cap = loadedAny ? 3 : 8
+                if failCount >= cap {
+                    exhausted = true
+                    exhaustedSegment =
+                        (cursorMS / 30_000).rounded(.down)
+                }
+                Diag.log("danmaku", "本地弹幕拉取失败 第\(failCount)次"
+                    + " 上限=\(cap) 已加载过=\(loadedAny)")
                 return
             }
             failCount = 0
@@ -358,9 +385,21 @@ final class DanmakuController: ObservableObject {
             var next = result.dbl("nextMS")
             if next <= startMS {
                 exhausted = true
+                exhaustedSegment = (startMS / 30_000).rounded(.down)
                 next = startMS
             }
+            // 303：空批不许游标一跳 180 秒。首段无弹幕/整批被
+            // 过滤时旧版 cursor=next(≈start+180s)，后面三分钟
+            // 都不探新段，体感整集加载不出来。空批游标最多
+            // 推进一段（30s），maybeFetch 逼近时继续探。
+            if batch.isEmpty, next > startMS + 30_000 {
+                next = startMS + 30_000
+            }
             cursorMS = next
+            if !batch.isEmpty { loadedAny = true }
+            Diag.log("danmaku", "拉取完成 start=\(Int(startMS)) "
+                + "批=\(batch.count) 游标=\(Int(cursorMS)) "
+                + "判死=\(exhausted)")
             if !batch.isEmpty {
                 items.append(contentsOf: batch)
                 items.sort { $0.timeMS < $1.timeMS }
@@ -1195,15 +1234,14 @@ struct BingeView: View {
         .fullScreenCover(isPresented: $showDetailSheet) {
             if let current {
                 NavigationView {
-                    DetailView(item: current)
-                        .edgeSwipeBack(source: "刷剧详情cover根") {
-                            showDetailSheet = false
-                        }
-                        .toolbar {
-                            ToolbarItem(placement: .navigationBarLeading) {
-                                Button("关闭") { showDetailSheet = false }
-                            }
-                        }
+                    // 303：详情是 cover 导航栈根，dismiss 在栈根
+                    // no-op（Gy 连点返回钮 8 次无退实证）；注入
+                    // onClose 走状态关闭，钮/侧滑/中央返回共用。
+                    // 旧外层 edgeSwipeBack 与详情自带层双注册、
+                    // 深层者胜出，等于没注册，一并删。
+                    DetailView(item: current) {
+                        showDetailSheet = false
+                    }
                 }
                 .navigationViewStyle(.stack)
             }
@@ -1211,14 +1249,12 @@ struct BingeView: View {
         .fullScreenCover(isPresented: $showFullSheet) {
             if let detail {
                 NavigationView {
+                    // 303：播放同为 cover 栈根，注入 onClose
                     PlayerView(item: detail.item, episodes: detail.episodes,
                                album: detail.album, startEpisode: fullStartEpisode,
-                               resumeSec: 0)
-                        .toolbar {
-                            ToolbarItem(placement: .navigationBarLeading) {
-                                Button("关闭") { showFullSheet = false }
-                            }
-                        }
+                               resumeSec: 0) {
+                        showFullSheet = false
+                    }
                 }
                 .navigationViewStyle(.stack)
             }

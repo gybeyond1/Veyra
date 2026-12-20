@@ -4273,25 +4273,32 @@ extension HongguoLocal {
         let end = min(next, duration)
         var items: [[String: Any]] = []
         var seen = Set<String>()
+        // 303 过滤原因计数：rows 有而 items 空时直接看出卡在哪
+        // 一关（结构/status/时间窗/文本/id），不再靠猜。
+        var dropStruct = 0, dropStatus = 0, dropTime = 0, dropText = 0
         for wrapper in rows.prefix(300) {
             guard let comment = wrapper["comment"] as? [String: Any],
                   let common = comment["common"] as? [String: Any],
-                  let expand = comment["expand"] as? [String: Any],
-                  num(common["status"]) == 1
-            else { continue }
+                  let expand = comment["expand"] as? [String: Any]
+            else { dropStruct += 1; continue }
+            guard num(common["status"]) == 1
+            else { dropStatus += 1; continue }
             let time = num(expand["offset_time"]) ?? -1
-            if time < start || time >= end { continue }
+            if time < start || time >= end { dropTime += 1; continue }
             let content = common["content"] as? [String: Any]
             let text = ((content?["text"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             let id = idString(comment["comment_id"])
-            if text.isEmpty || id.isEmpty || seen.contains(id) { continue }
+            if text.isEmpty || id.isEmpty || seen.contains(id) {
+                dropText += 1; continue
+            }
             seen.insert(id)
             items.append(["id": id, "text": text, "timeMS": time])
             if items.count >= 90 { break }
         }
         Diag.log("danmaku", "本地弹幕 start=\(start) rows=\(rows.count) "
-            + "items=\(items.count) next=\(end)")
+            + "items=\(items.count) next=\(end) 丢弃 结构=\(dropStruct) "
+            + "status=\(dropStatus) 时间窗=\(dropTime) 文本id=\(dropText)")
         return ["items": items, "nextMS": end, "durationMS": duration]
     }
 

@@ -982,9 +982,14 @@ final class AxisLockPanRecognizer: UIPanGestureRecognizer {
             let ax = abs(delta.x), ay = abs(delta.y)
             let horizontal = (ax > beginDx && ax > ay * beginRatio)
                 || (max(ax, ay) > 24 && ax >= ay)
+            // 303：总位移定案也须尊重 failRatio。旧版 max>24 且
+            // ay>ax 就判纵向，边缘返回 failRatio=1.6 的角落斜滑
+            // 容差被绕过，左上角弧线侧滑（dy 略大于 dx）直接
+            // 判死、松手无返回（分页 failRatio=1.0 行为不变）。
             let vertical = !horizontal
                 && ((ay > failDy && ay > ax * failRatio)
-                    || (max(ax, ay) > 24 && ay > ax))
+                    || (max(ax, ay) > 24
+                        && ay > ax * max(failRatio, 1)))
             if horizontal {
                 super.touchesMoved(touches, with: event)
                 if state == .possible { state = .began }
@@ -1002,14 +1007,33 @@ final class AxisLockPanRecognizer: UIPanGestureRecognizer {
             delta = CGPoint(x: loc.x - startPoint.x,
                             y: loc.y - startPoint.y)
         }
+        // 303 快甩救援：快速边缘甩动可能只有 began+ended 两帧、
+        // moved 没喂够判轴，state 停在 possible 直接 fail，
+        // 位移明明够阈值却无返回。抬手时按最终位移补判横向
+        // begin，super 随即转 ended 把决策送到仲裁器。
+        if state == .possible, tracking,
+           abs(delta.x) > beginDx,
+           abs(delta.x) >= abs(delta.y) * beginRatio {
+            state = .began
+        }
         super.touchesEnded(touches, with: event)
+    }
+    override func touchesCancelled(_ touches: Set<UITouch>,
+                                   with event: UIEvent) {
+        if tracking, let t = touches.first, let v = view {
+            let loc = t.location(in: v)
+            delta = CGPoint(x: loc.x - startPoint.x,
+                            y: loc.y - startPoint.y)
+        }
+        super.touchesCancelled(touches, with: event)
     }
     override func reset() {
         super.reset()
+        // 先回调再清量：仲裁器据 delta 记录未触发原因
+        onReset?()
         tracking = false
         delta = .zero
         trackedVelocity = .zero
-        onReset?()
     }
 }
 

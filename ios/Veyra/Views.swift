@@ -97,7 +97,10 @@ final class InteractivePopDelegate: NSObject, UIGestureRecognizerDelegate {
             .viewControllers.count ?? 0) > 1
         // 系统 pop 真开始了就记时刻：自带 window pan/EdgeSwipeBack
         // 松手走 claimBack 时据此让行，防同触摸双 pop（286 病灶）
-        if deep { EdgePopHandler.shared.noteSystemPopBegan() }
+        if deep {
+            EdgePopHandler.shared.noteSystemPopBegan(
+                nav: nav(for: gestureRecognizer))
+        }
         return deep
     }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
@@ -115,9 +118,9 @@ final class InteractivePopDelegate: NSObject, UIGestureRecognizerDelegate {
 /// 改 36pt 提交 / 24pt 快甩（与安卓边缘返回提交量级一致）。
 enum EdgeBackMetrics {
     static let edgeWidth: CGFloat = 38
-    static let commitDX: CGFloat = 36
-    static let flickDX: CGFloat = 24
-    static let flickVX: CGFloat = 420
+    static let commitDX: CGFloat = 30
+    static let flickDX: CGFloat = 20
+    static let flickVX: CGFloat = 380
 }
 
 /// 全局双侧边缘返回中枢（289 重构）。
@@ -149,9 +152,31 @@ final class EdgePopHandler: NSObject {
     private var systemPopSummary = "系统pop未评估"
     private var lastSystemPopSig = ""
 
-    func noteSystemPopBegan() {
+    private var systemPopInFlight = false
+    func noteSystemPopBegan(nav: UINavigationController?) {
         systemPopBeganAt = Date()
+        systemPopInFlight = true
         note("系统interactivePop began，自带机制本触摸让行")
+        // 303：转场一结束/取消就清让行门。旧版固定让行 0.7s，
+        // 系统 pop 被取消（滑一半收回）后立刻重试侧滑/点返回
+        // 全被吞，体感时灵时不灵；同触摸双退另有去重兜底。
+        if let coordinator = nav?.transitionCoordinator {
+            coordinator.notifyWhenInteractionChanges { [weak self] ctx in
+                guard let self else { return }
+                self.systemPopInFlight = false
+                self.systemPopBeganAt = nil
+                self.note("系统interactivePop "
+                    + (ctx.isCancelled ? "已取消" : "已完成")
+                    + "，让行门清除")
+            }
+        } else {
+            // 无转场协调器（began 后被判死）：0.35s 后自动清门
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                [weak self] in
+                self?.systemPopInFlight = false
+                self?.systemPopBeganAt = nil
+            }
+        }
     }
 
     /// 深页启用系统双 pop（293，iOS 26 适配）：边缘
@@ -206,17 +231,152 @@ final class EdgePopHandler: NSObject {
     /// 自带侧滑全被让行门吞掉，体感时灵时不灵；同触摸双退
     /// 还有 0.4s 防双退+转场检查兜底）。
     func claimBack(source: String) -> Bool {
-        if let began = systemPopBeganAt,
+        if systemPopInFlight, let began = systemPopBeganAt,
            Date().timeIntervalSince(began) < 0.7 {
-            note("逐层退去重 来源=\(source) failed 原因=系统pop已接管本触摸")
+            note("逐层退去重 来源=\(source) failed 原因=系统pop进行中")
             return false
         }
-        guard Date().timeIntervalSince(lastClaimAt) > 0.4 else {
-            note("逐层退去重 来源=\(source) failed 原因=0.4s防双退")
+        // 303：防双退 0.4s→0.18s。0.4s 会吞连退第二下（关面板
+        // 后立刻再滑退页、详情连退两层），转场中排队见 goBack。
+        guard Date().timeIntervalSince(lastClaimAt) > 0.18 else {
+            note("逐层退去重 来源=\(source) failed 原因=0.18s防双退")
             return false
         }
         lastClaimAt = Date()
         return true
+    }
+
+
+    // MARK: 中央返回（303，Gy 诊断实证后重构）
+    // 实证（19:36 日志）：系统 pop 后栈深=1，详情返回钮连点 8 次
+    // dismiss 全无退。详情在刷剧 cover 的 NavigationView 里是栈
+    // 根（栈深 1），presentationMode.dismiss() 在导航栈根是
+    // no-op（SwiftUI 把它绑到导航上下文，根页无可 pop 就吞掉），
+    // 旧版详情钮/侧滑层动作全靠它，cover 根详情必 trapped；
+    // 主栈详情转场中点 dismiss 同样被 UIKit 吞且无重试。
+    // 修法：返回一律走本中央口，按真实 UIKit 层级决策——
+    // 栈深>1 直接 pop（转场中排队、转场完补 pop，不吞连退）；
+    // 栈根且有 onClose（cover/sheet 呈现方注入）走状态关闭；
+    // 栈根无 onClose 但在 presented 层里，UIKit 直接关该层兜底；
+    // 都没有（SwiftUI isActive 链接脱节的孤儿页）发通知清链接
+    // 状态。每次决策落 Diag（presented 层数/栈深/topVC/走哪条），
+    // 再复现可直接定位，不靠猜。
+    private var lastGoBackAt: Date = .distantPast
+    private var pendingPops = 0
+    private var popRetryScheduled = false
+
+    /// 最上层 presented 子树里找导航栈（BFS 子 VC，取栈最深者；
+    /// 遮罩下底层栈不在子树内，绝不误退底层）。
+    private func topNav(in topmost: UIViewController?)
+        -> UINavigationController? {
+        guard let topmost else { return nil }
+        var best: UINavigationController? = nil
+        var queue: [UIViewController] = [topmost]
+        while !queue.isEmpty {
+            let vc = queue.removeFirst()
+            if let nav = vc as? UINavigationController,
+               nav.viewIfLoaded?.window != nil {
+                if best == nil
+                    || nav.viewControllers.count
+                        > best!.viewControllers.count {
+                    best = nav
+                }
+            }
+            queue.append(contentsOf: vc.children)
+        }
+        return best
+    }
+
+    func goBack(source: String, onClose: (() -> Void)? = nil) {
+        // 同一触摸按钮+侧滑双触发去重（<0.15s 视为同一下）；
+        // 真连退间隔远大于此，且转场中会排队不吞。
+        let now = Date()
+        guard now.timeIntervalSince(lastGoBackAt) > 0.15 else {
+            note("中央返回去重 来源=\(source) 同触摸双触发")
+            return
+        }
+        lastGoBackAt = now
+        let window = installedWindow
+            ?? UIApplication.shared.connectedScenes
+                .compactMap { ($0 as? UIWindowScene)?.keyWindow }
+                .first
+        let chain = presentedChain(in: window)
+        let topmost = chain.last
+        let nav = topNav(in: topmost)
+        let depth = nav?.viewControllers.count ?? 0
+        let head = "中央返回 来源=\(source) presented层数="
+            + "\(max(0, chain.count - 1)) 栈深=\(depth) "
+            + "topVC=\(shortName(nav?.topViewController ?? topmost)) "
+            + "onClose=\(onClose == nil ? "无" : "有") "
+        if let nav, depth > 1 {
+            note(head + "决策=pop一层")
+            popOrQueue(nav: nav, source: source)
+            return
+        }
+        if let onClose {
+            note(head + "决策=onClose关本层")
+            onClose()
+            return
+        }
+        if chain.count > 1, let topmost {
+            note(head + "决策=UIKit关presented层兜底")
+            topmost.dismiss(animated: true)
+            return
+        }
+        note(head + "决策=无栈无presented，清isActive链接孤儿")
+        NotificationCenter.default.post(
+            name: .veyraForceClearNavLinks, object: nil)
+    }
+
+    /// pop 一层；转场中不吞——排队等转场结束补 pop（连退两层
+    /// 第二下在转场中按下也生效），最多排 2 下防误触堆积。
+    func popOrQueue(nav: UINavigationController, source: String) {
+        if nav.transitionCoordinator == nil {
+            if nav.viewControllers.count > 1 {
+                nav.popViewController(animated: true)
+            }
+            return
+        }
+        guard pendingPops < 2 else {
+            note("pop排队已满 来源=\(source) 丢弃")
+            return
+        }
+        pendingPops += 1
+        note("转场中pop排队 来源=\(source) 待补=\(pendingPops)")
+        schedulePopRetry(nav: nav, attemptsLeft: 25)
+    }
+    private func schedulePopRetry(nav: UINavigationController,
+                                  attemptsLeft: Int) {
+        guard !popRetryScheduled else { return }
+        popRetryScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            [weak self, weak nav] in
+            guard let self else { return }
+            self.popRetryScheduled = false
+            guard let nav, self.pendingPops > 0 else {
+                self.pendingPops = 0
+                return
+            }
+            if nav.transitionCoordinator != nil, attemptsLeft > 0 {
+                self.schedulePopRetry(nav: nav,
+                                      attemptsLeft: attemptsLeft - 1)
+                return
+            }
+            // 转场已完（或超时强行）：逐个补 pop，每 pop 后等
+            // 下一转场再补下一个，绝不一次退多层失控。
+            self.pendingPops -= 1
+            if nav.viewControllers.count > 1 {
+                self.note("补pop执行 栈深=\(nav.viewControllers.count) "
+                    + "剩余待补=\(self.pendingPops)")
+                nav.popViewController(animated: true)
+            } else {
+                self.note("补pop取消 栈已到根")
+                self.pendingPops = 0
+            }
+            if self.pendingPops > 0 {
+                self.schedulePopRetry(nav: nav, attemptsLeft: 25)
+            }
+        }
     }
 
     // 播放页 top 拦截：PlayerView 注册 handleBack，播放页为
@@ -289,8 +449,8 @@ final class EdgePopHandler: NSObject {
         return chain
     }
     /// vc 的祖先链（含自身）是否到达 ancestor（同 presented 子树）
-    private func isInSubtree(_ vc: UIViewController?,
-                             of ancestor: UIViewController?) -> Bool {
+    func isInSubtree(_ vc: UIViewController?,
+                     of ancestor: UIViewController?) -> Bool {
         guard let ancestor else { return false }
         var cur = vc
         while let c = cur {
@@ -403,21 +563,11 @@ final class EdgePopHandler: NSObject {
             guard nav.viewControllers.count > 1 else {
                 note(head + "failed 原因=栈已退到根"); return
             }
-            guard nav.transitionCoordinator == nil else {
-                // 301：转场中不直接吞掉，0.45s 后仍深页就补 pop
-                // （进详情动画未完就侧滑/连滑时旧版直接没用）
-                note(head + "转场中，延迟补pop")
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
-                    [weak nav] in
-                    guard let nav, nav.viewControllers.count > 1,
-                          nav.transitionCoordinator == nil else { return }
-                    nav.popViewController(animated: true)
-                }
-                return
-            }
             guard claimBack(source: "window-pan-pop") else { return }
+            // 303：转场中排队补 pop（旧版 0.45s 一次性延迟 pop
+            // 不查身份、转场未完就丢弃，还可能误退下一层）
             note(head + "pop 栈深=\(nav.viewControllers.count) 来源=window-pan")
-            nav.popViewController(animated: true)
+            popOrQueue(nav: nav, source: "window-pan")
         case .layer(let source, let action):
             guard claimBack(source: "window-pan层[\(source)]") else { return }
             note(head + "触发逐层退 来源=层动作[\(source)]")
@@ -516,11 +666,19 @@ struct LayerBackInstaller: UIViewControllerRepresentable {
         EdgePopHandler.shared.registerLayer(vc, source: source,
                                             action: action)
         DispatchQueue.main.async { [weak vc] in
-            guard let vc else { return }
+            guard let vc, vc.view.window != nil else { return }
             EdgePopHandler.shared.ensureInstalled(in: vc.view.window)
-            EdgePopHandler.shared.applySystemPop(
-                nav: vc.navigationController,
-                allow: systemPop, source: source)
+            // 303：只许栈顶页的安装器改系统 pop。播放页 body
+            // 高频更新（弹幕开关/TimelineView/控件节拍）会排队
+            // 一串 async applySystemPop(allow=false)，退回详情
+            // 后迟到的那批把详情系统 pop 关掉且无人重开——
+            // 「开关弹幕后详情返回失效」的一环。非栈顶直接跳过。
+            if let nav = vc.navigationController,
+               EdgePopHandler.shared.isInSubtree(
+                   vc, of: nav.topViewController) {
+                EdgePopHandler.shared.applySystemPop(
+                    nav: nav, allow: systemPop, source: source)
+            }
         }
     }
     static func dismantleUIViewController(_ vc: VC, coordinator: ()) {
@@ -569,7 +727,9 @@ final class GestureArbiter: NSObject, UIGestureRecognizerDelegate {
             }
         }
         if let found {
-            found.onReset = { [weak self] in self?.route = nil }
+            found.onReset = { [weak self, weak found] in
+                self?.noteRouteReset(pan: found)
+            }
             return
         }
         let pan = AxisLockPanRecognizer(
@@ -578,9 +738,23 @@ final class GestureArbiter: NSObject, UIGestureRecognizerDelegate {
         pan.delegate = self
         pan.cancelsTouchesInView = true
         pan.delaysTouchesBegan = false
-        pan.onReset = { [weak self] in self?.route = nil }
+        pan.onReset = { [weak self, weak pan] in
+            self?.noteRouteReset(pan: pan)
+        }
         window.addGestureRecognizer(pan)
         Diag.log("nav", "单一手势仲裁器 pan 已挂 window")
+    }
+
+    /// 触摸序列结束清路由；边缘路由却没走到 handle ended
+    /// （轴判负/位移太小/被系统取消）时落 Diag，侧滑没反应
+    /// 能直接看出卡在哪一步，不再只有成功日志。
+    private func noteRouteReset(pan: AxisLockPanRecognizer?) {
+        if case .edgeBack = route, let pan {
+            Diag.log("nav", "边缘触摸未触发 dx=\(Int(pan.delta.x)) "
+                + "dy=\(Int(pan.delta.y)) 起手x=\(Int(pan.startPoint.x)) "
+                + "原因=未begin/轴判负/取消")
+        }
+        route = nil
     }
 
     @objc private func handle(_ g: UIPanGestureRecognizer) {
@@ -728,6 +902,11 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
         func install() {
             guard let nav = navigationController else { return }
             EdgePopHandler.shared.ensureInstalled(in: nav.view.window)
+            // 303：非栈顶页的 enabler 不许改系统 pop（详情 enabler
+            // 在播放页压栈时 update 会把播放页系统 pop 打开，
+            // 绕过播放拦截；反之亦然，见 LayerBackInstaller）
+            guard EdgePopHandler.shared.isInSubtree(
+                self, of: nav.topViewController) else { return }
             // 293：深页启用系统双 pop（edge+content），根页关；
             // 286 恒关已撤，双退靠 claimBack 系统让行门拦。
             // 隐藏栏下 iOS 26 系统手势仍被私有 delegate 判死，
@@ -797,6 +976,10 @@ extension View {
 extension Notification.Name {
     static let veyraKeyboardDismissed =
         Notification.Name("veyra.keyboardDismissed")
+    /// 中央返回兜底：无栈无 presented 却有深页 UI（isActive
+    /// 链接脱节孤儿）时，清各状态驱动链接让孤儿页消失。
+    static let veyraForceClearNavLinks =
+        Notification.Name("veyra.forceClearNavLinks")
 }
 
 final class KeyboardDismissCenter {
@@ -1758,6 +1941,11 @@ struct ShellView: View {
             .onReceive(NotificationCenter.default.publisher(
                 for: UIResponder.keyboardWillHideNotification)) { _ in
                 if searchFocused { searchFocused = false }
+            }
+            .onReceive(NotificationCenter.default.publisher(
+                for: .veyraForceClearNavLinks)) { _ in
+                suggestTarget = nil
+                tagTarget = nil
             }
         }
         .navigationViewStyle(.stack)
@@ -2966,6 +3154,11 @@ struct HomeView: View {
         .scrollLock(scrollLocked)
         .background(T.bg(dark))
         .background(resumeLinks)
+        .onReceive(NotificationCenter.default.publisher(
+            for: .veyraForceClearNavLinks)) { _ in
+            resume = nil
+            resumeDetail = nil
+        }
         .task {
             if slides.isEmpty && recommend.isEmpty { await reload() }
             await app.refreshLibrary(app.libSource)

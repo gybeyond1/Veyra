@@ -17,6 +17,10 @@ struct DetailView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.presentationMode) var presentationMode
     let item: Item
+    /// 呈现方注入的关闭口（刷剧 cover 里详情是导航栈根，
+    /// presentationMode.dismiss() 在栈根是 no-op，303 实证；
+    /// 主栈压入时为 nil，中央返回直接 pop）。
+    var onClose: (() -> Void)? = nil
     @State private var detail: AppState.DetailData? = nil
     @State private var cast: [Actor] = []
     @State private var related: [Item] = []
@@ -78,8 +82,9 @@ struct DetailView: View {
         .overlay(alignment: .topLeading) {
             // 深页可见返回（侧滑同时保留，HIG 不靠手势独撑导航）
             Button {
-                Diag.log("nav", "详情返回钮点按 dismiss")
-                presentationMode.wrappedValue.dismiss()
+                Diag.log("nav", "详情返回钮点按")
+                EdgePopHandler.shared.goBack(source: "详情钮",
+                                             onClose: onClose)
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 16, weight: .semibold))
@@ -97,7 +102,17 @@ struct DetailView: View {
         }
         .background(InteractivePopEnabler())
         .edgeSwipeBack(source: "详情") {
-            presentationMode.wrappedValue.dismiss()
+            EdgePopHandler.shared.goBack(source: "详情侧滑",
+                                         onClose: onClose)
+        }
+        .onAppear {
+            Diag.log("nav", "详情出现 isPresented="
+                + "\(presentationMode.wrappedValue.isPresented) "
+                + "onClose=\(onClose == nil ? "无(主栈)" : "有(cover根)")")
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: .veyraForceClearNavLinks)) { _ in
+            navActor = nil
         }
         .navigationBarHidden(true)
         .navigationBarTitleDisplayMode(.inline)
@@ -527,7 +542,9 @@ struct ActorView: View {
                     // 点它逐层退（栈根=关 sheet，压栈时=pop 一层）
                     Button {
                         if openGroup != nil { openGroup = nil }
-                        else { presentationMode.wrappedValue.dismiss() }
+                        else {
+                            EdgePopHandler.shared.goBack(source: "演员钮")
+                        }
                     } label: {
                         Image(systemName: "chevron.left")
                             .font(.system(size: 17, weight: .semibold))
@@ -569,7 +586,7 @@ struct ActorView: View {
         .background(InteractivePopEnabler())
         .edgeSwipeBack(source: "演员页") {
             if openGroup != nil { openGroup = nil }
-            else { presentationMode.wrappedValue.dismiss() }
+            else { EdgePopHandler.shared.goBack(source: "演员侧滑") }
         }
         .preferredColorScheme(.dark)
         .navigationTitle(actor.name)
@@ -1149,13 +1166,19 @@ struct PlayerView: View {
     @State private var fullscreenMode = false
     enum Panel: Equatable { case episodes, speed, danmaku, comments, cast }
 
+    /// 呈现方关闭口（刷剧全屏 cover 里播放是栈根，dismiss
+    /// 在栈根 no-op，同详情 303；主栈压入为 nil 走 pop）。
+    var onClose: (() -> Void)? = nil
+
     init(item: Item, episodes: [Episode], album: Bool,
-         startEpisode: Int, resumeSec: Double) {
+         startEpisode: Int, resumeSec: Double,
+         onClose: (() -> Void)? = nil) {
         self.item = item
         self.episodes = episodes
         self.album = album
         self.startEpisode = startEpisode
         self.resumeSec = resumeSec
+        self.onClose = onClose
         _controller = StateObject(wrappedValue: PlayerController(startEpisode: startEpisode))
     }
 
@@ -1343,10 +1366,11 @@ struct PlayerView: View {
         }
         .task {
             let c = controller
-            let pm = presentationMode
+            let close = onClose
             pipHelper.onClose = {
                 c.pause()
-                pm.wrappedValue.dismiss()
+                EdgePopHandler.shared.goBack(source: "PiP关闭",
+                                             onClose: close)
             }
             bookmarked = app.isBookmarked(item.id)
             controller.onTick = { pos, dur in
@@ -1863,7 +1887,8 @@ struct PlayerView: View {
         showSequel = false
         pipHelper.stopForExit()
         controller.stop()
-        presentationMode.wrappedValue.dismiss()
+        EdgePopHandler.shared.goBack(source: "播放退出",
+                                     onClose: onClose)
     }
     private func step(_ delta: Int) {
         let target = controller.episode + delta
@@ -1935,7 +1960,9 @@ struct LocalPlayerView: View {
             if showControls {
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
-                        Button { presentationMode.wrappedValue.dismiss() } label: {
+                        Button {
+                            EdgePopHandler.shared.goBack(source: "本地播放钮")
+                        } label: {
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 18, weight: .semibold))
                                 .frame(width: 52, height: 52)
@@ -1961,7 +1988,7 @@ struct LocalPlayerView: View {
         }
         .background(InteractivePopEnabler())
         .edgeSwipeBack(source: "本地播放") {
-            presentationMode.wrappedValue.dismiss()
+            EdgePopHandler.shared.goBack(source: "本地播放侧滑")
         }
         .navigationBarHidden(true)
         .statusBar(hidden: !showControls)
