@@ -43,6 +43,27 @@ final class AppearanceStore: ObservableObject {
     }
 }
 
+// 外观参数环境通道：LiquidGlassBackground 自行读设置（液态玻璃开关/
+// 高光 specular / 模糊 blur / 折射 refract），不再只靠调用方传 liquid
+// 一个布尔——旧版 specular/blur/refract 全工程无人消费，设置页拖滑杆
+// 底栏/搜索框纹丝不动就是这个根因。RootView 注入当前值；没注入的
+// 层级（sheet 等）走默认值，不崩。
+struct VeyraAppearanceKey: EnvironmentKey {
+    static let defaultValue = Appearance()
+}
+extension EnvironmentValues {
+    var veyraAppearance: Appearance {
+        get { self[VeyraAppearanceKey.self] }
+        set { self[VeyraAppearanceKey.self] = newValue }
+    }
+}
+extension Appearance {
+    // 相对默认档的倍率（默认 specular138 / refract158），夹取防滑杆
+    // 极值把高光/描边冲爆
+    var specularFactor: Double { min(max(specular / 138, 0), 2.2) }
+    var refractFactor: Double { min(max(refract / 158, 0), 2.2) }
+}
+
 enum T {
     // 令牌随明暗切换；视图通过 @EnvironmentObject AppearanceStore 读 dark
     static func bg(_ dark: Bool) -> Color { dark ? hex(0x24232C) : hex(0xEDEEF0) }
@@ -77,8 +98,9 @@ enum Theme {
 // surface 4%（透镜 6%/气泡 11%）+ backdrop blur(2.2px) saturate(.85) +
 // border text 9% + inset 0 1px 0 白 .28（透镜 .62/气泡 .72）+ 四边 1.5px
 // 渐变高光描边（左上最亮）+ 0 10px 26px 投影，折射只发生在距边 18px 内。
-// iOS 26 用系统 glassEffect（真折射/高光/交互形变）；低版本用满不透明度
-// ultraThinMaterial 打底——旧版 .opacity(0.32~0.45) 把材质本身冲没了，
+// iOS 26 用系统原生玻璃 UIGlassEffect（与 SwiftUI glassEffect 同一
+// 材质，反射桥见 NativeGlassBackground）；低版本用满不透明度材质
+// 打底——旧版 .opacity(0.32~0.45) 把材质本身冲没了，
 // 只剩一层灰雾，这正是真机「没有液态玻璃效果」的根因之一。材质之上叠
 // 近透明 tint + 顶部镜面 sheen + 内描边高光/底部内阴影模拟透镜厚度。
 // 前提：玻璃下方必须有真实内容可透（壳层页面已延伸到 dock/顶栏之下）。
@@ -88,12 +110,25 @@ struct LiquidGlassBackground: View {
     var tintOpacity: Double = 0.04   // 安卓 dock 4% / 透镜 6% / 气泡 11%
     var highlight: Double = 0.28     // 安卓 inset 高光 dock .28/透镜 .62/气泡 .72
     var interactive: Bool = false
-    var liquid: Bool = true          // 外观「液态玻璃」关 = 安卓 data-glass=off 实底
+    var liquid: Bool = true          // 调用方开关；与外观设置取与（见下）
     var shadow: Bool = true          // GlassPanel 裁圆角后另加影，避免影被 clip 掉
+    @Environment(\.veyraAppearance) private var appearance
+
+    // 外观设置真正作用到底栏/搜索框：液态玻璃关=实底（任一关即关，
+    // 调用方漏传 liquid 的搜索联想面板也受设置管）；高光/折射缩放
+    // sheen 与边缘描边；模糊选材质档（原生玻璃 regular/clear、
+    // 旧系统 ultraThin/thin/regular）。
+    private var effectiveLiquid: Bool { liquid && appearance.liquidGlass }
+    private var effHighlight: Double {
+        min(highlight * appearance.specularFactor, 0.95)
+    }
+    private var effTint: Double {
+        min(tintOpacity * (0.4 + 0.6 * appearance.refractFactor), 0.4)
+    }
 
     var body: some View {
         Group {
-            if !liquid {
+            if !effectiveLiquid {
                 RoundedRectangle(cornerRadius: radius)
                     .fill(T.surface(dark))
                     .overlay(RoundedRectangle(cornerRadius: radius)
@@ -101,57 +136,209 @@ struct LiquidGlassBackground: View {
                     .shadow(color: Color(red: 8 / 255, green: 14 / 255,
                                           blue: 24 / 255).opacity(shadow ? 0.12 : 0),
                             radius: 13, x: 0, y: 10)
+            } else if NativeGlassBackground.isAvailable {
+                // iOS 26 原生液态玻璃：SwiftUI glassEffect/Glass 类型
+                // 只存在于 iOS 26 SDK，CI 旧 SDK 写 #available 也编译
+                // 不过（符号不存在）。改走 UIKit UIGlassEffect——与
+                // glassEffect 同一系统材质——用 NSClassFromString +
+                // ObjC 运行时反射创建，旧 SDK 可编译、iOS 26 真机
+                // 运行时拿到真玻璃，低版本自动落 fallback。
+                ZStack {
+                    NativeGlassBackground(
+                        radius: radius, dark: dark,
+                        interactive: interactive,
+                        clearStyle: appearance.blur < 1.0,
+                        tintAlpha: effTint)
+                    // 高光/折射滑杆在原生玻璃上的可见作用面：顶部
+                    // sheen + 边缘高光描边随 specular/refract 缩放
+                    // （UIGlassEffect 本身只有 style/tint/interactive
+                    // 三个开关，没有高光/折射参数可调）。
+                    sheenAndEdge(native: true)
+                }
             } else {
-                // CI Xcode SDK 无 iOS 26 Glass 类型（编译期即报错），
-                // 统一走满材质 fallback 配方，不引用 glassEffect。
                 fallback
             }
         }
     }
 
-    private var fallback: some View {
+    private func sheenAndEdge(native: Bool) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius)
+        let spec = appearance.specularFactor
+        let refr = appearance.refractFactor
         return ZStack {
-            shape.fill(.ultraThinMaterial)
-            // 安卓 4%/6%/11% 近透明底色（浅 rgba(255,252,244,x) /
-            // 深 rgba(34,40,43,x)）
-            shape.fill((dark ? T.hex(0x22282B) : T.hex(0xFFFCF4))
-                .opacity(tintOpacity))
-            // 镜面 sheen：顶部亮带渐隐 + 底部微暗，模拟厚玻璃折射面
             shape.fill(LinearGradient(
                 stops: [
-                    .init(color: Color.white.opacity(highlight * 0.55),
-                          location: 0),
-                    .init(color: Color.white.opacity(0.04), location: 0.42),
+                    .init(color: Color.white.opacity(
+                        effHighlight * (native ? 0.32 : 0.55)), location: 0),
+                    .init(color: Color.white.opacity(0.04 * spec),
+                          location: 0.42),
                     .init(color: Color.clear, location: 0.62),
-                    .init(color: Color.black.opacity(dark ? 0.10 : 0.045),
-                          location: 1),
+                    .init(color: Color.black.opacity(
+                        (dark ? 0.10 : 0.045) * refr), location: 1),
                 ], startPoint: .top, endPoint: .bottom))
+            shape.stroke(LinearGradient(
+                colors: [Color.white.opacity(
+                            min((dark ? 0.34 : 0.54) * spec, 0.9)),
+                         Color.white.opacity(
+                            min((dark ? 0.18 : 0.30) * spec, 0.7)),
+                         Color.white.opacity(
+                            min((dark ? 0.08 : 0.16) * refr, 0.5))],
+                startPoint: .topLeading, endPoint: .bottomTrailing),
+                lineWidth: CGFloat(0.6 + 0.4 * refr))
+            shape.stroke(Color.white.opacity(effHighlight), lineWidth: 1)
+                .padding(0.5)
+                .mask(LinearGradient(colors: [.white, .clear],
+                                     startPoint: .top, endPoint: .center))
+        }
+        .allowsHitTesting(false)
+    }
+
+    private var fallback: some View {
+        let shape = RoundedRectangle(cornerRadius: radius)
+        // 模糊滑杆选材质档：blur<1 ultraThin / <4 thin / 其余 regular，
+        // 默认 2.2 落 thin——比旧版恒 ultraThin 更有玻璃存在感，
+        // 拖滑杆跨档肉眼可见。
+        let material: Material = appearance.blur < 1.0 ? .ultraThinMaterial
+            : appearance.blur < 4.0 ? .thinMaterial : .regularMaterial
+        return ZStack {
+            shape.fill(material)
+            shape.fill((dark ? T.hex(0x22282B) : T.hex(0xFFFCF4))
+                .opacity(effTint))
+            sheenAndEdge(native: false)
             // 底部内阴影（透镜下缘厚度）：描边内缩 + 模糊，只露下半
-            shape.stroke(Color.black.opacity(dark ? 0.22 : 0.10),
+            shape.stroke(Color.black.opacity(
+                (dark ? 0.22 : 0.10) * appearance.refractFactor),
                          lineWidth: 2)
                 .blur(radius: 2)
                 .clipShape(shape)
                 .offset(y: 1.5)
-            // 四边高光描边：上 .54→.14 / 左 .34 / 右 .30 / 下 .20（浅色），
-            // 用对角渐变描边近似 135° 打光（深色整体减半）
-            shape.stroke(LinearGradient(
-                colors: [Color.white.opacity(dark ? 0.34 : 0.54),
-                         Color.white.opacity(dark ? 0.18 : 0.30),
-                         Color.white.opacity(dark ? 0.08 : 0.16)],
-                startPoint: .topLeading, endPoint: .bottomTrailing),
-                lineWidth: 1)
-            // 顶部 1px 内高光线（inset 0 1px 0）
-            shape.stroke(Color.white.opacity(highlight), lineWidth: 1)
-                .padding(0.5)
-                .mask(LinearGradient(colors: [.white, .clear],
-                                     startPoint: .top, endPoint: .center))
             // border: text 9%
             shape.stroke(T.text(dark).opacity(0.09), lineWidth: 1)
         }
         .shadow(color: Color(red: 8 / 255, green: 14 / 255, blue: 24 / 255)
                     .opacity(shadow ? (dark ? 0.28 : 0.12) : 0),
                 radius: 13, x: 0, y: 10)
+    }
+}
+
+// iOS 26 原生玻璃（UIKit UIGlassEffect）的反射桥：不引用任何 iOS 26
+// 符号，旧 SDK 编译、旧系统运行时 isAvailable=false 走材质兜底。
+// effectWithStyle:（regular=0/clear=1）+ interactive/tintColor 属性 +
+// UIView.cornerConfiguration（capsuleConfigurationWithMaximumRadius:
+// 封顶半径=指定圆角；layer.cornerRadius 在 iOS 26 不再塑造玻璃形状）。
+// 全部 respondsToSelector 守卫，任一步失败降级 layer 圆角，绝不崩。
+// isUserInteractionEnabled=false：玻璃只是背景，绝不能挡底栏/搜索框
+// 的点按（interactive 只写进 effect，背景层不接触摸，形变由 dock
+// 自有拖动透镜承担）。
+struct NativeGlassBackground: UIViewRepresentable {
+    var radius: CGFloat
+    var dark: Bool
+    var interactive: Bool
+    var clearStyle: Bool
+    var tintAlpha: Double
+
+    static var isAvailable: Bool {
+        NSClassFromString("UIGlassEffect") != nil
+    }
+
+    final class Coordinator {
+        var signature: String = ""
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIVisualEffectView {
+        let view = UIVisualEffectView(effect: nil)
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+
+    func updateUIView(_ view: UIVisualEffectView, context: Context) {
+        view.overrideUserInterfaceStyle = dark ? .dark : .light
+        // 参数没变不重建 effect：重建会触发玻璃 materialize 动画闪烁
+        let sig = "\(radius)|\(dark)|\(interactive)|\(clearStyle)|"
+            + "\(Int(tintAlpha * 200))"
+        guard sig != context.coordinator.signature else { return }
+        context.coordinator.signature = sig
+        view.effect = Self.makeGlassEffect(clear: clearStyle,
+                                           interactive: interactive,
+                                           dark: dark, tintAlpha: tintAlpha)
+        Self.applyCorner(radius: radius, to: view)
+    }
+
+    private static func makeGlassEffect(clear: Bool, interactive: Bool,
+                                        dark: Bool,
+                                        tintAlpha: Double) -> UIVisualEffect? {
+        guard let cls = NSClassFromString("UIGlassEffect") else { return nil }
+        var effect: NSObject? = nil
+        let sel = NSSelectorFromString("effectWithStyle:")
+        if cls.responds(to: sel),
+           let method = class_getClassMethod(cls, sel) {
+            typealias IMP = @convention(c) (AnyClass, Selector, Int)
+                -> Unmanaged<AnyObject>?
+            let fn = unsafeBitCast(method_getImplementation(method),
+                                   to: IMP.self)
+            effect = fn(cls, sel, clear ? 1 : 0)?.takeRetainedValue()
+                as? NSObject
+        }
+        if effect == nil, let type = cls as? NSObject.Type {
+            effect = type.init()   // 兜底：无 style 的 init 只是普通模糊
+        }
+        guard let effect else { return nil }
+        if effect.responds(to: NSSelectorFromString("setInteractive:")) {
+            effect.setValue(interactive, forKey: "interactive")
+        }
+        if effect.responds(to: NSSelectorFromString("setTintColor:")) {
+            let tint = dark
+                ? UIColor(red: 34 / 255, green: 40 / 255, blue: 43 / 255,
+                          alpha: CGFloat(min(tintAlpha, 0.4)))
+                : UIColor(red: 1, green: 252 / 255, blue: 244 / 255,
+                          alpha: CGFloat(min(tintAlpha, 0.4)))
+            effect.setValue(tint, forKey: "tintColor")
+        }
+        return effect as? UIVisualEffect
+    }
+
+    private static func applyCorner(radius: CGFloat, to view: UIView) {
+        let setSel = NSSelectorFromString("setCornerConfiguration:")
+        if view.responds(to: setSel),
+           let configCls = NSClassFromString("UICornerConfiguration") {
+            // capsule 封顶半径：高度一半与 radius 取小，正是指定圆角
+            let capSel = NSSelectorFromString(
+                "capsuleConfigurationWithMaximumRadius:")
+            if configCls.responds(to: capSel),
+               let method = class_getClassMethod(configCls, capSel) {
+                typealias IMP = @convention(c) (AnyClass, Selector, CGFloat)
+                    -> Unmanaged<AnyObject>?
+                let fn = unsafeBitCast(method_getImplementation(method),
+                                       to: IMP.self)
+                if let config = fn(configCls, capSel, radius)?
+                    .takeRetainedValue() {
+                    view.setValue(config, forKey: "cornerConfiguration")
+                    view.clipsToBounds = false
+                    view.layer.cornerRadius = 0
+                    return
+                }
+            }
+            let capsuleSel = NSSelectorFromString("capsuleConfiguration")
+            if configCls.responds(to: capsuleSel),
+               let method = class_getClassMethod(configCls, capsuleSel) {
+                typealias IMP = @convention(c) (AnyClass, Selector)
+                    -> Unmanaged<AnyObject>?
+                let fn = unsafeBitCast(method_getImplementation(method),
+                                       to: IMP.self)
+                if let config = fn(configCls, capsuleSel)?
+                    .takeRetainedValue() {
+                    view.setValue(config, forKey: "cornerConfiguration")
+                    view.clipsToBounds = false
+                    view.layer.cornerRadius = 0
+                    return
+                }
+            }
+        }
+        view.layer.cornerRadius = radius
+        view.layer.cornerCurve = .continuous
+        view.clipsToBounds = true
     }
 }
 
@@ -240,6 +427,12 @@ final class SwipePosModel: ObservableObject {
 // 根页（导航栈顶=宿主、无 sheet/cover）接管，深页/播放页不抢手势；
 // frameGate 时起手必须落在宿主 frame 内（子项轨道用，屏外页 frame
 // 在屏外自然不触发）；ignoreFrames 是 hero/分段等让位区。
+// 282 侧滑/返回钮失效的修法：门控必须前移到 shouldReceive（触摸
+// 落下时）——旧版只在 shouldBegin 判，深页上 window pan 照样收到
+// 触摸、子类 touchesMoved 先把 state 顶到 .began、cancelsTouches
+// 取消深页点按并与 interactivePop 抢同一触摸序列，shouldBegin
+// 返回 false 也已经把返回钮点按/边缘 pop 搅黄。shouldReceive
+// 返回 false 后该触摸根本不进驱动，深页侧滑与返回钮与驱动无关。
 struct SwipeDriverEnabledKey: EnvironmentKey {
     static let defaultValue = true
 }
@@ -297,6 +490,8 @@ struct HorizontalPanDriver: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var driver: HorizontalPanDriver?
         weak var hostView: UIView?
+        weak var window: UIWindow?
+        var fullName: String = ""
         var startLocation: CGPoint = .zero
 
         @objc func handle(_ pan: UIPanGestureRecognizer) {
@@ -318,27 +513,23 @@ struct HorizontalPanDriver: UIViewRepresentable {
             }
         }
 
-        func gestureRecognizerShouldBegin(
-            _ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let driver, driver.enabled,
-                  let pan = gestureRecognizer as? UIPanGestureRecognizer,
-                  let window = pan.view, let host = hostView,
-                  host.window === window else { return false }
+        // 本驱动此刻是否允许接管一次起手于 start（window 坐标）的
+        // 触摸：启用中 + 宿主在 window 里 + 宿主是导航栈顶（深页
+        // push 后宿主在栈底，一律拒绝）+ 无 sheet/cover + 起手不在
+        // 左右边缘返回区/顶底排除区/让位区 + frameGate 命中。
+        private func canTakeTouch(start: CGPoint) -> Bool {
+            guard let driver, driver.enabled, let host = hostView,
+                  let window = host.window else { return false }
             var responder: UIResponder? = host
             var hostVC: UIViewController? = nil
             while let r = responder {
                 if let vc = r as? UIViewController { hostVC = vc; break }
                 responder = r.next
             }
-            if let hostVC {
-                if let nav = hostVC.navigationController,
-                   nav.topViewController !== hostVC { return false }
-                if hostVC.presentedViewController != nil { return false }
-            }
-            let t = pan.translation(in: window)
-            guard abs(t.x) > 4 else { return false } // 轴锁定在识别器子类
-            let loc = pan.location(in: window)
-            let start = CGPoint(x: loc.x - t.x, y: loc.y - t.y)
+            guard let hostVC else { return false }
+            if let nav = hostVC.navigationController,
+               nav.topViewController !== hostVC { return false }
+            if hostVC.presentedViewController != nil { return false }
             let w = window.bounds.width, h = window.bounds.height
             guard start.x > driver.edgeExclusion,
                   start.x < w - driver.edgeExclusion,
@@ -355,12 +546,33 @@ struct HorizontalPanDriver: UIViewRepresentable {
             return true
         }
 
+        // 触摸落下就判：深页/边缘/让位区的触摸不进本驱动，不取消
+        // 返回钮点按、不与系统 interactivePop 抢序列。
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                               shouldReceive touch: UITouch) -> Bool {
+            canTakeTouch(start: touch.location(in: nil))
+        }
+
+        func gestureRecognizerShouldBegin(
+            _ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let window = pan.view else { return false }
+            let t = pan.translation(in: window)
+            guard abs(t.x) > 4 else { return false } // 轴锁定在识别器子类
+            let loc = pan.location(in: window)
+            let start = CGPoint(x: loc.x - t.x, y: loc.y - t.y)
+            return canTakeTouch(start: start)
+        }
+
         func gestureRecognizer(
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer)
             -> Bool {
-            // 与滚动/横滚同时识别；与另一横滑驱动互斥防双驱动
-            !(other.name?.hasPrefix("veyra.hpan") ?? false)
+            // 与滚动/横滚同时识别；与另一横滑驱动互斥防双驱动；
+            // 与系统边缘返回（interactivePop 等 screen-edge pan）
+            // 绝不同时识别——边缘区本就不收触摸，这里再兜一层。
+            if other is UIScreenEdgePanGestureRecognizer { return false }
+            return !(other.name?.hasPrefix("veyra.hpan") ?? false)
         }
     }
 
@@ -381,6 +593,8 @@ struct HorizontalPanDriver: UIViewRepresentable {
         let isEnabled = enabled
         DispatchQueue.main.async {
             guard let window = v.window else { return }
+            coordinator.window = window
+            coordinator.fullName = fullName
             if let existing = (window.gestureRecognizers ?? [])
                 .first(where: { $0.name == fullName })
                 as? UIPanGestureRecognizer {
@@ -403,14 +617,21 @@ struct HorizontalPanDriver: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ v: UIView, coordinator: Coordinator) {
-        if let window = v.window, let name = coordinator.driver?.name {
-            let fullName = "veyra.hpan." + name
+        // dismantle 时 v 可能已脱离 window（push/pop 拆层），用
+        // update 时捕获的 window+名字摘除，防僵尸 window pan 残留
+        // 继续吞深页触摸（旧版 v.window 为 nil 就摘不掉）。
+        let window = coordinator.window ?? v.window
+        let fullName = coordinator.fullName.isEmpty
+            ? "veyra.hpan." + (coordinator.driver?.name ?? "")
+            : coordinator.fullName
+        if let window {
             for g in window.gestureRecognizers ?? []
             where g.name == fullName {
                 window.removeGestureRecognizer(g)
             }
         }
         coordinator.driver = nil
+        coordinator.hostView = nil
     }
 }
 

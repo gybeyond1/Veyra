@@ -84,11 +84,15 @@ struct DetailView: View {
                     .frame(width: 44, height: 44)
                     .background(Color.black.opacity(0.32))
                     .clipShape(Circle())
-                    .contentShape(Circle())
+                    // 视觉 44 圆、命中 56 方：整区可点不只圆内
+                    .frame(width: 56, height: 56)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(.leading, 14).padding(.top, 6)
+            .accessibilityLabel("返回上一页")
+            .padding(.leading, 8).padding(.top, 2)
         }
+        .background(InteractivePopEnabler())
         .navigationBarHidden(true)
         .navigationBarTitleDisplayMode(.inline)
         .preferredColorScheme(.dark)
@@ -475,6 +479,7 @@ struct AvatarView: View {
 
 struct ActorView: View {
     @EnvironmentObject var app: AppState
+    @Environment(\.presentationMode) var presentationMode
     let actor: Actor
     @State private var works: [Item]? = nil
     @State private var openGroup: [Item]? = nil
@@ -505,6 +510,18 @@ struct ActorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 13) {
+                    // 可见返回/关闭（HIG）：演员/出品方是 sheet 内
+                    // 导航栈根页，旧版无任何返回钮、只能下滑 sheet；
+                    // 点它逐层退（栈根=关 sheet，压栈时=pop 一层）
+                    Button { presentationMode.wrappedValue.dismiss() } label: {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundColor(DetailDark.ink)
+                            .frame(width: 52, height: 52)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回上一页")
                     AvatarView(actor: actor, size: 58)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(actor.name).font(.system(size: 18, weight: .bold))
@@ -534,9 +551,13 @@ struct ActorView: View {
             .padding(.bottom, 18)
         }
         .background(DetailDark.bg.ignoresSafeArea())
+        .background(InteractivePopEnabler())
         .preferredColorScheme(.dark)
         .navigationTitle(actor.name)
         .navigationBarTitleDisplayMode(.inline)
+        // 自有返回钮+页内标题，藏系统栏防双标题；侧滑 pop 靠
+        // InteractivePopEnabler 重钉（详情压栈后逐层退回本页）
+        .navigationBarHidden(true)
         .task { works = await app.castWorks(actor) }
     }
 
@@ -1092,6 +1113,7 @@ struct PlayerEdgeBackView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var action: () -> Void = {}
+        weak var nav: UINavigationController?
         @objc func handlePan(_ pan: UIPanGestureRecognizer) {
             guard pan.state == .ended, let view = pan.view else { return }
             let dx = pan.translation(in: view).x
@@ -1138,20 +1160,35 @@ struct PlayerEdgeBackView: UIViewRepresentable {
             }
             guard let host, let nav = host.navigationController,
                   let pop = nav.interactivePopGestureRecognizer else { return }
+            context.coordinator.nav = nav
             pop.isEnabled = nav.topViewController !== host
+            if nav.topViewController !== host {
+                pop.delegate = InteractivePopDelegate.shared
+            }
         }
     }
 
     static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
-        var responder: UIResponder? = view
-        while let r = responder {
-            if let vc = r as? UIViewController {
-                vc.navigationController?
-                    .interactivePopGestureRecognizer?.isEnabled = true
-                return
+        // dismantle 时 view 常已脱离层级，旧版靠 responder 链找 nav
+        // 找不到就把 interactivePop 永久留在 isEnabled=false——
+        // 之后所有深页侧滑全死（282 症状之一）。用 update 时捕获
+        // 的 nav 恢复开关+delegate，responder 链只作兜底。
+        var nav = coordinator.nav
+        if nav == nil {
+            var responder: UIResponder? = view
+            while let r = responder {
+                if let vc = r as? UIViewController {
+                    nav = vc.navigationController
+                    break
+                }
+                responder = r.next
             }
-            responder = r.next
         }
+        if let pop = nav?.interactivePopGestureRecognizer {
+            pop.isEnabled = true
+            pop.delegate = InteractivePopDelegate.shared
+        }
+        coordinator.nav = nil
     }
 }
 
@@ -1994,6 +2031,7 @@ struct LocalPlayerView: View {
                 .ignoresSafeArea(edges: .top)
             }
         }
+        .background(InteractivePopEnabler())
         .navigationBarHidden(true)
         .statusBar(hidden: !showControls)
         .onAppear {

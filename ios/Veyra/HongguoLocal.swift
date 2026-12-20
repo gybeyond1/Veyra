@@ -1336,6 +1336,7 @@ enum HongguoLocal {
     private static var primaryEmptyAt: Double = 0
     private static var lastAllEmptyAt: Double = 0
     private static var identityInFlight: Task<HGDevice?, Never>? = nil
+    private static var detailInFlight: [String: Task<HGDetail?, Never>] = [:]
     private static var identityFlightSeq = 0
     private static let lock = NSLock()
 
@@ -1448,7 +1449,7 @@ enum HongguoLocal {
             ("x-ss-stub", hgHexText(hgMD5(body)).uppercased())]
         guard let text = await httpText(url: url, method: "POST",
                                         headers: headers,
-                                        body: Data(body), timeout: 20)
+                                        body: Data(body), timeout: 10)
         else { return nil }
         // 19 位 id 超 Double 精度，用正则从原文提取，绝不经 NSNumber。
         // 安卓 responseId：device_id_str 优先、拒全零。
@@ -1719,40 +1720,83 @@ enum HongguoLocal {
 
 extension HongguoLocal {
     // MARK: 详情分集（video_detail / album_detail）
-    /// 本地详情：签名两轮 → 丢身份重注册再两轮 → 无签名旧路径（安卓 post 同序）。
-    /// 返回 nil 表示本地拿不到，调用方回退后端。
-    static func detail(seriesId: String) async -> HGDetail? {
+    /// 本地详情（有界版，282 回归修复）：总预算 18 秒（换身份重试
+    /// 15 秒），单请求上限 8 秒，预算耗尽立刻返回让调用方问后端/
+    /// 无签名，绝不再 25 请求 × 20 秒死等、本地层不返回后端永不
+    /// 被问（282「正在获取选集」一直转的根因）。
+    /// 零分集空壳（有标题/episode_cnt>0 无 video_list）原样快速
+    /// 返回（277 行为）：防空壳在 API.detail 的 usableEpisodes
+    /// 层——本地不可用就继续问后端，两层都空才由 API 层显式
+    /// forceFreshIdentity 换身份重试一次。282 在本层把空壳判
+    /// 失败→dropIdentity→刚注册的新身份立刻打详情又被判死→
+    /// 再丢再注册，身份自毁循环且每轮多打 6 个 album 请求。
+    /// 只有签名两轮全空（连 video_data 都没有）才在本层换身份
+    /// 重试一次（安卓 post 判死口径）。同剧并发单飞，详情页与
+    /// streamPlan 补 vid 不再双打、互丢身份。
+    static func detail(seriesId: String,
+                       forceFreshIdentity: Bool = false) async -> HGDetail? {
         guard isNumericId(seriesId) else { return nil }
-        if let got = await detailOnce(seriesId: seriesId) { return got }
-        // 两轮签名全空：落盘身份可能已被上游判死，换新身份再试一轮。
-        dropIdentity()
-        if let got = await detailOnce(seriesId: seriesId) { return got }
-        return await detailPlain(seriesId: seriesId)
+        if forceFreshIdentity { dropIdentity() }
+        let key = seriesId + (forceFreshIdentity ? "|fresh" : "")
+        lock.lock()
+        if let inFlight = detailInFlight[key] {
+            lock.unlock()
+            return await inFlight.value
+        }
+        let task = Task<HGDetail?, Never> {
+            await detailBounded(seriesId: seriesId,
+                                budget: forceFreshIdentity ? 15 : 18)
+        }
+        detailInFlight[key] = task
+        lock.unlock()
+        let result = await task.value
+        lock.lock()
+        if detailInFlight[key] == task { detailInFlight[key] = nil }
+        lock.unlock()
+        return result
     }
-    private static func detailOnce(seriesId: String) async -> HGDetail? {
+    private static func detailBounded(seriesId: String,
+                                      budget: TimeInterval) async -> HGDetail? {
+        let deadline = Date().addingTimeInterval(budget)
+        if let got = await detailOnce(seriesId: seriesId, deadline: deadline) {
+            return got
+        }
+        // 签名两轮全空：落盘身份可能已被上游判死，预算内换新身份
+        // 再试一轮；预算不足直接无签名兜底，不再无限续命。
+        if deadline.timeIntervalSinceNow > 6 {
+            dropIdentity()
+            if let got = await detailOnce(seriesId: seriesId,
+                                          deadline: deadline) {
+                return got
+            }
+        }
+        return await detailPlain(seriesId: seriesId, deadline: deadline)
+    }
+    private static func detailOnce(seriesId: String,
+                                   deadline: Date) async -> HGDetail? {
         guard let device = await identity() else { return nil }
         let payload = Array("{\"series_id\":\"\(seriesId)\"}".utf8)
         if let json = await postSigned(path: detailPath, payload: payload,
-                                       device: device),
+                                       device: device, deadline: deadline),
            let detail = parseDetail(json) {
             if !detail.vids.isEmpty { return detail }
-            // 分集为空可能是 UGC 合集（video_detail 只是空壳），再问 album_detail。
-            if let album = await albumDetail(albumId: seriesId, device: device) {
+            // 分集为空且 episode_cnt=0 可能是 UGC 合集空壳，再问
+            // album_detail；已上线剧（episode_cnt>0）零分集是风控
+            // 空壳，album 只会再烧 6 个请求，直接快速返回空壳让
+            // API 层问后端（安卓 post 也是 video_data 在即停）。
+            if detail.episodeCnt == 0,
+               let album = await albumDetail(albumId: seriesId,
+                                             device: device,
+                                             deadline: deadline) {
                 return album
             }
-            // 待播剧才原样返回零集：episode_cnt=0 且标签不是「共N集」。
-            // 旧逻辑有标题就返回——身份被风控时上游回有标题无分集的空壳，
-            // 被当待播落页、永不换身份，选集又获取不到（282 防回归）。
-            // 已上线剧（集数>0 或标签带集数）零分集一律判失败，触发
-            // detail() 清身份重注册再试 + 无签名兜底。
-            let aired = detail.episodeCnt > 0
-                || detail.label.contains("集")
-            if !aired, !detail.title.isEmpty || !detail.label.isEmpty {
+            if !detail.title.isEmpty || !detail.label.isEmpty {
                 return detail
             }
             return nil
         }
-        return await albumDetail(albumId: seriesId, device: device)
+        return await albumDetail(albumId: seriesId, device: device,
+                                 deadline: deadline)
     }
     private static func parseDetail(_ json: [String: Any]) -> HGDetail? {
         guard let data = json["data"] as? [String: Any],
@@ -1785,13 +1829,14 @@ extension HongguoLocal {
         return detail
     }
     private static func albumDetail(albumId: String,
-                                    device: HGDevice) async -> HGDetail? {
+                                    device: HGDevice,
+                                    deadline: Date) async -> HGDetail? {
         let payload = Array(
             "{\"album_id\":\"\(albumId)\",\"need_video_detail_info\":true,"
             .appending("\"series_ids\":[],\"biz_param\":{\"video_platform\":3}}")
             .utf8)
         guard let json = await postSigned(path: albumPath, payload: payload,
-                                          device: device),
+                                          device: device, deadline: deadline),
               let data = json["data"] as? [String: Any],
               let album = data["album_data"] as? [String: Any],
               let list = album["video_detail_list"] as? [Any],
@@ -1844,26 +1889,36 @@ extension HongguoLocal {
 
     /// 签名 POST：第一轮全套签名（sign）三域名，第二轮模拟器布局（signPlayback）三域名。
     private static func postSigned(path: String, payload: HGBytes,
-                                   device: HGDevice) async -> [String: Any]? {
+                                   device: HGDevice,
+                                   deadline: Date) async -> [String: Any]? {
         let values = detailValues(device)
-        let now = nowMs()
+        // 每域名现取时间戳（安卓 postSigned 每 host 调
+        // System.currentTimeMillis）：旧版整轮共用一个 now，慢
+        // 网络下后几个域名 ts/_rticket 已过期数十秒，签名再对
+        // 也被上游判。单请求上限 8 秒且不超总预算。
+        func budget() -> TimeInterval? {
+            let left = deadline.timeIntervalSinceNow
+            return left < 1.5 ? nil : min(8, left)
+        }
         for host in hosts {
-            guard let signed = HongguoV5.sign(base: host + path, values: values,
-                                              body: payload, nowMs: now)
+            guard let timeout = budget(),
+                  let signed = HongguoV5.sign(base: host + path, values: values,
+                                              body: payload, nowMs: nowMs())
             else { continue }
             // 第一轮原样发 sign 的头（安卓 HongguoAppApi 同口径）：
             // 再 append UA/Accept 会被 setValue 后到覆盖、改样被判。
             if let text = await httpText(url: signed.url, method: "POST",
                                          headers: signed.headers,
-                                         body: Data(payload), timeout: 20),
+                                         body: Data(payload), timeout: timeout),
                let json = parseJSON(text), hasDetailData(json) {
                 lastMode = "v5 全套签名 · \(shortHost(host))"
                 return json
             }
         }
         for host in hosts {
-            guard let signed = HongguoV5.signPlayback(
-                base: host + path, values: values, body: payload, nowMs: now)
+            guard let timeout = budget(),
+                  let signed = HongguoV5.signPlayback(
+                base: host + path, values: values, body: payload, nowMs: nowMs())
             else { continue }
             var headers = signed.headers
             headers.append(("User-Agent", HongguoV5.appUA))
@@ -1875,7 +1930,7 @@ extension HongguoLocal {
             headers.append(("x-xs-from-web", "0"))
             if let text = await httpText(url: signed.url, method: "POST",
                                          headers: headers,
-                                         body: Data(payload), timeout: 20),
+                                         body: Data(payload), timeout: timeout),
                let json = parseJSON(text), hasDetailData(json) {
                 lastMode = "v5 模拟器布局签名 · \(shortHost(host))"
                 return json
@@ -1891,7 +1946,8 @@ extension HongguoLocal {
     }
 
     /// 旧无签名读接口（固定设备参数），签名全空时的最后兜底（安卓 postPlain）。
-    private static func detailPlain(seriesId: String) async -> HGDetail? {
+    private static func detailPlain(seriesId: String,
+                                   deadline: Date) async -> HGDetail? {
         var params: [(String, String)] = [
             ("klink_egdi", "AAI29o4dI-eMiO73_SRSbZ_0By1v3fUSriNeu8-L951MoXhWT88pzj5B"),
             ("iid", "3788260546453235"), ("device_id", "538083340353620"),
@@ -1918,7 +1974,8 @@ extension HongguoLocal {
             headers: [("User-Agent", detailUA),
                       ("Accept", "application/json"),
                       ("Content-Type", "application/json; charset=utf-8")],
-            body: Data(payload), timeout: 20),
+            body: Data(payload),
+            timeout: max(1.5, min(8, deadline.timeIntervalSinceNow))),
             let json = parseJSON(text),
             let detail = parseDetail(json), !detail.vids.isEmpty
         else { return nil }
@@ -1964,7 +2021,7 @@ extension HongguoLocal {
                 infos = await fetchModel(host: hosts[0], vid: vid,
                                          device: device, album: album,
                                          quality: quality, shape: 0)
-                if infos.isEmpty {
+                if infos.isEmpty, !speculative {
                     primaryEmptyAt = Date().timeIntervalSince1970 * 1000
                 }
             }

@@ -38,6 +38,7 @@ struct RootView: View {
             }
         }
         .environmentObject(appearance)
+        .environment(\.veyraAppearance, appearance.value)
         .background(KeyboardDismissInstaller())
         .preferredColorScheme(appearance.value.dark ? .dark : .light)
         .animation(appearance.value.motion ? .easeOut(duration: 0.22) : nil,
@@ -62,40 +63,76 @@ struct RootView: View {
 
 
 // MARK: 侧滑返回
-// 根因：根页与播放页都 navigationBarHidden(true)，UIKit 在导航栏隐藏时
-// 会把 interactivePopGestureRecognizer 的内部 delegate 判死，左缘滑动
-// 不再 pop（详情/列表/播放全中招）。这里把 delegate 换成自己的：栈深
-// >1 才允许开始，根页不开始（不退出、不误触整页横滑）。configurator
-// 挂在壳层背景里常驻，push 后根视图仍在栈里，delegate 不会被回收；
-// 每次壳层 update 都重钉一次，防 SwiftUI 切栏显隐时把 delegate 还原。
-struct InteractivePopEnabler: UIViewControllerRepresentable {
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        weak var nav: UINavigationController?
-        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            (nav?.viewControllers.count ?? 0) > 1
+// 根因（282 更多推荐侧滑回桌面感/左上返回钮没用，叠加三条）：
+// 1) 根页与深页都 navigationBarHidden(true)，UIKit 内部 delegate
+//    在导航栏隐藏时判死 interactivePop，必须换自己的 delegate；
+//    旧版只在壳层根页 background 挂 enabler、靠壳层 body update
+//    重钉——push 深页后壳层不 update，SwiftUI 切栏显隐把 delegate
+//    还原/播放页把 isEnabled 关掉后无人重钉，深页侧滑就死了。
+// 2) 旧 delegate simultaneous 返回 false，深页 ScrollView pan 能
+//    取消边缘 pop；须同时识别，pop 才能压过滚动。
+// 3) window 级 HorizontalPanDriver 只在 shouldBegin 门控，深页
+//    触摸照样进驱动并取消点按（修法见 Theme shouldReceive）。
+// 修法：单例 delegate 永不回收（weak delegate 不会变 nil）；
+// enabler 挂壳层根页 + 每个深页，viewWillAppear/viewDidAppear/
+// update 都重钉 isEnabled+delegate；只在宿主位于栈顶页内时钉，
+// 播放页在栈顶时不抢它关掉的 pop（播放页自带左缘返回）。
+// shouldBegin 只认栈深>1：根页不开始，绝不退桌面/误触整页横滑。
+final class InteractivePopDelegate: NSObject, UIGestureRecognizerDelegate {
+    static let shared = InteractivePopDelegate()
+    private func nav(for gesture: UIGestureRecognizer)
+        -> UINavigationController? {
+        var responder: UIResponder? = gesture.view
+        while let r = responder {
+            if let nav = r as? UINavigationController { return nav }
+            responder = r.next
         }
-        // 与页面内横滚/拖动手势不互斥时系统边缘手势本就优先；这里明确
-        // 不与其它 pan 同时识别，避免 pop 到一半页面还在横滚/切 tab。
-        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
-                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-            false
+        return nil
+    }
+    func gestureRecognizerShouldBegin(
+        _ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        (nav(for: gestureRecognizer)?.viewControllers.count ?? 0) > 1
+    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith
+                           other: UIGestureRecognizer) -> Bool {
+        // 与深页滚动/横滚同时识别，边缘 pop 不被子视图手势取消；
+        // 与 window 横滑驱动不同时（它本就不收边缘触摸，双保险）
+        !(other.name?.hasPrefix("veyra.hpan") ?? false)
+    }
+}
+
+struct InteractivePopEnabler: UIViewControllerRepresentable {
+    final class EnablerVC: UIViewController {
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated); install()
+        }
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated); install()
+        }
+        func install() {
+            guard let nav = navigationController,
+                  let top = nav.topViewController,
+                  let pop = nav.interactivePopGestureRecognizer
+            else { return }
+            // 只钉自己所在的那一页是栈顶时：根页 enabler 在深页/
+            // 播放页压栈期间不许把 pop 重新打开搅局
+            guard top === self || view.isDescendant(of: top.view)
+            else { return }
+            pop.isEnabled = true
+            pop.delegate = InteractivePopDelegate.shared
         }
     }
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeUIViewController(context: Context) -> UIViewController {
-        let vc = UIViewController()
+    func makeUIViewController(context: Context) -> EnablerVC {
+        let vc = EnablerVC()
         vc.view.isUserInteractionEnabled = false
+        vc.view.backgroundColor = .clear
         return vc
     }
-    func updateUIViewController(_ vc: UIViewController, context: Context) {
-        // update 时 vc 未必已挂进导航栈，延一帧再钉
-        DispatchQueue.main.async {
-            guard let nav = vc.navigationController,
-                  let pop = nav.interactivePopGestureRecognizer else { return }
-            context.coordinator.nav = nav
-            pop.isEnabled = true
-            pop.delegate = context.coordinator
-        }
+    func updateUIViewController(_ vc: EnablerVC, context: Context) {
+        vc.install()
+        // push/pop 转场中 topViewController 可能还没落定，下一帧补钉
+        DispatchQueue.main.async { [weak vc] in vc?.install() }
     }
 }
 
@@ -1202,8 +1239,25 @@ struct ShellView: View {
         }
     }
 
+    // 搜索结果可见返回（HIG：手势只补充不替代可见导航——旧版搜索
+    // 结果只有左缘手势，顶栏头像又藏起，无钮可点就回不去）
+    private var searchBackButton: some View {
+        Button { clearSearch() } label: {
+            HStack(spacing: 2) {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 16, weight: .semibold))
+                Text("返回").font(.system(size: 15, weight: .semibold))
+            }
+            .foregroundColor(T.text(dark))
+            .frame(minWidth: 52, minHeight: 48, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("返回上一页")
+    }
+
     // 搜索结果整页（安卓 renderSearch：h1 + query·N部 + 筛选行 + 三列
-    // 平铺墙；侧滑返回上一页，dock 常驻）。加载中是「正在搜索…」页。
+    // 平铺墙；可见返回钮 + 左缘侧滑逐层退，dock 常驻）。加载中同。
     private var searchPage: some View {
         Group {
             if searchLoading {
@@ -1216,10 +1270,14 @@ struct ShellView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.top, 58)
+                .overlay(alignment: .topLeading) {
+                    searchBackButton.padding(.leading, 12).padding(.top, 66)
+                }
             } else if let results {
                 let shown = filteredResults(results)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
+                        searchBackButton.padding(.leading, -8)
                         Text("搜索结果")
                             .font(.system(size: 26, weight: .bold))
                             .foregroundColor(T.text(dark))
@@ -1271,7 +1329,7 @@ struct ShellView: View {
                         }
                     }
                     .padding(.horizontal, 17)
-                    .padding(.top, 78).padding(.bottom, 110)
+                    .padding(.top, 64).padding(.bottom, 110)
                 }
             }
         }
@@ -2741,9 +2799,10 @@ struct DeepBackHeader: View {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundColor(T.text(dark))
-                    .frame(width: 44, height: 44)
+                    .frame(width: 52, height: 48)
                     .contentShape(Rectangle())
             }
+            .accessibilityLabel("返回上一页")
             .buttonStyle(.plain)
             Text(title).font(.system(size: 17, weight: .bold))
                 .foregroundColor(T.text(dark)).lineLimit(1)
@@ -2817,6 +2876,7 @@ struct ListPageView: View {
             }
         }
         .background(T.bg(dark))
+        .background(InteractivePopEnabler())
         .navigationTitle(title)
         .navigationBarHidden(true)
         .task { if items.isEmpty { await reload() } }
@@ -2936,6 +2996,7 @@ struct TagsPageView: View {
             }.padding(18)
         }
         .background(T.bg(dark))
+        .background(InteractivePopEnabler())
         .navigationTitle("全部类型")
         .navigationBarHidden(true)
         .task { if tags.isEmpty { await load() } }

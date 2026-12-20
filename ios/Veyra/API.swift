@@ -627,6 +627,33 @@ final class AppState: ObservableObject {
                     best = candidate
                 }
             }
+            // 两层都拿不到可用分集（本地空壳/全空 + 后端空/挂，
+            // 含关后端）：最后有界换一台新身份重试本地一次，
+            // 恢复身份真被判死时的关后端全集。282 把这步放在
+            // 本地层无条件触发，空壳→丢身份→新身份再被判→
+            // 死等且后端永不被问；现在后端先问过、只重试一次、
+            // 本地总预算 15 秒封顶，防空壳不丢有界。
+            if best == nil || best!.episodes.isEmpty {
+                if let local = await HongguoLocal.detail(
+                    seriesId: item.id, forceFreshIdentity: true) {
+                    var it = item
+                    if !local.title.isEmpty { it.title = local.title }
+                    if it.cover.isEmpty { it.cover = local.cover }
+                    if it.description.isEmpty { it.description = local.intro }
+                    if !local.label.isEmpty { it.badge = local.label }
+                    if local.episodeCnt > 0 {
+                        it.episodeCount = local.episodeCnt
+                    }
+                    let eps = local.vids.enumerated().map {
+                        Episode(number: $0.offset + 1, vid: $0.element)
+                    }
+                    if eps.count > (best?.episodes.count ?? 0) {
+                        return DetailData(item: it, episodes: eps,
+                                          album: local.album,
+                                          unavailable: eps.isEmpty)
+                    }
+                }
+            }
             if let best { return best }
             throw backendError ?? APIError(message: "详情加载失败")
         }
