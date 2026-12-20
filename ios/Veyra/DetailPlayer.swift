@@ -1374,7 +1374,7 @@ struct PlayerView: View {
         .task {
             let c = controller
             let close = onClose
-            let mode = presentationMode.wrappedValue
+            var mode = presentationMode.wrappedValue
             pipHelper.onClose = {
                 c.pause()
                 EdgePopHandler.shared.goBack(
