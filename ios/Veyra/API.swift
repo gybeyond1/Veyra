@@ -271,17 +271,19 @@ final class AppState: ObservableObject {
                 kick("无法连接后端，已退出登录"); return
             }
         } else {
-            // 未满七天不校验不打扰；用户信息后台补拉，失败不踢
-            if let d = try? await request("/api/me", timeout: 8) {
-                user = UserInfo(d.dict("user"))
-                cacheUser(d.dict("user"))
-            } else if let cached = cachedUser() {
-                // 关后端冷启动：用上次缓存的账号信息（含私密解锁态/角色），
-                // 直连/代理私密链不依赖后端照常进；转发仍按缓存角色门控。
-                user = cached
-            } else {
-                user = UserInfo(["username": "Veyra"])
+            // 未满七天不校验不打扰：缓存账号先行立刻进首页（安卓同口径），
+            // /api/me 后台补拉更新，失败不踢。旧版在这里 await 后端才放行，
+            // 后端域名慢/关后端时启动页要转满 8 秒超时（280 修）。
+            user = cachedUser() ?? UserInfo(["username": "Veyra"])
+            bootState = .ready
+            Task {
+                if let d = try? await request("/api/me", timeout: 8) {
+                    user = UserInfo(d.dict("user"))
+                    cacheUser(d.dict("user"))
+                }
+                await afterLogin()
             }
+            return
         }
         bootState = .ready
         await afterLogin()
@@ -1302,20 +1304,51 @@ final class AppState: ObservableObject {
                                   body: ["data": jpeg.base64EncodedString()], timeout: 20)
         user = UserInfo(d.dict("user"))
     }
+    // 首页板块缓存（公开源）：冷启动先显上次内容、后台刷新替换，
+    // 不再等本地目录 6 个请求全回才出首屏（安卓快照同口径，280）。
+    func cachedHomeSections()
+        -> (slides: [Item], recommend: [Item], newest: [Item])? {
+        guard let data = UserDefaults.standard.data(forKey: "homeCache"),
+              let d = (try? JSONSerialization.jsonObject(with: data))
+                as? JSONDict else { return nil }
+        let slides = d.arr("slides").map { Item($0) }
+        let rec = d.arr("recommend").map { Item($0) }
+        let newest = d.arr("newest").map { Item($0) }
+        return rec.isEmpty && newest.isEmpty ? nil : (slides, rec, newest)
+    }
+    private func saveHomeCache(
+        _ sec: (slides: [Item], recommend: [Item], newest: [Item])) {
+        func dicts(_ items: [Item]) -> [JSONDict] {
+            items.map { ["id": $0.id, "title": $0.title, "cover": $0.cover,
+                         "description": $0.description, "badge": $0.badge,
+                         "score": $0.score, "type": $0.type,
+                         "episodeCount": $0.episodeCount, "tags": $0.tags,
+                         "upcoming": $0.upcoming] }
+        }
+        let payload: JSONDict = ["slides": dicts(sec.slides),
+                                 "recommend": dicts(sec.recommend),
+                                 "newest": dicts(sec.newest)]
+        if let data = try? JSONSerialization.data(withJSONObject: payload) {
+            UserDefaults.standard.set(data, forKey: "homeCache")
+        }
+    }
     func homeSections() async throws -> (slides: [Item], recommend: [Item], newest: [Item]) {
         if source == "hongguo" {
             // 首页本地优先：轮播四榜+推荐分类流+漫剧榜本地出，关后端照常；
             // 本地全空才问后端（后端优先时反序）。
             if localFirst, let local = await HongguoLocal.homeSections() {
-                return local
+                saveHomeCache(local); return local
             }
             do {
                 let d = try await request("/api/web/hongguo/home", auth: false, timeout: 30)
-                return (d.arr("slides").map { Item($0) },
-                        d.arr("homepageRecommend").map { Item($0) },
-                        d.arr("homepageNewest").map { Item($0) })
+                let sec = (d.arr("slides").map { Item($0) },
+                           d.arr("homepageRecommend").map { Item($0) },
+                           d.arr("homepageNewest").map { Item($0) })
+                saveHomeCache(sec); return sec
             } catch {
-                if let local = await HongguoLocal.homeSections() { return local }
+                if let local = await HongguoLocal.homeSections() {
+                    saveHomeCache(local); return local
+                }
                 throw error
             }
         }

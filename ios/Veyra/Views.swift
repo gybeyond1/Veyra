@@ -2278,8 +2278,15 @@ struct HomeView: View {
         let generation = loadGeneration
         let epoch = app.sourceEpoch
         loading = true; error = nil
-        slides = []; recommend = []; newest = [] // 切源不留上一源的板块
-        if isPrivate { privateCats = [] }
+        if isPrivate {
+            slides = []; recommend = []; newest = [] // 切源不留上一源的板块
+            privateCats = []
+        } else if slides.isEmpty && recommend.isEmpty,
+                  let cached = app.cachedHomeSections() {
+            // 缓存先行：上次首页立刻上屏，后台刷新到了再替换（280）
+            slides = cached.slides; recommend = cached.recommend
+            newest = cached.newest
+        }
         do {
             async let sectionsTask = app.homeSections()
             async let catsTask: [(id: String, name: String)] =
