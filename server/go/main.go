@@ -44,6 +44,7 @@ func main() {
 	initAdminSessions()
 	initAppUpdater()
 	initDownloader()
+	startStreamCacheSweeper()
 
 	r := newRouter()
 	registerRoutes(r)
@@ -195,7 +196,7 @@ func handleHealth(c *Ctx) {
 		"code": 200, "service": "veyra-backend", "status": "ok", "time": time.Now().UnixMilli(), "version": cfg.BackendVer,
 		"registerOpen": settingsStore.get().RegisterOpen, "chain": chain,
 		"download": map[string]any{"downloadDir": cfg.DownloadDir, "writable": ffErr == nil, "tasks": len(downloadsStore.get().Tasks)},
-		"update": upd, "updateProgress": updateProgressSnapshot(), "updateWake": wake,
+		"update":   upd, "updateProgress": updateProgressSnapshot(), "updateWake": wake,
 	})
 }
 

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -44,7 +45,10 @@ type epEntry struct {
 func v5Device(purpose string) map[string]string {
 	d := v5DeviceRaw(purpose)
 	hgIdentMu.Lock()
-	if hgIdentID != "" { d["device_id"] = hgIdentID; d["iid"] = hgIdentIID }
+	if hgIdentID != "" {
+		d["device_id"] = hgIdentID
+		d["iid"] = hgIdentIID
+	}
 	hgIdentMu.Unlock()
 	return d
 }
@@ -151,8 +155,12 @@ func truncate(s string, n int) string {
 }
 
 // ---------- 分集列表 ----------
-func episodeVids(seriesID string) ([]epEntry, map[string]any, error) { return episodeVidsRetry(seriesID, 3) }
-func episodeVidsFresh(seriesID string) ([]epEntry, map[string]any, error) { return episodeVidsRetry(seriesID, 0) }
+func episodeVids(seriesID string) ([]epEntry, map[string]any, error) {
+	return episodeVidsRetry(seriesID, 3)
+}
+func episodeVidsFresh(seriesID string) ([]epEntry, map[string]any, error) {
+	return episodeVidsRetry(seriesID, 0)
+}
 func episodeVidsRetry(seriesID string, retries int) ([]epEntry, map[string]any, error) {
 	epCacheMu.Lock()
 	hit := seriesEpCache[seriesID]
@@ -1293,6 +1301,85 @@ func firstOr(a []string, def string) string {
 	return def
 }
 
+// streamCacheDir 红果转封装缓存目录（/tmp 下，重启即清，但长跑会堆）。
+func streamCacheDir() string {
+	return filepath.Join(os.TempDir(), "veyra-stream")
+}
+
+// sweepStreamCache 转封装缓存自清理：超 TTL（默认 7 天）删，
+// 总量超上限（默认 2GB，VEYRA_STREAM_CACHE_MAX_GB 可调）按最旧删到上限内。
+// 只删缓存目录里的 mp4，不动任何原文件。
+func sweepStreamCache() {
+	dir := streamCacheDir()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	ttlDays := envInt64("VEYRA_STREAM_CACHE_TTL_DAYS", 7)
+	if ttlDays <= 0 {
+		ttlDays = 7
+	}
+	maxGB := 2.0
+	if v := strings.TrimSpace(os.Getenv("VEYRA_STREAM_CACHE_MAX_GB")); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil && f > 0 {
+			maxGB = f
+		}
+	}
+	maxBytes := int64(maxGB * (1 << 30))
+	cutoff := time.Now().Add(-time.Duration(ttlDays) * 24 * time.Hour)
+	type cacheFile struct {
+		path string
+		size int64
+		mod  time.Time
+	}
+	var files []cacheFile
+	var total int64
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".mp4") {
+			continue
+		}
+		info, err := e.Info()
+		if err != nil {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if info.ModTime().Before(cutoff) {
+			_ = os.Remove(path)
+			continue
+		}
+		files = append(files, cacheFile{path, info.Size(), info.ModTime()})
+		total += info.Size()
+	}
+	if total <= maxBytes {
+		return
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].mod.Before(files[j].mod) })
+	for _, f := range files {
+		if total <= maxBytes {
+			break
+		}
+		// 正在下发/刚转封装完的别删（5 分钟内动过）
+		if time.Since(f.mod) < 5*time.Minute {
+			continue
+		}
+		if err := os.Remove(f.path); err == nil {
+			total -= f.size
+		}
+	}
+}
+
+// startStreamCacheSweeper 启动扫一次，之后每 6 小时扫一次。
+func startStreamCacheSweeper() {
+	go func() {
+		sweepStreamCache()
+		ticker := time.NewTicker(6 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			sweepStreamCache()
+		}
+	}()
+}
+
 func handleStream(c *Ctx) {
 	vid := strings.TrimSpace(c.query("vid"))
 	series := strings.TrimSpace(c.query("series"))
@@ -1311,10 +1398,12 @@ func handleStream(c *Ctx) {
 	// 转封装缓存按画质分开：切了画质不能复用旧档位的文件
 	keyPart += "-" + quality
 	re := regexp.MustCompile(`[^a-zA-Z0-9_-]`)
-	streamDir := filepath.Join(os.TempDir(), "veyra-stream")
+	streamDir := streamCacheDir()
 	_ = os.MkdirAll(streamDir, 0o755)
 	outFile := filepath.Join(streamDir, re.ReplaceAllString(keyPart, "")+".mp4")
 	if st, err := os.Stat(outFile); err == nil && st.Size() > 100000 {
+		now := time.Now()
+		_ = os.Chtimes(outFile, now, now) // 命中刷新 mtime，TTL/上限按最近使用算
 		http.ServeFile(c.W, c.R, applePlayableFile(outFile, streamDir))
 		return
 	}
@@ -1394,28 +1483,57 @@ var _ = http.MethodGet
 // 匿名设备注册：硬编码身份被上游判死后注册新身份重试，防详情只剩3集预览。
 var hgIdentMu sync.Mutex
 var hgIdentID, hgIdentIID string
-func hgRandHex(n int) string { b:=make([]byte,n); rand.Read(b); return fmt.Sprintf("%X",b) }
+
+func hgRandHex(n int) string { b := make([]byte, n); rand.Read(b); return fmt.Sprintf("%X", b) }
 func registerHgDevice() bool {
- now:=time.Now().UnixMilli()
- header:=map[string]any{"display_name":"红果免费短剧","aid":8662,"app_version":"7.3.5.32","version_code":73532,"manifest_version_code":73532,"update_version_code":73532,"channel":"update_64","package":"com.phoenix.read","app_language":"zh","os":"Android","os_version":"16","os_api":36,"device_model":"25053RT47C","device_brand":"Redmi","device_manufacturer":"Xiaomi","cpu_abi":"arm64-v8a","density_dpi":520,"display_density":"xxhdpi","resolution":"2772x1280","language":"zh","timezone":8,"access":"wifi","openudid":strings.ToLower(hgRandHex(8)),"clientudid":hgRandHex(16),"cdid":hgRandHex(16),"region":"CN","tz_name":"Asia/Shanghai","tz_offset":28800,"sim_region":"cn","device_platform":"android","not_request_sender":0,"is_system_app":0,"sdk_flavor":"china","rom":"OS2.0","rom_version":"BP2A.250605.031.A3"}
- body,_:=json.Marshal(map[string]any{"magic_tag":"ss_app_log","header":header,"_gen_time":now})
- dev:=v5DeviceRaw("cast"); delete(dev,"device_id"); delete(dev,"iid")
- dev["req_id"]=hgRandHex(16); dev["_rticket"]=fmt.Sprint(now)
- keys:=[]string{}; for k:=range dev{keys=append(keys,k)}; sort.Strings(keys)
- parts:=[]string{}; for _,k:=range keys{parts=append(parts,k+"="+url.QueryEscape(dev[k]))}
- for _,proxy:=range []string{cfg.BackendProxy,""} {
- fr,err:=curlFetch("https://log.snssdk.com/service/2/device_register/?"+strings.Join(parts,"&"),fetchOptions{Method:"POST",Body:body,Headers:map[string]string{"User-Agent":"com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)","Content-Type":"application/json; charset=utf-8","Accept":"application/json"},Proxy:proxy,Timeout:20*time.Second,MaxBytes:1<<20})
- if err!=nil||fr==nil{log.Printf("[detail] device_register 失败 proxy=%v err=%v",proxy!="",err);continue}
- if ok:=hgIdentFromRegister(fr.Body);ok{return true}
- log.Printf("[detail] device_register 无身份 proxy=%v status=%d body=%s",proxy!="",fr.Status,truncate(string(fr.Body),160))
- }
- return false
+	now := time.Now().UnixMilli()
+	header := map[string]any{"display_name": "红果免费短剧", "aid": 8662, "app_version": "7.3.5.32", "version_code": 73532, "manifest_version_code": 73532, "update_version_code": 73532, "channel": "update_64", "package": "com.phoenix.read", "app_language": "zh", "os": "Android", "os_version": "16", "os_api": 36, "device_model": "25053RT47C", "device_brand": "Redmi", "device_manufacturer": "Xiaomi", "cpu_abi": "arm64-v8a", "density_dpi": 520, "display_density": "xxhdpi", "resolution": "2772x1280", "language": "zh", "timezone": 8, "access": "wifi", "openudid": strings.ToLower(hgRandHex(8)), "clientudid": hgRandHex(16), "cdid": hgRandHex(16), "region": "CN", "tz_name": "Asia/Shanghai", "tz_offset": 28800, "sim_region": "cn", "device_platform": "android", "not_request_sender": 0, "is_system_app": 0, "sdk_flavor": "china", "rom": "OS2.0", "rom_version": "BP2A.250605.031.A3"}
+	body, _ := json.Marshal(map[string]any{"magic_tag": "ss_app_log", "header": header, "_gen_time": now})
+	dev := v5DeviceRaw("cast")
+	delete(dev, "device_id")
+	delete(dev, "iid")
+	dev["req_id"] = hgRandHex(16)
+	dev["_rticket"] = fmt.Sprint(now)
+	keys := []string{}
+	for k := range dev {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := []string{}
+	for _, k := range keys {
+		parts = append(parts, k+"="+url.QueryEscape(dev[k]))
+	}
+	for _, proxy := range []string{cfg.BackendProxy, ""} {
+		fr, err := curlFetch("https://log.snssdk.com/service/2/device_register/?"+strings.Join(parts, "&"), fetchOptions{Method: "POST", Body: body, Headers: map[string]string{"User-Agent": "com.phoenix.read/73532 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)", "Content-Type": "application/json; charset=utf-8", "Accept": "application/json"}, Proxy: proxy, Timeout: 20 * time.Second, MaxBytes: 1 << 20})
+		if err != nil || fr == nil {
+			log.Printf("[detail] device_register 失败 proxy=%v err=%v", proxy != "", err)
+			continue
+		}
+		if ok := hgIdentFromRegister(fr.Body); ok {
+			return true
+		}
+		log.Printf("[detail] device_register 无身份 proxy=%v status=%d body=%s", proxy != "", fr.Status, truncate(string(fr.Body), 160))
+	}
+	return false
 }
 func hgIdentFromRegister(b []byte) bool {
- root,err:=hgParseJSONBytes(b); if err!=nil{return false}
- did:=asString(root["device_id_str"]); if did==""{did=asString(root["device_id"])}
- iid:=asString(root["install_id_str"]); if iid==""{iid=asString(root["install_id"])}
- if did==""||iid==""||did=="0"||iid=="0"{return false}
- hgIdentMu.Lock(); hgIdentID,hgIdentIID=did,iid; hgIdentMu.Unlock()
- return true
+	root, err := hgParseJSONBytes(b)
+	if err != nil {
+		return false
+	}
+	did := asString(root["device_id_str"])
+	if did == "" {
+		did = asString(root["device_id"])
+	}
+	iid := asString(root["install_id_str"])
+	if iid == "" {
+		iid = asString(root["install_id"])
+	}
+	if did == "" || iid == "" || did == "0" || iid == "0" {
+		return false
+	}
+	hgIdentMu.Lock()
+	hgIdentID, hgIdentIID = did, iid
+	hgIdentMu.Unlock()
+	return true
 }

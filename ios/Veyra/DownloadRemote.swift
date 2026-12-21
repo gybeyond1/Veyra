@@ -593,6 +593,7 @@ struct OfflineEpisodeDownload: Identifiable, Hashable, Codable {
     var localFileName: String // Documents/Downloads/Offline/ 下的文件名，空 = 未落盘
     var autoTransferServerId: String // 下完整包后自动上传的本机远程服务器 id，空 = 不传
     var autoTransferDone: Bool
+    var savedToPhotos: Bool? = nil // 下载完成默认存相册后置 true，防重复存（旧数据无此键）
     var createdAt: Double
     var updatedAt: Double
 
@@ -624,8 +625,8 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
     static let hlsSessionIdentifier = "com.veyra.gybeyond.ios.hls-download"
     static let fileSessionIdentifier = "com.veyra.gybeyond.ios.file-download"
     /// 合并说明（UI 直接引用，别在界面上假装有整剧合并文件）
-    static let mergeNote = "本机下载照安卓存单集 MP4 文件（文件 App 的 Veyra/Downloads 里，"
-        + "可存相册/导出），播放时自动连播下一集；整剧合并成单个文件请选「后端服务器」下载合并后拉回。"
+    static let mergeNote = "本机下载照安卓存单集 MP4 文件（文件 App 的 Veyra/Downloads 里），"
+        + "下完默认存进相册，播放时自动连播下一集；整剧合并成单个文件请选「后端服务器」下载合并后拉回。"
 
     @Published private(set) var downloads: [OfflineEpisodeDownload] = []
     @Published var lastMessage: String? = nil
@@ -1027,6 +1028,7 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
             $0.localFileName = finalName
             $0.detail = "已下载单集 MP4，可离线播放"
         }
+        saveEpisodeToPhotos(id: id)
         checkAutoTransfer(id: id)
     }
 
@@ -1075,6 +1077,7 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
                         $0.localFileName = rel
                         $0.detail = "已下载单集 MP4，可离线播放"
                     }
+                    center.saveEpisodeToPhotos(id: id)
                     center.checkAutoTransfer(id: id)
                 } else {
                     center.update(id: id) {
@@ -1130,32 +1133,32 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
         }
     }
 
-    /// 已下完单集 mp4 列表（存相册/导出用；离线包不算）
-    func episodeMP4URLs(pack: OfflineSeriesPack) -> [URL] {
-        pack.episodes
-            .filter { $0.status == .done && $0.kind == .file }
-            .compactMap { localURL(for: $0) }
-            .filter { $0.pathExtension.lowercased() == "mp4" }
-    }
-
-    /// 单集 mp4 存进系统相册，返回结果文案。
-    func savePackToPhotos(pack: OfflineSeriesPack) async -> String {
-        let urls = episodeMP4URLs(pack: pack)
-        guard !urls.isEmpty else { return "还没有下完的单集 MP4 可存相册" }
-        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
-        guard status == .authorized || status == .limited else {
-            return "没拿到相册权限，去系统设置里给 Veyra 开「添加照片」"
-        }
-        do {
-            try await PHPhotoLibrary.shared().performChanges {
-                for url in urls {
+    /// 下载完成默认存相册（Gy 2026-12-21：不要存相册/导出按钮，下完就默认存）。
+    /// 单集 mp4 落盘即存；失败 toast 如实报，不静默。savedToPhotos 防重复存。
+    func saveEpisodeToPhotos(id: String) {
+        guard let record = downloads.first(where: { $0.id == id }),
+              record.status == .done, record.kind == .file,
+              record.savedToPhotos != true,
+              let url = localURL(for: record),
+              url.pathExtension.lowercased() == "mp4" else { return }
+        Task { @MainActor in
+            let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+            guard status == .authorized || status == .limited else {
+                lastMessage = "没拿到相册权限，去系统设置里给 Veyra 开「添加照片」"
+                return
+            }
+            do {
+                try await PHPhotoLibrary.shared().performChanges {
                     PHAssetCreationRequest.creationRequestForAssetFromVideo(
                         atFileURL: url)
                 }
+                update(id: id) {
+                    $0.savedToPhotos = true
+                    $0.detail = "已下载单集 MP4，已存相册"
+                }
+            } catch {
+                lastMessage = "存相册失败：\(error.localizedDescription)"
             }
-            return "已把 \(urls.count) 集存进相册"
-        } catch {
-            return "存相册失败：\(error.localizedDescription)"
         }
     }
     fileprivate func handleFailed(id: String, message: String) {
@@ -2564,13 +2567,12 @@ struct OfflineDownloadsView: View {
     @ObservedObject private var transfers = RemoteTransferCenter.shared
     @ObservedObject private var servers = RemoteServerStore.shared
     @State private var uploadPack: OfflineSeriesPack? = nil
-    @State private var sharePack: OfflineSeriesPack? = nil
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if center.packs.isEmpty {
-                    Text("还没有本机下载。在详情页点「下载」选「本机直下」即可逐集下单集 MP4、断网播放，可存相册/导出。")
+                    Text("还没有本机下载。在详情页点「下载」选「本机直下」即可逐集下单集 MP4、断网播放，下完默认存相册。")
                         .font(.subheadline).foregroundColor(T.text(dark).opacity(0.55))
                         .padding(.horizontal, 14).padding(.top, 30)
                 }
@@ -2595,10 +2597,6 @@ struct OfflineDownloadsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $uploadPack) { pack in
             uploadSheet(pack)
-        }
-        .sheet(item: $sharePack) { pack in
-            // 导出单集 mp4 到「文件」/其它 App（系统分享面板）
-            ShareSheet(items: center.episodeMP4URLs(pack: pack))
         }
         .onChange(of: center.lastMessage) { message in
             if let message { app.showToast(message); center.lastMessage = nil }
@@ -2636,6 +2634,8 @@ struct OfflineDownloadsView: View {
                 HStack(spacing: 6) {
                     Text("手机 · 本机")
                         .font(.system(size: 10, weight: .bold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(T.hex(0x2F7FE0).opacity(0.14))
                         .foregroundColor(T.hex(0x2F7FE0))
@@ -2645,6 +2645,8 @@ struct OfflineDownloadsView: View {
                          : pack.doneCount > 0 ? "已下载 \(pack.doneCount) 集"
                          : "待下载")
                         .font(.system(size: 11))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 9).padding(.vertical, 3)
                         .background(downloading ? T.accent : Color.clear)
                         .foregroundColor(downloading ? T.hex(0x242119)
@@ -2657,7 +2659,8 @@ struct OfflineDownloadsView: View {
                          + (pack.totalBytes > 0
                             ? " · \(DRUtil.byteText(pack.totalBytes))" : ""))
                         .font(.system(size: 11)).foregroundColor(T.muted(dark))
-                        .lineLimit(1)
+                        .lineLimit(1).truncationMode(.tail)
+                        .layoutPriority(-1)
                 }
                 .padding(.top, 7).padding(.bottom, 8)
                 GeometryReader { geo in
@@ -2676,6 +2679,8 @@ struct OfflineDownloadsView: View {
                             startEpisode: startEp)) {
                             Text("播放")
                                 .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 14).frame(minHeight: 36)
                                 .background(T.hex(0x2F7FE0))
                                 .foregroundColor(.white)
@@ -2693,15 +2698,6 @@ struct OfflineDownloadsView: View {
                     }
                     if pack.doneCount > 0 {
                         cardButton("传到远程") { uploadPack = pack }
-                    }
-                    if !center.episodeMP4URLs(pack: pack).isEmpty {
-                        cardButton("存相册") {
-                            Task {
-                                app.showToast(
-                                    await center.savePackToPhotos(pack: pack))
-                            }
-                        }
-                        cardButton("导出") { sharePack = pack }
                     }
                     Spacer()
                     cardButton("删除") { center.deletePack(id: pack.id) }
@@ -2723,6 +2719,8 @@ struct OfflineDownloadsView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 12))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 14).frame(minHeight: 36)
                 .background(T.bg(dark))
                 .foregroundColor(T.text(dark))
@@ -2874,7 +2872,7 @@ struct DownloadTargetPickerView: View {
             List {
                 Section("本机") {
                     targetRow(title: "本机直下（单集 MP4）",
-                              note: "逐集下载单集 MP4 到这台设备，断网可连播，可存相册/导出；\(episodes.count) 集") {
+                              note: "逐集下载单集 MP4 到这台设备，断网可连播，下完默认存相册；\(episodes.count) 集") {
                         try await startLocal(autoTransferServerId: nil)
                     }
                     ForEach(servers.servers.filter { $0.kind != .smb }) { server in

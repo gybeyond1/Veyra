@@ -2638,6 +2638,7 @@ func handleDeleteDownloadTask(c *Ctx) {
 		_ = os.RemoveAll(dir)
 	}
 	if output != "" {
+		removeAppleCacheFor(output)
 		_ = os.Remove(output)
 	}
 	jsonOK(c, map[string]any{"ok": true})
@@ -2750,8 +2751,42 @@ func appleIncompatibleTag(path string) string {
 	}
 }
 
+// appleTagCacheDir 标签缓存集中放数据目录，不进用户下载/本地导入目录
+// （本地导入的 taskDir 是用户自己的目录，缓存副本不该堆在那儿）。
+func appleTagCacheDir() string {
+	return filepath.Join(cfg.DataDir, "apple-tag-cache")
+}
+
+// pruneAppleCacheVariants 同一源文件只留当前一份标签缓存：
+// 源文件变了 hash 就变，旧 hash 副本删掉，不堆积。
+func pruneAppleCacheVariants(cacheDir, base, keep string) {
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		return
+	}
+	prefix := base + ".apple-"
+	for _, e := range entries {
+		if e.IsDir() || e.Name() == keep {
+			continue
+		}
+		if strings.HasPrefix(e.Name(), prefix) &&
+			strings.HasSuffix(e.Name(), ".mp4") {
+			_ = os.Remove(filepath.Join(cacheDir, e.Name()))
+		}
+	}
+}
+
+// removeAppleCacheFor 删任务时连带清该文件名的标签缓存（可再生，不动原文件）。
+func removeAppleCacheFor(src string) {
+	if src == "" {
+		return
+	}
+	base := strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
+	pruneAppleCacheVariants(appleTagCacheDir(), base, "")
+}
+
 // applePlayableFile 返回可直接 ServeFile 的路径：标签兼容发原文件，
-// hev1/avc3 发换标签后的缓存副本（cacheDir 内，源文件更新则重做）。
+// hev1/avc3 发换标签后的缓存副本（cacheDir 内，源文件更新则重做，旧份删）。
 func applePlayableFile(src, cacheDir string) string {
 	if !strings.HasSuffix(strings.ToLower(src), ".mp4") {
 		return src
@@ -2775,6 +2810,7 @@ func applePlayableFile(src, cacheDir string) string {
 	defer mu.Unlock()
 	if cst, err := os.Stat(cache); err == nil && cst.Size() > 0 &&
 		!cst.ModTime().Before(st.ModTime()) {
+		pruneAppleCacheVariants(cacheDir, base, filepath.Base(cache))
 		return cache
 	}
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
@@ -2795,6 +2831,7 @@ func applePlayableFile(src, cacheDir string) string {
 		_ = os.Remove(tmp)
 		return src
 	}
+	pruneAppleCacheVariants(cacheDir, base, filepath.Base(cache))
 	log.Printf("[download] 苹果标签修复 %s -> %s (%s)", src, cache, tag)
 	return cache
 }
@@ -2821,7 +2858,7 @@ func handleDownloadFile(c *Ctx) {
 		if tCopy.Output != "" {
 			if _, err := os.Stat(tCopy.Output); err == nil {
 				http.ServeFile(c.W, c.R,
-					applePlayableFile(tCopy.Output, taskDir(&tCopy)))
+					applePlayableFile(tCopy.Output, appleTagCacheDir()))
 				return
 			}
 		}
@@ -2830,7 +2867,7 @@ func handleDownloadFile(c *Ctx) {
 			if strings.HasSuffix(name, ".mp4") && !epFileRE.MatchString(name) &&
 				!strings.Contains(name, ".apple-") {
 				http.ServeFile(c.W, c.R,
-					applePlayableFile(filepath.Join(dir, name), dir))
+					applePlayableFile(filepath.Join(dir, name), appleTagCacheDir()))
 				return
 			}
 		}
@@ -2865,7 +2902,7 @@ func handleDownloadFile(c *Ctx) {
 		jsonErr(c, http.StatusNotFound, fmt.Sprintf("第 %d 集文件不存在", epNo))
 		return
 	}
-	http.ServeFile(c.W, c.R, applePlayableFile(p, taskDir(&tCopy)))
+	http.ServeFile(c.W, c.R, applePlayableFile(p, appleTagCacheDir()))
 }
 
 func containsInt(arr []int, v int) bool {
