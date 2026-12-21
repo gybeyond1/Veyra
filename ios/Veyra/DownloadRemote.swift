@@ -5,6 +5,7 @@ import AVFoundation
 import Network
 import Security
 import UIKit
+import Photos
 
 // MARK: - 下载 / 远程投递 / 设备互通 / 更新检查（iOS 原生版扩展）
 //
@@ -623,9 +624,8 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
     static let hlsSessionIdentifier = "com.veyra.gybeyond.ios.hls-download"
     static let fileSessionIdentifier = "com.veyra.gybeyond.ios.file-download"
     /// 合并说明（UI 直接引用，别在界面上假装有整剧合并文件）
-    static let mergeNote = "iOS 没有 ffmpeg，本机下载以「分集离线包」保存：每集独立离线文件，"
-        + "播放时自动连播下一集，观看连贯；不会生成单个整剧文件。"
-        + "要整剧单文件，请选「后端服务器」下载合并后拉回本机。"
+    static let mergeNote = "本机下载照安卓存单集 MP4 文件（文件 App 的 Veyra/Downloads 里，"
+        + "可存相册/导出），播放时自动连播下一集；整剧合并成单个文件请选「后端服务器」下载合并后拉回。"
 
     @Published private(set) var downloads: [OfflineEpisodeDownload] = []
     @Published var lastMessage: String? = nil
@@ -671,6 +671,7 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
         fileConfig.timeoutIntervalForResource = 7 * 24 * 3600
         fileSession = URLSession(configuration: fileConfig, delegate: self, delegateQueue: nil)
         reattachLiveTasks()
+        migrateLocalFilesToMP4()
     }
 
     // MARK: 目录与持久化
@@ -683,6 +684,24 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
             .appendingPathComponent("Offline", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
+    }
+    nonisolated static func downloadsDir() -> URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let dir = docs.appendingPathComponent("Downloads", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+    /// localFileName 解析：含 / 是相对 Downloads 的单集 mp4 路径，
+    /// 不含 / 是旧版 Offline/ 下的文件名。
+    nonisolated static func resolveLocalFile(_ name: String) -> URL {
+        name.contains("/")
+            ? downloadsDir().appendingPathComponent(name)
+            : offlineDir().appendingPathComponent(name)
+    }
+    /// 单集 mp4 相对路径（照安卓单集文件形态，人能看懂、能进相册/文件）
+    nonisolated static func episodeRelativePath(title: String, episode: Int) -> String {
+        let folder = DRUtil.sanitize(title, fallback: "未命名剧集")
+        return "\(folder)/\(folder) 第\(episode)集.mp4"
     }
     nonisolated static func destinationURL(id: String, kind: OfflineEpisodeDownload.Kind) -> URL {
         let safe = id.replacingOccurrences(of: "|", with: "_")
@@ -701,7 +720,7 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
         downloads = list.map { record in
             var r = record
             if r.status == .done {
-                let url = Self.offlineDir().appendingPathComponent(r.localFileName)
+                let url = Self.resolveLocalFile(r.localFileName)
                 if r.localFileName.isEmpty || !FileManager.default.fileExists(atPath: url.path) {
                     r.status = .failed
                     r.detail = "离线文件已丢失，可重新下载"
@@ -744,7 +763,7 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
     func pack(id: String) -> OfflineSeriesPack? { packs.first { $0.id == id } }
     func localURL(for record: OfflineEpisodeDownload) -> URL? {
         guard record.status == .done, !record.localFileName.isEmpty else { return nil }
-        let url = Self.offlineDir().appendingPathComponent(record.localFileName)
+        let url = Self.resolveLocalFile(record.localFileName)
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
     /// 离线播放项（HLS 离线包与 MP4 都用 AVURLAsset，断网可播）
@@ -925,7 +944,7 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
         if let record = downloads.first(where: { $0.id == id }) {
             if !record.localFileName.isEmpty {
                 try? FileManager.default.removeItem(
-                    at: Self.offlineDir().appendingPathComponent(record.localFileName))
+                    at: Self.resolveLocalFile(record.localFileName))
             }
             try? FileManager.default.removeItem(at: Self.destinationURL(id: id, kind: record.kind))
         }
@@ -981,15 +1000,163 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
     fileprivate func handleFinished(id: String, localFileName: String, bytes: Int64) {
         liveTasks.removeValue(forKey: id)
         try? FileManager.default.removeItem(at: resumeDataURL(id: id))
+        guard let record = downloads.first(where: { $0.id == id }) else { return }
+        if record.kind == .hls {
+            // HLS 离线包只是中转：转成单集 mp4 才算下完（Gy 2026-12-21，
+            // 照安卓单集 mp4 文件，能进相册/文件，不要只存离线包分片）
+            update(id: id) {
+                $0.status = .downloading
+                $0.progress = 1
+                $0.bytes = bytes
+                if $0.totalBytes <= 0 { $0.totalBytes = bytes }
+                $0.localFileName = localFileName
+                $0.detail = "转单集 MP4 中"
+            }
+            convertHLSToMP4(id: id)
+            return
+        }
+        let finalName = Self.moveToEpisodeMP4(record: record,
+                                              localFileName: localFileName)
+        let finalBytes = DRUtil.fileSize(Self.resolveLocalFile(finalName))
         update(id: id) {
             $0.status = .done
+            $0.kind = .file
             $0.progress = 1
-            $0.bytes = bytes
-            if $0.totalBytes <= 0 { $0.totalBytes = bytes }
-            $0.localFileName = localFileName
-            $0.detail = "已下载，可离线播放"
+            $0.bytes = finalBytes > 0 ? finalBytes : bytes
+            if $0.totalBytes <= 0 { $0.totalBytes = $0.bytes }
+            $0.localFileName = finalName
+            $0.detail = "已下载单集 MP4，可离线播放"
         }
         checkAutoTransfer(id: id)
+    }
+
+    /// 把已落盘文件挪到 Downloads/<剧名>/<剧名> 第N集.mp4，返回相对路径；
+    /// 挪失败就保留原地文件名（仍可播）。
+    nonisolated static func moveToEpisodeMP4(
+        record: OfflineEpisodeDownload, localFileName: String) -> String {
+        let rel = episodeRelativePath(title: record.title, episode: record.episode)
+        if localFileName == rel { return rel }
+        let src = resolveLocalFile(localFileName)
+        let dest = downloadsDir().appendingPathComponent(rel)
+        try? FileManager.default.createDirectory(
+            at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        do {
+            try? FileManager.default.removeItem(at: dest)
+            try FileManager.default.moveItem(at: src, to: dest)
+            return rel
+        } catch {
+            return localFileName
+        }
+    }
+
+    /// HLS 离线包（.movpkg）导出单集 mp4：先 passthrough 无损换封装，
+    /// 不行再最高画质重编码。成功删离线包、kind 改 file；
+    /// 失败保留离线包可播并如实标注，不假装是 mp4。
+    private func convertHLSToMP4(id: String) {
+        guard let record = downloads.first(where: { $0.id == id }),
+              !record.localFileName.isEmpty else { return }
+        let src = Self.resolveLocalFile(record.localFileName)
+        let rel = Self.episodeRelativePath(title: record.title,
+                                           episode: record.episode)
+        let dest = Self.downloadsDir().appendingPathComponent(rel)
+        Task.detached(priority: .utility) {
+            let ok = await Self.exportMP4(from: src, to: dest)
+            await MainActor.run {
+                let center = DownloadRemoteCenter.shared
+                if ok {
+                    try? FileManager.default.removeItem(at: src)
+                    let bytes = DRUtil.fileSize(dest)
+                    center.update(id: id) {
+                        $0.status = .done
+                        $0.kind = .file
+                        $0.progress = 1
+                        $0.bytes = bytes
+                        if $0.totalBytes <= 0 { $0.totalBytes = bytes }
+                        $0.localFileName = rel
+                        $0.detail = "已下载单集 MP4，可离线播放"
+                    }
+                    center.checkAutoTransfer(id: id)
+                } else {
+                    center.update(id: id) {
+                        $0.status = .done
+                        $0.progress = 1
+                        $0.detail = "已下载（离线包，转 MP4 失败，可离线播放）"
+                    }
+                    center.checkAutoTransfer(id: id)
+                }
+            }
+        }
+    }
+
+    nonisolated static func exportMP4(from src: URL, to dest: URL) async -> Bool {
+        try? FileManager.default.createDirectory(
+            at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+        for preset in [AVAssetExportPresetPassthrough,
+                       AVAssetExportPresetHighestQuality] {
+            let asset = AVURLAsset(url: src)
+            guard let session = AVAssetExportSession(
+                asset: asset, presetName: preset),
+                session.supportedFileTypes.contains(.mp4) else { continue }
+            try? FileManager.default.removeItem(at: dest)
+            session.outputURL = dest
+            session.outputFileType = .mp4
+            session.shouldOptimizeForNetworkUse = true
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                session.exportAsynchronously { cont.resume() }
+            }
+            if session.status == .completed,
+               DRUtil.fileSize(dest) > 100_000 {
+                return true
+            }
+        }
+        try? FileManager.default.removeItem(at: dest)
+        return false
+    }
+
+    /// 存量迁移：旧版下完的单集文件改人话 mp4 路径、HLS 离线包转单集 mp4。
+    private func migrateLocalFilesToMP4() {
+        for record in downloads where record.status == .done
+            && !record.localFileName.isEmpty {
+            if record.kind == .hls {
+                update(id: record.id) { $0.detail = "转单集 MP4 中" }
+                convertHLSToMP4(id: record.id)
+            } else if !record.localFileName.contains("/") {
+                let finalName = Self.moveToEpisodeMP4(
+                    record: record, localFileName: record.localFileName)
+                if finalName != record.localFileName {
+                    update(id: record.id) { $0.localFileName = finalName }
+                }
+            }
+        }
+    }
+
+    /// 已下完单集 mp4 列表（存相册/导出用；离线包不算）
+    func episodeMP4URLs(pack: OfflineSeriesPack) -> [URL] {
+        pack.episodes
+            .filter { $0.status == .done && $0.kind == .file }
+            .compactMap { localURL(for: $0) }
+            .filter { $0.pathExtension.lowercased() == "mp4" }
+    }
+
+    /// 单集 mp4 存进系统相册，返回结果文案。
+    func savePackToPhotos(pack: OfflineSeriesPack) async -> String {
+        let urls = episodeMP4URLs(pack: pack)
+        guard !urls.isEmpty else { return "还没有下完的单集 MP4 可存相册" }
+        let status = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard status == .authorized || status == .limited else {
+            return "没拿到相册权限，去系统设置里给 Veyra 开「添加照片」"
+        }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                for url in urls {
+                    PHAssetCreationRequest.creationRequestForAssetFromVideo(
+                        atFileURL: url)
+                }
+            }
+            return "已把 \(urls.count) 集存进相册"
+        } catch {
+            return "存相册失败：\(error.localizedDescription)"
+        }
     }
     fileprivate func handleFailed(id: String, message: String) {
         guard let record = downloads.first(where: { $0.id == id }),
@@ -2397,12 +2564,13 @@ struct OfflineDownloadsView: View {
     @ObservedObject private var transfers = RemoteTransferCenter.shared
     @ObservedObject private var servers = RemoteServerStore.shared
     @State private var uploadPack: OfflineSeriesPack? = nil
+    @State private var sharePack: OfflineSeriesPack? = nil
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if center.packs.isEmpty {
-                    Text("还没有本机离线下载。在详情页点「下载」选「本机直下」即可分集下载、断网播放。")
+                    Text("还没有本机下载。在详情页点「下载」选「本机直下」即可逐集下单集 MP4、断网播放，可存相册/导出。")
                         .font(.subheadline).foregroundColor(T.text(dark).opacity(0.55))
                         .padding(.horizontal, 14).padding(.top, 30)
                 }
@@ -2427,6 +2595,10 @@ struct OfflineDownloadsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $uploadPack) { pack in
             uploadSheet(pack)
+        }
+        .sheet(item: $sharePack) { pack in
+            // 导出单集 mp4 到「文件」/其它 App（系统分享面板）
+            ShareSheet(items: center.episodeMP4URLs(pack: pack))
         }
         .onChange(of: center.lastMessage) { message in
             if let message { app.showToast(message); center.lastMessage = nil }
@@ -2468,7 +2640,7 @@ struct OfflineDownloadsView: View {
                         .background(T.hex(0x2F7FE0).opacity(0.14))
                         .foregroundColor(T.hex(0x2F7FE0))
                         .clipShape(Capsule())
-                    Text(pack.isComplete ? "已下载 · 分集"
+                    Text(pack.isComplete ? "已下载 · 单集MP4"
                          : downloading ? "下载中"
                          : pack.doneCount > 0 ? "已下载 \(pack.doneCount) 集"
                          : "待下载")
@@ -2521,6 +2693,15 @@ struct OfflineDownloadsView: View {
                     }
                     if pack.doneCount > 0 {
                         cardButton("传到远程") { uploadPack = pack }
+                    }
+                    if !center.episodeMP4URLs(pack: pack).isEmpty {
+                        cardButton("存相册") {
+                            Task {
+                                app.showToast(
+                                    await center.savePackToPhotos(pack: pack))
+                            }
+                        }
+                        cardButton("导出") { sharePack = pack }
                     }
                     Spacer()
                     cardButton("删除") { center.deletePack(id: pack.id) }
@@ -2692,8 +2873,8 @@ struct DownloadTargetPickerView: View {
         NavigationView {
             List {
                 Section("本机") {
-                    targetRow(title: "本机直下（分集离线包）",
-                              note: "逐集下载到这台设备，断网可连播；\(episodes.count) 集") {
+                    targetRow(title: "本机直下（单集 MP4）",
+                              note: "逐集下载单集 MP4 到这台设备，断网可连播，可存相册/导出；\(episodes.count) 集") {
                         try await startLocal(autoTransferServerId: nil)
                     }
                     ForEach(servers.servers.filter { $0.kind != .smb }) { server in

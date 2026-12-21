@@ -52,6 +52,8 @@
 	<string>扫描电视 / 网页上的 Veyra 登录二维码</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>选择头像图片</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>把下载的单集 MP4 存进相册</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

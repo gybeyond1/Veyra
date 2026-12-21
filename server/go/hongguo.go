@@ -1315,7 +1315,7 @@ func handleStream(c *Ctx) {
 	_ = os.MkdirAll(streamDir, 0o755)
 	outFile := filepath.Join(streamDir, re.ReplaceAllString(keyPart, "")+".mp4")
 	if st, err := os.Stat(outFile); err == nil && st.Size() > 100000 {
-		http.ServeFile(c.W, c.R, outFile)
+		http.ServeFile(c.W, c.R, applePlayableFile(outFile, streamDir))
 		return
 	}
 	epID := resolveEpisodeID(vid, series, episode, title)
@@ -1352,7 +1352,7 @@ func handleStream(c *Ctx) {
 		jsonErr(c, 502, "转封装无有效输出")
 		return
 	}
-	http.ServeFile(c.W, c.R, outFile)
+	http.ServeFile(c.W, c.R, applePlayableFile(outFile, streamDir))
 }
 
 func handleRelayPlay(c *Ctx) {
