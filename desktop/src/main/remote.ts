@@ -25,6 +25,7 @@ interface DeviceTaskPayload {
   totalCount?: number;
   episodeCount?: number;
   merged?: boolean;
+  episodes?: number[];
 }
 
 interface DevicePayload {
@@ -40,6 +41,7 @@ const PLATFORM_LABEL: Record<string, RemoteTask['kind']> = {
   desktop: 'desktop',
   android: 'android',
   tv: 'tv',
+  ios: 'android',
 };
 
 function clamp(value: unknown): number {
@@ -60,6 +62,8 @@ async function nasTasks(server: string, token: string): Promise<RemoteTask[]> {
     const status = String(task.status || '');
     const done = status === 'done';
     const ready = status === 'ready';
+    const epNumbers = (Array.isArray(task.episodes) ? task.episodes : [])
+      .map(Number).filter((n) => n > 0);
     return {
       key: `nas:${id}`,
       kind: 'nas',
@@ -75,7 +79,10 @@ async function nasTasks(server: string, token: string): Promise<RemoteTask[]> {
       episodeCount: Number(task.episodeCount) || 0,
       merged: done,
       online: true,
-      playUrl: id && (done || ready) ? nasUrl(id, done ? 0 : 1) : '',
+      episodes: !done && ready
+        ? epNumbers.map((index) => ({ index, url: nasUrl(id, index) })) : [],
+      playUrl: id && (done || ready)
+        ? nasUrl(id, done ? 0 : (epNumbers[0] || 1)) : '',
       hint: done || ready ? '' : '还没下载完',
     } satisfies RemoteTask;
   });
@@ -97,8 +104,16 @@ function deviceTasks(device: DevicePayload, selfId: string): RemoteTask[] {
       const id = String(task.id);
       const status = String(task.status || '');
       const merged = Boolean(task.merged);
-      // 有局域网媒体服务才能远程播；没有就只展示进度
-      const playable = online && Boolean(lanUrl) && merged;
+      const epNumbers = (Array.isArray(task.episodes) ? task.episodes : [])
+        .map(Number).filter((n) => n > 0);
+      // 未合并也逐集播：分集地址走对方局域网 /file/<id>/<集号>
+      const episodes = online && lanUrl
+        ? epNumbers.map((index) => ({
+            index,
+            url: remoteUrl(`${lanUrl}/file/${encodeURIComponent(id)}/${index}?t=${encodeURIComponent(lanToken)}`),
+          }))
+        : [];
+      const playable = online && Boolean(lanUrl) && (merged || episodes.length > 0);
       return {
         key: `${device.id}:${id}`,
         kind,
@@ -115,8 +130,11 @@ function deviceTasks(device: DevicePayload, selfId: string): RemoteTask[] {
         merged,
         online,
         // 走本机媒体服务转发：既能透传 Range，又能在电脑解不了 H.265 时自动转码
-        playUrl: playable ? remoteUrl(`${lanUrl}/file/${encodeURIComponent(id)}/0?t=${encodeURIComponent(lanToken)}`) : '',
-        hint: !online ? '设备离线' : !merged ? '还没合并，先在设备上合并' : !lanUrl ? '该设备没有局域网媒体服务' : '',
+        episodes: merged ? [] : episodes,
+        playUrl: !playable ? ''
+          : merged ? remoteUrl(`${lanUrl}/file/${encodeURIComponent(id)}/0?t=${encodeURIComponent(lanToken)}`)
+          : episodes[0].url,
+        hint: !online ? '设备离线' : !lanUrl ? '该设备没有局域网媒体服务' : !playable ? '还没下完任何一集' : '',
       } satisfies RemoteTask;
     });
 }

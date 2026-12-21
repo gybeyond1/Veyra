@@ -116,11 +116,17 @@ func handleDeviceRegister(c *Ctx) {
 				if len(tasks) >= 40 {
 					break
 				}
+				eps := make([]int, 0, len(t.Episodes))
+				for _, n := range t.Episodes {
+					if n > 0 && n <= 10000 && len(eps) < 500 {
+						eps = append(eps, n)
+					}
+				}
 				tasks = append(tasks, deviceTask{
 					ID: cleanText(t.ID, 80), Title: cleanText(t.Title, 120), Cover: cleanText(t.Cover, 300),
 					Status: cleanText(t.Status, 24), Percent: t.Percent,
 					DoneCount: t.DoneCount, TotalCount: t.TotalCount,
-					EpisodeCount: t.EpisodeCount, Merged: t.Merged,
+					EpisodeCount: t.EpisodeCount, Merged: t.Merged, Episodes: eps,
 				})
 			}
 		} else if existing != nil {

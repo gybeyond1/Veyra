@@ -1797,6 +1797,7 @@ public final class MainActivity extends Activity {
                     if (!device.optBoolean("online")) continue;
                     String platform = device.optString("platform", "android");
                     String kind = "desktop".equals(platform) ? "desktop" : "tv".equals(platform) ? "tv" : "android";
+                    String deviceLabelOverride = "ios".equals(platform) ? "iPhone" : "";
                     JSONObject lan = device.optJSONObject("lan");
                     String base = lan == null ? "" : lan.optString("url", "");
                     String lanToken = lan == null ? "" : lan.optString("token", "");
@@ -1807,13 +1808,23 @@ public final class MainActivity extends Activity {
                         String taskId = task.optString("id", "");
                         if (taskId.isEmpty()) continue;
                         boolean merged = task.optBoolean("merged", false);
-                        boolean playable = merged && !base.isEmpty();
+                        // 未合并分集也播：上报的真实集号拼局域网单集地址
+                        JSONArray episodeUrls = new JSONArray();
+                        JSONArray epNums = task.optJSONArray("episodes");
+                        for (int k = 0; epNums != null && k < epNums.length(); k++) {
+                            int no = epNums.optInt(k, 0);
+                            if (no <= 0 || base.isEmpty()) continue;
+                            episodeUrls.put(new JSONObject().put("index", no)
+                                    .put("url", endpoint(base, "/file/" + Uri.encode(taskId) + "/" + no + "?t=" + lanToken)));
+                        }
+                        boolean playable = !base.isEmpty()
+                                && (merged || episodeUrls.length() > 0);
                         String label = "desktop".equals(kind) ? "电脑" : "tv".equals(kind) ? "电视" : "手机";
                         out.put(new JSONObject()
                                 .put("id", (("desktop".equals(kind)) ? "pc:" : "dev:") + deviceId + ":" + taskId)
                                 .put("taskId", taskId)
                                 .put("deviceId", deviceId)
-                                .put("deviceName", device.optString("name", label))
+                                .put("deviceName", deviceLabelOverride.isEmpty() ? device.optString("name", label) : deviceLabelOverride)
                                 .put("platform", platform)
                                 .put("title", task.optString("title", "未命名"))
                                 .put("cover", task.optString("cover", ""))
@@ -1823,7 +1834,10 @@ public final class MainActivity extends Activity {
                                 .put("totalCount", task.optInt("totalCount", 0))
                                 .put("episodeCount", task.optInt("episodeCount", 0))
                                 .put("merged", merged)
-                                .put("url", playable ? endpoint(base, "/file/" + taskId + "/0?t=" + lanToken) : "")
+                                .put("episodes", episodeUrls)
+                                .put("url", !playable ? ""
+                                        : merged ? endpoint(base, "/file/" + Uri.encode(taskId) + "/0?t=" + lanToken)
+                                        : episodeUrls.optJSONObject(0).optString("url", ""))
                                 .put("kind", kind));
                     }
                 }
@@ -1835,11 +1849,12 @@ public final class MainActivity extends Activity {
                 if (url.isEmpty()) throw new IllegalStateException("电脑文件地址无效");
                 Intent intent = new Intent(this, LocalPlayerActivity.class);
                 intent.putExtra("title", args.optString("title", "电脑下载"));
-                intent.putExtra("merged", true);
+                JSONArray deviceEps = args.optJSONArray("episodes");
+                intent.putExtra("merged", args.optBoolean("merged", deviceEps == null || deviceEps.length() == 0));
                 intent.putExtra("nasMode", true);
                 intent.putExtra("auth", "");
-                // 电脑端只有这一个成品文件，选集没有意义：传空让面板不出现
-                intent.putExtra("episodes", "[]");
+                // 跨设备分集：每集局域网地址进选集/上下滑；只有合并成品时为空
+                intent.putExtra("episodes", deviceEps == null ? "[]" : deviceEps.toString());
                 intent.putExtra("path", url);
                 runOnUiThread(() -> startActivity(intent));
                 return true;

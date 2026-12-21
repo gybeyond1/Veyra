@@ -100,6 +100,7 @@ type deviceTask struct {
 	TotalCount   int    `json:"totalCount"`
 	EpisodeCount int    `json:"episodeCount"`
 	Merged       bool   `json:"merged"`
+	Episodes     []int  `json:"episodes,omitempty"` // 已落盘分集真实集号，未合并跨设备逐集播
 }
 
 type commandRecord struct {

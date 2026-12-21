@@ -163,6 +163,8 @@ export interface DownloadTask {
   detail: string;
   doneCount: number;
   totalCount: number;
+  /** 已落盘分集真实集号（跨设备未合并逐集播） */
+  episodes?: number[];
 }
 
 /**
@@ -187,6 +189,8 @@ export interface RemoteTask {
   episodeCount: number;
   merged: boolean;
   online: boolean;
+  /** 分集可播地址（未合并逐集播，上下滑切集）；合并成品为空 */
+  episodes?: { index: number; url: string }[];
   /** 可播时的播放地址（局域网直连或本机媒体服务转发），不可播为空 */
   playUrl: string;
   /** 不可播的原因 */

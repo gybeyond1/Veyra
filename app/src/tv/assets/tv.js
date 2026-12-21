@@ -3081,8 +3081,8 @@ function playNas(id) {
   for (var i = 0; i < list(state.nas).length; i++) if (String(state.nas[i].id) === String(id)) task = state.nas[i];
   if (task && task.status !== 'done' && task.status !== 'ready') { toast('这部还没下载完，等它下载好再播'); return; }
   if (task && (task.kind === 'desktop' || task.kind === 'tv' || task.kind === 'android')) {
-    if (!task.url) { toast(task.merged ? '这台设备没有可用的局域网地址，确认在同一 Wi-Fi' : '对面还没合并成品，等它合并好再播', true); return; }
-    api('open-desktop-player', { url: task.url, title: task.title })
+    if (!task.url) { toast('这台设备没有可用的局域网地址，确认在同一 Wi-Fi', true); return; }
+    api('open-desktop-player', { url: task.url, title: task.title, merged: !!task.merged, episodes: task.episodes || [] })
       .catch(function (error) { toast((error && error.message) || '视频打不开，确认设备在同一局域网且在线', true); });
     return;
   }

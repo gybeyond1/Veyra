@@ -62,6 +62,7 @@ function taskSummary() {
       totalCount: task.totalCount,
       episodeCount: task.episodeCount,
       merged: Boolean(task.output),
+      episodes: task.episodes || [],
     }));
 }
 

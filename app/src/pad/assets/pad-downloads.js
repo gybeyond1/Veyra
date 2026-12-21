@@ -299,7 +299,7 @@ function downloadTaskRow(task, kind) {
   var playHint = kind === 'nas' ? '播放 NAS 成品' : remoteKind ? '播放' + deviceLabel + '成品' : '播放成品';
   var pct = Math.max(0, Math.min(100, Number(task.percent) || 0));
   /* 桌面语义：只有成品可点封面播放；未完成点卡开操作浮层，不误触播放 */
-  var playable = remoteKind ? Boolean(task.url && task.merged)
+  var playable = remoteKind ? Boolean(task.url)
     : task.status === 'done' || task.status === 'ready';
   var cardAttr = playable ? playAttr + '="' + esc(task.id) + '"'
     : 'data-dl-ops="' + kind + ':' + esc(task.id) + '"';

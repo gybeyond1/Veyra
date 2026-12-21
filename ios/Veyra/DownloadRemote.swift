@@ -450,11 +450,16 @@ var appVersion: String
 var online: Bool
 var lastSeen: Double // 毫秒
 var taskCount: Int
+var lanURL: String
+var lanToken: String
+var tasks: [DeviceTaskInfo]
 init(_ d: JSONDict) {
 id = d.str("id"); name = d.str("name"); model = d.str("model")
 brand = d.str("brand"); platform = d.str("platform")
 appVersion = d.str("appVersion"); online = d.bool("online")
 lastSeen = d.dbl("lastSeen"); taskCount = d.arr("tasks").count
+lanURL = d.dict("lan").str("url"); lanToken = d.dict("lan").str("token")
+tasks = d.arr("tasks").map(DeviceTaskInfo.init)
 }
 var platformLabel: String {
 switch platform {
@@ -467,6 +472,27 @@ default: return platform
 }
 }
 var canDownload: Bool { platform != "tv"} // 后端 pickDownloadDevice 挡电视
+}
+
+/// 其他设备上报的下载任务（跨设备播放：未合并按 episodes 逐集播）
+struct DeviceTaskInfo: Identifiable, Hashable {
+    var id: String
+    var title: String
+    var cover: String
+    var status: String
+    var percent: Int
+    var doneCount: Int
+    var totalCount: Int
+    var merged: Bool
+    var episodes: [Int]
+    init(_ d: JSONDict) {
+        id = d.str("id"); title = d.str("title"); cover = d.str("cover")
+        status = d.str("status"); percent = d.int("percent")
+        doneCount = d.int("doneCount"); totalCount = d.int("totalCount")
+        merged = d.bool("merged")
+        episodes = ((d["episodes"] as? [Any]) ?? [])
+            .compactMap { ($0 as? NSNumber)?.intValue }.filter { $0 > 0 }
+    }
 }
 
 /// 下载目标（与安卓 app.js 目标选择 / 后端 dispatch target 形态一一对应）
@@ -1913,17 +1939,25 @@ final class DeviceLinkCenter: ObservableObject {
                 "doneCount": pack.doneCount, "totalCount": pack.episodes.count,
                 "episodeCount": pack.episodes.count,
                 "merged": false, // iOS 是分集离线包，没有合并单文件，如实报 false
+                // 已落盘 mp4 分集集号：其他设备未合并也能逐集播（局域网 /file）
+                "episodes": pack.episodes
+                    .filter { $0.status == .done && $0.kind == .file }
+                    .map { $0.episode },
             ]
         }
         let remotes: [JSONDict] = RemoteServerStore.shared.servers
             .filter { $0.kind != .smb } // SMB 中转指令不能推回 iPhone（不能直传）
             .map { $0.backendPayload(password: RemoteServerStore.shared.password(for: $0.id)) }
         do {
-            _ = try await app.request("/api/devices/register", method: "POST", body: [
+            let lan = IOSLanMediaServer.shared.info()
+            var body: JSONDict = [
                 "id": deviceId, "name": deviceName, "model": UIDevice.current.model,
                 "brand": "Apple", "platform": "ios", "appVersion": appVersion,
                 "tasks": tasks, "remotes": remotes,
-            ], timeout: 15)
+            ]
+            if let lan { body["lan"] = lan }
+            _ = try await app.request("/api/devices/register", method: "POST",
+                                      body: body, timeout: 15)
             lastError = nil
             return true
         } catch {
@@ -2195,6 +2229,166 @@ final class ProgressDownloadDelegate: NSObject, URLSessionDownloadDelegate {
 
 /// 「我的 → 下载」并列页：本机分集离线包（暂停/恢复/删除/连播/上传远程）
 /// + 远程传输任务列表 + 合并说明。
+/// iOS 局域网媒体服务：其他设备播本机已下载分集（mp4 型）。
+/// GET /file/<packId 编码>/<集号>?t=<token>，支持 Range。
+/// HLS 离线包（.movpkg）不能当 mp4 发，不在此服务内。
+final class IOSLanMediaServer {
+    static let shared = IOSLanMediaServer()
+    private var listener: NWListener?
+    private var port: UInt16 = 0
+    private let token: String = {
+        let key = "iosLanToken"
+        if let saved = UserDefaults.standard.string(forKey: key),
+           !saved.isEmpty { return saved }
+        let fresh = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        UserDefaults.standard.set(fresh, forKey: key)
+        return fresh
+    }()
+    private let queue = DispatchQueue(label: "veyra.ios.lan")
+
+    func info() -> JSONDict? {
+        startIfNeeded()
+        guard port > 0, let ip = Self.lanIPv4() else { return nil }
+        return ["url": "http://\(ip):\(port)", "token": token]
+    }
+
+    private func startIfNeeded() {
+        guard listener == nil else { return }
+        guard let created = try? NWListener(using: .tcp) else { return }
+        listener = created
+        created.stateUpdateHandler = { [weak self] state in
+            if case .ready = state {
+                self?.port = created.port?.rawValue ?? 0
+            }
+        }
+        created.newConnectionHandler = { [weak self] conn in
+            self?.handle(conn)
+        }
+        created.start(queue: queue)
+    }
+
+    private static func lanIPv4() -> String? {
+        var address: String? = nil
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+        var ptr: UnsafeMutablePointer<ifaddrs>? = first
+        while let cur = ptr {
+            let name = String(cString: cur.pointee.ifa_name)
+            if name == "en0", let addr = cur.pointee.ifa_addr,
+               addr.pointee.sa_family == UInt8(AF_INET) {
+                var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(addr, socklen_t(addr.pointee.sa_len),
+                               &host, socklen_t(host.count),
+                               nil, 0, NI_NUMERICHOST) == 0 {
+                    address = String(cString: host)
+                }
+            }
+            ptr = cur.pointee.ifa_next
+        }
+        return address
+    }
+
+    private func handle(_ conn: NWConnection) {
+        conn.start(queue: queue)
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 16384) {
+            [weak self] data, _, _, _ in
+            guard let self, let data,
+                  let text = String(data: data, encoding: .utf8) else {
+                conn.cancel(); return
+            }
+            self.respond(conn, request: text)
+        }
+    }
+
+    private func respond(_ conn: NWConnection, request: String) {
+        let lines = request.components(separatedBy: "\r\n")
+        let parts = (lines.first ?? "").split(separator: " ")
+        guard parts.count >= 2 else { conn.cancel(); return }
+        let target = String(parts[1])
+        let comps = URLComponents(string: "http://x" + target)
+        let queryToken = comps?.queryItems?
+            .first { $0.name == "t" }?.value ?? ""
+        guard queryToken == token else {
+            send(conn, status: "401 Unauthorized", body: Data())
+            return
+        }
+        let segments = (comps?.path ?? "").split(separator: "/")
+            .map(String.init)
+        // ["file", packId, episode]
+        guard segments.count == 3, segments[0] == "file",
+              let episode = Int(segments[2]) else {
+            send(conn, status: "404 Not Found", body: Data())
+            return
+        }
+        let packId = segments[1].removingPercentEncoding ?? segments[1]
+        Task { @MainActor in
+            let record = DownloadRemoteCenter.shared.downloads.first {
+                $0.packId == packId && $0.episode == episode
+                    && $0.status == .done && $0.kind == .file
+            }
+            guard let record,
+                  let url = DownloadRemoteCenter.shared.localURL(for: record),
+                  let attrs = try? FileManager.default
+                      .attributesOfItem(atPath: url.path),
+                  let size = (attrs[.size] as? NSNumber)?.int64Value,
+                  size > 0 else {
+                self.send(conn, status: "404 Not Found", body: Data())
+                return
+            }
+            var start: Int64 = 0
+            var end: Int64 = size - 1
+            var partial = false
+            for line in lines where line.lowercased().hasPrefix("range:") {
+                let spec = line.dropFirst(6)
+                    .trimmingCharacters(in: .whitespaces)
+                    .replacingOccurrences(of: "bytes=", with: "")
+                let bounds = spec.split(separator: "-",
+                                        omittingEmptySubsequences: false)
+                if bounds.count == 2 {
+                    start = Int64(bounds[0]) ?? 0
+                    end = bounds[1].isEmpty ? size - 1
+                        : min(Int64(bounds[1]) ?? size - 1, size - 1)
+                    partial = true
+                }
+            }
+            guard start < size, start <= end,
+                  let handle = try? FileHandle(forReadingFrom: url) else {
+                self.send(conn, status: "416 Range Not Satisfiable",
+                          body: Data())
+                return
+            }
+            try? handle.seek(toOffset: UInt64(start))
+            let length = Int(end - start + 1)
+            let body = (try? handle.read(upToCount: length)) ?? Data()
+            try? handle.close()
+            var head = "HTTP/1.1 \(partial ? "206 Partial Content" : "200 OK")\r\n"
+            head += "Content-Type: video/mp4\r\nAccept-Ranges: bytes\r\n"
+            head += "Content-Length: \(body.count)\r\n"
+            if partial {
+                head += "Content-Range: bytes \(start)-\(end)/\(size)\r\n"
+            }
+            head += "Access-Control-Allow-Origin: *\r\n"
+            head += "Connection: close\r\n\r\n"
+            var payload = Data(head.utf8)
+            payload.append(body)
+            conn.send(content: payload, completion: .contentProcessed { _ in
+                conn.cancel()
+            })
+        }
+    }
+
+    private func send(_ conn: NWConnection, status: String, body: Data) {
+        var head = "HTTP/1.1 \(status)\r\nContent-Length: \(body.count)\r\n"
+        head += "Connection: close\r\n\r\n"
+        var payload = Data(head.utf8)
+        payload.append(body)
+        conn.send(content: payload, completion: .contentProcessed { _ in
+            conn.cancel()
+        })
+    }
+}
+
 struct OfflineDownloadsView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
@@ -2239,120 +2433,124 @@ struct OfflineDownloadsView: View {
         }
     }
 
+    // 安卓 download-card 形态（图三）：封面 78x104 + 封面下「本地播放」，
+    // 右卡标题/来源徽标/状态胶囊/集数 meta/金色进度/动作行。
     private func packCard(_ pack: OfflineSeriesPack) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(pack.title).font(.subheadline.bold())
-                    .foregroundColor(T.text(dark)).lineLimit(2)
-                Spacer()
-                Text("\(pack.doneCount)/\(pack.episodes.count) 集")
-                    .font(.caption).foregroundColor(T.accent2)
-            }
-            ProgressView(value: pack.progress).tint(T.accent2)
-            Text("\(DRUtil.byteText(pack.totalBytes)) · 分集离线包"
-                 + (pack.isComplete ? " · 可断网连播" : ""))
-                .font(.caption).foregroundColor(T.text(dark).opacity(0.6))
-            ForEach(pack.episodes) { episode in
-                episodeRow(episode, pack: pack)
-            }
-            HStack(spacing: 14) {
-                if pack.doneCount > 0 {
-                    NavigationLink(destination: OfflinePackPlayerView(
-                        packId: pack.id, title: pack.title,
-                        startEpisode: pack.episodes.first { $0.status == .done }?.episode ?? 1)) {
-                        Label("离线播放", systemImage: "play.circle.fill")
-                            .padding(.horizontal, 6).frame(height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .foregroundColor(T.accent2)
-                }
-                if pack.episodes.contains(where: { $0.status == .downloading }) {
-                    Button { center.pausePack(id: pack.id) } label: {
-                        Text("全部暂停").padding(.horizontal, 6).frame(height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                if pack.episodes.contains(where: { $0.status == .paused || $0.status == .failed }) {
-                    Button { center.resumePack(id: pack.id) } label: {
-                        Text("继续下载").padding(.horizontal, 6).frame(height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                if pack.doneCount > 0 {
-                    Button { uploadPack = pack } label: {
-                        Text("传到远程").padding(.horizontal, 6).frame(height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer()
-                Button(role: .destructive) { center.deletePack(id: pack.id) } label: {
-                    Text("删除").foregroundColor(.red).padding(.horizontal, 8).frame(height: 36)
+        let first = pack.episodes.first
+        let item = Item(id: first?.seriesId ?? pack.id, title: pack.title,
+                        cover: pack.cover,
+                        site: first?.site ?? "")
+        let startEp = pack.episodes.first { $0.status == .done }?.episode ?? 1
+        let downloading = pack.episodes.contains {
+            $0.status == .downloading || $0.status == .queued }
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(spacing: 6) {
+                NavigationLink(destination: OfflinePackPlayerView(
+                    packId: pack.id, title: pack.title, startEpisode: startEp)) {
+                    CoverImage(item: item)
+                        .frame(width: 78, height: 104)
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .disabled(pack.doneCount == 0)
+                Text("本地播放")
+                    .font(.system(size: 10)).foregroundColor(T.muted(dark))
             }
-            .font(.subheadline)
-            .foregroundColor(T.text(dark).opacity(0.85))
+            VStack(alignment: .leading, spacing: 0) {
+                Text(pack.title.isEmpty ? "未知剧集" : pack.title)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(T.text(dark)).lineLimit(2)
+                HStack(spacing: 6) {
+                    Text("手机 · 本机")
+                        .font(.system(size: 10, weight: .bold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(T.hex(0x2F7FE0).opacity(0.14))
+                        .foregroundColor(T.hex(0x2F7FE0))
+                        .clipShape(Capsule())
+                    Text(pack.isComplete ? "已下载 · 分集"
+                         : downloading ? "下载中"
+                         : pack.doneCount > 0 ? "已下载 \(pack.doneCount) 集"
+                         : "待下载")
+                        .font(.system(size: 11))
+                        .padding(.horizontal, 9).padding(.vertical, 3)
+                        .background(downloading ? T.accent : Color.clear)
+                        .foregroundColor(downloading ? T.hex(0x242119)
+                                         : T.muted(dark))
+                        .overlay(Capsule().stroke(
+                            downloading ? T.accent : T.line(dark), lineWidth: 1))
+                        .clipShape(Capsule())
+                    Text("\(pack.doneCount)/\(pack.episodes.count) 集"
+                         + (pack.isComplete ? " · 已下载全部集" : "")
+                         + (pack.totalBytes > 0
+                            ? " · \(DRUtil.byteText(pack.totalBytes))" : ""))
+                        .font(.system(size: 11)).foregroundColor(T.muted(dark))
+                        .lineLimit(1)
+                }
+                .padding(.top, 7).padding(.bottom, 8)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(T.bg(dark))
+                        Capsule().fill(T.accent)
+                            .frame(width: geo.size.width
+                                   * CGFloat(min(1, max(0, pack.progress))))
+                    }
+                }
+                .frame(height: 5)
+                HStack(spacing: 10) {
+                    if pack.doneCount > 0 {
+                        NavigationLink(destination: OfflinePackPlayerView(
+                            packId: pack.id, title: pack.title,
+                            startEpisode: startEp)) {
+                            Text("播放")
+                                .font(.system(size: 12, weight: .semibold))
+                                .padding(.horizontal, 14).frame(minHeight: 36)
+                                .background(T.hex(0x2F7FE0))
+                                .foregroundColor(.white)
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    if downloading {
+                        cardButton("全部暂停") { center.pausePack(id: pack.id) }
+                    }
+                    if pack.episodes.contains(where: {
+                        $0.status == .paused || $0.status == .failed }) {
+                        cardButton("继续下载") { center.resumePack(id: pack.id) }
+                    }
+                    if pack.doneCount > 0 {
+                        cardButton("传到远程") { uploadPack = pack }
+                    }
+                    Spacer()
+                    cardButton("删除") { center.deletePack(id: pack.id) }
+                }
+                .padding(.top, 8)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 13)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(T.surface(dark))
+            .overlay(RoundedRectangle(cornerRadius: 13)
+                .stroke(T.line(dark), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 13))
         }
-        .padding(14)
-        .background(T.surface(dark))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 17)
     }
 
-    private func episodeRow(_ episode: OfflineEpisodeDownload,
-                            pack: OfflineSeriesPack) -> some View {
-        HStack(spacing: 10) {
-            Text("第\(episode.episode)集")
-                .font(.caption).foregroundColor(T.text(dark).opacity(0.85))
-                .frame(width: 52, alignment: .leading)
-            if episode.status == .done {
-                NavigationLink(destination: OfflinePackPlayerView(
-                    packId: pack.id, title: pack.title, startEpisode: episode.episode)) {
-                    Image(systemName: "play.circle").foregroundColor(T.accent2)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
-                }
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                if episode.status == .downloading || episode.status == .paused {
-                    ProgressView(value: episode.progress).tint(T.accent2)
-                }
-                Text(episode.status.label
-                     + (episode.status == .downloading
-                        ? " \(Int(episode.progress * 100))%" : "")
-                     + (episode.bytes > 0 ? " · \(DRUtil.byteText(episode.bytes))" : "")
-                     + (episode.detail.isEmpty || episode.status == .done
-                        ? "" : " · \(episode.detail)"))
-                    .font(.caption2).foregroundColor(T.text(dark).opacity(0.55)).lineLimit(1)
-            }
-            Spacer()
-            if episode.status == .downloading {
-                Button { center.pause(id: episode.id) } label: {
-                    Text("暂停").font(.caption)
-                        .padding(.horizontal, 8).frame(height: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).foregroundColor(T.accent2)
-            } else if episode.status == .paused || episode.status == .failed {
-                Button { center.resume(id: episode.id) } label: {
-                    Text("继续").font(.caption)
-                        .padding(.horizontal, 8).frame(height: 36)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).foregroundColor(T.accent2)
-            }
-            Button {
-                center.delete(id: episode.id)
-            } label: {
-                Image(systemName: "trash").font(.caption).foregroundColor(.red)
-                    .frame(width: 36, height: 36)
-                    .contentShape(Rectangle())
-            }
+    private func cardButton(_ title: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 12))
+                .padding(.horizontal, 14).frame(minHeight: 36)
+                .background(T.bg(dark))
+                .foregroundColor(T.text(dark))
+                .overlay(RoundedRectangle(cornerRadius: 9)
+                    .stroke(T.line(dark), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
     }
 
     private func transferCard(_ job: TransferJob) -> some View {
@@ -2437,123 +2635,37 @@ struct OfflineDownloadsView: View {
     }
 }
 
-/// 离线包连播播放器：一集播完自动下一集（分集离线包替代整剧合并文件的观看形态）
+/// 本机离线包播放：与详情点播放同一套融合播放器（控件/上下滑切集/
+/// 选集面板），只是每集地址换成本机离线文件（Gy 2026-12-21，
+/// 不再是简陋离线页）。未下完的集在选集里点到会报「还没下完」。
 struct OfflinePackPlayerView: View {
-    @EnvironmentObject var appearance: AppearanceStore
-    @Environment(\.presentationMode) var presentationMode
-    private var dark: Bool { appearance.value.dark }
     let packId: String
     let title: String
     let startEpisode: Int
     @ObservedObject private var center = DownloadRemoteCenter.shared
-    @State private var player: AVPlayer? = nil
-    @State private var currentEpisode: Int = 0
-    @State private var error: String? = nil
-
-    private var pack: OfflineSeriesPack? { center.pack(id: packId) }
-    private var doneEpisodes: [OfflineEpisodeDownload] {
-        pack?.episodes.filter { $0.status == .done } ?? []
-    }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                if let player {
-                    PlayerVC(player: player)
-                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                        .background(Color.black)
-                } else {
-                    ProgressView().tint(T.muted(dark))
-                        .frame(maxWidth: .infinity).padding(.top, 60)
-                }
-                Text("\(title) · 第\(currentEpisode)集（离线）")
-                    .font(.headline).foregroundColor(T.text(dark))
-                    .padding(.horizontal, 14)
-                if let error {
-                    Text(error).font(.footnote).foregroundColor(.red)
-                        .padding(.horizontal, 14)
-                }
-                HStack(spacing: 14) {
-                    Button { step(-1) } label: {
-                        Text("上一集").padding(.horizontal, 10).frame(height: 40)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    Button { step(1) } label: {
-                        Text("下一集").padding(.horizontal, 10).frame(height: 40)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    Spacer()
-                    Text("播完自动连播下一集")
-                        .font(.caption).foregroundColor(T.text(dark).opacity(0.5))
-                }
-                .foregroundColor(T.accent2)
-                .padding(.horizontal, 14)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 52), spacing: 10)], spacing: 10) {
-                    ForEach(pack?.episodes ?? []) { episode in
-                        Button { play(episode.episode) } label: {
-                            Text("\(episode.episode)")
-                                .font(.subheadline)
-                                .frame(maxWidth: .infinity).padding(.vertical, 12)
-                                .background(episode.episode == currentEpisode
-                                            ? T.accent2 : T.surface(dark))
-                                .foregroundColor(episode.status != .done
-                                                 ? T.muted(dark)
-                                                 : (episode.episode == currentEpisode
-                                                    ? .white : T.text(dark)))
-                                .clipShape(RoundedRectangle(cornerRadius: 10))
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(episode.status != .done)
-                    }
-                }
-                .padding(.horizontal, 14)
+        let pack = center.pack(id: packId)
+        let records = pack?.episodes ?? []
+        let first = records.first
+        let item = Item(id: first?.seriesId ?? packId, title: title,
+                        cover: pack?.cover ?? "", site: first?.site ?? "")
+        var urls: [Int: URL] = [:]
+        for record in records {
+            if let url = center.localURL(for: record) {
+                urls[record.episode] = url
             }
-            .padding(.bottom, 30)
         }
-        .background(T.bg(dark).ignoresSafeArea())
-        .edgeSwipeBack(source: "离线播放") {
-            presentationMode.wrappedValue.dismiss()
+        let episodes = records.map {
+            Episode(number: $0.episode, vid: $0.vid)
         }
-        .navigationTitle("离线播放")
-        .navigationBarTitleDisplayMode(.inline)
-        .onAppear {
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-            try? AVAudioSession.sharedInstance().setActive(true)
-            if currentEpisode == 0 { play(startEpisode) }
-        }
-        .onDisappear { player?.pause() }
-        .onReceive(NotificationCenter.default.publisher(
-            for: .AVPlayerItemDidPlayToEndTime)) { _ in
-            step(1)
-        }
-    }
-
-    private func play(_ episodeNumber: Int) {
-        guard let record = doneEpisodes.first(where: { $0.episode == episodeNumber }),
-              let item = center.playerItem(for: record) else {
-            error = "这一集还没下完"
-            return
-        }
-        error = nil
-        currentEpisode = episodeNumber
-        if let player {
-            player.replaceCurrentItem(with: item)
-            player.play()
-        } else {
-            let newPlayer = AVPlayer(playerItem: item)
-            player = newPlayer
-            newPlayer.play()
-        }
-    }
-    private func step(_ delta: Int) {
-        let numbers = doneEpisodes.map { $0.episode }
-        guard let idx = numbers.firstIndex(of: currentEpisode) else { return }
-        let next = idx + delta
-        guard numbers.indices.contains(next) else { return }
-        play(numbers[next])
+        return PlayerView(item: item,
+                          episodes: episodes.isEmpty
+                              ? [Episode(number: startEpisode, vid: "")]
+                              : episodes,
+                          album: first?.album ?? false,
+                          startEpisode: startEpisode, resumeSec: 0,
+                          downloadURLs: urls)
     }
 }
 

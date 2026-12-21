@@ -1285,17 +1285,18 @@ html[data-theme=dark] .appearance-pop .settings-url,
 html[data-theme=dark] .appearance-pop .about-update-btn{color:var(--accent)}
 html[data-theme=dark] .appearance-pop .about-ver{border-color:color-mix(in srgb,var(--accent) 50%,transparent);background:color-mix(in srgb,var(--accent) 12%,transparent)}
 
-/* ===== 下载弹层「全选」按钮：和整体风格统一 =====
-   原来工具栏里没套底部按钮的圆角/手感，是个浏览器默认小方块。改成呼应金色主色的描边胶囊。 */
+/* ===== 下载弹层「全选/取消全选」按钮：实底深字，两态同一样式 =====
+   旧版金字浅底（color-mix 混色）在毛玻璃弹层上几乎看不清（Gy 实机），
+   两态共用同一 class 故一处改两态。改金色实底+深棕字，与选集格选中态同口径。 */
 .download-sheet-toolbar .dl-secondary{
-  height:30px;padding:0 14px;line-height:1;
+  height:32px;padding:0 16px;line-height:1;
   border-radius:calc(10px * var(--corner-scale,1));
-  border:1px solid color-mix(in srgb,var(--accent) 44%,var(--line));
-  background:color-mix(in srgb,var(--accent) 10%,var(--panel));
-  color:color-mix(in srgb,var(--accent) 58%,#4a3100);
-  font-size:12px;font-weight:700;
+  border:1px solid #c79a2e;
+  background:#e9c46a;
+  color:#2b1d04;
+  font-size:13px;font-weight:800;
 }
-html[data-theme=dark] .download-sheet-toolbar .dl-secondary{color:var(--accent)}
+html[data-theme=dark] .download-sheet-toolbar .dl-secondary{background:#e9c46a;color:#2b1d04;border-color:#c79a2e}
 .download-sheet-toolbar .dl-secondary:active{opacity:.72}
 
 /* =====================================================================

@@ -123,6 +123,8 @@ interface Props {
   localTaskId?: string;
   /** 其它设备上的成品地址（局域网直连或本机媒体服务转发），给了就直接播它 */
   remoteUrl?: string;
+  /** 跨设备/NAS 未合并分集地址：按集号取，上下滑/选集切集 */
+  remoteEpisodes?: { index: number; url: string }[];
   /** 手机投屏带过来的起播位置（毫秒），只在第一集用一次 */
   position?: number;
   episodes?: number[];
@@ -141,14 +143,14 @@ interface Props {
  * 在线内容不直接连源站：交给主进程的媒体服务转一手（hls.js 带不了 Referer，
  * 红果的 CENC 流浏览器也解不了）。本地已下载的 mp4 走同一个服务的 /file。
  */
-export default function PlayerPage({ source, id, episode, title, cover, description, position, localTaskId, remoteUrl, episodes, onClose, onEpisode, onDownloaded, onOpenRelated, notify }: Props) {
+export default function PlayerPage({ source, id, episode, title, cover, description, position, localTaskId, remoteUrl, remoteEpisodes, episodes, onClose, onEpisode, onDownloaded, onOpenRelated, notify }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [url, setUrl] = useState('');
   const [kind, setKind] = useState<'hls' | 'file'>('file');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [attempt, setAttempt] = useState(0);
-  const [list, setList] = useState<number[]>(episodes || []);
+  const [list, setList] = useState<number[]>(episodes || (remoteEpisodes || []).map((e) => e.index));
   /** 别的设备上的成品直接播只有声音没画面时，切到「转码版」再放一次 */
   const [remoteFallback, setRemoteFallback] = useState(false);
   /** canPlayType 说能解 HEVC、实际一播就 code 4（Linux VAAPI 假阳性常见）：降级转 H.264 并记住这台机器 */
@@ -372,10 +374,11 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     // 别的设备上的成品：本机能解 H.265 就原样播（零转码、可随意拖进度）；
     // 本机解不了就直接走转码版，不要先黑屏失败一次再回退
     if (remoteUrl) {
+      const epUrl = (remoteEpisodes || []).find((e) => e.index === episode)?.url || remoteUrl;
       const transcode = !hevcOk || remoteFallback;
       setTranscoding(transcode);
       setKind(transcode ? 'hls' : 'file');
-      setUrl(transcode ? `${remoteUrl}${remoteUrl.includes('?') ? '&' : '?'}h264=1` : remoteUrl);
+      setUrl(transcode ? `${epUrl}${epUrl.includes('?') ? '&' : '?'}h264=1` : epUrl);
       setLoading(transcode);
       return () => {
         alive = false;

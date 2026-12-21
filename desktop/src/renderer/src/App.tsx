@@ -29,6 +29,7 @@ interface PlayerState {
   localTaskId?: string;
   /** 其它设备（服务器 / 手机 / 电视 / 另一台电脑）上的成品，给了就直接播这个地址 */
   remoteUrl?: string;
+  remoteEpisodes?: { index: number; url: string }[];
 }
 
 interface SiteRow {
@@ -442,7 +443,7 @@ export default function App() {
               setView('player');
             }}
             onPlayRemote={(task) => {
-              setPlayer({ source: 'hongguo', id: task.remoteId, episode: 1, title: task.title, remoteUrl: task.playUrl });
+              setPlayer({ source: 'hongguo', id: task.remoteId, episode: task.episodes?.[0]?.index || 1, title: task.title, remoteUrl: task.playUrl, remoteEpisodes: task.episodes || [] });
               setView('player');
             }}
             notify={notify}
@@ -475,6 +476,7 @@ export default function App() {
             position={player.position}
             localTaskId={player.localTaskId}
             remoteUrl={player.remoteUrl}
+            remoteEpisodes={player.remoteEpisodes}
             onClose={() => setView('detail')}
             onEpisode={(next) => setPlayer({ ...player, episode: next })}
             onDownloaded={refreshTasks}

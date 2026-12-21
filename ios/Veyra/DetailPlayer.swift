@@ -21,6 +21,11 @@ struct DetailView: View {
     /// presentationMode.dismiss() 在栈根是 no-op，303 实证；
     /// 主栈压入时为 nil，中央返回直接 pop）。
     var onClose: (() -> Void)? = nil
+    /// 下载播放源（本机离线包/NAS/跨设备分集）：集号→文件地址，
+    /// 非空时不走取流、直接播下载文件，其余控件/上下滑/选集与
+    /// 详情点播放完全同一套融合播放器（Gy 2026-12-21）。
+    var downloadURLs: [Int: URL] = [:]
+    var downloadHeaders: [String: String] = [:]
     @State private var detail: AppState.DetailData? = nil
     @State private var cast: [Actor] = []
     @State private var related: [Item] = []
@@ -838,6 +843,7 @@ final class PlayerController: ObservableObject {
     /// 后面候选的 prepare，277 起播慢主因之一）。
     private var fallbackLoader: (@MainActor () async -> [URL])? = nil
     private var fallbackResumeSec: Double = 0
+    private var playHeaders: [String: String] = [:]
     /// 本集是否已真正出画播放过；之前进度条钉在续播点，不许时钟先跑。
     private var hasStartedPlayback = false
     var onTick: ((Double, Double) -> Void)? = nil
@@ -855,7 +861,9 @@ final class PlayerController: ObservableObject {
     }
 
     func play(urls: [URL], resumeSec: Double,
-              more: (@MainActor () async -> [URL])? = nil) {
+              more: (@MainActor () async -> [URL])? = nil,
+              headers: [String: String] = [:]) {
+        playHeaders = headers
         guard let url = urls.first else { return }
         fallbackURLs = Array(urls.dropFirst())
         fallbackLoader = more
@@ -874,7 +882,10 @@ final class PlayerController: ObservableObject {
         // 画面后到（进度走一半才出画且从头播、进度错位就是这么来的）。
         // 只用 play() 起播，倍速等真正 playing 后再套（见下方观察者）。
         player.automaticallyWaitsToMinimizeStalling = true
-        let asset = HongguoStreamLoader.makeAsset(url: url)
+        let asset = playHeaders.isEmpty
+            ? HongguoStreamLoader.makeAsset(url: url)
+            : AVURLAsset(url: url, options: [
+                "AVURLAssetHTTPHeaderFieldsKey": playHeaders])
         let playerItem = AVPlayerItem(asset: asset)
         player.replaceCurrentItem(with: playerItem)
         installObservers()
@@ -920,7 +931,8 @@ final class PlayerController: ObservableObject {
                         let next = self.fallbackURLs
                         let resume = self.fallbackResumeSec
                         self.play(urls: next, resumeSec: resume,
-                                  more: self.fallbackLoader)
+                                  more: self.fallbackLoader,
+                                  headers: self.playHeaders)
                         return
                     }
                     if let more = self.fallbackLoader {
@@ -938,7 +950,8 @@ final class PlayerController: ObservableObject {
                                 self.wantsPlay = false
                                 self.error = "播放失败：\(item.error?.localizedDescription ?? "取流失败")"
                             } else {
-                                self.play(urls: urls, resumeSec: resume)
+                                self.play(urls: urls, resumeSec: resume,
+                                          headers: self.playHeaders)
                             }
                         }
                         return
@@ -1179,13 +1192,17 @@ struct PlayerView: View {
 
     init(item: Item, episodes: [Episode], album: Bool,
          startEpisode: Int, resumeSec: Double,
-         onClose: (() -> Void)? = nil) {
+         onClose: (() -> Void)? = nil,
+         downloadURLs: [Int: URL] = [:],
+         downloadHeaders: [String: String] = [:]) {
         self.item = item
         self.episodes = episodes
         self.album = album
         self.startEpisode = startEpisode
         self.resumeSec = resumeSec
         self.onClose = onClose
+        self.downloadURLs = downloadURLs
+        self.downloadHeaders = downloadHeaders
         _controller = StateObject(wrappedValue: PlayerController(startEpisode: startEpisode))
     }
 
@@ -1393,9 +1410,9 @@ struct PlayerView: View {
                 }
             }
             controller.onEnded = {
-                let next = controller.episode + 1
-                if episodes.contains(where: { $0.number == next }) {
-                    Task { await play(next, resume: 0) }
+                let idx = episodes.firstIndex { $0.number == controller.episode }
+                if let idx, idx + 1 < episodes.count {
+                    Task { await play(episodes[idx + 1].number, resume: 0) }
                 } else {
                     Task {
                         sequel = await app.related(item)
@@ -1903,18 +1920,29 @@ struct PlayerView: View {
             dismiss: { presentationMode.wrappedValue.dismiss() })
     }
     private func step(_ delta: Int) {
-        let target = controller.episode + delta
-        guard episodes.contains(where: { $0.number == target }) else {
+        // 按集列表顺序切（下载子集集号不连续时上下滑也要能切）
+        guard let idx = episodes.firstIndex(where: { $0.number == controller.episode }),
+              episodes.indices.contains(idx + delta) else {
             app.showToast(delta > 0 ? "已经是最后一集" : "已经是第一集")
             return
         }
-        Task { await play(target, resume: 0) }
+        Task { await play(episodes[idx + delta].number, resume: 0) }
     }
     private func play(_ number: Int, resume: Double) async {
         guard let ep = episodes.first(where: { $0.number == number }) else { return }
         controller.episode = number
         controller.loading = true
         controller.error = nil
+        if !downloadURLs.isEmpty {
+            if let url = downloadURLs[number] {
+                controller.play(urls: [url], resumeSec: resume,
+                                headers: downloadHeaders)
+            } else {
+                controller.loading = false
+                controller.error = "这一集还没下完"
+            }
+            return
+        }
         do {
             let plan = try await app.streamPlan(item: item, episode: ep,
                                                 album: album)
@@ -1932,186 +1960,6 @@ struct PlayerView: View {
         }
         // 切集/自动下一集不自动显控件（安卓 onIsPlayingChanged 同注）：
         // 显隐只由用户点画面/控件决定，初次进入由 .task 显式 poke
-    }
-}
-
-// 本地离线播放（安卓 LocalPlayerActivity 手机形态：顶栏渐变+返回+标题，
-// 底部细进度条在圆角控制栏上方，栏内播放/暂停、时间、倍速循环七档；
-// iOS 本地文件是单文件合并版，无分集文件故无上下集/选集钮）
-struct LocalPlayerView: View {
-    @Environment(\.presentationMode) var presentationMode
-    let entry: LocalDownload
-    @State private var player: AVPlayer? = nil
-    @State private var showControls = true
-    @State private var playing = false
-    @State private var position: Double = 0
-    @State private var duration: Double = 0
-    @State private var scrubbing: Double? = nil
-    @State private var rate: Float = 1
-    @State private var timeObserver: Any? = nil
-    @State private var hideTask: Task<Void, Never>? = nil
-    private let speeds: [Float] = [0.5, 0.75, 1, 1.25, 1.5, 2, 3]
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if let player {
-                PlayerLayerView(player: player, gravity: .resizeAspect)
-                    .ignoresSafeArea()
-                PlayerGestureLayerView(
-                    player: player, baseRate: rate,
-                    onToggleControls: {
-                        withAnimation { showControls.toggle() }
-                        if showControls { poke() }
-                    },
-                    onTogglePlay: { togglePlay(); poke() })
-                    .ignoresSafeArea()
-            } else {
-                ProgressView().tint(T.hex(0xFFD45B))
-            }
-            if showControls {
-                VStack(spacing: 0) {
-                    HStack(spacing: 0) {
-                        Button {
-                            EdgePopHandler.shared.goBack(source: "本地播放钮", dismiss: { presentationMode.wrappedValue.dismiss() })
-                        } label: {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 18, weight: .semibold))
-                                .frame(width: 52, height: 52)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        Text(entry.title.isEmpty ? "本地播放" : entry.title)
-                            .font(.system(size: 15)).lineLimit(1)
-                            .padding(.leading, 14)
-                        Spacer()
-                    }
-                    .foregroundColor(.white)
-                    .padding(.leading, 10).padding(.trailing, 16)
-                    .padding(.top, 14).padding(.bottom, 26)
-                    .background(LinearGradient(
-                        colors: [Color.black.opacity(0.67), Color.clear],
-                        startPoint: .top, endPoint: .bottom))
-                    Spacer()
-                    bottomZone
-                }
-                .ignoresSafeArea(edges: .top)
-            }
-        }
-        .background(InteractivePopEnabler())
-        .edgeSwipeBack(source: "本地播放") {
-            EdgePopHandler.shared.goBack(source: "本地播放侧滑", dismiss: { presentationMode.wrappedValue.dismiss() })
-        }
-        .navigationBarHidden(true)
-        .statusBar(hidden: !showControls)
-        .onAppear {
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-            try? AVAudioSession.sharedInstance().setActive(true)
-            let url = AppState.localDownloadsDir().appendingPathComponent(entry.fileName)
-            let p = AVPlayer(url: url)
-            player = p
-            timeObserver = p.addPeriodicTimeObserver(
-                forInterval: CMTime(seconds: 0.5, preferredTimescale: 2), queue: .main
-            ) { _ in
-                position = p.currentTime().seconds.isFinite ? p.currentTime().seconds : 0
-                let d = p.currentItem?.duration.seconds ?? 0
-                duration = d.isFinite ? d : 0
-                playing = p.timeControlStatus == .playing
-            }
-            p.play()
-            playing = true
-            poke()
-        }
-        .onDisappear {
-            hideTask?.cancel()
-            if let timeObserver, let player { player.removeTimeObserver(timeObserver) }
-            player?.pause()
-        }
-    }
-
-    private var bottomZone: some View {
-        VStack(spacing: 0) {
-            // 细进度条（栏上方，无 thumb，金 #E8C268）
-            GeometryReader { geo in
-                let fraction = duration > 0
-                    ? min(1, max(0, (scrubbing ?? position) / duration)) : 0
-                ZStack(alignment: .leading) {
-                    Rectangle().fill(Color.white.opacity(0.4)).frame(height: 3)
-                    Rectangle().fill(T.hex(0xE8C268))
-                        .frame(width: geo.size.width * CGFloat(fraction), height: 3)
-                }
-                .frame(height: 10)
-                .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0)
-                    .onChanged { value in
-                        guard duration > 0, geo.size.width > 0 else { return }
-                        scrubbing = Double(min(1, max(0, value.location.x / geo.size.width)))
-                            * duration
-                        poke()
-                    }
-                    .onEnded { _ in
-                        if let target = scrubbing {
-                            player?.seek(to: CMTime(seconds: target, preferredTimescale: 600))
-                            scrubbing = nil
-                        }
-                        poke()
-                    })
-            }
-            .frame(height: 10)
-            HStack(spacing: 0) {
-                Button { togglePlay(); poke() } label: {
-                    Image(playing ? "player_pause" : "player_play")
-                        .resizable().scaledToFit()
-                        .frame(width: 26, height: 26)
-                        .frame(width: 38, height: 38)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                Text("\(clockText(scrubbing ?? position)) / \(clockText(duration))")
-                    .font(.system(size: 12)).foregroundColor(T.hex(0xC9C4B8))
-                    .padding(.leading, 8)
-                Spacer()
-                Button {
-                    let next = speeds.firstIndex(of: rate).map { ($0 + 1) % speeds.count } ?? 2
-                    rate = speeds[next]
-                    if player?.timeControlStatus == .playing { player?.rate = rate }
-                    poke()
-                } label: {
-                    Text(rate == 1 ? "1×" : String(format: "%g×", rate))
-                        .font(.system(size: 13)).foregroundColor(.white)
-                        .frame(width: 38, height: 38)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 14).padding(.vertical, 6)
-            .background(T.hex(0x22201E).opacity(0.9))
-            .clipShape(RoundedRectangle(cornerRadius: 14))
-        }
-        .padding(.horizontal, 10).padding(.bottom, 18)
-    }
-
-    private func clockText(_ sec: Double) -> String {
-        let s = max(0, Int(sec))
-        return String(format: "%02d:%02d", s / 60, s % 60)
-    }
-    private func togglePlay() {
-        guard let player else { return }
-        if player.timeControlStatus == .playing {
-            player.pause(); playing = false
-        } else {
-            player.play()
-            if player.timeControlStatus == .playing { player.rate = rate }
-            playing = true
-        }
-    }
-    private func poke() {
-        showControls = true
-        hideTask?.cancel()
-        hideTask = Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            if !Task.isCancelled { withAnimation { showControls = false } }
-        }
     }
 }
 
@@ -2165,10 +2013,14 @@ struct DownloadSheet: View {
                                 ? [] : Set(episodes.map { $0.number })
                         } label: {
                             Text(selected.count == episodes.count ? "取消全选" : "全选")
-                                .padding(.horizontal, 10).frame(height: 40)
+                                .font(.system(size: 13, weight: .bold))
+                                .padding(.horizontal, 14).frame(height: 38)
+                                .background(T.hex(0xE9C46A))
+                                .foregroundColor(T.hex(0x2B1D04))
+                                .clipShape(Capsule())
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain).foregroundColor(T.accent)
+                        .buttonStyle(.plain)
                         Spacer()
                         Button { showTargets = true } label: {
                             Text("选下载目标（\(selected.count) 集）")

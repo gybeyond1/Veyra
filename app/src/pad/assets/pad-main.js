@@ -1379,10 +1379,10 @@ function handleDownloadClick(event) {
       return String(t.id) === String(el.dataset.dlPlayDevice);
     });
     if (task && task.url) {
-      api('open-desktop-player', { url: task.url, title: task.title || '' })
+      api('open-desktop-player', { url: task.url, title: task.title || '', merged: !!task.merged, episodes: task.episodes || [] })
         .catch(function (e) { toast(e.message, true); });
     } else {
-      toast(task && task.merged ? '成品在那台设备上，暂不支持远程播放' : '那台设备还没合并完成', true);
+      toast('这台设备没有可用的局域网地址，确认在同一 Wi-Fi', true);
     }
     return true;
   }

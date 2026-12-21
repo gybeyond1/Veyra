@@ -1196,6 +1196,17 @@ final class AppState: ObservableObject {
         return d.arr("tasks").map(DownloadTaskInfo.init)
             .filter { downloadInCurrentSite($0) }
     }
+    /// 跨设备/NAS 任务分集真实存在集号（未合并也能逐集播，安卓 open-nas-player 同口径）
+    func downloadTaskEpisodeNumbers(_ id: String) async -> [Int] {
+        guard let d = try? await request("/api/download/tasks/\(id)/episodes")
+        else { return [] }
+        return d.arr("episodes")
+            .filter { $0.bool("exists") }
+            .map { $0.int("index") }.filter { $0 > 0 }.sorted()
+    }
+    func downloadFileURL(taskId: String, index: Int) -> URL? {
+        URL(string: "\(backend)/api/download/files/\(taskId)/\(index)")
+    }
     func mergeTask(_ id: String) async throws {
         _ = try await request("/api/download/merge", method: "POST", body: ["id": id])
     }
@@ -1232,7 +1243,8 @@ final class AppState: ObservableObject {
                                   source: task.source.isEmpty ? libSource : task.source,
                                   site: task.site.isEmpty
                                       ? (source == "hongguo" ? "" : source)
-                                      : task.site)
+                                      : task.site,
+                                  cover: task.cover, seriesId: task.seriesId)
         list.insert(entry, at: 0)
         Self.saveLocalDownloads(list)
         return entry

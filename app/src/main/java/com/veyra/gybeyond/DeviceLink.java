@@ -76,9 +76,21 @@ final class DeviceLink {
                 String id = task.optString("id");
                 if (id.isEmpty()) continue;
                 boolean merged = false;
+                JSONArray episodeNumbers = new JSONArray();
                 try {
-                    String file = manager.localFilesAny(id).optString("merged", "");
+                    JSONObject files = manager.localFilesAny(id);
+                    String file = files.optString("merged", "");
                     merged = !file.isEmpty() && new File(file).exists();
+                    // 分集真实集号也上报：对面未合并也能逐集播（局域网 /file/<id>/<集号>）
+                    JSONArray eps = files.optJSONArray("episodes");
+                    for (int k = 0; eps != null && k < eps.length(); k++) {
+                        JSONObject ep = eps.optJSONObject(k);
+                        if (ep == null) continue;
+                        int no = ep.optInt("index", 0);
+                        String path = ep.optString("path", "");
+                        if (no > 0 && !path.isEmpty() && new File(path).exists())
+                            episodeNumbers.put(no);
+                    }
                 } catch (Exception ignored) { }
                 out.put(new JSONObject()
                         .put("id", id)
@@ -89,7 +101,8 @@ final class DeviceLink {
                         .put("doneCount", task.optInt("doneCount"))
                         .put("totalCount", task.optInt("totalCount"))
                         .put("episodeCount", task.optInt("totalCount"))
-                        .put("merged", merged));
+                        .put("merged", merged)
+                        .put("episodes", episodeNumbers));
             }
         } catch (Exception ignored) { }
         return out;

@@ -1088,6 +1088,15 @@ html[data-binge-boot] #scroll{visibility:hidden}
 .task-bar i{display:block;height:100%;background:var(--teal)}
 .task-detail{color:var(--muted);font-size:13px;line-height:1.6}
 .task-ops{display:flex;gap:10px;margin-top:12px;flex-wrap:wrap}
+/* 下载选集全选/反选：金色实底深字，两态同一样式（金字浅底看不清） */
+#dl-all{background:#e9c46a;color:#2b1d04;border:1px solid #c79a2e;font-weight:800}
+.dl-play-mask{position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.92);display:flex;flex-direction:column}
+.dl-play-head{display:flex;align-items:center;gap:12px;padding:14px 18px;color:#fff}
+.dl-play-head strong{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dl-play-video{flex:1;min-height:0;width:100%;background:#000}
+.dl-play-eps{display:flex;gap:8px;flex-wrap:wrap;padding:12px 18px;max-height:30vh;overflow:auto}
+.dl-play-eps button{min-width:44px;height:38px;padding:0 12px;border-radius:9px;background:rgba(255,255,255,.1);color:#fff;border:1px solid rgba(255,255,255,.25);font-weight:700}
+.dl-play-eps button.on{background:#e9c46a;color:#2b1d04;border-color:#c79a2e}
 /* ===== 纯管理页（无看剧入口） ===== */
 #admin-app{height:100vh;height:100dvh;overflow-y:auto;background:var(--bg);color:var(--text)}
 .admin-top{position:sticky;top:0;z-index:10;display:flex;align-items:center;gap:14px;padding:14px 24px;background:rgba(14,17,22,.92);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
@@ -4231,6 +4240,52 @@ async function renderReservations(body) {
     }
   }
 }
+/* 下载任务在线播放：未合并逐集播（问后端每集文件在不在），已合并播成品；
+   文件接口要 Bearer，video 标签带不了头，逐集 fetch 成 blob 再播。 */
+async function playDownloadTask(id, title) {
+  let numbers = [];
+  try {
+    const d = await api('/api/download/tasks/' + encodeURIComponent(id) + '/episodes');
+    numbers = asArray(d.episodes).filter(e => e.exists).map(e => e.index).filter(n => n > 0);
+  } catch (e) { /* 老后端无此接口：走合并成品 */ }
+  if (!numbers.length) numbers = [0];
+  const mask = document.createElement('div');
+  mask.className = 'dl-play-mask';
+  mask.innerHTML = '<div class="dl-play-head"><strong></strong>'
+    + '<button type="button" class="dl-btn" data-close>关闭</button></div>'
+    + '<video class="dl-play-video" controls autoplay playsinline></video>'
+    + '<div class="dl-play-eps"></div>';
+  mask.querySelector('strong').textContent = title || '下载播放';
+  document.body.appendChild(mask);
+  const video = mask.querySelector('video');
+  const epsBox = mask.querySelector('.dl-play-eps');
+  let objectUrl = '';
+  let current = numbers[0];
+  const close = () => { video.pause(); if (objectUrl) URL.revokeObjectURL(objectUrl); mask.remove(); };
+  mask.querySelector('[data-close]').onclick = close;
+  async function playEp(n) {
+    current = n;
+    epsBox.querySelectorAll('button').forEach(x => x.classList.toggle('on', Number(x.dataset.ep) === n));
+    try {
+      const r = await fetch('/api/download/files/' + encodeURIComponent(id) + '/' + n,
+        { headers: { Authorization: 'Bearer ' + userToken } });
+      if (!r.ok) throw new Error('这一集文件不存在');
+      const blob = await r.blob();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      objectUrl = URL.createObjectURL(blob);
+      video.src = objectUrl;
+      video.play().catch(() => {});
+    } catch (e) { toast(e.message, true); }
+  }
+  epsBox.innerHTML = numbers.map(n =>
+    '<button type="button" data-ep="' + n + '">' + (n === 0 ? '整剧' : n) + '</button>').join('');
+  epsBox.querySelectorAll('button').forEach(x => x.onclick = () => playEp(Number(x.dataset.ep)));
+  video.onended = () => {
+    const i = numbers.indexOf(current);
+    if (i >= 0 && i + 1 < numbers.length) playEp(numbers[i + 1]);
+  };
+  playEp(numbers[0]);
+}
 async function renderDownloadTasks(body) {
   body.innerHTML = '<p class="muted-note">正在加载下载任务…</p>';
   try {
@@ -4256,6 +4311,7 @@ async function renderDownloadTasks(body) {
         + '</div><div class="task-ops">'
         + (canMerge ? '<button type="button" class="dl-btn primary" data-task-merge="' + esc(t.id) + '">合并成单文件</button>' : '')
         + (canRetry ? '<button type="button" class="dl-btn" data-task-retry="' + esc(t.id) + '">重试失败集</button>' : '')
+        + ((t.status === 'done' || t.status === 'ready') ? '<button type="button" class="dl-btn primary" data-task-play="' + esc(t.id) + '" data-task-title="' + esc(t.title || '') + '">在线播放</button>' : '')
         + (t.status === 'done' ? '<button type="button" class="dl-btn" data-task-file="' + esc(t.id) + '">下载合并文件</button>' : '')
         + '<button type="button" class="dl-btn" data-task-del="' + esc(t.id) + '">删除</button>'
         + '</div></div>';
@@ -4274,6 +4330,7 @@ async function renderDownloadTasks(body) {
       try { await api('/api/download/tasks/' + encodeURIComponent(b.dataset.taskDel), { method: 'DELETE' }); renderDownloadTasks(body); }
       catch (e) { toast(e.message, true); }
     });
+    $$('[data-task-play]', body).forEach(b => b.onclick = () => playDownloadTask(b.dataset.taskPlay, b.dataset.taskTitle));
     $$('[data-task-file]', body).forEach(b => b.onclick = async () => {
       try {
         const r = await fetch('/api/download/files/' + encodeURIComponent(b.dataset.taskFile) + '/0', { headers: { Authorization: 'Bearer ' + userToken } });

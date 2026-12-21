@@ -33,8 +33,12 @@ export function list(): DownloadTask[] {
    * 这里从原始任务里读回来，切源后「我的-下载」只显示当前源的。
    */
   return rows.map((row) => {
-    const raw = downloader.getRawTask(row.id, OWNER, true) as { site?: string } | null;
-    return { ...row, site: String((raw && raw.site) || '') };
+    const raw = downloader.getRawTask(row.id, OWNER, true) as
+      { site?: string; episodes?: { index?: number; _ok?: boolean }[] } | null;
+    const episodes = (raw?.episodes || [])
+      .filter((ep) => ep && ep._ok && Number(ep.index) > 0)
+      .map((ep) => Number(ep.index));
+    return { ...row, site: String((raw && raw.site) || ''), episodes };
   });
 }
 

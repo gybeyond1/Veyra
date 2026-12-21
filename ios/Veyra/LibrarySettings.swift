@@ -202,6 +202,7 @@ struct DownloadsList: View {
     @State private var loading = false
     @State private var error: String? = nil
     @State private var pulling: Set<String> = []
+    @State private var devices: [DeviceInfo] = []
 
     private var dark: Bool { appearance.value.dark }
 
@@ -210,38 +211,7 @@ struct DownloadsList: View {
             OfflineDownloadsView()
             if !locals.isEmpty {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("本机离线").font(.system(size: 15, weight: .bold))
-                        .foregroundColor(T.text(dark))
-                        .padding(.horizontal, 17)
-                    ForEach(locals) { entry in
-                        HStack {
-                            NavigationLink(destination: LocalPlayerView(entry: entry)) {
-                                HStack(spacing: 10) {
-                                    Image(systemName: "play.circle.fill")
-                                        .foregroundColor(T.accent)
-                                    Text(entry.title)
-                                        .font(.system(size: 14))
-                                        .foregroundColor(T.text(dark)).lineLimit(2)
-                                    Spacer()
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            Button {
-                                AppState.deleteLocalDownload(entry)
-                                locals = app.localDownloadsInCurrentSite()
-                            } label: {
-                                Image(systemName: "trash").foregroundColor(T.danger)
-                                    .frame(width: 38, height: 38)
-                                    .contentShape(Rectangle())
-                            }
-                        }
-                        .padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(T.surface(dark))
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                        .padding(.horizontal, 17)
-                    }
+                    ForEach(locals) { entry in localCard(entry) }
                 }
             }
             VStack(alignment: .leading, spacing: 10) {
@@ -273,6 +243,7 @@ struct DownloadsList: View {
                     ForEach(tasks) { task in taskCard(task) }
                 }
             }
+            deviceSection
         }
         .task {
             await reload()
@@ -289,17 +260,102 @@ struct DownloadsList: View {
         }
     }
 
+    // 本机合并成品卡：同安卓 download-card 形态，点封面进融合播放器
+    private func localCard(_ entry: LocalDownload) -> some View {
+        let item = Item(id: entry.seriesId ?? entry.id, title: entry.title,
+                        cover: entry.cover ?? "",
+                        site: entry.site ?? "")
+        let url = AppState.localDownloadsDir()
+            .appendingPathComponent(entry.fileName)
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(spacing: 6) {
+                NavigationLink(destination: PlayerView(
+                    item: item,
+                    episodes: [Episode(number: 1, vid: "")],
+                    album: false, startEpisode: 1, resumeSec: 0,
+                    downloadURLs: [1: url])) {
+                    CoverImage(item: item)
+                        .frame(width: 78, height: 104)
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                Text("本地播放")
+                    .font(.system(size: 10)).foregroundColor(T.muted(dark))
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                Text(entry.title.isEmpty ? "未知剧集" : entry.title)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(T.text(dark)).lineLimit(2)
+                HStack(spacing: 6) {
+                    Text("手机 · 本机")
+                        .font(.system(size: 10, weight: .bold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(T.hex(0x2F7FE0).opacity(0.14))
+                        .foregroundColor(T.hex(0x2F7FE0))
+                        .clipShape(Capsule())
+                    Text("已下载 · 已合并")
+                        .font(.system(size: 11))
+                        .padding(.horizontal, 9).padding(.vertical, 3)
+                        .foregroundColor(T.muted(dark))
+                        .overlay(Capsule().stroke(T.line(dark), lineWidth: 1))
+                        .clipShape(Capsule())
+                }
+                .padding(.top, 7).padding(.bottom, 8)
+                GeometryReader { geo in
+                    Capsule().fill(T.accent).frame(width: geo.size.width)
+                }
+                .frame(height: 5)
+                HStack(spacing: 10) {
+                    NavigationLink(destination: PlayerView(
+                        item: item,
+                        episodes: [Episode(number: 1, vid: "")],
+                        album: false, startEpisode: 1, resumeSec: 0,
+                        downloadURLs: [1: url])) {
+                        Text("播放")
+                            .font(.system(size: 12, weight: .semibold))
+                            .padding(.horizontal, 14).frame(minHeight: 36)
+                            .background(T.hex(0x2F7FE0))
+                            .foregroundColor(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                    actionButton("删除") {
+                        AppState.deleteLocalDownload(entry)
+                        locals = app.localDownloadsInCurrentSite()
+                    }
+                }
+                .padding(.top, 8)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 13)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(T.surface(dark))
+            .overlay(RoundedRectangle(cornerRadius: 13)
+                .stroke(T.line(dark), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 13))
+        }
+        .padding(.horizontal, 17)
+    }
+
     // 安卓 download-card：封面 78x104 + 任务卡（标题/来源徽标/状态/进度/动作）
     private func taskCard(_ task: DownloadTaskInfo) -> some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(spacing: 6) {
-                CoverImage(item: Item(id: task.seriesId, title: task.title,
-                                      cover: task.cover,
-                                      site: task.site.isEmpty
-                                          ? (app.source == "hongguo" ? "" : app.source)
-                                          : task.site))
-                    .frame(width: 78, height: 104)
-                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                // 点封面直接播（跨设备/NAS，未合并逐集播）：此前封面
+                // 不是按钮，点了没反应（Gy 2026-12-21）
+                NavigationLink(destination: DownloadTaskPlayerView(task: task)) {
+                    CoverImage(item: Item(id: task.seriesId, title: task.title,
+                                          cover: task.cover,
+                                          site: task.site.isEmpty
+                                              ? (app.source == "hongguo" ? "" : app.source)
+                                              : task.site))
+                        .frame(width: 78, height: 104)
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
                 Text(locals.contains(where: { $0.id == task.id })
                      ? "本地播放" : "播放 NAS 成品")
                     .font(.system(size: 10)).foregroundColor(T.muted(dark))
@@ -469,6 +525,104 @@ struct DownloadsList: View {
         .buttonStyle(.plain)
     }
 
+    // 其他设备下载（同账号在线设备，未合并逐集播）
+    @ViewBuilder
+    private var deviceSection: some View {
+        let rows: [(DeviceInfo, DeviceTaskInfo)] = devices
+            .filter { $0.id != DeviceLinkCenter.shared.deviceId && $0.online }
+            .flatMap { device in device.tasks.map { (device, $0) } }
+        if !rows.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("其他设备下载").font(.system(size: 15, weight: .bold))
+                    .foregroundColor(T.text(dark))
+                    .padding(.horizontal, 17)
+                ForEach(rows, id: \.1.id) { device, task in
+                    deviceCard(device, task)
+                }
+            }
+        }
+    }
+
+    private func deviceCard(_ device: DeviceInfo,
+                            _ task: DeviceTaskInfo) -> some View {
+        let base = device.lanURL.hasSuffix("/")
+            ? String(device.lanURL.dropLast()) : device.lanURL
+        let encoded = task.id.addingPercentEncoding(
+            withAllowedCharacters: .alphanumerics) ?? task.id
+        var urls: [Int: URL] = [:]
+        if task.merged {
+            if let u = URL(string: "\(base)/file/\(encoded)/0?t=\(device.lanToken)") {
+                urls[1] = u
+            }
+        } else {
+            for n in task.episodes {
+                if let u = URL(string: "\(base)/file/\(encoded)/\(n)?t=\(device.lanToken)") {
+                    urls[n] = u
+                }
+            }
+        }
+        let numbers = urls.keys.sorted()
+        let item = Item(id: task.id, title: task.title, cover: task.cover)
+        return HStack(alignment: .top, spacing: 12) {
+            VStack(spacing: 6) {
+                NavigationLink(destination: PlayerView(
+                    item: item,
+                    episodes: numbers.map { Episode(number: $0, vid: "") },
+                    album: false, startEpisode: numbers.first ?? 1,
+                    resumeSec: 0, downloadURLs: urls)) {
+                    CoverImage(item: item)
+                        .frame(width: 78, height: 104)
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(urls.isEmpty)
+                Text("播放\(device.platformLabel)成品")
+                    .font(.system(size: 10)).foregroundColor(T.muted(dark))
+                    .multilineTextAlignment(.center)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                Text(task.title.isEmpty ? "未知剧集" : task.title)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(T.text(dark)).lineLimit(2)
+                HStack(spacing: 6) {
+                    Text("\(device.platformLabel) · \(device.name)")
+                        .font(.system(size: 10, weight: .bold))
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(T.hex(0x2F7FE0).opacity(0.14))
+                        .foregroundColor(T.hex(0x2F7FE0))
+                        .clipShape(Capsule())
+                    Text(task.merged ? "已下载 · 已合并"
+                         : urls.isEmpty ? "还没下完" : "已下载 · 分集")
+                        .font(.system(size: 11))
+                        .padding(.horizontal, 9).padding(.vertical, 3)
+                        .foregroundColor(T.muted(dark))
+                        .overlay(Capsule().stroke(T.line(dark), lineWidth: 1))
+                        .clipShape(Capsule())
+                    Text("\(task.doneCount)/\(task.totalCount) 集")
+                        .font(.system(size: 11)).foregroundColor(T.muted(dark))
+                }
+                .padding(.top, 7).padding(.bottom, 8)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(T.bg(dark))
+                        Capsule().fill(T.accent)
+                            .frame(width: geo.size.width
+                                   * CGFloat(min(100, max(0, task.percent))) / 100)
+                    }
+                }
+                .frame(height: 5)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 13)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(T.surface(dark))
+            .overlay(RoundedRectangle(cornerRadius: 13)
+                .stroke(T.line(dark), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 13))
+        }
+        .padding(.horizontal, 17)
+    }
+
     private func reload() async {
         loading = true
         do {
@@ -478,7 +632,63 @@ struct DownloadsList: View {
             error = e.localizedDescription
         }
         locals = app.localDownloadsInCurrentSite()
+        devices = (try? await app.backendDevices()) ?? devices
         loading = false
+    }
+}
+
+/// NAS/跨设备下载任务播放：先问后端每集文件在不在，未合并逐集播、
+/// 已合并且分集被清则播合并成品；进融合播放器上下滑切集。
+struct DownloadTaskPlayerView: View {
+    @EnvironmentObject var app: AppState
+    let task: DownloadTaskInfo
+    @State private var urls: [Int: URL]? = nil
+    @State private var numbers: [Int] = []
+
+    var body: some View {
+        Group {
+            if let urls {
+                PlayerView(
+                    item: Item(id: task.seriesId, title: task.title,
+                               cover: task.cover,
+                               site: task.site.isEmpty
+                                   ? (app.source == "hongguo" ? "" : app.source)
+                                   : task.site),
+                    episodes: numbers.map { Episode(number: $0, vid: "") },
+                    album: false,
+                    startEpisode: numbers.first ?? 1, resumeSec: 0,
+                    downloadURLs: urls,
+                    downloadHeaders: app.token.isEmpty
+                        ? [:] : ["Authorization": "Bearer \(app.token)"])
+            } else {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    ProgressView().tint(T.hex(0xFFD45B))
+                }
+                .navigationBarHidden(true)
+            }
+        }
+        .task {
+            var present = await app.downloadTaskEpisodeNumbers(task.id)
+            if present.isEmpty && task.status != "done" {
+                present = task.episodeNumbers
+            }
+            var map: [Int: URL] = [:]
+            for n in present {
+                if let u = app.downloadFileURL(taskId: task.id, index: n) {
+                    map[n] = u
+                }
+            }
+            if map.isEmpty, let merged = app.downloadFileURL(
+                taskId: task.id, index: 0) {
+                // 分集已被合并清理：播合并成品（单集形态）
+                numbers = [1]
+                map = [1: merged]
+            } else {
+                numbers = present
+            }
+            urls = map
+        }
     }
 }
 

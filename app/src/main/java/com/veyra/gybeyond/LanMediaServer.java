@@ -192,6 +192,19 @@ final class LanMediaServer {
                 String id = task.optString("id");
                 if (id.isEmpty()) continue;
                 boolean merged = hasMerged(id);
+                JSONArray episodeNumbers = new JSONArray();
+                try {
+                    JSONArray eps = DownloadManager.get(context)
+                            .localFilesAny(id).optJSONArray("episodes");
+                    for (int k = 0; eps != null && k < eps.length(); k++) {
+                        JSONObject ep = eps.optJSONObject(k);
+                        if (ep == null) continue;
+                        int no = ep.optInt("index", 0);
+                        String path = ep.optString("path", "");
+                        if (no > 0 && !path.isEmpty() && new File(path).exists())
+                            episodeNumbers.put(no);
+                    }
+                } catch (Exception ignored) { }
                 tasks.put(new JSONObject()
                         .put("id", id)
                         .put("title", task.optString("title"))
@@ -202,7 +215,12 @@ final class LanMediaServer {
                         .put("totalCount", task.optInt("totalCount"))
                         .put("episodeCount", task.optInt("totalCount"))
                         .put("merged", merged)
-                        .put("url", base.isEmpty() || !merged ? "" : base + "/file/" + id + "/0?t=" + token));
+                        .put("episodes", episodeNumbers)
+                        .put("url", base.isEmpty() ? ""
+                                : merged ? base + "/file/" + id + "/0?t=" + token
+                                : episodeNumbers.length() > 0
+                                    ? base + "/file/" + id + "/" + episodeNumbers.optInt(0) + "?t=" + token
+                                    : ""));
             }
             out.put("device", base).put("tasks", tasks);
         } catch (Exception error) {

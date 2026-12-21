@@ -6788,8 +6788,9 @@ document.addEventListener('click', async event => {
     const id = event.target.closest('[data-dl-play-device]').dataset.dlPlayDevice;
     const task = (state.deviceTasks || []).find(t => String(t.id) === String(id));
     if (!task) return;
-    if (!task.url) { toast(task.merged ? '这台设备没有可用的局域网地址，确认在同一 Wi-Fi' : '对面还没合并成品，等它合并好再播'); return; }
-    api('open-desktop-player', { url: task.url, title: task.title }).catch(error => toast(error.message || '打开失败'));
+    if (!task.url) { toast('这台设备没有可用的局域网地址，确认在同一 Wi-Fi'); return; }
+    // 未合并也逐集播：episodes 带每集局域网地址，播放器上下滑切集
+    api('open-desktop-player', { url: task.url, title: task.title, merged: !!task.merged, episodes: task.episodes || [] }).catch(error => toast(error.message || '打开失败'));
     return;
   }
   if (event.target.closest('[data-dl-play-nas]')) {

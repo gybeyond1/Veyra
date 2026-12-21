@@ -194,6 +194,7 @@ struct DownloadTaskInfo: Identifiable, Hashable {
     var failedEpisodes: [Int]
     var output: String
     var createdAt: Double
+    var episodeNumbers: [Int] // 后端 episodes 真实集号（分集播放用）
     var isActive: Bool {
         ["queued", "downloading", "merging", "running", "pulling"].contains(status)
     }
@@ -230,6 +231,8 @@ struct DownloadTaskInfo: Identifiable, Hashable {
         failedEpisodes = d.arr("failedEpisodes").map { $0.int("index") }
             .filter { $0 > 0 }
         createdAt = d.dbl("createdAt")
+        episodeNumbers = ((d["episodes"] as? [Any]) ?? [])
+            .compactMap { ($0 as? NSNumber)?.intValue }.filter { $0 > 0 }
     }
 }
 
@@ -241,6 +244,8 @@ struct LocalDownload: Identifiable, Hashable, Codable {
     // 按源隔离（旧存档无此字段，解码为 nil 按公开处理）
     var source: String? = nil // hongguo / huangguo
     var site: String? = nil // 私密源 id，公开为空
+    var cover: String? = nil // 下载卡封面（旧存档无此字段）
+    var seriesId: String? = nil
 }
 
 struct ProgressInfo {
