@@ -21,11 +21,6 @@ struct DetailView: View {
     /// presentationMode.dismiss() 在栈根是 no-op，303 实证；
     /// 主栈压入时为 nil，中央返回直接 pop）。
     var onClose: (() -> Void)? = nil
-    /// 下载播放源（本机离线包/NAS/跨设备分集）：集号→文件地址，
-    /// 非空时不走取流、直接播下载文件，其余控件/上下滑/选集与
-    /// 详情点播放完全同一套融合播放器（Gy 2026-12-21）。
-    var downloadURLs: [Int: URL] = [:]
-    var downloadHeaders: [String: String] = [:]
     @State private var detail: AppState.DetailData? = nil
     @State private var cast: [Actor] = []
     @State private var related: [Item] = []
@@ -1189,6 +1184,11 @@ struct PlayerView: View {
     /// 呈现方关闭口（刷剧全屏 cover 里播放是栈根，dismiss
     /// 在栈根 no-op，同详情 303；主栈压入为 nil 走 pop）。
     var onClose: (() -> Void)? = nil
+    /// 下载播放源（本机离线包/NAS/跨设备分集）：集号→文件地址，
+    /// 非空时不走取流、直接播下载文件，其余控件/上下滑/选集与
+    /// 详情点播放完全同一套融合播放器（Gy 2026-12-21）。
+    var downloadURLs: [Int: URL] = [:]
+    var downloadHeaders: [String: String] = [:]
 
     init(item: Item, episodes: [Episode], album: Bool,
          startEpisode: Int, resumeSec: Double,
