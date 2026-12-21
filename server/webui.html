@@ -2291,6 +2291,12 @@ async function fetchWallPage(w, page) {
       : asArray(d.featured).length ? d.featured
       : asArray(d.recommend && d.recommend.items);
     const next = (d.recommend && d.recommend.nextPage) || d.nextPage || null;
+    if (!next && d.newest && d.newest.nextPage) {
+      // /home 没给可续页游标（如禁果短剧/黄果 AI 把 recommend.nextPage 置空），回退到「全部」分类第 1 页，分页口径与后续页一致
+      const d1 = await api('/api/sources/' + site + '/category?slug=&page=1');
+      const items1 = asArray(d1.items);
+      if (items1.length) return { items: items1, nextPage: d1.nextPage || null };
+    }
     return { items, nextPage: next ? 2 : null };
   }
   const slug = w.kind === 'private-home' ? '' : (w.slug || '');
