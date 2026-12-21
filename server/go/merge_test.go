@@ -129,3 +129,45 @@ func TestFfprobeNumericFields(t *testing.T) {
 		t.Fatalf("got bits=%q dur=%q start=%q", s.BitsPerSample, s.Duration, s.StartTime)
 	}
 }
+
+// 苹果标签回归：旧合并成品 hev1/avc3 在 iOS AVPlayer 有声无画，
+// 下发前 applePlayableFile 应换成 hvc1/avc1 缓存副本。
+func TestApplePlayableTagFix(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("no ffmpeg")
+	}
+	dir := t.TempDir()
+	cases := []struct{ name, codec, bad, good string }{
+		{"hev1.mp4", "libx265", "hev1", "hvc1"},
+		{"avc3.mp4", "libx264", "avc3", "avc1"},
+	}
+	for _, tc := range cases {
+		src := filepath.Join(dir, tc.name)
+		cmd := exec.Command("ffmpeg", "-y", "-loglevel", "error",
+			"-f", "lavfi", "-i", "testsrc=size=320x568:rate=25:duration=1",
+			"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=1",
+			"-c:v", tc.codec, "-pix_fmt", "yuv420p", "-tag:v", tc.bad,
+			"-c:a", "aac", "-shortest", "-movflags", "+faststart", src)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Skipf("make %s: %v %s", tc.name, err, out)
+		}
+		if got := appleIncompatibleTag(src); got != tc.good {
+			t.Fatalf("%s detect=%q want %q", tc.name, got, tc.good)
+		}
+		fixed := applePlayableFile(src, dir)
+		if fixed == src {
+			t.Fatalf("%s not fixed", tc.name)
+		}
+		if got := appleIncompatibleTag(fixed); got != "" {
+			t.Fatalf("%s fixed still incompatible -> %q", tc.name, got)
+		}
+		info, err := probeFile(fixed)
+		if err != nil || info.width == 0 {
+			t.Fatalf("%s fixed probe: %+v %v", tc.name, info, err)
+		}
+		// 第二次走缓存，同一路径
+		if again := applePlayableFile(src, dir); again != fixed {
+			t.Fatalf("%s cache path changed %s -> %s", tc.name, fixed, again)
+		}
+	}
+}

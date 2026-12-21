@@ -2688,6 +2688,117 @@ func handleTaskEpisodes(c *Ctx) {
 	jsonOK(c, map[string]any{"taskId": taskID, "title": title, "episodes": eps})
 }
 
+// appleTagFix 存量合并成品的视频标签是 hev1/avc3（旧合并参数），
+// 苹果 AVPlayer 不认这种 in-band 参数标签：有声音、进度走、画面黑
+// （Gy 2026-12-21 iOS 真机，安卓宽容所以一直能播）。新合并已改
+// hvc1/avc1；存量文件下发前检测 moov 里的标签，命中就 -c copy
+// 换标签 remux 一份缓存（不重编码、几秒），之后直接发缓存，
+// 不用删任务重合。检测/remux 失败就发原文件，不比现在更差。
+var appleFixLocks sync.Map // cachePath -> *sync.Mutex
+
+func appleIncompatibleTag(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	var off int64
+	head := make([]byte, 16)
+	for {
+		if _, err := f.ReadAt(head[:8], off); err != nil {
+			return ""
+		}
+		size := int64(uint32(head[0])<<24 | uint32(head[1])<<16 |
+			uint32(head[2])<<8 | uint32(head[3]))
+		typ := string(head[4:8])
+		hdr := int64(8)
+		if size == 1 { // largesize
+			if _, err := f.ReadAt(head[8:16], off+8); err != nil {
+				return ""
+			}
+			size = 0
+			for _, b := range head[8:16] {
+				size = size<<8 | int64(b)
+			}
+			hdr = 16
+		} else if size == 0 { // 到文件尾
+			if st, err := f.Stat(); err == nil {
+				size = st.Size() - off
+			}
+		}
+		if size < hdr {
+			return ""
+		}
+		if typ == "moov" {
+			n := size - hdr
+			if n > 64<<20 {
+				n = 64 << 20
+			}
+			buf := make([]byte, n)
+			if _, err := f.ReadAt(buf, off+hdr); err != nil {
+				return ""
+			}
+			if bytes.Contains(buf, []byte("hev1")) {
+				return "hvc1"
+			}
+			if bytes.Contains(buf, []byte("avc3")) {
+				return "avc1"
+			}
+			return ""
+		}
+		off += size
+	}
+}
+
+// applePlayableFile 返回可直接 ServeFile 的路径：标签兼容发原文件，
+// hev1/avc3 发换标签后的缓存副本（cacheDir 内，源文件更新则重做）。
+func applePlayableFile(src, cacheDir string) string {
+	if !strings.HasSuffix(strings.ToLower(src), ".mp4") {
+		return src
+	}
+	tag := appleIncompatibleTag(src)
+	if tag == "" {
+		return src
+	}
+	st, err := os.Stat(src)
+	if err != nil {
+		return src
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d",
+		src, st.Size(), st.ModTime().UnixNano())))
+	base := strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
+	cache := filepath.Join(cacheDir,
+		base+".apple-"+hex.EncodeToString(sum[:4])+".mp4")
+	muAny, _ := appleFixLocks.LoadOrStore(cache, &sync.Mutex{})
+	mu := muAny.(*sync.Mutex)
+	mu.Lock()
+	defer mu.Unlock()
+	if cst, err := os.Stat(cache); err == nil && cst.Size() > 0 &&
+		!cst.ModTime().Before(st.ModTime()) {
+		return cache
+	}
+	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+		return src
+	}
+	tmp := cache + ".tmp.mp4"
+	_ = os.Remove(tmp)
+	_, stderr, err := runCaptureTimeout(10*time.Minute, "ffmpeg",
+		"-v", "error", "-nostdin", "-i", src,
+		"-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+		"-tag:v", tag, "-movflags", "+faststart", "-y", tmp)
+	if err != nil {
+		log.Printf("[download] 苹果标签修复失败 %s: %v %s", src, err, stderr)
+		_ = os.Remove(tmp)
+		return src
+	}
+	if err := os.Rename(tmp, cache); err != nil {
+		_ = os.Remove(tmp)
+		return src
+	}
+	log.Printf("[download] 苹果标签修复 %s -> %s (%s)", src, cache, tag)
+	return cache
+}
+
 func handleDownloadFile(c *Ctx) {
 	actor := requireDownloadActor(c)
 	if actor == nil {
@@ -2709,14 +2820,17 @@ func handleDownloadFile(c *Ctx) {
 	if idx == 0 {
 		if tCopy.Output != "" {
 			if _, err := os.Stat(tCopy.Output); err == nil {
-				http.ServeFile(c.W, c.R, tCopy.Output)
+				http.ServeFile(c.W, c.R,
+					applePlayableFile(tCopy.Output, taskDir(&tCopy)))
 				return
 			}
 		}
 		dir := taskDir(&tCopy)
 		for _, name := range readDirNames(dir) {
-			if strings.HasSuffix(name, ".mp4") && !epFileRE.MatchString(name) {
-				http.ServeFile(c.W, c.R, filepath.Join(dir, name))
+			if strings.HasSuffix(name, ".mp4") && !epFileRE.MatchString(name) &&
+				!strings.Contains(name, ".apple-") {
+				http.ServeFile(c.W, c.R,
+					applePlayableFile(filepath.Join(dir, name), dir))
 				return
 			}
 		}
@@ -2751,7 +2865,7 @@ func handleDownloadFile(c *Ctx) {
 		jsonErr(c, http.StatusNotFound, fmt.Sprintf("第 %d 集文件不存在", epNo))
 		return
 	}
-	http.ServeFile(c.W, c.R, p)
+	http.ServeFile(c.W, c.R, applePlayableFile(p, taskDir(&tCopy)))
 }
 
 func containsInt(arr []int, v int) bool {

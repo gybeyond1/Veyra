@@ -886,10 +886,17 @@ final class PlayerController: ObservableObject {
         installObservers()
         observeItem(playerItem, generation: generation, resumeSec: resumeSec)
         Task { @MainActor in
-            if let track = try? await asset.loadTracks(withMediaType: .video).first,
-               let size = try? await track.load(.naturalSize),
-               generation == playGeneration {
-                videoSize = size
+            // 有声无画定位（Gy 2026-12-21 NAS 合并成品）：视频轨为空
+            // 多半是容器标签 AVPlayer 不认（hev1/avc3），记诊断别静默黑屏。
+            if let tracks = try? await asset.loadTracks(withMediaType: .video) {
+                if tracks.isEmpty, generation == playGeneration {
+                    Diag.log("player", "无视频轨（疑容器标签不兼容）url尾="
+                             + String(url.absoluteString.suffix(40)))
+                } else if let track = tracks.first,
+                          let size = try? await track.load(.naturalSize),
+                          generation == playGeneration {
+                    videoSize = size
+                }
             }
         }
     }

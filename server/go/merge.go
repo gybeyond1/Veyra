@@ -8,7 +8,7 @@ package main
 //     多数派不是 AAC-LC 时全部转 aac_low；
 //   - 音画起点差/音轨尾巴过长要校准/裁齐，否则集边界累积错位；
 //   - 有音频处理时整轨重编码一次，消除逐集 priming 在集边界留下的接缝；
-//   - concat 用 -copyts + 统一 timescale + avc3/hev1 in-band 参数；
+//   - concat 用 -copyts + 统一 timescale + avc1/hvc1 标签（avc3/hev1 苹果 AVPlayer 不认、只有声音没画面，Gy 2026-12-21 真机）；
 //   - 产物音频全解码校验，不过就整轨重编码重合，仍不过报错不出坏片。
 
 import (
@@ -766,22 +766,22 @@ func hevcEncoderArgs(enc string) []string {
 	return []string{"-c:v", "libx265", "-preset", transcodePreset(), "-crf", crf, "-pix_fmt", "yuv420p", "-x265-params", "log-level=error", "-tag:v", "hvc1"}
 }
 
-// mergeHevcEncoderArgs 对照原版分集合并参数：tag hev1，pix 跟多数派，crf21。
+// mergeHevcEncoderArgs 分集合并参数：tag hvc1（hev1 苹果不认），pix 跟多数派，crf21。
 func mergeHevcEncoderArgs(enc, pix string) []string {
 	if pix == "" {
 		pix = "yuv420p"
 	}
 	switch enc {
 	case "hevc_vaapi":
-		return []string{"-c:v", "hevc_vaapi", "-qp", "24", "-profile:v", "main", "-tag:v", "hev1"}
+		return []string{"-c:v", "hevc_vaapi", "-qp", "24", "-profile:v", "main", "-tag:v", "hvc1"}
 	case "hevc_qsv":
-		return []string{"-c:v", "hevc_qsv", "-preset", "medium", "-global_quality", "21", "-look_ahead", "0", "-g", "60", "-bf", "3", "-pix_fmt", "nv12", "-tag:v", "hev1"}
+		return []string{"-c:v", "hevc_qsv", "-preset", "medium", "-global_quality", "21", "-look_ahead", "0", "-g", "60", "-bf", "3", "-pix_fmt", "nv12", "-tag:v", "hvc1"}
 	case "hevc_nvenc":
-		return []string{"-c:v", "hevc_nvenc", "-preset", "p4", "-cq", "21", "-pix_fmt", "yuv420p", "-tag:v", "hev1"}
+		return []string{"-c:v", "hevc_nvenc", "-preset", "p4", "-cq", "21", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"}
 	case "libkvazaar":
-		return []string{"-c:v", "libkvazaar", "-preset", "ultrafast", "-qp", "21", "-pix_fmt", "yuv420p", "-tag:v", "hev1"}
+		return []string{"-c:v", "libkvazaar", "-preset", "ultrafast", "-qp", "21", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"}
 	}
-	return []string{"-c:v", "libx265", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", pix, "-tag:v", "hev1"}
+	return []string{"-c:v", "libx265", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", pix, "-tag:v", "hvc1"}
 }
 
 // transcodeToHevc 对照原版合并产物转 H.265：已是 HEVC 跳过，转完没变小保留原文件。
@@ -1122,9 +1122,9 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 	}
 	concatArgs = append(concatArgs, "-video_track_timescale", strconv.Itoa(plan.timescale), "-movflags", "+faststart")
 	if plan.vCodec == "h264" {
-		concatArgs = append(concatArgs, "-tag:v", "avc3")
+		concatArgs = append(concatArgs, "-tag:v", "avc1")
 	} else if plan.vCodec == "hevc" {
-		concatArgs = append(concatArgs, "-tag:v", "hev1")
+		concatArgs = append(concatArgs, "-tag:v", "hvc1")
 	}
 	concatArgs = append(concatArgs, "-y", out)
 	if err := runFFmpeg(concatArgs...); err != nil {
@@ -1151,9 +1151,9 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 		}
 		retryArgs = append(retryArgs, "-video_track_timescale", strconv.Itoa(plan.timescale), "-movflags", "+faststart")
 		if plan.vCodec == "h264" {
-			retryArgs = append(retryArgs, "-tag:v", "avc3")
+			retryArgs = append(retryArgs, "-tag:v", "avc1")
 		} else if plan.vCodec == "hevc" {
-			retryArgs = append(retryArgs, "-tag:v", "hev1")
+			retryArgs = append(retryArgs, "-tag:v", "hvc1")
 		}
 		retryArgs = append(retryArgs, "-y", out)
 		if err := runFFmpeg(retryArgs...); err != nil {
