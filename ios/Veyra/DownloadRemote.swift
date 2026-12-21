@@ -624,10 +624,6 @@ final class DownloadRemoteCenter: NSObject, ObservableObject {
     static let shared = DownloadRemoteCenter()
     static let hlsSessionIdentifier = "com.veyra.gybeyond.ios.hls-download"
     static let fileSessionIdentifier = "com.veyra.gybeyond.ios.file-download"
-    /// 合并说明（UI 直接引用，别在界面上假装有整剧合并文件）
-    static let mergeNote = "本机下载照安卓存单集 MP4 文件（文件 App 的 Veyra/Downloads 里），"
-        + "下完默认存进相册，播放时自动连播下一集；整剧合并成单个文件请选「后端服务器」下载合并后拉回。"
-
     @Published private(set) var downloads: [OfflineEpisodeDownload] = []
     @Published var lastMessage: String? = nil
 
@@ -2571,24 +2567,12 @@ struct OfflineDownloadsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if center.packs.isEmpty {
-                    Text("还没有本机下载。在详情页点「下载」选「本机直下」即可逐集下单集 MP4、断网播放，下完默认存相册。")
-                        .font(.subheadline).foregroundColor(T.text(dark).opacity(0.55))
-                        .padding(.horizontal, 14).padding(.top, 30)
-                }
                 ForEach(center.packs) { pack in
                     packCard(pack)
                 }
-                if !transfers.jobs.isEmpty {
-                    Text("远程传输").font(.headline).foregroundColor(T.text(dark))
-                        .padding(.horizontal, 14)
-                    ForEach(transfers.jobs) { job in
-                        transferCard(job)
-                    }
+                ForEach(transfers.jobs) { job in
+                    transferCard(job)
                 }
-                Text(DownloadRemoteCenter.mergeNote)
-                    .font(.caption).foregroundColor(T.text(dark).opacity(0.5))
-                    .padding(.horizontal, 14)
             }
             .padding(.vertical, 14)
         }

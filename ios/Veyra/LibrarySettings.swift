@@ -215,18 +215,6 @@ struct DownloadsList: View {
                 }
             }
             VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text("服务器下载任务").font(.system(size: 15, weight: .bold))
-                        .foregroundColor(T.text(dark))
-                    Spacer()
-                    Button { Task { await reload() } } label: {
-                        Text("刷新").font(.system(size: 13))
-                            .padding(.horizontal, 10).frame(height: 36)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain).foregroundColor(T.accent2)
-                }
-                .padding(.horizontal, 17)
                 if loading && tasks.isEmpty {
                     Text("正在加载…").font(.system(size: 12))
                         .foregroundColor(T.muted(dark))
@@ -235,7 +223,8 @@ struct DownloadsList: View {
                     Text(error).font(.system(size: 13))
                         .foregroundColor(T.muted(dark))
                         .padding(.horizontal, 17)
-                } else if tasks.isEmpty {
+                } else if tasks.isEmpty && locals.isEmpty
+                            && DownloadRemoteCenter.shared.packs.isEmpty {
                     Text("还没有下载任务，在详情页点「下载」创建")
                         .font(.system(size: 13)).foregroundColor(T.muted(dark))
                         .padding(.horizontal, 17)
@@ -533,9 +522,6 @@ struct DownloadsList: View {
             .flatMap { device in device.tasks.map { (device, $0) } }
         if !rows.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
-                Text("其他设备下载").font(.system(size: 15, weight: .bold))
-                    .foregroundColor(T.text(dark))
-                    .padding(.horizontal, 17)
                 ForEach(rows, id: \.1.id) { device, task in
                     deviceCard(device, task)
                 }
