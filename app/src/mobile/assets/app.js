@@ -3715,11 +3715,9 @@ function renderDetailCast(sec, actors, contentType) {
     loadCastAvatar(btn.querySelector('img'));
     btn.onclick = () => showActorDetail(castList[+btn.dataset.i]);
   });
-  /* 两端羽化：滑动时左右渐隐成「缓慢消失」，不再被容器硬切出一条直线。
-     判定看的是「当前第一个演员是否紧贴左边线」这个实时位置，不是「有没有滑过」：
-     scrollLeft≈0（刚进详情、或滑出去又划回头）时左侧不羽化；只有第一个演员被滑走、
-     左边露出被切的一半时才羽化。滑到最右端右侧同理不羽化。羽化宽度随当前偏移连续
-     增长，避免跨阈值突然跳变。onscroll 覆盖式绑定，重渲染不叠加监听。 */
+  /* 两端羽化：左右屏幕边框渐隐成「缓慢消失」，不再被容器硬切出一条直线。
+     无例外：头像初始没紧贴左边框，未滑动时左缘同样渐隐，滑到最右右缘
+     同样渐隐（315 Gy 纠正）。onscroll 覆盖式绑定，重渲染不叠加监听。 */
   updateCastStripFade(strip);
   strip.onscroll = () => updateCastStripFade(strip);
   requestAnimationFrame(() => updateCastStripFade(strip));
@@ -3730,11 +3728,9 @@ function updateCastStripFade(strip) {
   const FADE = 28;
   const max = strip.scrollWidth - strip.clientWidth;
   if (max <= 1) { strip.style.webkitMaskImage = ''; strip.style.maskImage = ''; return; }
-  const sl = strip.scrollLeft;
-  /* 关键：判定的是第一个演员当前的贴边状态，不是历史滑动。
-     划回头 scrollLeft 归零 → l 重新为 0 → 左侧恢复不羽化。1px 容差吸收惯性回弹。 */
-  const l = sl <= 1 ? 0 : Math.min(sl - 1, FADE);
-  const r = (max - sl) <= 1 ? 0 : Math.min(max - sl - 1, FADE);
+  /* 无例外：两侧边框恒羽化，不看 scrollLeft 贴边状态。 */
+  const l = FADE;
+  const r = FADE;
   const g = `linear-gradient(to right, transparent 0, #000 ${l}px, #000 calc(100% - ${r}px), transparent 100%)`;
   strip.style.webkitMaskImage = g;
   strip.style.maskImage = g;

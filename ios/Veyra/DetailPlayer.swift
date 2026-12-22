@@ -13,24 +13,22 @@ enum DetailDark {
     static let chipBorder = Color.white.opacity(0.18)
 }
 
-/// 演员横滑行左右渐隐（315）：滑动时左右两边渐隐；还没滑动时
-/// 左边第一个演员贴边、左边不渐隐，滑开后左边才渐隐；滑到
-/// 最右右边不渐隐同理。渐隐强度随离边距离渐变（贴边 0、离边
-/// fadeWidth 后满），不是到线开关。背景模糊图在行下透出。
+/// 演员横滑行左右渐隐（315）：两侧屏幕边框恒渐隐，无例外
+/// （头像初始没紧贴左边框，未滑动左缘同样渐隐，滑到最右
+/// 右缘同样渐隐）。内容不溢出（滑不动）时不渐隐，免吃掉
+/// 演员。背景模糊图在行下透出。
 private struct CastSectionView: View {
     let actors: [Actor]
     var onSelect: (Actor) -> Void
-    @State private var contentMinX: CGFloat = 0
-    @State private var contentWidth: CGFloat = 0
     @State private var viewportWidth: CGFloat = 0
     private let fadeWidth: CGFloat = 40
 
-    private var leftFade: CGFloat {
-        min(max(-contentMinX, 0) / fadeWidth, 1)
-    }
-    private var rightFade: CGFloat {
-        let remaining = contentWidth - viewportWidth + contentMinX
-        return min(max(remaining, 0) / fadeWidth, 1)
+    // 内容总宽：左右垫 20 + 卡 66×n + 间距 13×(n-1)
+    private var overflowing: Bool {
+        guard viewportWidth > 0, !actors.isEmpty else { return false }
+        let content = 40 + CGFloat(actors.count) * 66
+            + CGFloat(actors.count - 1) * 13
+        return content > viewportWidth + 1
     }
 
     var body: some View {
@@ -63,53 +61,27 @@ private struct CastSectionView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 2)
-                .background(GeometryReader { geo in
-                    Color.clear.preference(
-                        key: CastContentKey.self,
-                        value: CastContentFrame(
-                            minX: geo.frame(in: .named("castRow")).minX,
-                            width: geo.size.width))
-                })
             }
-            .coordinateSpace(name: "castRow")
             .background(GeometryReader { geo in
                 Color.clear.preference(key: CastViewportKey.self,
                                        value: geo.size.width)
             })
-            .onPreferenceChange(CastContentKey.self) {
-                contentMinX = $0.minX
-                contentWidth = $0.width
-            }
             .onPreferenceChange(CastViewportKey.self) {
                 viewportWidth = $0
             }
             .mask(GeometryReader { geo in
                 let f = fadeWidth / max(geo.size.width, 1)
+                let edge: Color = overflowing ? .clear : .black
                 LinearGradient(stops: [
-                    .init(color: .black.opacity(1 - leftFade),
-                          location: 0),
+                    .init(color: edge, location: 0),
                     .init(color: .black, location: f),
                     .init(color: .black, location: 1 - f),
-                    .init(color: .black.opacity(1 - rightFade),
-                          location: 1),
+                    .init(color: edge, location: 1),
                 ], startPoint: .leading, endPoint: .trailing)
             })
             .frame(minHeight: 100, alignment: .top)
         }
         .frame(minHeight: 132, alignment: .top)
-    }
-}
-
-private struct CastContentFrame: Equatable {
-    var minX: CGFloat = 0
-    var width: CGFloat = 0
-}
-
-private struct CastContentKey: PreferenceKey {
-    static var defaultValue = CastContentFrame()
-    static func reduce(value: inout CastContentFrame,
-                       nextValue: () -> CastContentFrame) {
-        value = nextValue()
     }
 }
 
