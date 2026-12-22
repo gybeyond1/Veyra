@@ -233,13 +233,11 @@ final class DanmakuController: ObservableObject {
     private weak var player: AVPlayer? = nil
     private var timeObserver: Any? = nil
     private var wallTimer: Timer? = nil
-    private var tickCount = 0
 
     /// 绑定播放器：0.5 秒节拍驱动「补拉下一段 + 播放态」。
     /// Overlay 的 onAppear/onDisappear 里成对调用 attach/detach。
     func attach(player: AVPlayer) {
         detach()
-        tickCount = 0
         self.player = player
         // 308 墙钟兜底：周期观察者按播放时钟触发，取流/seek/缓冲
         // 期间 pos 不推进就没有 tick，覆盖空洞自愈永不触发。
@@ -260,18 +258,6 @@ final class DanmakuController: ObservableObject {
             if playing != self.isPlaying { self.isPlaying = playing }
             let pos = player.currentTime().seconds
             let dur = player.currentItem?.duration.seconds ?? 0
-            // 304 渲染心跳诊断（约 10 秒一条）：pos 与到期弹幕数，
-            // 数据到齐却到期=0 说明时间轴对不上，到期>0 画面仍无
-            // 说明绘制层问题。
-            self.tickCount += 1
-            if self.tickCount % 8 == 1 {
-                let nowMS = (pos.isFinite ? pos : 0) * 1000
-                let due = self.laidOut.filter {
-                    nowMS >= $0.timeMS && nowMS <= $0.timeMS + $0.durationMS
-                }.count
-                Diag.log("danmaku", "心跳 pos=\(Int(nowMS)) "
-                    + "playing=\(playing) laidOut=\(self.laidOut.count) 到期=\(due)")
-            }
             self.maybeFetch(positionSec: pos.isFinite ? pos : 0,
                             durationSec: dur.isFinite ? dur : 0)
         }
@@ -299,7 +285,6 @@ final class DanmakuController: ObservableObject {
         let key = item.id + "|" + episode.vid + "|" + String(episode.number)
         if !force, key == lastResetKey, let lastResetAt,
            Date().timeIntervalSince(lastResetAt) < 2, busy || loadedAny {
-            Diag.log("danmaku", "重复重置去重 集=\(episode.number)")
             return
         }
         lastResetKey = key
@@ -320,13 +305,9 @@ final class DanmakuController: ObservableObject {
         lastFailAt = nil
         loadedAny = false
         exhaustedSegment = -1
-        Diag.log("danmaku", "重置 enabled=\(settings.enabled) "
-            + "source=\(app.source) vid尾=\(Diag.tail(episode.vid)) "
-            + "集=\(episode.number)")
         guard settings.enabled else { return }
         guard app.source == "hongguo", !episode.vid.isEmpty else {
             exhausted = true
-            Diag.log("danmaku", "不拉取：非红果源或 vid 为空")
             return
         }
         // 302 冷启动/续播时序：重进软件续播到中段时旧版恒从
@@ -371,8 +352,6 @@ final class DanmakuController: ObservableObject {
             lastFailAt = nil
             cursorMS = (positionMS / 30_000).rounded(.down) * 30_000
             coverageStartMS = min(coverageStartMS, cursorMS)
-            Diag.log("danmaku", "覆盖空洞回拉 pos=\(Int(positionMS)) "
-                + "覆盖起点=\(Int(coverageStartMS))")
         }
         if exhausted {
             // 303：从未加载到过弹幕却已判死（首拉撞取流身份轮换
@@ -384,7 +363,6 @@ final class DanmakuController: ObservableObject {
             failCount = 0
             lastFailAt = nil
             cursorMS = segment * 30_000
-            Diag.log("danmaku", "判死复活 段=\(Int(segment)) 重拉")
         }
         guard let app, let episode, app.source == "hongguo", !episode.vid.isEmpty else {
             exhausted = true
@@ -409,8 +387,6 @@ final class DanmakuController: ObservableObject {
             cursorMS = positionMS - lastItemMS > 30_000
                 ? (positionMS / 30_000).rounded(.down) * 30_000
                 : lastItemMS + 1
-            Diag.log("danmaku", "末条空洞补拉 pos=\(Int(positionMS)) "
-                + "末条=\(Int(lastItemMS)) 起拉=\(Int(cursorMS))")
         }
         if cursorMS > 0 && positionMS + 12_000 < cursorMS { return }
         // 续播/拖进度跳过已拉段：游标落后位置超 60 秒直接对齐
@@ -449,8 +425,6 @@ final class DanmakuController: ObservableObject {
                     exhaustedSegment =
                         (cursorMS / 30_000).rounded(.down)
                 }
-                Diag.log("danmaku", "本地弹幕拉取失败 第\(failCount)次"
-                    + " 上限=\(cap) 已加载过=\(loadedAny)")
                 return
             }
             failCount = 0
@@ -480,9 +454,6 @@ final class DanmakuController: ObservableObject {
             cursorMS = next
             coverageStartMS = min(coverageStartMS, startMS)
             if !batch.isEmpty { loadedAny = true }
-            Diag.log("danmaku", "拉取完成 start=\(Int(startMS)) "
-                + "批=\(batch.count) 游标=\(Int(cursorMS)) "
-                + "判死=\(exhausted)")
             if !batch.isEmpty {
                 items.append(contentsOf: batch)
                 items.sort { $0.timeMS < $1.timeMS }
@@ -545,11 +516,6 @@ final class DanmakuController: ObservableObject {
         maxDurationMS = max(DanmakuOverlayView.travelMS,
                             out.map { $0.durationMS }.max() ?? 0)
         laidOut = out
-        // 304 渲染诊断：数据到齐后排布剩多少、时间覆盖到哪，
-        // 与周期日志的 pos/到期数对照即可判定卡在排布还是绘制。
-        Diag.log("danmaku", "排布 raw=\(items.count) laidOut=\(out.count) "
-            + "车道=\(laneCount) 时间=\(Int(out.first?.timeMS ?? -1))"
-            + "-\(Int(out.last?.timeMS ?? -1))")
     }
 }
 
@@ -1679,13 +1645,10 @@ struct BingeView: View {
             }
             return []
         }
-        let t0 = Date()
         let tags = await capped(8) { await self.app.tags() } ?? []
         let shorts = tags.filter { $0.group == "short" }.shuffled().prefix(3)
         let comics = tags.filter { $0.group == "comic" }.shuffled().prefix(3)
         let picked = Array(shorts) + Array(comics)
-        Diag.log("feed", "随机池 tags=\(tags.count) 抽中="
-            + picked.map(\.slug).joined(separator: ","))
         if picked.isEmpty {
             return await fallbackPool()
         }
@@ -1707,8 +1670,6 @@ struct BingeView: View {
             }
         }
         let pool = dedupe(firstItems).shuffled()
-        Diag.log("feed", "随机池首轮 条数=\(pool.count) 耗时="
-            + "\(Int(Date().timeIntervalSince(t0) * 1000))ms")
         if pool.isEmpty {
             return await fallbackPool()
         }
@@ -1742,7 +1703,6 @@ struct BingeView: View {
                 .shuffled()
             if !fresh.isEmpty {
                 pool.append(contentsOf: fresh)
-                Diag.log("feed", "随机池后台补页 +\(fresh.count) 池=\(pool.count)")
             }
         }
     }
@@ -1751,7 +1711,6 @@ struct BingeView: View {
     /// 本地直连先行 8 秒封顶，本地拿不到才问后端（同样封顶），
     /// 不再无上限等后端 30 秒。
     private func fallbackPool() async -> [Item] {
-        Diag.log("feed", "随机池兜底 all 第一页")
         if let got = await capped(8, {
             await HongguoLocal.catalog(kind: "all", slug: "", page: 1)
         }) ?? nil {
@@ -1763,7 +1722,6 @@ struct BingeView: View {
         }) ?? nil {
             return dedupe(items).shuffled()
         }
-        Diag.log("feed", "随机池兜底 all 第一页也失败")
         return []
     }
 

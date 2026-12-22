@@ -254,15 +254,6 @@ struct NativeGlassBackground: UIViewRepresentable {
         return false
         #endif
     }
-    static var diagSummary: String {
-        #if compiler(>=6.2)
-        let sdk = "Xcode26+"
-        #else
-        let sdk = "旧SDK(兼容模式,走材质兜底)"
-        #endif
-        return "玻璃桥 SDK=\(sdk) UIGlassEffect类=\(NSClassFromString("UIGlassEffect") != nil) 原生分支=\(isAvailable)"
-    }
-
     final class Coordinator {
         var signature: String = ""
     }
@@ -305,7 +296,6 @@ struct NativeGlassBackground: UIViewRepresentable {
             // 装成功清 pending：旧版每次 layout 都重装新 effect，
             // 玻璃长期重走 materialize 显得更雾（诊断多条已装）。
             if let gv = view as? GlassView { gv.pending = nil }
-            Diag.log("glass", "原生玻璃已装 effect=\(view.effect != nil) style=\(clearStyle ? "clear" : "regular") tint=\(String(format: "%.2f", tintAlpha)) bounds=\(Int(view.bounds.width))x\(Int(view.bounds.height)) 降低透明度=\(UIAccessibility.isReduceTransparencyEnabled)")
         }
         if let gv = view as? GlassView { gv.pending = install }
         install()
@@ -554,7 +544,6 @@ final class PagerEngine: NSObject, ObservableObject {
             }
         }
         pos = 0; index = 0; state = .idle; bubbleOverride = nil
-        Diag.log("nav", "PagerEngine 叶子序列重建 共\(leaves.count)叶 回首页")
     }
 
     // MARK: 点击导航（与拖放同源动画）
@@ -639,9 +628,6 @@ final class PagerEngine: NSObject, ObservableObject {
             remembered[leaves[leaf].dock] = leaf
             bubbleOverride = nil
             state = .idle
-            Diag.log("nav", "PagerEngine 落定 叶子=\(leaf) "
-                + "dock=\(leaves[leaf].dock) "
-                + "sub=\(leaves[leaf].sub.map(String.init) ?? "-")")
         case .snapBubble(let bar, let leaf):
             bubbleOverride = (bar, final)
             if leaf == index && pos == Double(leaf) {

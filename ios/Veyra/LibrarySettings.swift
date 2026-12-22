@@ -679,14 +679,15 @@ struct DownloadTaskPlayerView: View {
 }
 
 // MARK: 设置（安卓 settingsListHtml 六行入口 + 二级弹窗：账号管理/取址方式/
-// 内容与网络/远程服务器/外观/关于 Veyra；iOS 另保留后端地址与我的设备入口）
+// 内容与网络/远程服务器/外观/关于 Veyra；后端地址登录时填、设备管理在
+// 管理员后台，设置页不再设后端地址/我的设备/诊断入口）
 struct SettingsView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
     @Environment(\.presentationMode) var presentationMode
     // 单 item 呈现（同视图多 .sheet 只认一个，设置行点了没反应的根因）
     enum SettingsSheet: Identifiable {
-        case account, route, proxy, remote, appearance, about, devices, backend, diag
+        case account, route, proxy, remote, appearance, about
         var id: Int { hashValue }
     }
     @State private var activeSheet: SettingsSheet? = nil
@@ -716,13 +717,6 @@ struct SettingsView: View {
                     }
                     settingsRow("关于 Veyra", "项目地址 · GPL-3.0 开源") {
                         activeSheet = .about
-                    }
-                    settingsRow("后端地址", app.backend) { activeSheet = .backend }
-                    settingsRow("我的设备", "同账号设备与下载目标") {
-                        activeSheet = .devices
-                    }
-                    settingsRow("诊断", "链路日志 · 可复制发给开发者") {
-                        activeSheet = .diag
                     }
                 }
                 .padding(.horizontal, 17).padding(.bottom, 24)
@@ -754,15 +748,6 @@ struct SettingsView: View {
                 case .about:
                     AboutView()
                         .edgeSwipeBack(source: "设置二级-关于") { activeSheet = nil }
-                case .devices:
-                    DeviceListView()
-                        .edgeSwipeBack(source: "设置二级-设备") { activeSheet = nil }
-                case .backend:
-                    BackendSettingsView()
-                        .edgeSwipeBack(source: "设置二级-后端") { activeSheet = nil }
-                case .diag:
-                    DiagnosticsView()
-                        .edgeSwipeBack(source: "设置二级-诊断") { activeSheet = nil }
                 }
             }
         }
@@ -1322,53 +1307,6 @@ struct AboutView: View {
     }
 }
 
-// MARK: 后端地址（iOS 自建后端入口，安卓登录页填服务器地址）
-struct BackendSettingsView: View {
-    @EnvironmentObject var app: AppState
-    @EnvironmentObject var appearance: AppearanceStore
-    @Environment(\.presentationMode) var presentationMode
-    @State private var backendText = Store.backend
-    @State private var busy = false
-    private var dark: Bool { appearance.value.dark }
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                PopHeader(title: "后端地址")
-                PopNote(text: "自建后端（NAS）地址，保存后重新连接并校验登录态。")
-                    .padding(.vertical, 14)
-                AndroidField(dark: dark, placeholder: "后端地址",
-                             text: $backendText, keyboard: .URL)
-                Button {
-                    guard !busy else { return }
-                    busy = true
-                    Task {
-                        do {
-                            try await app.setBackend(backendText)
-                            app.showToast("后端已切换")
-                            presentationMode.wrappedValue.dismiss()
-                        } catch { app.showToast(error.localizedDescription) }
-                        busy = false
-                    }
-                } label: {
-                    Text("保存并重连")
-                        .font(.system(size: 12, weight: .bold))
-                        .padding(.horizontal, 13).frame(minHeight: 43)
-                        .background(T.accent).foregroundColor(T.accentInk)
-                        .clipShape(RoundedRectangle(cornerRadius: 11))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(busy)
-                .padding(.top, 12)
-            }
-            .padding(16)
-        }
-            .keyboardDismissOnScroll()
-        .background(T.bg(dark).ignoresSafeArea())
-    }
-}
-
 // MARK: 取址方式（安卓 diag-pop：本地优先开关 + 开关下方画质一排五档）
 struct RouteSettingsView: View {
     @EnvironmentObject var app: AppState
@@ -1608,46 +1546,5 @@ struct AvatarPicker: UIViewControllerRepresentable {
             onPick((info[.editedImage] ?? info[.originalImage]) as? UIImage)
         }
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { onPick(nil) }
-    }
-}
-
-
-// MARK: 诊断（285：真机证据页，设置→诊断，复制全文发回）
-struct DiagnosticsView: View {
-    @EnvironmentObject var appearance: AppearanceStore
-    @State private var text = ""
-    @State private var copied = false
-    private var dark: Bool { appearance.value.dark }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PopHeader(title: "诊断")
-            Text("先复现问题（选集/侧滑/玻璃），再回来复制全文发给开发者。")
-                .font(.system(size: 13)).foregroundColor(T.muted(dark))
-            ScrollView {
-                Text(text)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(T.text(dark))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-            }
-            HStack(spacing: 12) {
-                Button(copied ? "已复制" : "复制诊断") {
-                    UIPasteboard.general.string = text
-                    copied = true
-                }
-                Button("清空") { Diag.clear(); refresh() }
-                Button("刷新") { refresh() }
-            }
-            .font(.system(size: 15, weight: .semibold))
-        }
-        .padding(16)
-        .background(T.bg(dark).ignoresSafeArea())
-        .onAppear { refresh() }
-    }
-    private func refresh() {
-        Diag.log("glass", NativeGlassBackground.diagSummary)
-        Diag.log("identity", HongguoLocal.diagSummary)
-        Diag.log("nav", EdgePopHandler.shared.diagSummary)
-        text = Diag.text()
     }
 }

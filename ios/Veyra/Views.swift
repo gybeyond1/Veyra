@@ -221,12 +221,10 @@ final class EdgePopHandler: NSObject {
             + (edge == nil ? "nil" : (edge!.isEnabled ? "启用" : "禁用"))
             + " content=" + contentDesc
             + " 栈深=\(depth) 栏隐藏=\(nav.isNavigationBarHidden)"
-        // install/update 高频调用：状态签名变了才落 Diag，防刷爆环形日志
+        // install/update 高频调用：状态签名去重
         let sig = source + "|" + systemPopSummary + "|allow=\(allow)"
         if sig != lastSystemPopSig {
             lastSystemPopSig = sig
-            Diag.log("nav", "系统pop评估 来源=\(source) allow=\(allow) "
-                + systemPopSummary)
         }
     }
 
@@ -260,8 +258,7 @@ final class EdgePopHandler: NSObject {
     // 栈根且有 onClose（cover/sheet 呈现方注入）走状态关闭；
     // 栈根无 onClose 但在 presented 层里，UIKit 直接关该层兜底；
     // 都没有（SwiftUI isActive 链接脱节的孤儿页）发通知清链接
-    // 状态。每次决策落 Diag（presented 层数/栈深/topVC/走哪条），
-    // 再复现可直接定位，不靠猜。
+    // 状态。
     private var lastGoBackAt: Date = .distantPast
     private var lastGoBackSource = ""
     private var pendingPops = 0
@@ -465,18 +462,8 @@ final class EdgePopHandler: NSObject {
         layers.removeAll { $0.vc == nil || $0.vc === vc }
     }
 
-    var diagSummary: String {
-        let pan = (installedWindow?.gestureRecognizers ?? [])
-            .first { $0.name == "veyra.gesture" }
-        return "侧滑最近=\(lastEvent) "
-            + "windowPan=\(pan == nil ? "未挂" : (pan!.isEnabled ? "已挂启用" : "已挂禁用")) "
-            + "播放拦截=\(interceptAction != nil ? "已注册" : "无") "
-            + "层动作=\(layers.filter { $0.vc != nil }.count) "
-            + systemPopSummary
-    }
     private func note(_ msg: String) {
         lastEvent = msg
-        Diag.log("nav", msg)
     }
     private func shortName(_ vc: UIViewController?) -> String {
         guard let vc else { return "无" }
@@ -800,18 +787,10 @@ final class GestureArbiter: NSObject, UIGestureRecognizerDelegate {
             self?.noteRouteReset(pan: pan)
         }
         window.addGestureRecognizer(pan)
-        Diag.log("nav", "单一手势仲裁器 pan 已挂 window")
     }
 
-    /// 触摸序列结束清路由；边缘路由却没走到 handle ended
-    /// （轴判负/位移太小/被系统取消）时落 Diag，侧滑没反应
-    /// 能直接看出卡在哪一步，不再只有成功日志。
+    /// 触摸序列结束清路由。
     private func noteRouteReset(pan: AxisLockPanRecognizer?) {
-        if case .edgeBack = route, let pan {
-            Diag.log("nav", "边缘触摸未触发 dx=\(Int(pan.delta.x)) "
-                + "dy=\(Int(pan.delta.y)) 起手x=\(Int(pan.startPoint.x)) "
-                + "原因=未begin/轴判负/取消")
-        }
         route = nil
     }
 
@@ -834,9 +813,8 @@ final class GestureArbiter: NSObject, UIGestureRecognizerDelegate {
         // 已有触摸在跟踪：第二指不抢归属，判定不中途翻转。
         // 305：路由过期自愈——上一触摸被系统取消/转场吞掉时
         // reset 可能不回调，route 悬空会让之后所有边缘触摸
-        // 被拒（时灵时不灵且无日志）。超 2 秒视为僵尸清掉。
+        // 被拒（时灵时不灵）。超 2 秒视为僵尸清掉。
         if route != nil, Date().timeIntervalSince(routeAt) > 2 {
-            Diag.log("nav", "手势路由过期自愈 清僵尸路由")
             route = nil
         }
         guard route == nil else { return false }
@@ -977,7 +955,7 @@ struct InteractivePopEnabler: UIViewControllerRepresentable {
             // 293：深页启用系统双 pop（edge+content），根页关；
             // 286 恒关已撤，双退靠 claimBack 系统让行门拦。
             // 隐藏栏下 iOS 26 系统手势仍被私有 delegate 判死，
-            // 自带双侧手势为主力，Diag 记录两 recognizer 状态。
+            // 自带双侧手势为主力。
             EdgePopHandler.shared.applySystemPop(
                 nav: nav, allow: true, source: "enabler")
         }

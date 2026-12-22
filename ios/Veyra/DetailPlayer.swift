@@ -82,7 +82,6 @@ struct DetailView: View {
         .overlay(alignment: .topLeading) {
             // 深页可见返回（侧滑同时保留，HIG 不靠手势独撑导航）
             Button {
-                Diag.log("nav", "详情返回钮点按")
                 EdgePopHandler.shared.goBack(
                     source: "详情钮", onClose: onClose,
                     dismiss: { presentationMode.wrappedValue.dismiss() })
@@ -106,11 +105,6 @@ struct DetailView: View {
             EdgePopHandler.shared.goBack(
                 source: "详情侧滑", onClose: onClose,
                 dismiss: { presentationMode.wrappedValue.dismiss() })
-        }
-        .onAppear {
-            Diag.log("nav", "详情出现 isPresented="
-                + "\(presentationMode.wrappedValue.isPresented) "
-                + "onClose=\(onClose == nil ? "无(主栈)" : "有(cover根)")")
         }
         .onReceive(NotificationCenter.default.publisher(
             for: .veyraForceClearNavLinks)) { _ in
@@ -886,13 +880,10 @@ final class PlayerController: ObservableObject {
         installObservers()
         observeItem(playerItem, generation: generation, resumeSec: resumeSec)
         Task { @MainActor in
-            // 有声无画定位（Gy 2026-12-21 NAS 合并成品）：视频轨为空
-            // 多半是容器标签 AVPlayer 不认（hev1/avc3），记诊断别静默黑屏。
+            // 视频轨为空多半是容器标签 AVPlayer 不认（hev1/avc3，
+            // Gy 2026-12-21 NAS 合并成品有声无画），此时不设 videoSize。
             if let tracks = try? await asset.loadTracks(withMediaType: .video) {
-                if tracks.isEmpty, generation == playGeneration {
-                    Diag.log("player", "无视频轨（疑容器标签不兼容）url尾="
-                             + String(url.absoluteString.suffix(40)))
-                } else if let track = tracks.first,
+                if let track = tracks.first,
                           let size = try? await track.load(.naturalSize),
                           generation == playGeneration {
                     videoSize = size

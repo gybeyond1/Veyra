@@ -1329,9 +1329,9 @@ enum HongguoLocal {
     private static let playerLevel = 1
     private static let identityTTLms: Double = 7 * 24 * 3600 * 1000
 
-    /// 最近一次详情/取流实际走的路径，只给链路诊断显示。
+    /// 最近一次详情/取流实际走的路径（无签名回退判定读它）。
     static var lastMode = "未请求"
-    /// 最近一次 httpText 结果（状态码/字节/错误），诊断定位全空断点。
+    /// 最近一次 httpText 结果（状态码/字节/错误）。
     static var lastHTTP = "未请求"
 
     private static var cachedDevice: HGDevice? = nil
@@ -1348,7 +1348,7 @@ enum HongguoLocal {
     private static var identityFlightSeq = 0
     private static let lock = NSLock()
     // 成功详情内存缓存（安卓 HongguoRepository.details LruCache 32：
-    // 只缓存有分集的详情，同剧重进不再重复打上游）。请求计数只给诊断。
+    // 只缓存有分集的详情，同剧重进不再重复打上游）。
     private static var detailCache: [String: HGDetail] = [:]
     private static var detailCacheOrder: [String] = []
     private static var requestCount = 0
@@ -1449,21 +1449,6 @@ enum HongguoLocal {
         return result
     }
 
-    /// 诊断摘要：身份年龄/请求计数/详情缓存数。
-    static var diagSummary: String {
-        let savedAt = UserDefaults.standard
-            .double(forKey: "hongguoIdentitySavedAt")
-        let now = Date().timeIntervalSince1970 * 1000
-        let age = savedAt > 0
-            ? "\(Int((now - savedAt) / 60000))分钟" : "无身份"
-        lock.lock()
-        let req = requestCount, dreq = detailRequestCount
-        let cached = detailCache.count
-        lock.unlock()
-        return "身份年龄=\(age) 请求计数=\(req)"
-            + " 详情请求=\(dreq) 详情缓存=\(cached)"
-    }
-
     /// 注册匿名设备：照抄安卓 HongguoDirect.register —— log5-applog-lf
     /// 端点 + ttEncrypt 加密报文 + 73932 header 全字段 + UUID cdid +
     /// 注册后 app_alert_check 激活。旧版抄的是桌面明文 JSON 注册
@@ -1495,7 +1480,6 @@ enum HongguoLocal {
                                         headers: headers,
                                         body: Data(body), timeout: 16)
         else {
-            Diag.log("identity", "注册失败 \(lastHTTP)")
             return nil
         }
         // 19 位 id 超 Double 精度，用正则从原文提取，绝不经 NSNumber。
@@ -1517,10 +1501,8 @@ enum HongguoLocal {
         let deviceId = extract(["device_id_str", "device_id"])
         let iid = extract(["install_id_str", "install_id"])
         guard !deviceId.isEmpty, !iid.isEmpty else {
-            Diag.log("identity", "注册无id \(lastHTTP) \(diagCode(text))")
             return nil
         }
-        Diag.log("identity", "注册成功 device尾\(Diag.tail(deviceId))")
         let device = HGDevice(deviceId: deviceId, iid: iid, cdid: cdid)
         await activate(device)
         return device
@@ -1828,7 +1810,6 @@ extension HongguoLocal {
             detailCacheOrder.removeAll { $0 == seriesId }
             detailCacheOrder.append(seriesId)
             lock.unlock()
-            Diag.log("detail", "内存缓存命中 \(Diag.tail(seriesId)) 集数=\(cached.vids.count)")
             return cached
         }
         if let inFlight = detailInFlight[seriesId] {
@@ -1853,11 +1834,6 @@ extension HongguoLocal {
             }
         }
         lock.unlock()
-        if let result {
-            Diag.log("detail", "本地详情 \(Diag.tail(seriesId)) 集数=\(result.vids.count) cnt=\(result.episodeCnt) album=\(result.album) \(lastMode)")
-        } else {
-            Diag.log("detail", "本地详情全空 \(Diag.tail(seriesId)) \(lastMode) \(diagSummary)")
-        }
         return result
     }
 
@@ -1912,7 +1888,6 @@ extension HongguoLocal {
             if let signed, !path.contains("video_detail") {
                 return signed
             }
-            Diag.log("detail", "签名轮第\(attempt + 1)次无 video_data，丢身份换新重试 \(path)")
             dropIdentity()
         }
         return await postPlain(path: path, payload: payload)
@@ -1942,10 +1917,8 @@ extension HongguoLocal {
                                       body: Data(payload), timeout: 10)
             if let text, let json = parseJSON(text) {
                 lastMode = "v5 全套签名 · \(shortHost(host))"
-                Diag.log("detail", "签名轮1 \(shortHost(host)) \(lastHTTP) \(diagCode(text))")
                 return json
             }
-            Diag.log("detail", "签名轮1 \(shortHost(host)) \(lastHTTP) \(diagCode(text))")
         }
         for host in hosts {
             guard let signed = HongguoV5.signPlayback(
@@ -1965,10 +1938,8 @@ extension HongguoLocal {
                                       body: Data(payload), timeout: 10)
             if let text, let json = parseJSON(text) {
                 lastMode = "v5 模拟器布局签名 · \(shortHost(host))"
-                Diag.log("detail", "签名轮2 \(shortHost(host)) \(lastHTTP) \(diagCode(text))")
                 return json
             }
-            Diag.log("detail", "签名轮2 \(shortHost(host)) \(lastHTTP) \(diagCode(text))")
         }
         lastMode = "v5 签名三域名均无正文 → 已回退无签名"
         return nil
@@ -2006,7 +1977,6 @@ extension HongguoLocal {
                       ("Accept", "application/json"),
                       ("Content-Type", "application/json; charset=utf-8")],
             body: Data(payload), timeout: 10)
-        Diag.log("detail", "无签名 plain \(path) \(lastHTTP) \(diagCode(text))")
         guard let text, let json = parseJSON(text) else { return nil }
         if lastMode.hasPrefix("v5 签名三域名") || lastMode == "未请求" {
             lastMode = "无签名（旧路径）"
@@ -2100,23 +2070,6 @@ extension HongguoLocal {
         return picked
     }
 
-    /// 诊断用：上游 JSON 的 code/message 摘要（无正文/解析失败也标明）。
-    private static func diagCode(_ text: String?) -> String {
-        guard let text else { return "无正文" }
-        guard let json = parseJSON(text) else { return "非JSON \(text.count)字" }
-        // 上游风控形态是大写 Code/Message/BaseResp（110001 未知异常），
-        // 旧版只认小写 code/message，诊断里一律 code=? 看不出判死。
-        let code = (json["code"] as? NSNumber)?.intValue
-            ?? (json["Code"] as? NSNumber)?.intValue
-            ?? (json["status_code"] as? NSNumber)?.intValue
-            ?? (json["err_no"] as? NSNumber)?.intValue
-        let msg = (json["message"] as? String)
-            ?? (json["Message"] as? String)
-            ?? (json["msg"] as? String)
-            ?? (json["err_tips"] as? String) ?? ""
-        return "code=\(code.map(String.init) ?? "?") \(String(msg.prefix(40)))"
-    }
-
     private static func shortHost(_ host: String) -> String {
         guard let at = host.range(of: "sinfonline") else { return host }
         return String(host[at.upperBound...])
@@ -2171,9 +2124,7 @@ extension HongguoLocal {
             // nil=主接口抛错（安卓异常），[]=空正文/无片源，两者分开。
             var infos: [HGStream]? = preferTab ? [] : await fetchModelLayer(
                 vid: vid, device: device, album: album, quality: quality)
-            if infos == nil {
-                Diag.log("play", "主接口异常本轮作废 \(Diag.tail(vid)) \(lastHTTP)")
-            } else {
+            if infos != nil {
                 if infos!.isEmpty, !speculative {
                     if !preferTab {
                         primaryEmptyAt = Date().timeIntervalSince1970 * 1000
@@ -2214,7 +2165,6 @@ extension HongguoLocal {
         lastAllEmptyAt = Date().timeIntervalSince1970 * 1000
         consecutiveEmpty += 1
         if consecutiveEmpty >= 3 {
-            Diag.log("play", "连续\(consecutiveEmpty)轮全空，丢身份下轮重注册")
             dropIdentity()
         }
         lastMode = "本地取流三层均为空片源"
@@ -3860,7 +3810,6 @@ extension HongguoLocal {
         if kind == "genre" {
             let parts = slug.split(separator: ":", maxSplits: 1).map(String.init)
             guard parts.count == 2 else {
-                Diag.log("feed", "genre slug 无前缀 slug=\(slug) page=\(page)")
                 return nil
             }
             // 防御剥重复前缀：旧版 genreTags 双重前缀 short:short:xxx
@@ -3870,12 +3819,7 @@ extension HongguoLocal {
             while bare.hasPrefix("short:") || bare.hasPrefix("comic:") {
                 bare = String(bare.dropFirst(6)) // short:/comic: 均 6 字符
             }
-            if bare != parts[1] {
-                Diag.log("feed", "genre slug 剥重复前缀 \(slug) -> "
-                    + "\(parts[0]):\(bare) page=\(page)")
-            }
             guard Self.isValidGenreSlug(bare) else {
-                Diag.log("feed", "genre slug 无效 slug=\(slug) page=\(page)")
                 return nil
             }
             let route = parts[0] == "comic" ? "comic-drama" : "real-drama"
@@ -4046,7 +3990,6 @@ extension HongguoLocal {
             for await (type, tags) in group { byType[type] = tags }
         }
         let out = (byType["short"] ?? []) + (byType["comic"] ?? [])
-        Diag.log("feed", "genreTags 合计=\(out.count)")
         if !out.isEmpty {
             genreTagsCache = out
             genreTagsAt = now
@@ -4057,7 +4000,6 @@ extension HongguoLocal {
         async -> [CategoryTag] {
         guard let html = await webText(site + "/category/" + route),
               let loader = routerData(html) else {
-            Diag.log("feed", "genreTags \(type) 页面拿不到 route=\(route)")
             return []
         }
         var out: [CategoryTag] = []
@@ -4086,8 +4028,6 @@ extension HongguoLocal {
                 }
             }
         }
-        Diag.log("feed", "genreTags \(type) 收=\(seen.count) 丢=\(dropped) "
-            + "样例=\(out.prefix(3).map(\.slug).joined(separator: ","))")
         return out
     }
     /// 联想（官网 incent_resource/suggestion 单请求，安卓 suggestionItemsSingle）
@@ -4228,7 +4168,6 @@ extension HongguoLocal {
                                   timeout: 15)
         guard let json = parseJSON(text),
               (json["code"] as? NSNumber)?.intValue == 0 else {
-            Diag.log("comment", "本地评论/弹幕无数据 \(lastHTTP) \(diagCode(text))")
             return nil
         }
         return json
@@ -4296,9 +4235,6 @@ extension HongguoLocal {
             items.append(["id": id, "text": text, "timeMS": time])
             if items.count >= 90 { break }
         }
-        Diag.log("danmaku", "本地弹幕 start=\(start) rows=\(rows.count) "
-            + "items=\(items.count) next=\(end) 丢弃 结构=\(dropStruct) "
-            + "status=\(dropStatus) 时间窗=\(dropTime) 文本id=\(dropText)")
         return ["items": items, "nextMS": end, "durationMS": duration]
     }
 
