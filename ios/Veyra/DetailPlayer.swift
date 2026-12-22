@@ -13,6 +13,114 @@ enum DetailDark {
     static let chipBorder = Color.white.opacity(0.18)
 }
 
+/// 演员横滑行左右渐隐（315）：滑动时左右两边渐隐；还没滑动时
+/// 左边第一个演员贴边、左边不渐隐，滑开后左边才渐隐；滑到
+/// 最右右边不渐隐同理。渐隐强度随离边距离渐变（贴边 0、离边
+/// fadeWidth 后满），不是到线开关。背景模糊图在行下透出。
+private struct CastSectionView: View {
+    let actors: [Actor]
+    var onSelect: (Actor) -> Void
+    @State private var contentMinX: CGFloat = 0
+    @State private var contentWidth: CGFloat = 0
+    @State private var viewportWidth: CGFloat = 0
+    private let fadeWidth: CGFloat = 40
+
+    private var leftFade: CGFloat {
+        min(max(-contentMinX, 0) / fadeWidth, 1)
+    }
+    private var rightFade: CGFloat {
+        let remaining = contentWidth - viewportWidth + contentMinX
+        return min(max(remaining, 0) / fadeWidth, 1)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("演员").font(.system(size: 19, weight: .bold)).foregroundColor(DetailDark.ink)
+                .padding(.horizontal, 20)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 13) {
+                    ForEach(actors) { actor in
+                        Button { onSelect(actor) } label: {
+                            VStack(spacing: 0) {
+                                AvatarView(actor: actor, size: 62)
+                                Text(actor.name)
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(DetailDark.ink)
+                                    .multilineTextAlignment(.center)
+                                    .padding(.top, 6)
+                                // 演员条副行：duty 或 role 原样（「饰」只在弹窗头）
+                                Text(actor.duty.isEmpty ? actor.role : actor.duty)
+                                    .font(.system(size: 11))
+                                    .foregroundColor(DetailDark.ink.opacity(0.82))
+                                    .multilineTextAlignment(.center)
+                                    .padding(.top, 1)
+                            }
+                            .frame(width: 66)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 2)
+                .background(GeometryReader { geo in
+                    Color.clear.preference(
+                        key: CastContentKey.self,
+                        value: CastContentFrame(
+                            minX: geo.frame(in: .named("castRow")).minX,
+                            width: geo.size.width))
+                })
+            }
+            .coordinateSpace(name: "castRow")
+            .background(GeometryReader { geo in
+                Color.clear.preference(key: CastViewportKey.self,
+                                       value: geo.size.width)
+            })
+            .onPreferenceChange(CastContentKey.self) {
+                contentMinX = $0.minX
+                contentWidth = $0.width
+            }
+            .onPreferenceChange(CastViewportKey.self) {
+                viewportWidth = $0
+            }
+            .mask(GeometryReader { geo in
+                let f = fadeWidth / max(geo.size.width, 1)
+                LinearGradient(stops: [
+                    .init(color: .black.opacity(1 - leftFade),
+                          location: 0),
+                    .init(color: .black, location: f),
+                    .init(color: .black, location: 1 - f),
+                    .init(color: .black.opacity(1 - rightFade),
+                          location: 1),
+                ], startPoint: .leading, endPoint: .trailing)
+            })
+            .frame(minHeight: 100, alignment: .top)
+        }
+        .frame(minHeight: 132, alignment: .top)
+    }
+}
+
+private struct CastContentFrame: Equatable {
+    var minX: CGFloat = 0
+    var width: CGFloat = 0
+}
+
+private struct CastContentKey: PreferenceKey {
+    static var defaultValue = CastContentFrame()
+    static func reduce(value: inout CastContentFrame,
+                       nextValue: () -> CastContentFrame) {
+        value = nextValue()
+    }
+}
+
+private struct CastViewportKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat,
+                       nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
 struct DetailView: View {
     @EnvironmentObject var app: AppState
     @Environment(\.presentationMode) var presentationMode
@@ -368,40 +476,9 @@ struct DetailView: View {
 
     /// 演员区常驻占位 132（安卓 min-height）：数据异步到达前后高度一致，
     /// 下方选集不上下跳；私密源整节不渲染（调用方已门控）。
+    /// 独立视图：横滑偏移状态只重绘本行，不拖整页 body。
     private var castSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("演员").font(.system(size: 19, weight: .bold)).foregroundColor(DetailDark.ink)
-                .padding(.horizontal, 20)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 13) {
-                    ForEach(actors) { actor in
-                        Button { navActor = actor } label: {
-                            VStack(spacing: 0) {
-                                AvatarView(actor: actor, size: 62)
-                                Text(actor.name)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(DetailDark.ink)
-                                    .multilineTextAlignment(.center)
-                                    .padding(.top, 6)
-                                // 演员条副行：duty 或 role 原样（「饰」只在弹窗头）
-                                Text(actor.duty.isEmpty ? actor.role : actor.duty)
-                                    .font(.system(size: 11))
-                                    .foregroundColor(DetailDark.ink.opacity(0.82))
-                                    .multilineTextAlignment(.center)
-                                    .padding(.top, 1)
-                            }
-                            .frame(width: 66)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 2)
-            }
-            .frame(minHeight: 100, alignment: .top)
-        }
-        .frame(minHeight: 132, alignment: .top)
+        CastSectionView(actors: actors) { navActor = $0 }
     }
 
     @ViewBuilder
