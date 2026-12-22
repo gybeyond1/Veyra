@@ -1523,7 +1523,12 @@ html[data-mode=private] .detail-producer-card{display:none}
 html[data-mode=private] .detail-cast-section{display:none}
 /* 小标题严格复用「简介/选集」同款：19px、默认 h2 字重、#f5f1ea + 黑色阴影 */
 .detail-cast-section>h2{font-size:19px;margin:0 0 10px;color:#f5f1ea}
-.detail-cast-strip{display:flex;gap:13px;overflow-x:auto;overflow-y:hidden;padding:2px 0 8px;scrollbar-width:none;-webkit-overflow-scrolling:touch;min-height:100px}
+/* 演员条撑满屏幕宽（315）：父级 .detail-copy 横向 padding 20 曾把条内缩，
+   两端羽化离屏幕边框一段就开始消失。margin -20 把条拉到屏幕边缘，羽化
+   贴边、头像可滑到边框以外；首尾卡 margin 20 保初始/末端与标题对齐。 */
+.detail-cast-strip{display:flex;gap:13px;overflow-x:auto;overflow-y:hidden;margin:0 -20px;padding:2px 0 8px;scrollbar-width:none;-webkit-overflow-scrolling:touch;min-height:100px}
+.detail-cast-card:first-child{margin-left:20px}
+.detail-cast-card:last-child{margin-right:20px}
 /* 首帧占位圆：头像没解码出来前也是同样的圆尺寸，绝不突跳 */
 .detail-cast-card img:not([src]){background:rgba(245,241,234,.14)}
 .detail-cast-strip::-webkit-scrollbar{display:none}
