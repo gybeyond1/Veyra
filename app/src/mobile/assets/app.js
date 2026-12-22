@@ -3502,7 +3502,7 @@ function loadReservations() {
     const next = {};
     for (const item of (data?.items || [])) next[reservationKey(item.source, item.id)] = true;
     state.reserved = next;
-    if (state.route === 'detail') renderDetail();
+    if (state.route === 'detail') updateDetailInPlace();
     return data?.items || [];
   }).catch(() => []);
 }
@@ -3522,7 +3522,7 @@ function toggleReservation() {
   api(action, { id: String(data.id), source, title: data.title || '', cover: data.cover || '' })
     .then(() => {
       setReserved(data.id, source, next);
-      renderDetail();
+      updateDetailInPlace();
       toast(next ? '已预约，上线后自动提醒你' : '已取消预约');
     })
     .catch(error => toast(error.message || '操作失败', true));
@@ -3617,7 +3617,7 @@ function renderDetail() {
      不再带 data-cover，取景不二次变化。以前无种子时背景是无 src 无 data-cover 的
      空 img，永远不出图——搜索联想进详情没模糊背景就是这个。 */
   const bgCoverAttr = !bgSrc && data.cover ? ` data-cover="${esc(data.cover)}"` : '';
-  content.innerHTML = `<div class="detail-page detail-v2">
+  content.innerHTML = `<div class="detail-page detail-v2" data-detail-id="${esc(data.id)}">
     <div class="detail-blur-bg" aria-hidden="true"><img${bgSrcAttr}${bgCoverAttr} alt=""></div>
     <div class="detail-art"><img${seedSrc} data-cover="${esc(data.cover)}" alt=""></div><div class="detail-copy"><div class="detail-v2-head"><div class="detail-v2-head-inner"><h1>${esc(data.title)}</h1>
     <p class="detail-meta"><span class="detail-meta-text">${esc(meta)}</span></p>
@@ -3632,6 +3632,48 @@ function renderDetail() {
   paintProducerCard(data.id);
   scheduleDetailExtras(data);
   loadDetailCast(data);
+}
+
+/* 分集/收藏/预约晚到时局部更新（316）：同剧详情页已在屏上就只换
+   meta、按钮行和选集区，绝不整页 renderDetail 重建 DOM——整页
+   重建会打断正在横滑的演员行（Gy 录屏：刚进详情滑演员，分集
+   一到卡一下）。演员行、简介、背景节点原样不动，滑动不中断；
+   选集在原地从「正在获取选集…」换成网格。页不在屏/换了剧才
+   回落整页渲染。 */
+function updateDetailInPlace() {
+  const data = state.detail;
+  const page = content.querySelector('.detail-page');
+  if (!data || !page || String(page.dataset.detailId) !== String(data.id)) { renderDetail(); return; }
+  const loading = state.detailLoading;
+  const emptyEp = !loading && !asArray(data.episodes).filter(item => Number(item.number) > 0).length;
+  const meta = [data.score, detailMetaText(data, emptyEp)].filter(Boolean).join(' · ') || (loading ? '正在获取内容…' : '');
+  const metaEl = page.querySelector('.detail-meta-text');
+  if (metaEl) metaEl.textContent = meta;
+  const titleEl = page.querySelector('.detail-v2-head h1');
+  if (titleEl && data.title) titleEl.textContent = data.title;
+  const descEl = page.querySelector('.detail-description');
+  if (descEl && data.description) descEl.textContent = indentDescription(data.description);
+  const buttons = page.querySelector('.detail-buttons');
+  if (buttons) {
+    buttons.innerHTML = `<button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button>`;
+  }
+  const loadingEl = page.querySelector('.detail-loading');
+  let epHost = page.querySelector('#detail-episodes');
+  if (!loading && loadingEl) {
+    const host = document.createElement('div');
+    host.className = 'detail-episodes';
+    host.id = 'detail-episodes';
+    if (emptyEp) host.hidden = true;
+    host.innerHTML = detailEpisodeSection(data);
+    loadingEl.replaceWith(host);
+    epHost = host;
+  } else if (!loading && epHost) {
+    epHost.innerHTML = detailEpisodeSection(data);
+    epHost.hidden = emptyEp;
+  }
+  ensureDetailFilled();
+  paintProducerCard(data.id);
+  scheduleDetailExtras(data);
 }
 
 /*
@@ -5087,9 +5129,9 @@ function keepCardFields(fresh, prev) {
 async function goDetail(id, trigger, seed) {
   if (state.route === 'detail' && state.sourceItem?.id === id) {
     // Retry in place; preserve the original source card and return destination.
-    state.detailLoading = true; renderDetail();
+    state.detailLoading = true; updateDetailInPlace();
     const token = ++routeToken;
-    try { const fresh = await api('detail', { id }); if (token === routeToken) { state.detail = keepCardFields(fresh, state.detail); state.detailLoading = false; if (state.detail && state.detail.title) rememberTitleCover(state.detail.title, reliableDetailCover(state.detail)); renderDetail(); } }
+    try { const fresh = await api('detail', { id }); if (token === routeToken) { state.detail = keepCardFields(fresh, state.detail); state.detailLoading = false; if (state.detail && state.detail.title) rememberTitleCover(state.detail.title, reliableDetailCover(state.detail)); updateDetailInPlace(); } }
     catch (error) { if (token === routeToken) { state.detailLoading = false; renderError(error, 'detail'); } }
     return;
   }
@@ -5186,8 +5228,8 @@ async function goDetail(id, trigger, seed) {
     app.classList.add('route-detail');
     scroll.scrollTop = 0;
   }
-  api('bookmark-state', { id }).then(saved => { if (token === routeToken) { state.bookmarked = saved; if (state.detail) renderDetail(); } }).catch(() => {});
-  try { const fresh = await refreshing; if (token === routeToken) { state.detail = keepCardFields(fresh, state.detail); state.detailLoading = false; renderDetail(); } }
+  api('bookmark-state', { id }).then(saved => { if (token === routeToken) { state.bookmarked = saved; if (state.detail) updateDetailInPlace(); } }).catch(() => {});
+  try { const fresh = await refreshing; if (token === routeToken) { state.detail = keepCardFields(fresh, state.detail); state.detailLoading = false; updateDetailInPlace(); } }
   catch (error) { if (!hasDetailData && token === routeToken) { state.detailLoading = false; renderError(error, 'detail'); } }
 }
 
@@ -7043,7 +7085,7 @@ function showMergeInProgress(id) {
   if (event.target.closest('[data-restart]')) { openPlayer(1, true); return; }
   if (event.target.closest('[data-bookmark]')) {
     if (!state.detail) return;
-    try { state.bookmarked = await api('bookmark', { ...state.detail, cover: reliableDetailCover(state.detail) }); renderDetail(); toast(state.bookmarked ? '已加入我的片单' : '已取消收藏'); }
+    try { state.bookmarked = await api('bookmark', { ...state.detail, cover: reliableDetailCover(state.detail) }); updateDetailInPlace(); toast(state.bookmarked ? '已加入我的片单' : '已取消收藏'); }
     catch (error) { toast(error.message, true); }
     return;
   }

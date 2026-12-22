@@ -13,23 +13,17 @@ enum DetailDark {
     static let chipBorder = Color.white.opacity(0.18)
 }
 
-/// 演员横滑行左右渐隐（315）：两侧屏幕边框恒渐隐，无例外
-/// （头像初始没紧贴左边框，未滑动左缘同样渐隐，滑到最右
-/// 右缘同样渐隐）。内容不溢出（滑不动）时不渐隐，免吃掉
-/// 演员。背景模糊图在行下透出。
+/// 演员横滑行左右渐隐（315，316 修生效）：两侧屏幕边框恒渐隐，
+/// 无例外（头像初始没紧贴左边框，未滑动左缘同样渐隐，滑到
+/// 最右右缘同样渐隐），fadeWidth 28 与安卓 FADE=28 对齐。
+/// 315 带 viewportWidth 溢出门控，真机门控没触发、mask 等于
+/// 没挂、两端硬切（Gy 截图实证）；316 去掉门控恒挂 mask，
+/// 内容不溢出时左右垫 20、渐隐只吃垫边不吃演员。
+/// 背景模糊图在行下透出。
 private struct CastSectionView: View {
     let actors: [Actor]
     var onSelect: (Actor) -> Void
-    @State private var viewportWidth: CGFloat = 0
-    private let fadeWidth: CGFloat = 40
-
-    // 内容总宽：左右垫 20 + 卡 66×n + 间距 13×(n-1)
-    private var overflowing: Bool {
-        guard viewportWidth > 0, !actors.isEmpty else { return false }
-        let content = 40 + CGFloat(actors.count) * 66
-            + CGFloat(actors.count - 1) * 13
-        return content > viewportWidth + 1
-    }
+    private let fadeWidth: CGFloat = 28
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -62,34 +56,18 @@ private struct CastSectionView: View {
                 .padding(.horizontal, 20)
                 .padding(.vertical, 2)
             }
-            .background(GeometryReader { geo in
-                Color.clear.preference(key: CastViewportKey.self,
-                                       value: geo.size.width)
-            })
-            .onPreferenceChange(CastViewportKey.self) {
-                viewportWidth = $0
-            }
             .mask(GeometryReader { geo in
                 let f = fadeWidth / max(geo.size.width, 1)
-                let edge: Color = overflowing ? .clear : .black
                 LinearGradient(stops: [
-                    .init(color: edge, location: 0),
+                    .init(color: .clear, location: 0),
                     .init(color: .black, location: f),
                     .init(color: .black, location: 1 - f),
-                    .init(color: edge, location: 1),
+                    .init(color: .clear, location: 1),
                 ], startPoint: .leading, endPoint: .trailing)
             })
             .frame(minHeight: 100, alignment: .top)
         }
         .frame(minHeight: 132, alignment: .top)
-    }
-}
-
-private struct CastViewportKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat,
-                       nextValue: () -> CGFloat) {
-        value = nextValue()
     }
 }
 
