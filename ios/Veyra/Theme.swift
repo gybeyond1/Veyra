@@ -395,7 +395,54 @@ struct GlassPanel: ViewModifier {
     }
 }
 
+// 顶部滚动渐隐（315）：首页/详情上滑时内容到状态栏下沿就消失、
+// 不钻进状态栏；不硬切——状态栏下沿往下 fadeHeight 内 alpha
+// 渐隐（越往上越淡）叠 material 模糊渐隐层，背景层在滚动层
+// 之下不动、保持沉浸（照常铺到状态栏下）。fadeHeight 与两页
+// 内容顶部垫高 58 对齐：未滚动时内容顶正好在不透明线之下，
+// 初始布局不变；上滑 58pt 内缓慢淡完，到状态栏下沿全透明。
+struct TopScrollFade: ViewModifier {
+    var fadeHeight: CGFloat = 58
+    func body(content: Content) -> some View {
+        content
+            .mask(GeometryReader { geo in
+                let h = max(geo.size.height, 1)
+                let top = geo.safeAreaInsets.top / h
+                let band = fadeHeight / h
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0),
+                    .init(color: .clear, location: top),
+                    .init(color: .black.opacity(0.35),
+                          location: top + band * 0.45),
+                    .init(color: .black.opacity(0.75),
+                          location: top + band * 0.75),
+                    .init(color: .black, location: top + band),
+                    .init(color: .black, location: 1),
+                ], startPoint: .top, endPoint: .bottom)
+            })
+            .overlay(alignment: .top) {
+                GeometryReader { geo in
+                    let bandH = geo.safeAreaInsets.top + fadeHeight
+                    let f = bandH > 0
+                        ? geo.safeAreaInsets.top / bandH : 0
+                    Rectangle()
+                        .fill(.ultraThinMaterial)
+                        .frame(height: bandH)
+                        .mask(LinearGradient(stops: [
+                            .init(color: .black, location: 0),
+                            .init(color: .black, location: f),
+                            .init(color: .black.opacity(0.45),
+                                  location: f + (1 - f) * 0.55),
+                            .init(color: .clear, location: 1),
+                        ], startPoint: .top, endPoint: .bottom))
+                }
+                .allowsHitTesting(false)
+            }
+    }
+}
+
 extension View {
+    func topScrollFade() -> some View { modifier(TopScrollFade()) }
     func glassPanel(dark: Bool, radius: CGFloat = 24,
                     liquid: Bool = true) -> some View {
         modifier(GlassPanel(dark: dark, radius: radius, liquid: liquid))

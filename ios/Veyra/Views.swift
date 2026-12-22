@@ -3197,6 +3197,7 @@ struct HomeView: View {
             .padding(.top, 58).padding(.bottom, 110)
         }
         .scrollLock(scrollLocked)
+        .topScrollFade()
         .background(T.bg(dark))
         .background(resumeLinks)
         .onReceive(NotificationCenter.default.publisher(

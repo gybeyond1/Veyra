@@ -78,6 +78,7 @@ struct DetailView: View {
                 .padding(.top, 58)
                 .padding(.bottom, 30)
             }
+            .topScrollFade()
         }
         .overlay(alignment: .topLeading) {
             // 深页可见返回（侧滑同时保留，HIG 不靠手势独撑导航）
