@@ -41,6 +41,7 @@ struct Item: Identifiable, Hashable {
     var cover: String
     var description: String
     var badge: String
+    var heat: String = ""
     var score: String
     var type: String
     var episodeCount: Int
@@ -55,6 +56,7 @@ struct Item: Identifiable, Hashable {
         description = d.str("description")
         badge = d.str("badge").isEmpty ? d.str("episodeLabel") : d.str("badge")
         score = d.str("score")
+        heat = d.str("heat")
         type = d.str("type")
         episodeCount = d.int("episodeCount")
         tags = d.strArr("tags")
@@ -69,6 +71,15 @@ struct Item: Identifiable, Hashable {
         episodeCount = 0; tags = []; self.site = site; upcoming = false
     }
 
+    // Banner 热度：heat 字段优先，badge/score 里带「热度」的文本
+    // 次之；去掉「热度」二字只留数值，UI 拼 🔥+数值（317 定版）
+    var heatText: String {
+        for raw in [heat, badge, score] where raw.contains("热度") {
+            return raw.replacingOccurrences(of: "热度", with: "")
+                .trimmingCharacters(in: .whitespaces)
+        }
+        return heat.trimmingCharacters(in: .whitespaces)
+    }
     var isComic: Bool {
         type.contains("comic") || type.contains("漫") || tags.contains { $0.contains("漫剧") }
     }

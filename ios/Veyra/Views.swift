@@ -2821,11 +2821,17 @@ struct AndroidDock: View {
             let active = min(max(Int(pos.rounded()), 0),
                              items.count - 1)
             ZStack(alignment: .topLeading) {
+                // 317：滑动中气泡也要液态玻璃——拖动时 tint 降到
+                // 近透明、高光拉满、强制 liquid，让透镜折射透出
+                // 底下内容，不是一块实心白胶囊在滑
                 LiquidGlassBackground(dark: dark,
                                       radius: dragging ? 22 : 17,
-                                      tintOpacity: 0.06,
-                                      highlight: dark ? 0.30 : 0.62,
-                                      interactive: true, liquid: liquid)
+                                      tintOpacity: dragging ? 0.02 : 0.06,
+                                      highlight: dragging
+                                          ? (dark ? 0.55 : 0.85)
+                                          : (dark ? 0.30 : 0.62),
+                                      interactive: true,
+                                      liquid: dragging ? true : liquid)
                     .frame(width: cell - 8 + (dragging ? 16 : 0),
                            height: 54 + (dragging ? 22 : 0))
                     .offset(x: 5 + CGFloat(pos) * cell + 4
@@ -3151,7 +3157,7 @@ struct HomeView: View {
     private var isPrivate: Bool { app.source != "hongguo" }
 
     var body: some View {
-        ScrollView {
+        ScrollView(showsIndicators: false) {
             VStack(spacing: 0) {
                 if !slides.isEmpty { heroCarousel }
                 continueSection
@@ -3272,8 +3278,17 @@ struct HomeView: View {
                         .lineLimit(2)
                         .frame(maxWidth: 170, alignment: .leading)
                         .padding(.top, 6).padding(.bottom, 8)
+                    // 317：Banner 既要热度也要简介，热度 🔥+数值
+                    if !item.heatText.isEmpty {
+                        Text("🔥\(item.heatText)")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(dark ? T.hex(0xFFBD43)
+                                                  : T.hex(0x9A5B00))
+                            .padding(.bottom, 4)
+                    }
                     let desc = item.description.isEmpty
-                        ? item.badge : item.description
+                        ? (item.badge.contains("热度") ? "" : item.badge)
+                        : item.description
                     if !desc.isEmpty {
                         Text(desc)
                             .font(.system(size: 11))
@@ -3521,14 +3536,14 @@ struct HomeView: View {
                     if !urls.isEmpty {
                         CachedCoverImage(urls: urls)
                             .scaleEffect(1.16)
-                            .blur(radius: 13)
-                            .saturation(1.45)
-                            .brightness(-0.05)
+                            .blur(radius: 7)
+                            .saturation(1.3)
+                            .brightness(-0.02)
                     }
                 }
                 LinearGradient(
-                    colors: [Color.black.opacity(0.06),
-                             Color.black.opacity(0.34)],
+                    colors: [Color.black.opacity(0.03),
+                             Color.black.opacity(0.18)],
                     startPoint: .top, endPoint: .bottom)
                 HStack(spacing: 3) {
                     Text("更多推荐")

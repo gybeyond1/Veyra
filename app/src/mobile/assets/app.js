@@ -1204,10 +1204,16 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) stopBannerAuto();
   else scheduleBannerAuto();
 });
+function heatText(item) {
+  for (const raw of [item.heat, item.badge, item.episodeLabel, item.score]) {
+    if (typeof raw === 'string' && raw.includes('热度')) return raw.replace('热度', '').trim();
+  }
+  return typeof item.heat === 'string' ? item.heat.trim() : '';
+}
 function heroSlide(item, index, count) {
   if (item.kind === 'campaign') return campaignSlide(item, index, count);
   return `<div class="hero-slide" data-index="${index}"><img class="hero-image" data-cover="${esc(item.cover || '')}" alt=""><button class="hero-cover-button" type="button" data-open-id="${esc(item.id || '')}" aria-label="查看${esc(item.title || '作品')}详情"></button><div class="hero-shade"></div>
-    <div class="hero-copy"><span class="hero-label">本周焦点 <i></i> 独家精选</span><h2>${esc(item.title || '为你推荐')}</h2><p>${esc(item.description || item.episodeLabel || '')}</p><button class="hero-action" data-open-id="${esc(item.id || '')}" type="button">${icon('play')} 立即观看</button></div>
+    <div class="hero-copy"><span class="hero-label">本周焦点 <i></i> 独家精选</span><h2>${esc(item.title || '为你推荐')}</h2>${heatText(item) ? `<div class="hero-heat">🔥${esc(heatText(item))}</div>` : ''}<p>${esc(item.description || ((item.episodeLabel || '').includes('热度') ? '' : item.episodeLabel) || '')}</p><button class="hero-action" data-open-id="${esc(item.id || '')}" type="button">${icon('play')} 立即观看</button></div>
     <div class="hero-index"><b>${String(index + 1).padStart(2, '0')}</b> / ${String(count).padStart(2, '0')}</div></div>`;
 }
 async function changeBanner(targetIndex, direction, automatic = false) {

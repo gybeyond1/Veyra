@@ -117,7 +117,7 @@ struct DetailView: View {
                         .ignoresSafeArea())
                     .ignoresSafeArea()
             }
-            ScrollView {
+            ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
                     head
                     descriptionSection

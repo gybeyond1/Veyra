@@ -49,7 +49,7 @@ final class HongguoRepository {
         JSONArray tags = new JSONArray();
         for (String tag : item.getTags().split(" · ")) if (!tag.isEmpty()) tags.put(tag);
         return new JSONObject().put("id", item.getId()).put("title", item.getTitle())
-                .put("cover", item.getCover()).put("description", item.getDescription()).put("score", "")
+                .put("cover", item.getCover()).put("description", item.getDescription()).put("score", item.getScore())
                 .put("episodeLabel", item.getBadge()).put("category", category).put("tags", tags);
     }
     private static final java.util.List<String> BOARDS =

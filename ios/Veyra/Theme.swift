@@ -66,8 +66,8 @@ extension Appearance {
 
 enum T {
     // 令牌随明暗切换；视图通过 @EnvironmentObject AppearanceStore 读 dark
-    static func bg(_ dark: Bool) -> Color { dark ? hex(0x24232C) : hex(0xEDEEF0) }
-    static func surface(_ dark: Bool) -> Color { dark ? hex(0x302E3A) : hex(0xEEF0F2) }
+    static func bg(_ dark: Bool) -> Color { dark ? hex(0x24232C) : hex(0xF4EEE7) } // 317 向安卓暖粉米靠
+    static func surface(_ dark: Bool) -> Color { dark ? hex(0x302E3A) : hex(0xF7F1EA) }
     static func surface2(_ dark: Bool) -> Color { dark ? hex(0x202834) : hex(0xE7E9ED) }
     static func softBase(_ dark: Bool) -> Color { dark ? hex(0x2B2936) : hex(0xECEEF1) }
     static func text(_ dark: Bool) -> Color { dark ? hex(0xE9EEF6) : hex(0x18212E) }
@@ -402,18 +402,21 @@ struct GlassPanel: ViewModifier {
 // Gy 真机否掉：只要状态栏下面一点点有过渡、不挡状态栏即可。
 // 背景层在滚动层之下不动、保持沉浸（照常铺到状态栏下）。
 struct TopScrollFade: ViewModifier {
-    var fadeHeight: CGFloat = 20
+    // 317 Gy 定版：消失位置与安卓对齐——内容上滑钻到液态玻璃
+    // 搜索栏底下透出来可见，到状态栏下沿才消失（安卓 #scroll
+    // top=状态栏下沿硬裁切那条消失线）。316 的状态栏下 20pt
+    // alpha 渐隐让内容在搜索栏下方就淡没、看着像实心硬切，
+    // 撤掉；只留状态栏下沿 2pt 抗锯齿过渡，不进状态栏。
+    // 首页与详情共用同一消失线。
     func body(content: Content) -> some View {
         content
             .mask(GeometryReader { geo in
                 let h = max(geo.size.height, 1)
                 let top = geo.safeAreaInsets.top / h
-                let band = fadeHeight / h
+                let band = 2 / h
                 LinearGradient(stops: [
                     .init(color: .clear, location: 0),
                     .init(color: .clear, location: top),
-                    .init(color: .black.opacity(0.5),
-                          location: top + band * 0.5),
                     .init(color: .black, location: top + band),
                     .init(color: .black, location: 1),
                 ], startPoint: .top, endPoint: .bottom)

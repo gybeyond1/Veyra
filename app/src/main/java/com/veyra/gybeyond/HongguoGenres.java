@@ -78,7 +78,9 @@ final class HongguoGenres {
             String badge = row.optString("episode_right_text");
             if (badge.isEmpty() && count > 0) badge = "全 " + count + " 集";
             items.put(new JSONObject().put("id", id).put("title", title).put("cover", cover)
-                    .put("description", row.optString("series_intro")).put("score", "")
+                    .put("description", row.optString("series_intro"))
+                    .put("score", row.optDouble("rating", 0) > 0
+                            ? String.format(java.util.Locale.ROOT, "%.1f", row.optDouble("rating")) : "")
                     .put("episodeLabel", badge).put("category", type).put("tags", row.optJSONArray("tags") == null ? new JSONArray() : row.getJSONArray("tags")));
         }
         JSONObject pagination = section.getJSONObject("pagination");
