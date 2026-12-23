@@ -1579,4 +1579,9 @@ html[data-mode=private] .detail-cast-section{display:none}
    裁剪线，.detail-page 负 margin 抵消偏移、初始版式不动，
    固定模糊背景照常铺满状态栏。 */
 #app.route-detail>#scroll{top:calc(-2px + var(--status-bar-height))}
-#app.route-detail .detail-page{margin-top:calc(2px - var(--status-bar-height))}
+/* 负 margin 只作用于真实 #scroll 里的详情页：转场层克隆的详情页
+   铺在 top:0 的 surface 里、没有 #scroll 的状态栏偏移，若也吃这条
+   负 margin，推进的 700ms 里整页上移一个状态栏高度，落地撤层才
+   落回正常位（Gy 录屏 79）。克隆层不加 margin，海报顶与真实页
+   同为状态栏+16px，交接像素不变；返回转场同理。 */
+#app.route-detail>#scroll .detail-page{margin-top:calc(2px - var(--status-bar-height))}
