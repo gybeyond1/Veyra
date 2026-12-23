@@ -402,17 +402,17 @@ struct GlassPanel: ViewModifier {
 // Gy 真机否掉：只要状态栏下面一点点有过渡、不挡状态栏即可。
 // 背景层在滚动层之下不动、保持沉浸（照常铺到状态栏下）。
 struct TopScrollFade: ViewModifier {
-    // 317 Gy 定版：消失位置与安卓对齐——内容上滑钻到液态玻璃
-    // 搜索栏底下透出来可见，到状态栏下沿才消失（安卓 #scroll
-    // top=状态栏下沿硬裁切那条消失线）。316 的状态栏下 20pt
-    // alpha 渐隐让内容在搜索栏下方就淡没、看着像实心硬切，
-    // 撤掉；只留状态栏下沿 2pt 抗锯齿过渡，不进状态栏。
-    // 首页与详情共用同一消失线。
+    // 320 Gy 录屏定版：消失线在搜索框上面、搜索框与状态栏
+    // 之间偏上一点。顶栏在安全区内 padding.top 7，搜索框顶=
+    // 安全区下沿+7，消失线取 +3（间隙偏上处）；317 取状态栏
+    // 下沿（+0）内容能钻到状态图标底下，不对。内容上滑透过
+    // 液态玻璃搜索框可见、越过搜索框顶再走 4pt 到消失线才
+    // 没，2pt 抗锯齿过渡。首页与详情共用同一消失线。
     func body(content: Content) -> some View {
         content
             .mask(GeometryReader { geo in
                 let h = max(geo.size.height, 1)
-                let top = geo.safeAreaInsets.top / h
+                let top = (geo.safeAreaInsets.top + 3) / h
                 let band = 2 / h
                 LinearGradient(stops: [
                     .init(color: .clear, location: 0),
