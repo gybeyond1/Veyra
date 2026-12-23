@@ -53,7 +53,10 @@ internal object RankBoards {
             if (!positions.containsKey(id)) positions[id] = RankPosition(rank, heat)
             items.add(
                 Series(
-                    id, title, cleanUrl(article.select("img[src]").first()?.attr("src").orEmpty()), "",
+                    id, title, cleanUrl(article.select("img[src]").first()?.attr("src").orEmpty()),
+                    // DOM 卡片带简介段（ComicRank 同款选择器）；此前写死空串，
+                    // 首页 banner 取榜单 featured 就只有热度没有简介（Gy 截图）。
+                    article.select("p[class*=description-]").first()?.text()?.trim().orEmpty(),
                     heat, article.select("p[class*=categories-] > span").take(5).joinToString(" · ") { it.text().trim() }
                 )
             )
