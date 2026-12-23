@@ -325,7 +325,7 @@ final class HongguoRepository {
                 String cover = meta == null ? "" : meta.optString("series_cover", "");
                 String intro = meta == null ? "" : meta.optString("series_intro", "");
                 if (title.isEmpty()) title = "剧集 " + id;
-                Series series = new Series(id, title, cover, intro, "共 " + episodes.size() + " 集", "");
+                Series series = new Series(id, title, cover, intro, "共 " + episodes.size() + " 集", "", "");
                 return new Detail(series, episodes);
             }
         } catch (Throwable ignored) { return null; }
@@ -343,7 +343,7 @@ final class HongguoRepository {
 
     /** 一集都没有的占位详情；标题/封面留空，前端用点进来时那张卡片补。 */
     private static Detail pendingDetail(String id) {
-        return new Detail(new Series(id, "", "", "", "", ""), new java.util.ArrayList<String>(0));
+        return new Detail(new Series(id, "", "", "", "", "", ""), new java.util.ArrayList<String>(0));
     }
 
     /** App 详情接口兜底；连元信息都拿不到返回 null，由调用方退回占位详情。 */
@@ -373,7 +373,7 @@ final class HongguoRepository {
         if (episodes.isEmpty() && title.isEmpty()) return null;
         if (title.isEmpty()) title = "剧集 " + id;
         if (label.isEmpty()) label = episodes.isEmpty() ? "暂无剧集" : "共 " + episodes.size() + " 集";
-        return new Detail(new Series(id, title, cover, intro, label, ""), episodes);
+        return new Detail(new Series(id, title, cover, intro, label, "", ""), episodes);
     }
 
     /** 读接口里的 vids 数组；中间有空洞就当整份不可用（播放要按集序对齐）。 */
