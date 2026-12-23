@@ -3298,13 +3298,23 @@ struct HomeView: View {
                             .frame(maxWidth: 170, alignment: .leading)
                             .padding(.bottom, 17)
                     }
-                    HStack(spacing: 5) {
-                        Image(systemName: "play.fill").font(.system(size: 11))
-                        Text("立即观看").font(.system(size: 12, weight: .bold))
+                    // 「立即观看」直接播放（Gy 定版）：按钮独立接点击，
+                    // 不触发外层 NavigationLink 进详情；点 banner 其余处进详情。
+                    Button {
+                        Task { await playFromBanner(item) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 11))
+                            Text("立即观看")
+                                .font(.system(size: 12, weight: .bold))
+                        }
+                        .padding(.horizontal, 13).padding(.vertical, 9)
+                        .background(T.accent).foregroundColor(T.accentInk)
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                        .contentShape(Rectangle())
                     }
-                    .padding(.horizontal, 13).padding(.vertical, 9)
-                    .background(T.accent).foregroundColor(T.accentInk)
-                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                    .buttonStyle(.plain)
                 }
                 .padding(.leading, 17).padding(.bottom, 17)
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
@@ -3391,6 +3401,34 @@ struct HomeView: View {
                 .padding(.top, 18).padding(.bottom, 6)
             }
         }
+    }
+
+    /// Banner「立即观看」直接播放：取详情分集后直达播放器
+    /// （有观看进度按续播集，否则第 1 集），失败回落详情页。
+    private func playFromBanner(_ item: Item) async {
+        guard !resuming else { return }
+        resuming = true
+        let epoch = app.sourceEpoch
+        let progress = app.historyItems(app.libSource)
+            .first { $0.item.id == item.id }?.progress
+        let episode = max(1, progress?.episode ?? 1)
+            + ((progress?.completed ?? false) ? 1 : 0)
+        do {
+            let detail = try await app.detail(item)
+            guard epoch == app.sourceEpoch else { resuming = false; return }
+            if detail.episodes.contains(where: { $0.number == episode }) {
+                resume = ResumeTarget(
+                    item: detail.item, episodes: detail.episodes,
+                    album: detail.album, episode: episode,
+                    resumeSec: (progress?.completed ?? false)
+                        ? 0 : (progress?.positionMs ?? 0) / 1000)
+            } else {
+                resumeDetail = item
+            }
+        } catch {
+            if epoch == app.sourceEpoch { resumeDetail = item }
+        }
+        resuming = false
     }
 
     private func resumeFromHome(_ item: Item, _ p: ProgressInfo) async {

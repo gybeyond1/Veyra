@@ -1212,7 +1212,7 @@ function heatText(item) {
 function heroSlide(item, index, count) {
   if (item.kind === 'campaign') return campaignSlide(item, index, count);
   return `<div class="hero-slide" data-index="${index}"><img class="hero-image" data-cover="${esc(item.cover || '')}" alt=""><button class="hero-cover-button" type="button" data-open-id="${esc(item.id || '')}" aria-label="查看${esc(item.title || '作品')}详情"></button><div class="hero-shade"></div>
-    <div class="hero-copy"><span class="hero-label">本周焦点 <i></i> 独家精选</span><h2>${esc(item.title || '为你推荐')}</h2>${heatText(item) ? `<div class="hero-heat">🔥${esc(heatText(item))}</div>` : ''}<p>${esc(item.description || ((item.episodeLabel || '').includes('热度') ? '' : item.episodeLabel) || '')}</p><button class="hero-action" data-open-id="${esc(item.id || '')}" type="button">${icon('play')} 立即观看</button></div>
+    <div class="hero-copy"><span class="hero-label">本周焦点 <i></i> 独家精选</span><h2>${esc(item.title || '为你推荐')}</h2>${heatText(item) ? `<div class="hero-heat">🔥${esc(heatText(item))}</div>` : ''}<p>${esc(item.description || ((item.episodeLabel || '').includes('热度') ? '' : item.episodeLabel) || '')}</p><button class="hero-action" data-play-id="${esc(item.id || '')}" type="button">${icon('play')} 立即观看</button></div>
     <div class="hero-index"><b>${String(index + 1).padStart(2, '0')}</b> / ${String(count).padStart(2, '0')}</div></div>`;
 }
 async function changeBanner(targetIndex, direction, automatic = false) {
@@ -7055,6 +7055,19 @@ function showMergeInProgress(id) {
   const relatedGroupCardEl = event.target.closest('[data-related-group]');
   if (relatedGroupCardEl) {
     openGroupList(detailRelatedGroups, Number(relatedGroupCardEl.dataset.relatedGroup));
+    return;
+  }
+  const playCard = event.target.closest('[data-play-id]');
+  if (playCard?.dataset.playId) {
+    // Banner「立即观看」直接播放（Gy 定版），不只进详情：预热后
+    // 进详情取分集，随即按续播集/第1集开播；点 banner 其余处仍进详情。
+    const id = playCard.dataset.playId;
+    api('prewarm', { id, episode: 1 }).catch(() => {});
+    goDetail(id, playCard).then(() => {
+      if (state.route === 'detail' && String(state.detail?.id) === id
+          && asArray(state.detail.episodes).length)
+        openPlayer(resumeEpisode(), resumeRestart());
+    });
     return;
   }
   const card = event.target.closest('[data-open-id]');
