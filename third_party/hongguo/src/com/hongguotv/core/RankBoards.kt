@@ -50,6 +50,11 @@ internal object RankBoards {
             if (title.isEmpty() || title.length > 200) return null
             val rank = article.select("[class*=badge-number-]").first()?.text()?.trim()?.toIntOrNull()?.takeIf { it > 0 }
             val heat = article.select("p[class*=metrics-]").first()?.text()?.trim().orEmpty()
+            // 评分在指标行里以「9.5分」呈现（官网榜单实测），317 没解析
+            // 才误判上游无评分；取元素自身文本整段匹配，避免简介里的「分」误伤。
+            val score = article.allElements.firstNotNullOfOrNull { el ->
+                Regex("^(\\d+(?:\\.\\d+)?)分$").matchEntire(el.ownText().trim())?.groupValues?.get(1)
+            }.orEmpty()
             if (!positions.containsKey(id)) positions[id] = RankPosition(rank, heat)
             items.add(
                 Series(
@@ -57,7 +62,8 @@ internal object RankBoards {
                     // DOM 卡片带简介段（ComicRank 同款选择器）；此前写死空串，
                     // 首页 banner 取榜单 featured 就只有热度没有简介（Gy 截图）。
                     article.select("p[class*=description-]").first()?.text()?.trim().orEmpty(),
-                    heat, article.select("p[class*=categories-] > span").take(5).joinToString(" · ") { it.text().trim() }
+                    heat, article.select("p[class*=categories-] > span").take(5).joinToString(" · ") { it.text().trim() },
+                    score
                 )
             )
         }
@@ -112,7 +118,10 @@ internal object RankBoards {
                     Series(
                         id, title, cleanUrl(row.str("cover")), row.str("description"),
                         if (count > 0) "全 $count 集" else heat,
-                        (0 until minOf(tags.length(), 5)).joinToString(" · ") { tags.optString(it) }
+                        (0 until minOf(tags.length(), 5)).joinToString(" · ") { tags.optString(it) },
+                        row.optDouble("rating", 0.0).takeIf { it > 0 }
+                            ?.let { String.format(java.util.Locale.ROOT, "%.1f", it) }
+                            ?: row.str("score").removeSuffix("分")
                     )
                 )
             }

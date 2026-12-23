@@ -870,10 +870,9 @@ function itemCard(item) {
   const title = esc(item.title || '影片');
   /* 榜单条目带的是热度（9009万热度），比「打开详情」有用；普通列表还是集数/标签 */
   const info = esc(item.upcoming ? '待上线' : (item.heat || item.episodeLabel || asArray(item.tags).slice(0, 2).join(' · ') || '打开详情'));
-  /* 榜单里用名次（#1~#3 描金），普通列表还是评分 */
-  const rank = Number(item.rank) || 0;
-  const scoreText = rank ? `#${rank}` : (item.score || '');
-  const scoreClass = rank ? `poster-score is-rank${rank <= 3 ? ' is-top' : ''}` : 'poster-score';
+  /* 角标只要评分不要排名（Gy 定版）：有评分显评分，没评分也不拿名次冒充 */
+  const scoreText = item.score || '';
+  const scoreClass = 'poster-score';
   return `<button class="film-card" type="button" data-open-id="${id}" aria-label="查看${title}">
     <span class="poster loading"><span class="poster-letter">${title.slice(0, 1)}</span><img data-cover="${esc(normalizeCoverUrl(item.cover || ''))}" alt=""><span class="${scoreClass}" ${scoreText ? '' : 'hidden'}>${esc(scoreText)}</span></span>
     <span class="film-title">${title}</span><span class="film-info">${info}</span></button>`;
@@ -1327,7 +1326,7 @@ function renderHome() {
   const sections = privateMode()
     // 私密：两块就是两个源站分类，不互相补位（补进来的会是另一个分类的剧，标题就对不上了）
     ? groups.map(group => section(group.name, asArray(group.items), 'cat:' + group.slug)).join('')
-    : section('精选推荐', fillSection(asArray(data.homepageRecommend).length ? asArray(data.homepageRecommend) : asArray(data.recommend?.items).slice(0, 12), [asArray(data.items), asArray(data.homepageNewest), asArray(data.newest?.items), asArray(data.recommend?.items)], 5), 'recommend')
+    : section('真人短剧', fillSection(asArray(data.homepageRecommend).length ? asArray(data.homepageRecommend) : asArray(data.recommend?.items).slice(0, 12), [asArray(data.items), asArray(data.homepageNewest), asArray(data.newest?.items), asArray(data.recommend?.items)], 5), 'recommend')
       + section('热门漫剧', asArray(data.homepageNewest).length ? asArray(data.homepageNewest) : asArray(data.newest?.items).slice(0, 12), 'newest');
   content.innerHTML = `<div class="home-page"><div class="hero" data-hero="1">${heroSlide(selected, index, slides.length)}</div>
       <div class="hero-dots">${slides.map((_, i) => `<i class="${i === index ? 'active' : ''}" data-slide="${i}"></i>`).join('')}</div>

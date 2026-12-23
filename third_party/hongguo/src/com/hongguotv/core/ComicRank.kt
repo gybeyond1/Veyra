@@ -63,7 +63,10 @@ internal object ComicRank {
             Series(id,title,article.select("img[src]").first()?.attr("src").orEmpty(),
                 article.select("p[class*=description-]").first()?.text().orEmpty(),
                 article.select("p[class*=metrics-]").first()?.text().orEmpty(),
-                article.select("p[class*=categories-] > span").take(5).joinToString(" · ") { it.text() })
+                article.select("p[class*=categories-] > span").take(5).joinToString(" · ") { it.text() },
+                article.allElements.firstNotNullOfOrNull { el ->
+                    Regex("^(\\d+(?:\\.\\d+)?)分$").matchEntire(el.ownText().trim())?.groupValues?.get(1)
+                }.orEmpty())
         }.distinctBy { it.id }
         if(items.isEmpty()) throw IOException("页面没有漫剧榜单数据")
         val paging=document.select("nav[aria-label=榜单分页]").first() ?: throw IOException("漫剧分页信息缺失")

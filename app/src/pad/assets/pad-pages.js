@@ -522,7 +522,7 @@ function updateListingFooter() {
 function listingTitle() {
   var listing = state.listing || {};
   if (listing.kind === 'tag-list') return listing.label || '标签';
-  if (listing.kind === 'recommend') return '精选推荐';
+  if (listing.kind === 'recommend') return '真人短剧';
   if (listing.kind === 'newest') return '热门漫剧';
   return '列表';
 }

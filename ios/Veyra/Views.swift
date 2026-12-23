@@ -3165,7 +3165,7 @@ struct HomeView: View {
                     sectionGrid(
                         title: isPrivate
                             ? (privateCats.first?.name ?? "热门推荐")
-                            : "精选推荐",
+                            : "真人短剧",
                         items: recommend,
                         moreKind: isPrivate ? "private-cat" : "short",
                         moreSlug: isPrivate

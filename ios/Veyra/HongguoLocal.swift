@@ -3888,6 +3888,22 @@ extension HongguoLocal {
         }
         return nil
     }
+    /// 榜单 DOM 里每张卡指标行有「9.5分」评分，按 rank-title-{id}
+    /// 分段后取段内第一个整段匹配的评分文本。
+    private static func rankDomScores(_ html: String) -> [String: String] {
+        var out: [String: String] = [:]
+        let parts = html.components(separatedBy: "rank-title-")
+        for part in parts.dropFirst() {
+            let id = String(part.prefix(while: { $0.isNumber }))
+            guard !id.isEmpty, out[id] == nil else { continue }
+            let chunk = String(part.prefix(4000))
+            if let r = chunk.range(of: #">([0-9]+(?:\.[0-9]+)?)分<"#,
+                                   options: .regularExpression) {
+                out[id] = String(chunk[r].dropFirst().dropLast(2))
+            }
+        }
+        return out
+    }
     private static func rankPage(board: String, page: Int) async
         -> (items: [Item], next: Int?)? {
         let url = site + "/rank/" + board + (page > 1 ? "?page=\(page)" : "")
@@ -3906,6 +3922,14 @@ extension HongguoLocal {
                 var item = Item(id: id, title: row.str("title"),
                                 cover: cleanCover(row.str("cover")))
                 item.description = row.str("description")
+                // 评分：rankList 行字段优先，缺失时从榜单 DOM 指标行
+                // 「9.5分」按 seriesId 对应抓（官网实测有评分，317 漏解析）
+                let rating = (row["rating"] as? NSNumber)?.doubleValue ?? 0
+                item.score = rating > 0
+                    ? String(format: "%.1f", rating)
+                    : (row.str("score").hasSuffix("分")
+                        ? String(row.str("score").dropLast())
+                        : Self.rankDomScores(html)[id] ?? "")
                 item.badge = row.str("heatText").isEmpty
                     ? row.str("primaryMetricText") : row.str("heatText")
                 item.type = board
