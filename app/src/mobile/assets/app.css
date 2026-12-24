@@ -392,7 +392,7 @@ html[data-theme=dark] #dock::after{
 #dock-blob{
   position:absolute;top:5px;left:0;
   height:calc(100% - 10px);width:25%;
-  /* 气泡压在图标上层（酷安同款）：backdrop 才能折射/放大下方图标文字，
+  /* 气泡压在图标上层（酷安同款）：只做通透材质+边缘折射，中心不放大不变形，
      在图标下层只能折射页面内容，看着就是一块平面半透明块。pointer-events:none 不挡点按 */
   z-index:3;pointer-events:none;
   transform:translate3d(-999px,0,0);
@@ -405,14 +405,14 @@ html[data-theme=dark] #dock::after{
 #dock-blob b{
   position:relative;
   display:block;width:100%;height:100%;border-radius:calc(17px * var(--corner-scale,1));
-  background:rgba(255,252,244,.06);
+  background:rgba(255,252,244,.03);
   -webkit-backdrop-filter:blur(2.2px) saturate(.85);
   backdrop-filter:blur(2.2px) saturate(.85);
   box-shadow:
-    inset 0 1px 0 rgba(255,255,255,.62),
+    inset 0 1px 0 rgba(255,255,255,.35),
     inset 0 -1px 0 rgba(255,255,255,.18),
-    inset 1px 0 0 rgba(255,255,255,.40),
-    inset -1px 0 0 rgba(255,255,255,.40),
+    inset 1px 0 0 rgba(255,255,255,.22),
+    inset -1px 0 0 rgba(255,255,255,.22),
     0 10px 26px rgba(8,14,24,.12);
   transition:
     width .26s cubic-bezier(.32,1.34,.28,1),
@@ -437,9 +437,9 @@ html[data-theme=dark] #dock-blob b{
  * 只改尺寸（"拿起一块更厚的玻璃"），绝不动 background/box-shadow —— 否则松手落位时
  * 会触发一次 .2s 的颜色回弹，出现"滑完莫名其妙变个色"的割裂感。 */
 #dock.dragging #dock-blob b{
-  width:calc(100% + 16px);
-  height:calc(100% + 22px);
-  margin:-12px -8px -10px;
+  width:calc(100% + 8px);
+  height:calc(100% + 10px);
+  margin:-6px -4px -4px;
   border-radius:calc(22px * var(--corner-scale,1));
 }
 /* 图标：不动。只改颜色/透明度 */

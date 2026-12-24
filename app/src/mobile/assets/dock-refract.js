@@ -28,7 +28,7 @@
 
   var RULES = [
     { selector: '#dock', depth: 18, push: 14 },
-    { selector: '#dock-blob b', depth: 14, push: 11, magnify: 0.24, blur: 0.6 },
+    { selector: '#dock-blob b', depth: 10, push: 5, blur: 0 },
     { selector: '.search-form', depth: 12, push: 9 },
     /* #search-suggest 刻意不走折射：搜索历史/联想面板要压在首页海报上，
        液态透镜会把背后封面扭曲放大、文字看不清。改由 app.css 固定强高斯模糊。 */
@@ -36,7 +36,7 @@
     { selector: '#binge-fab', depth: 12, push: 9 },
     { selector: '.binge-card', depth: 16, push: 11 },
     { selector: '.ap-preview-dock', depth: 18, push: 14 },
-    { selector: '.ap-preview-dock > i > b', depth: 14, push: 11, magnify: 0.24, blur: 0.6 },
+    { selector: '.ap-preview-dock > i > b', depth: 10, push: 5, blur: 0 },
     { selector: '.appearance-pop', depth: 18, push: 14 },
     { selector: '#unlock-overlay .auth-panel', depth: 18, push: 14 },
     { selector: '.confirm-panel', depth: 18, push: 14 },
