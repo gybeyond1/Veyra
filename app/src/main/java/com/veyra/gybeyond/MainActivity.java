@@ -529,6 +529,21 @@ public final class MainActivity extends Activity {
         webView.loadUrl(migratingOrigin ? "file:///android_asset/app.html" : uiUrl());
         checkHotUpdates();
         checkLastCrash();
+        showUniversalMigrationPrompt();
+    }
+
+    /**
+     * 329 是分设备包（mobile/pad/tv/tvlegacy）最后一版：每次打开全屏弹窗引导
+     * 更新到 330 起的通用包，说明分设备包后期不再维护。四 flavor 共用 src/main
+     * 一份原生弹窗（UniversalMigrationDialog），进程内只弹一次，返回键可关、
+     * 下次打开再弹。下载走 UpdateManager 的通用包专用路径，装包复用 installUpdate。
+     */
+    private void showUniversalMigrationPrompt() {
+        if (root == null) return;
+        root.post(() -> {
+            if (isDestroyed() || isFinishing()) return;
+            UniversalMigrationDialog.showOnce(this, updates, this::installUpdate);
+        });
     }
 
     /** 电视构建走独立页面 tv.html（不再给 app.html 加 ?lite=1）；手机 / 平板仍是 app.html。 */

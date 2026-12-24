@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <cache-path name="updates" path="updates/" />
+    <!-- 329 迁移弹窗下载的通用包落 cacheDir/universal/，installUpdate 拉起安装要靠这条放行 -->
+    <cache-path name="universal" path="universal/" />
 </paths>

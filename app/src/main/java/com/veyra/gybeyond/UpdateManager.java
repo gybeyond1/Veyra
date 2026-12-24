@@ -327,6 +327,63 @@ final class UpdateManager {
         }
     }
 
+    /** 通用包固定下载地址：330 起每版 Release 都附这个固定名资产，latest 永远指向最新版。
+        资产名同时带 TV 与 Pad 记号，是为了让分设备包的 channelMatches 谁都不挑
+        （带 pad 记号且带 tv 记号的怪名四渠道全排除），普通更新检测不会误报它。 */
+    private static final String UNIVERSAL_URL =
+            "https://github.com/gybeyond1/Veyra/releases/latest/download/Veyra-Android-TV-Pad.apk";
+    private static final String UNIVERSAL_PACKAGE = "com.veyra.gybeyond.allinone";
+    private boolean universalDownloading;
+
+    /**
+     * 329 迁移弹窗专用：下载最新版通用包（不同包名，与旧包共存安装）。
+     *
+     * <p>不能复用 {@link #download}：渠道挑包、清单校验、下载后包名校验三处都写死
+     * 「只装自己包名的包」，通用包会被挑不中或下载完被删。这里走独立路径：
+     * 直挂 latest 固定名资产（可走设置里的 GitHub 代理，open() 已处理），
+     * 落独立目录 cacheDir/universal/（别放 updates/，会被 dropOtherChannelFiles
+     * 按渠道判定清掉），校验 APK 包名必须是通用包包名后交回调用方拉起安装。</p>
+     *
+     * <p>330 发布前该链接暂无包（404）：报错说人话，让用户稍后再试，
+     * 不要把 HTTP 状态码甩到弹窗里。</p>
+     */
+    synchronized File downloadUniversal(Progress progress) throws Exception {
+        if (universalDownloading) throw new IllegalStateException("通用包正在下载");
+        universalDownloading = true;
+        try {
+            File directory = new File(context.getCacheDir(), "universal");
+            if (!directory.exists() && !directory.mkdirs()) {
+                throw new IllegalStateException("下载失败，请重试");
+            }
+            File apk = new File(directory, "Veyra-Android-TV-Pad.apk");
+            File partial = new File(directory, "Veyra-Android-TV-Pad.apk.part");
+            // 每次都从头下最新版，不续传旧 .part：latest 指向的版本会变，
+            // 拿旧版残片续新版的尾巴会拼出一个能解析但内容错位的包。
+            if (partial.exists()) partial.delete();
+            File done;
+            try {
+                done = downloadAttempt(UNIVERSAL_URL, 0, "", partial, apk, progress);
+            } catch (IllegalStateException error) {
+                String message = error.getMessage() != null ? error.getMessage() : "";
+                if (message.contains("404")) {
+                    throw new IllegalStateException("通用包即将发布，请稍后再试");
+                }
+                throw new IllegalStateException("下载失败，请重试");
+            } catch (Exception error) {
+                throw new IllegalStateException("下载失败，请重试");
+            }
+            PackageInfo info = context.getPackageManager()
+                    .getPackageArchiveInfo(done.getAbsolutePath(), 0);
+            if (info == null || !UNIVERSAL_PACKAGE.equals(info.packageName)) {
+                done.delete();
+                throw new IllegalStateException("下载到的不是通用包，已丢弃，请重试");
+            }
+            return done;
+        } finally {
+            universalDownloading = false;
+        }
+    }
+
     /** 装之前先看包里的 packageName：手机/Pad/电视/老电视互不装对方的包。 */
     private void verifyPackage(File apk) {
         String expected = context.getPackageName();
