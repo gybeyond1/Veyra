@@ -956,12 +956,20 @@ func dsdMeta(pageHTML, name string) string {
 }
 
 func dsdCoverOf(pageHTML string) string {
+	// 无 player 的新剧播放页：正片封面在背景图 /video1/…/1.jpg，首个 <img> 是站点 logo，
+	// 拿 logo 当封面既错图又断了封面反推播放地址。先找 /video 封面。
+	if hit := regexp.MustCompile(`(?i)/video\d*/[^"'\s)]+/1\.(?:jpg|jpeg|png|webp)`).FindString(pageHTML); hit != "" {
+		return dsdAbsolute(hit, "")
+	}
 	imgRE := regexp.MustCompile(`(?is)<img\b([^>]*)>`)
 	for _, hit := range imgRE.FindAllStringSubmatch(pageHTML, -1) {
 		attrs := dsdAttrs(hit[1])
 		for _, key := range []string{"data-src", "data-original", "data-echo", "src"} {
 			value := strings.TrimSpace(attrs[key])
 			if value == "" || regexp.MustCompile(`(?i)^data:`).MatchString(value) {
+				continue
+			}
+			if key == "src" && !strings.Contains(value, "/upload") && !strings.HasPrefix(value, "/video") {
 				continue
 			}
 			return dsdAbsolute(value, "")

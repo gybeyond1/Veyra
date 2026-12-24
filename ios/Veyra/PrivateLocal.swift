@@ -2357,13 +2357,17 @@ enum DsdSource {
         return ""
     }
     private static func coverOf(_ html: String) -> String {
+        // 无 player 的新剧播放页：正片封面在背景图 /video1/…/1.jpg，首个 <img> 是站点 logo
+        if let m = pFirst("(/video\\d*/[^\"'\\s)]+/1\\.(?:jpg|jpeg|png|webp))", html) {
+            return absolute(m[1])
+        }
         for m in pRegex("<img\\b([^>]*)>", html) {
             let map = attrs(m[1])
             for key in ["data-src", "data-original", "data-echo", "src"] {
                 let value = (map[key] ?? "").trimmingCharacters(in: .whitespaces)
-                if !value.isEmpty && !value.lowercased().hasPrefix("data:") {
-                    return absolute(value)
-                }
+                if value.isEmpty || value.lowercased().hasPrefix("data:") { continue }
+                if key == "src" && !value.contains("/upload") && !value.hasPrefix("/video") { continue }
+                return absolute(value)
             }
         }
         for m in pRegex("style\\s*=\\s*(\"([^\"]*)\"|'([^']*)')", html) {

@@ -823,6 +823,9 @@ function meta(html: string, name: string): string {
 }
 
 function coverOf(html: string): string {
+  // 无 player 的新剧播放页：正片封面在背景图 /video1/…/1.jpg，首个 <img> 是站点 logo
+  const videoCover = html.match(/\/video\d*\/[^"'\s)]+\/1\.(?:jpg|jpeg|png|webp)/i);
+  if (videoCover) return absolute(videoCover[0], `${SITE}/`);
   const pattern = /<img\b([^>]*)>/gi;
   let hit: RegExpExecArray | null;
   while ((hit = pattern.exec(html))) {
@@ -830,6 +833,7 @@ function coverOf(html: string): string {
     for (const key of ['data-src', 'data-original', 'data-echo', 'src']) {
       const value = String(map[key] || '').trim();
       if (!value || /^data:/i.test(value)) continue;
+      if (key === 'src' && !value.includes('/upload') && !value.startsWith('/video')) continue;
       return absolute(value, `${SITE}/`);
     }
   }

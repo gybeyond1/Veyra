@@ -209,12 +209,17 @@ public final class Dsd implements LocalSource {
     }
 
     private static String coverOf(Document doc) {
+        // 无 player 的新剧播放页：正片封面在背景图 /video1/…/1.jpg，首个 <img> 是站点 logo
+        Matcher videoCover = Pattern.compile("(?i)/video\\d*/[^\"'\\s)]+/1\\.(?:jpg|jpeg|png|webp)")
+                .matcher(doc.html());
+        if (videoCover.find()) return Net.absolute(doc.baseUri(), videoCover.group());
         Element image = doc.select("meta[property=og:image]").first();
         if (image != null && !image.attr("content").trim().isEmpty()) return image.attr("content").trim();
         for (Element img : doc.select("img")) {
             for (String key : new String[]{"data-src", "data-original", "data-echo", "src"}) {
                 String value = img.attr(key).trim();
                 if (value.isEmpty() || value.startsWith("data:")) continue;
+                if (key.equals("src") && !value.contains("/upload") && !value.startsWith("/video")) continue;
                 String absolute = img.absUrl(key);
                 return absolute.isEmpty() ? value : absolute;
             }
