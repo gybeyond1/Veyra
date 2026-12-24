@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // 安卓手机端 Sunny UI 令牌还原（app/src/mobile/assets/sunny-theme.css +
 // appearance.js 默认档：浅色 / soft 柔软浮雕 / veyra 金青配色 / 液态玻璃）。
@@ -412,7 +413,22 @@ struct TopScrollFade: ViewModifier {
         content
             .mask(GeometryReader { geo in
                 let h = max(geo.size.height, 1)
-                let top = (geo.safeAreaInsets.top + 3) / h
+                // 322 根因：旧式 (safeAreaInsets.top + 3) 是相对
+                // mask 自身原点的坐标。ScrollView 的 frame 已落在
+                // 安全区内时原点就在状态栏下沿，再加一遍
+                // safeAreaInsets 等于把安全区重复计入，消失线被
+                // 推到搜索框下方（320 只挪 3pt、真机仍在老地方
+                // 即此）。改用窗口安全区下沿的全局 Y 减 mask
+                // 原点全局 Y 换算：frame 全屏或在安全区内都准，
+                // 消失线恒在状态栏下沿+3、搜索框顶（+7）上方
+                // 4pt，首页与详情同一位置。
+                let winTop = UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .flatMap { $0.windows }
+                    .first { $0.isKeyWindow }?
+                    .safeAreaInsets.top ?? geo.safeAreaInsets.top
+                let rel = winTop + 3 - geo.frame(in: .global).minY
+                let top = min(max(rel, 0), h) / h
                 let band = 2 / h
                 LinearGradient(stops: [
                     .init(color: .clear, location: 0),
