@@ -97,7 +97,7 @@
   }
   .search-form { max-width: none; height: 46px; }
   .search-input { font-size: 15px; }
-  #scroll { padding-top: calc(70px + var(--status-bar-height)); }
+  #scroll { padding-top: calc(70px + var(--status-bar-height) + var(--status-bar-height)*26/112); }
   .home-tag-scroll { padding-top: 14px; }
 
   /* --- 首页 hero：横向拉满，文字区不再挤在左下角一小块 --- */
