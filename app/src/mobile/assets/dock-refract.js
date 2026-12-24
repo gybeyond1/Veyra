@@ -28,7 +28,7 @@
 
   var RULES = [
     { selector: '#dock', depth: 18, push: 14 },
-    { selector: '#dock-blob b', depth: 12, push: 9 },
+    { selector: '#dock-blob b', depth: 14, push: 11, magnify: 0.24, blur: 0.6 },
     { selector: '.search-form', depth: 12, push: 9 },
     /* #search-suggest 刻意不走折射：搜索历史/联想面板要压在首页海报上，
        液态透镜会把背后封面扭曲放大、文字看不清。改由 app.css 固定强高斯模糊。 */
@@ -36,7 +36,7 @@
     { selector: '#binge-fab', depth: 12, push: 9 },
     { selector: '.binge-card', depth: 16, push: 11 },
     { selector: '.ap-preview-dock', depth: 18, push: 14 },
-    { selector: '.ap-preview-dock > i > b', depth: 12, push: 9 },
+    { selector: '.ap-preview-dock > i > b', depth: 14, push: 11, magnify: 0.24, blur: 0.6 },
     { selector: '.appearance-pop', depth: 18, push: 14 },
     { selector: '#unlock-overlay .auth-panel', depth: 18, push: 14 },
     { selector: '.confirm-panel', depth: 18, push: 14 },
@@ -87,7 +87,7 @@
   }
 
   /** SunnyTV rounded-rect distance + circleMap。中心 depth=0，位移恒为 0。 */
-  function lensDisplacement(x, y, w, h, radius, depth, push) {
+  function lensDisplacement(x, y, w, h, radius, depth, push, magnify) {
     var px = x - w / 2, py = y - h / 2;
     var r = Math.min(radius, w / 2, h / 2);
     var qx = Math.abs(px) - (w / 2 - r), qy = Math.abs(py) - (h / 2 - r);
@@ -104,7 +104,15 @@
     var len = Math.sqrt(nx * nx + ny * ny) || 1;
     nx = nx / len * (px < 0 ? -1 : 1);
     ny = ny / len * (py < 0 ? -1 : 1);
-    return [circle * -push * nx, circle * -push * ny];
+    var dx = circle * -push * nx, dy = circle * -push * ny;
+    if (magnify) {
+      /* 中心放大（酷安气泡）：采样点向中心收 = 像放大；靠边用 smoothstep 收掉，
+         与边缘折射衔接不撕裂。d=距边深度比（边 0 → 内 1） */
+      var fall = d * d * (3 - 2 * d);
+      dx += -px * magnify * fall;
+      dy += -py * magnify * fall;
+    }
+    return [dx, dy];
   }
 
   function mount(target) {
@@ -121,7 +129,7 @@
         id: id, filterUnits: 'userSpaceOnUse', primitiveUnits: 'userSpaceOnUse',
         'color-interpolation-filters': 'sRGB'
       });
-      blur = el('feGaussianBlur', { 'in': 'SourceGraphic', stdDeviation: String(blurValue()), result: 'diffused' });
+      blur = el('feGaussianBlur', { 'in': 'SourceGraphic', stdDeviation: String(opts.blur != null ? Math.min(blurValue(), opts.blur) : blurValue()), result: 'diffused' });
       var sat = el('feColorMatrix', { 'in': 'diffused', type: 'saturate', values: '.85', result: 'soft' });
       map = el('feImage', { result: 'lens', preserveAspectRatio: 'none' });
       var disp = el('feDisplacementMap', {
@@ -142,7 +150,7 @@
     function update() {
       queued = 0;
       if (disposed || !target.isConnected) return;
-      if (blur) blur.setAttribute('stdDeviation', String(blurValue()));
+      if (blur) blur.setAttribute('stdDeviation', String(opts.blur != null ? Math.min(blurValue(), opts.blur) : blurValue()));
       var ratio = lensRatio();
       if (!canRefract || ratio <= 0 || target.hidden) {
         target.removeAttribute('data-lens');
@@ -172,7 +180,7 @@
         var data = image.data, i = 0;
         for (var yy = 0; yy < ch; yy++) {
           for (var xx = 0; xx < cw; xx++) {
-            var dxy = lensDisplacement((xx + 0.5) / factor, (yy + 0.5) / factor, w, h, radius, opts.depth, opts.push * ratio);
+            var dxy = lensDisplacement((xx + 0.5) / factor, (yy + 0.5) / factor, w, h, radius, opts.depth, opts.push * ratio, (opts.magnify || 0) * ratio);
             data[i] = Math.round(255 * (0.5 + dxy[0] / SCALE));
             data[i + 1] = Math.round(255 * (0.5 + dxy[1] / SCALE));
             data[i + 2] = 128;
