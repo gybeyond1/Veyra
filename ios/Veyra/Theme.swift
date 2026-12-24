@@ -403,41 +403,11 @@ struct GlassPanel: ViewModifier {
 // Gy 真机否掉：只要状态栏下面一点点有过渡、不挡状态栏即可。
 // 背景层在滚动层之下不动、保持沉浸（照常铺到状态栏下）。
 struct TopScrollFade: ViewModifier {
-    // 320 Gy 录屏定版：消失线在搜索框上面、搜索框与状态栏
-    // 之间偏上一点。顶栏在安全区内 padding.top 7，搜索框顶=
-    // 安全区下沿+7，消失线取 +3（间隙偏上处）；317 取状态栏
-    // 下沿（+0）内容能钻到状态图标底下，不对。内容上滑透过
-    // 液态玻璃搜索框可见、越过搜索框顶再走 4pt 到消失线才
-    // 没，2pt 抗锯齿过渡。首页与详情共用同一消失线。
+    // 324 Gy 定版：上滑消失渐隐删了，首页与详情都不再渐隐
+    // 消失，内容正常上滑。保留 modifier 空实现使两处调用点
+    // 不变，mask/渐变全删。
     func body(content: Content) -> some View {
         content
-            .mask(GeometryReader { geo in
-                let h = max(geo.size.height, 1)
-                // 322 根因：旧式 (safeAreaInsets.top + 3) 是相对
-                // mask 自身原点的坐标。ScrollView 的 frame 已落在
-                // 安全区内时原点就在状态栏下沿，再加一遍
-                // safeAreaInsets 等于把安全区重复计入，消失线被
-                // 推到搜索框下方（320 只挪 3pt、真机仍在老地方
-                // 即此）。改用窗口安全区下沿的全局 Y 减 mask
-                // 原点全局 Y 换算：frame 全屏或在安全区内都准，
-                // 消失线恒在状态栏下沿（+0，323 Gy 真机定版：
-                // 322 的 +3 感觉对了再往上一点、直接到下沿线）、
-                // 搜索框顶（+7）上方 7pt，首页与详情同一位置。
-                let winTop = UIApplication.shared.connectedScenes
-                    .compactMap { $0 as? UIWindowScene }
-                    .flatMap { $0.windows }
-                    .first { $0.isKeyWindow }?
-                    .safeAreaInsets.top ?? geo.safeAreaInsets.top
-                let rel = winTop - geo.frame(in: .global).minY
-                let top = min(max(rel, 0), h) / h
-                let band = 2 / h
-                LinearGradient(stops: [
-                    .init(color: .clear, location: 0),
-                    .init(color: .clear, location: top),
-                    .init(color: .black, location: top + band),
-                    .init(color: .black, location: 1),
-                ], startPoint: .top, endPoint: .bottom)
-            })
     }
 }
 
