@@ -299,7 +299,7 @@ function legacyKernel() {
    那是当时在猜卡顿来源；实测卡顿只来自主题背景的实时 filter: blur()，
    现在背景改成「调好一次、烘焙成静态图」，实时滤镜只剩设置面板里那块小预览，
    开关就没有存在意义了 —— 直接固定在原来「高性能」那一档。 */
-var perfOn = true;
+var perfOn = false; /* 普通模式：封面按显示尺寸取小图+IO 驱逐。原恒 true 等于全员高性能原图整页填，私密源封面更慢更卡，遥控焦点被位图解码拖住 */
 
 /* ---------------- 解码方式 ----------------
    硬解优先 / 兼容（软解）。有些片源（HEVC Main 6.2、10bit、4:2:2）盒子硬解
@@ -1780,11 +1780,11 @@ function revealSectionHead(el) {
   var grid = el.closest('.grid');
   if (!grid) return;
   var cards = grid.querySelectorAll('.card');
-  var top = Infinity;
-  for (var i = 0; i < cards.length; i++) {
-    var t = cards[i].getBoundingClientRect().top;
-    if (t < top) top = t;
-  }
+  if (!cards.length) return;
+  /* 第一排的 top 就是第一张卡的 top（网格按行排布）：原来逐张量
+     getBoundingClientRect，每按一次方向键就对整面墙强制布局一遍，
+     卡越多越卡。只量第一张和当前卡。 */
+  var top = cards[0].getBoundingClientRect().top;
   var box = el.getBoundingClientRect();
   if (Math.abs(box.top - top) > 6) return;            /* 不是第一排 */
   var section = el.closest('.section');

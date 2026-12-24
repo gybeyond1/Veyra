@@ -349,7 +349,10 @@ public final class MainActivity extends Activity {
         if (DeviceProfile.TV.equals(deviceType)) {
             try { setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE); } catch (Exception ignored) { }
         }
-        ContentMode.get(this).startPublic();
+        /* 不在这里 startPublic：冷启动时 ContentMode 单例新建、默认就是 PUBLIC；
+           onCreate 还会在 recreate（热更新应用/渲染进程恢复/形态锁定）时重跑，
+           无条件重置会把刚进入的私密模式打回公开（点开关放完启动动画还是红果）。
+           私密解锁只存内存的语义靠进程死亡自然失效，不靠这里清。 */
         hotUpdates = HotUpdateManager.get(this);
         hotSession = hotUpdates.beginSession();
         repository = new DualContentRepository(this, ContentMode.get(this).active(), hotSession.site);

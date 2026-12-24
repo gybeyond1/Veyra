@@ -437,10 +437,11 @@ function askMergeChoice(title, message) {
     busy = true;
     confirmBtn.disabled = true;
     try {
-      await Promise.race([
+      const confirmed = await Promise.race([
         api('confirm-private-age'),
         new Promise((_, reject) => setTimeout(() => reject(new Error('确认超时，请重试')), 8000)),
       ]);
+      if (confirmed && confirmed.source && confirmed.source !== 'huangguo') throw new Error('私密模式切换失败，请重试');
       gate.hidden = true;
       location.reload();
     } catch (error) {
@@ -7419,9 +7420,16 @@ function closeUnlock() {
   document.getElementById('unlock-password').value = '';
 }
 async function enterPrivate(password = '') {
-  const result = await api('enter-private', { password });
+  let result = await api('enter-private', { password });
   closeUnlock();
   if (result.needsAgeConfirmation) { document.getElementById('age-gate').hidden = false; return; }
+  /* 原生没切到私密却回了成功（状态被 recreate 打回公开等）：重试一次，
+     还不行就明说，别放完启动动画又回到红果让用户以为开关点不动。 */
+  if (result.source !== 'huangguo') {
+    result = await api('enter-private', { password });
+    if (result.needsAgeConfirmation) { document.getElementById('age-gate').hidden = false; return; }
+    if (result.source !== 'huangguo') throw new Error('私密模式切换失败，请重试');
+  }
   // 先进私密模式页面前放启动动画（无声变有声都靠它自己兜底），播完再重载
   try { await window.veyraIntro?.play(); } catch (error) { /* 动画失败不影响进入 */ }
   location.reload();

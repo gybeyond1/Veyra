@@ -346,6 +346,9 @@ function enterPrivate(password) {
   return api('enter-private', { password: password || '' }).then(function (result) {
     closeUnlock();
     if (result && result.needsAgeConfirmation) { showAgeGate(); return; }
+    if (result && result.source && result.source !== 'huangguo') {
+      throw new Error('私密模式切换失败，请重试');
+    }
     var reload = function () { location.reload(); };
     if (window.veyraIntro && window.veyraIntro.play) {
       var done = false;
