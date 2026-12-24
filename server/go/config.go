@@ -146,10 +146,16 @@ func pickWritableDownloadDir(prefer, dataDir string) string {
 var versionRE = regexp.MustCompile(`versionName\s+"([^"]+)"`)
 var backendVersionRE = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
-// backendVersion 优先读注入的环境变量，否则从 app/build.gradle 的 versionName 读取。
+// backendVersion 优先读镜像构建时烘焙的版本 (VEYRA_BACKEND_VERSION_BAKED)，
+// 其次才是 VEYRA_BACKEND_VERSION 环境变量，最后从 app/build.gradle 的 versionName 读取。
+// compose 里钉死的旧 VEYRA_BACKEND_VERSION 不能盖掉新镜像的真实版本 (登录页脚卡在旧版)。
 // 只认 x.y.z 语义版本，提交短 SHA 不显示到登录页脚。
 func backendVersion() string {
-	if v := strings.TrimSpace(os.Getenv("VEYRA_BACKEND_VERSION")); v != "" {
+	for _, key := range []string{"VEYRA_BACKEND_VERSION_BAKED", "VEYRA_BACKEND_VERSION"} {
+		v := strings.TrimSpace(os.Getenv(key))
+		if v == "" {
+			continue
+		}
 		v = strings.TrimPrefix(v, "v")
 		if backendVersionRE.MatchString(v) {
 			return v
