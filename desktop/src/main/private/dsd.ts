@@ -121,7 +121,7 @@ function routeOf(reference: unknown): Route | null {
   } catch {
     return null;
   }
-  if (!/^(www\.)?dsd\.com\.se$/i.test(url.hostname)) return null;
+  if (!/^(www\.)?(dsd901\.lol|dsd\.com\.se)$/i.test(url.hostname)) return null;
   let pathname = url.pathname || '';
   if (pathname.startsWith('/index.php')) pathname = pathname.slice('/index.php'.length);
   pathname = pathname.replace(/\/+$/, '');

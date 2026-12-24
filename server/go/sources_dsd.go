@@ -150,7 +150,7 @@ func dsdRouteOf(reference string) *dsdRoute {
 		return nil
 	}
 	u = base.ResolveReference(u)
-	if !regexp.MustCompile(`(?i)^(www\.)?dsd\.com\.se$`).MatchString(u.Hostname()) {
+	if !regexp.MustCompile(`(?i)^(www\.)?(dsd901\.lol|dsd\.com\.se)$`).MatchString(u.Hostname()) {
 		return nil
 	}
 	path := u.Path
