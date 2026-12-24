@@ -67,7 +67,7 @@ TV 端是**独立的一套前端**（`app/src/tv/assets/tv.html` / `tv.js` / `tv
 - **与手机/电视互通**：桌面端注册为 `platform=desktop` 设备——手机投屏列表里会出现「电脑」；桌面下载任务上报后端，手机和电视的下载页直接看到「电脑」那一栏；同一局域网内可直连电脑播放成品（Windows 首次启动会弹防火墙授权，选「允许专用网络」）
 - 关窗隐藏到托盘，下载与设备轮询继续跑
 - **检查更新**：设置页问后端 `/api/app/latest?platform=desktop`，安装包由后端从同一个 `vX.Y.Z` Release 缓存后分发
-- Windows 自带 ffmpeg 与 mpv，装完即用；Linux 出 AppImage + deb（x64 与 arm64，arm64 包名带 `-arm64` 后缀），自带对应架构 ffmpeg，H.265 原片直放用系统 mpv（deb 已声明依赖，AppImage 请自行安装 mpv 与 curl），没装 mpv 时退回转码兜底
+- Windows 自带 ffmpeg 与 mpv，装完即用；Linux 只出 deb（x64 与 arm64 两个包，arm64 包名带 `-arm64` 后缀），自带对应架构 ffmpeg，H.265 原片直放用系统 mpv（deb 已声明 mpv 与 curl 依赖），没装 mpv 时退回转码兜底
 
 ### iOS 端（`ios/`，自签侧载）
 

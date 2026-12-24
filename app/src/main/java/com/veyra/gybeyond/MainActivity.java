@@ -392,7 +392,9 @@ public final class MainActivity extends Activity {
            常驻注册后每次返回都问前端 hgBack，根层返回 false 才退到桌面，
            脱节最多是多问一次，永远不会误退。代价：根层侧滑没有系统退出动画，
            直接 moveTaskToBack（状态保留，和手机根层返回同一落点）。 */
-        if (liteBuild() || Form.isPad()) updateBackRegistration(true);
+        // 通用包 TV/legacy 形态与单独 TV 包同路：返回回调常驻注册，首页根层
+        // 返回走 handleBack 弹退出确认（手机/Pad 形态不加退出框，Pad 只常驻防误退）。
+        if (Form.isTv() || Form.isPad()) updateBackRegistration(true);
         hotHandler.postDelayed(this::hideSplash, 9000);
         startTextRelay();
         UiRefreshRate.apply(this, webView);
@@ -931,9 +933,11 @@ public final class MainActivity extends Activity {
     }
 
     private void updateBackRegistration(boolean enabled) {
-        /* Pad：回调常驻，前端 setBackEnabled(false) 不注销（理由见 onCreate）。
-           前端照常调用无害；是否消费返回只看 hgBack 的返回值。 */
-        if (Form.isPad() && !enabled) return;
+        /* Pad 与 TV/legacy：回调常驻，前端 setBackEnabled(false) 不注销（理由见 onCreate）。
+           TV 形态尤其不能注销：一注销首页返回就落系统默认直接退桌面，退出确认框
+           永远弹不出来（通用包 TV 形态真机报过）。前端照常调用无害；
+           是否消费返回只看 hgBack 的返回值。手机形态照旧可注销走预测返回动画。 */
+        if ((Form.isPad() || Form.isTv()) && !enabled) return;
         if (Build.VERSION.SDK_INT < 33 || enabled == backRegistered) return;
         if (enabled) {
             if (Build.VERSION.SDK_INT >= 34) {
@@ -1035,9 +1039,11 @@ public final class MainActivity extends Activity {
         }
         webView.evaluateJavascript(script, result -> {
             if ("true".equals(result)) return;
-            // 电视端返回不该直接掉到桌面：先弹确认，确认后连进程一起收掉，
-            // 否则盒子会留一个后台进程占内存，再打开还得重新加载一遍。
-            if (DeviceProfile.TV.equals(deviceType)) { showExitConfirm(); return; }
+            // 电视端（单独 TV 包与通用包 TV/legacy 形态同路）返回不该直接掉到
+            // 桌面：先弹退出确认（VeyraDialog 自带遥控器焦点，默认落在「取消」），
+            // 确认后连进程一起收掉，否则盒子会留后台进程占内存。
+            // 按 Form 形态判，不看 deviceType 字符串；手机/Pad 形态不弹框。
+            if (Form.isTv()) { showExitConfirm(); return; }
             if (!moveTaskToBack(true)) finish();
         });
     }

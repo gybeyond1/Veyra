@@ -181,7 +181,7 @@ jobs:
         working-directory: desktop
         run: npm run typecheck
 
-      # Linux 不内置 mpv：用系统 mpv（deb 已声明依赖，AppImage 请用户自装），
+      # Linux 不内置 mpv：用系统 mpv（deb 已声明依赖），
       # 没装 mpv 时退回 Chromium + 自带 ffmpeg 转码兜底。ffmpeg-static 在
       # Linux runner 上拉的是 Linux 二进制，随包分发。
       - name: 构建
@@ -201,9 +201,9 @@ jobs:
           sudo gem install --no-document fpm
           echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
 
-      - name: 打包 Linux（AppImage + deb）
+      - name: 打包 Linux（只 deb，331 起不再出 AppImage）
         working-directory: desktop
-        run: npx electron-builder --linux AppImage deb --${{ matrix.arch }} --publish never
+        run: npx electron-builder --linux deb --${{ matrix.arch }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
           ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
@@ -214,7 +214,7 @@ jobs:
         if: matrix.arch == 'arm64'
         working-directory: desktop/release
         run: |
-          for f in Veyra-Linux-*.AppImage Veyra-Linux-*.deb; do
+          for f in Veyra-Linux-*.deb; do
             [ -e "$f" ] || continue
             mv "$f" "${f%.*}-arm64.${f##*.}"
           done
@@ -222,14 +222,12 @@ jobs:
 
       - name: 体积清单
         if: always()
-        run: ls -lh desktop/release/*.AppImage desktop/release/*.deb 2>/dev/null || true
+        run: ls -lh desktop/release/*.deb 2>/dev/null || true
 
       - uses: actions/upload-artifact@v4
         with:
           name: veyra-desktop-linux-${{ matrix.arch }}
-          path: |
-            desktop/release/*.AppImage
-            desktop/release/*.deb
+          path: desktop/release/*.deb
           if-no-files-found: error
 
       - name: 附到 Release（打 tag 时）
@@ -246,8 +244,8 @@ jobs:
           done
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" --title "Veyra $TAG" \
-              --notes "Linux 包：AppImage（chmod +x 后运行）/ deb。H.265 原片直放需系统 mpv。" --draft
-          gh release upload "$TAG" release/*.AppImage release/*.deb --clobber
+              --notes "Linux 包：deb（双击安装）。H.265 原片直放需系统 mpv（deb 已声明依赖）。" --draft
+          gh release upload "$TAG" release/*.deb --clobber
 
       - name: 手动触发时上传到同版本 Release
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.version != ''
@@ -259,5 +257,5 @@ jobs:
           TAG="v${{ github.event.inputs.version }}"
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" --title "Veyra ${{ github.event.inputs.version }}" \
-              --notes "Linux 包：AppImage（chmod +x 后运行）/ deb。H.265 原片直放需系统 mpv。" --latest=false
-          gh release upload "$TAG" release/*.AppImage release/*.deb --clobber
+              --notes "Linux 包：deb（双击安装）。H.265 原片直放需系统 mpv（deb 已声明依赖）。" --latest=false
+          gh release upload "$TAG" release/*.deb --clobber

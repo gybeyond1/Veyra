@@ -42,7 +42,7 @@ export function ffmpegAvailable(): string {
   // 自带的是 johnvansickle 静态构建：本地文件没问题，但它一拉网络（http/https
   // 输入）就段错误（静态 glibc 的 DNS/NSS 兼容问题，实测 exit 139、stderr 为空，
   // 上层只看到「ffmpeg 退出 null」）。Linux 上有系统 ffmpeg 就优先用系统的
-  // （deb 已声明 ffmpeg 依赖）；AppImage 没装系统 ffmpeg 时退回自带的，
+  // （deb 已声明 ffmpeg 依赖）；没装系统 ffmpeg 时退回自带的，
   // 网络输入改由 media.ts 管道喂流，不让它自己联网。
   const system = systemFfmpeg();
   if (system) return system;

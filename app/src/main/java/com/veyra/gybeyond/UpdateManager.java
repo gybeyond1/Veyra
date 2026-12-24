@@ -42,12 +42,16 @@ final class UpdateManager {
     /** Pad 包的附件名里单独出现的 pad 记号：Veyra-Pad-0.31.228.apk / veyra.pad.apk 都算。
         与 tv 记号同理必须是独立记号，避免剧名式子串误判。 */
     private static final Pattern PAD_MARK = Pattern.compile("(?i)(^|[-_.])pad([-_.]|$)");
-    /** 通用包资产名（330 起安卓唯一包）：Veyra-Android-TV-Pad-<版本>.apk。
+    /** 通用包资产名（331 起安卓唯一包、只发一个）：固定名 Veyra-Android-TV-Pad.apk，
+        版本号看 Release tag（329 弹窗 latest 直链也靠这个固定名）。
         同时带 TV+Pad 记号是刻意的：328/329 分设备包的 channelMatches 谁都不挑它，
-        分设备包更新检测不会检测到通用包（只能经 329 弹窗迁移）；通用包自己只认这个形态，
-        固定名副本 Veyra-Android-TV-Pad.apk（无版本号）不匹配、不会被误挑。 */
+        分设备包更新检测不会检测到通用包（只能经 329 弹窗迁移）。
+        带版本号形态一并认：后端本地缓存内部按版本存文件、清单里给的是
+        Veyra-Android-TV-Pad-<版本>.apk，通用包从后端更新时要能认。 */
     private static final Pattern ANDROID_MARK =
-            Pattern.compile("(?i)^Veyra-Android-TV-Pad-\\d+\\.\\d+\\.\\d+\\.apk$");
+            Pattern.compile("(?i)^Veyra-Android-TV-Pad(-\\d+\\.\\d+\\.\\d+)?\\.apk$");
+    /** 通用包在 GitHub Release 里的固定资产名（331 起唯一 APK）。 */
+    private static final String ANDROID_ASSET = "Veyra-Android-TV-Pad.apk";
     private static final long AUTO_INTERVAL_MS = 12 * 60 * 60 * 1000L;
 
     interface Progress { void onPercent(int percent); }
@@ -118,7 +122,7 @@ final class UpdateManager {
         旧渠道（PAD=false）对不带 pad 记号的附件判定与改前逐字一致；带 pad 记号的
         附件只多一条排除，这正是防手机误挑 Pad 包所需的新行为。 */
     private static boolean channelMatches(String assetName, boolean tvBuild) {
-        // 通用包只认 Veyra-Android-TV-Pad-<版本>.apk，其余资产（桌面/旧分设备包）一律不挑。
+        // 通用包只认固定名（及后端缓存的带版本号名），其余资产（桌面/旧分设备包）一律不挑。
         if (BuildConfig.UNIVERSAL) return ANDROID_MARK.matcher(assetName).matches();
         boolean legacy = LEGACY_MARK.matcher(assetName).find();
         // Pad 双向隔离先行：带 pad 记号的只给 Pad，且不能同时带 tv/legacy 记号
@@ -295,7 +299,10 @@ final class UpdateManager {
             if (!directory.exists() && !directory.mkdirs()) throw new IllegalStateException("无法创建下载目录");
             dropOtherChannelFiles(directory);
             String name = candidate.url.substring(candidate.url.lastIndexOf('/') + 1);
-            File apk = new File(directory, name);
+            // 通用包远端是固定名，本地落盘带版本号：同名旧包/.part 不会冒充新版被复用续传。
+            String localName = BuildConfig.UNIVERSAL
+                    ? "Veyra-Android-TV-Pad-" + candidate.version + ".apk" : name;
+            File apk = new File(directory, localName);
             // 已经下好的包直接复用：有 sha256 就比 sha256，没有（后端没给）就比大小
             if (apk.isFile() && (candidate.digest.isEmpty()
                     ? (candidate.size <= 0 || apk.length() == candidate.size)
@@ -305,7 +312,7 @@ final class UpdateManager {
                 return apk;
             }
             // .part 按来源分开：GitHub 下了一半再换后端，两边不会互相污染
-            File partial = new File(directory, name + "." + candidate.source + ".part");
+            File partial = new File(directory, localName + "." + candidate.source + ".part");
             // 最多两次尝试：第一次中断后保留 .part，第二次走 Range 续传；仍失败则保留 .part，
             // 下次点「重试下载」可从断点继续，不再每次从头下。
             Exception lastError = null;
@@ -326,8 +333,10 @@ final class UpdateManager {
                     // 别让用户只能干瞪眼点重试。两边 .part 各自独立，互不污染。
                     if (attempt == 0 && "server".equals(candidate.source)) {
                         candidate.source = "github";
-                        candidate.url = RELEASE_BASE + "v" + candidate.version + "/" + name;
-                        partial = new File(directory, name + ".github.part");
+                        // GitHub 上只有固定名那一个 APK（后端清单里可能是带版本号的缓存名）
+                        candidate.url = RELEASE_BASE + "v" + candidate.version + "/"
+                                + (BuildConfig.UNIVERSAL ? ANDROID_ASSET : name);
+                        partial = new File(directory, localName + ".github.part");
                     }
                     progress.onPercent(0);
                 }

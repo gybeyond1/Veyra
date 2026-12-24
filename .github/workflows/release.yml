@@ -111,18 +111,16 @@ jobs:
             if [ -n "$VER" ]; then TAG="v$VER"; else TAG="v$(date +%Y%m%d-%H%M)"; fi
           fi
           echo "TAG=$TAG" >> $GITHUB_ENV
-          # APK 改名：330 起安卓只发通用包 Veyra-Android-TV-Pad-<版本>.apk，
-          # 再附一份同包固定名副本 Veyra-Android-TV-Pad.apk（329 迁移弹窗直挂
-          # releases/latest/download/Veyra-Android-TV-Pad.apk，靠它永远指向最新版）。
+          # APK 改名：331 起安卓只发一个固定名通用包 Veyra-Android-TV-Pad.apk
+          # （329 迁移弹窗直挂 releases/latest/download/Veyra-Android-TV-Pad.apk，
+          # 靠它永远指向最新版；330 的带版本号+固定名双份同包已取消，不再复制第二份）。
+          # 版本号看 Release tag，资产名不带版本。后端 android 渠道与通用包
+          # UpdateManager 都按固定名挑包（版本取 tag）。
           # 名字同时带 TV+Pad 记号是刻意的：328/329 分设备包的更新检测谁都不挑它，
-          # 分设备包不会检测到通用包（换包名不能覆盖），只能经 329 弹窗迁移；
-          # 通用包自身按 android 渠道认带版本号的那份。
-          ANDROID_APK="Veyra-Android-TV-Pad-${TAG#v}.apk"
-          ANDROID_APK_FIXED="Veyra-Android-TV-Pad.apk"
+          # 分设备包不会检测到通用包（换包名不能覆盖），只能经 329 弹窗迁移。
+          ANDROID_APK="Veyra-Android-TV-Pad.apk"
           cp "$(find app/build/outputs/apk -name 'app-universal-release.apk' | head -1)" "$ANDROID_APK"
-          cp "$ANDROID_APK" "$ANDROID_APK_FIXED"
           echo "ANDROID_APK=$ANDROID_APK" >> $GITHUB_ENV
-          echo "ANDROID_APK_FIXED=$ANDROID_APK_FIXED" >> $GITHUB_ENV
           # 后端镜像：构建 → 推 Hub（amd64 + arm64 合成一个 manifest list）→ 再拉回本地导出两个离线包。
           # buildx 的产物留在 builder 里，docker save 拿不到，所以必须先 pull 回来。
           IMG="${{ secrets.DOCKERHUB_USERNAME }}/veyra-backend:latest"
@@ -159,8 +157,8 @@ jobs:
 
           echo "AMD64_TGZ=veyra-backend-${VER}-amd64.tar.gz" >> $GITHUB_ENV
           echo "ARM64_TGZ=veyra-backend-${VER}-arm64.tar.gz" >> $GITHUB_ENV
-          ls -la "$ANDROID_APK" "$ANDROID_APK_FIXED" "veyra-backend-${VER}-amd64.tar.gz" "veyra-backend-${VER}-arm64.tar.gz"
-          sha256sum "$ANDROID_APK" "$ANDROID_APK_FIXED"
+          ls -la "$ANDROID_APK" "veyra-backend-${VER}-amd64.tar.gz" "veyra-backend-${VER}-arm64.tar.gz"
+          sha256sum "$ANDROID_APK"
 
       - name: Create Release
         env:
@@ -192,7 +190,6 @@ jobs:
             gh release edit "$TAG" --draft=true
             gh release upload "$TAG" \
               "$ANDROID_APK" \
-              "$ANDROID_APK_FIXED" \
               "$AMD64_TGZ" \
               "$ARM64_TGZ" \
               --clobber
@@ -200,7 +197,6 @@ jobs:
           elif [ -n "$NOTES" ]; then
             gh release create "$TAG" \
               "$ANDROID_APK" \
-              "$ANDROID_APK_FIXED" \
               "$AMD64_TGZ" \
               "$ARM64_TGZ" \
               --title "Veyra $TAG" \
@@ -209,7 +205,6 @@ jobs:
           else
             gh release create "$TAG" \
               "$ANDROID_APK" \
-              "$ANDROID_APK_FIXED" \
               "$AMD64_TGZ" \
               "$ARM64_TGZ" \
               --title "Veyra $TAG" \

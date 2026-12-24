@@ -82,10 +82,6 @@ nsis:
 
 linux:
   target:
-    - target: AppImage
-      arch:
-        - x64
-        - arm64
     - target: deb
       arch:
         - x64
@@ -94,7 +90,7 @@ linux:
   icon: resources/icon.png
   artifactName: Veyra-Linux-${version}.${ext}
   synopsis: Veyra 短剧播放（Linux 桌面端）
-  description: 自建短剧播放系统 Linux 桌面端：本地解析、下载、合并，账号与片单与手机端同步。播放 H.265 原片建议安装系统 mpv（deb 包已声明依赖，AppImage 请自行安装 mpv 与 curl）。
+  description: 自建短剧播放系统 Linux 桌面端：本地解析、下载、合并，账号与片单与手机端同步。播放 H.265 原片建议安装系统 mpv（deb 包已声明 mpv 与 curl 依赖）。
   maintainer: gybeyond1
 
 deb:

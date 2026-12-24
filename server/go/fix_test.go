@@ -171,3 +171,52 @@ func TestSearchCoverFill(t *testing.T) {
 		t.Fatalf("同 id 合并错: %v", dst)
 	}
 }
+
+// 331：安卓只发固定名一个 APK、Linux 只发 deb 的资产匹配口径。
+func TestUpdateAssetNames331(t *testing.T) {
+	if got := updFileName("android", "0.31.331"); got != "Veyra-Android-TV-Pad.apk" {
+		t.Fatalf("android 资产名应为固定名，得到 %s", got)
+	}
+	if got := updLocalFileName("android", "0.31.331"); got != "Veyra-Android-TV-Pad-0.31.331.apk" {
+		t.Fatalf("android 本地缓存名应带版本号，得到 %s", got)
+	}
+	if got := updFileName("linux", "0.31.331"); got != "Veyra-Linux-0.31.331.deb" {
+		t.Fatalf("linux 应只发 deb，得到 %s", got)
+	}
+	if got := updFileName("linux-arm64", "0.31.331"); got != "Veyra-Linux-0.31.331-arm64.deb" {
+		t.Fatalf("linux-arm64 应只发 deb，得到 %s", got)
+	}
+	assets := []updAsset{
+		{Name: "Veyra-Android-TV-Pad.apk"},
+		{Name: "Veyra-Linux-0.31.331.deb"},
+		{Name: "Veyra-Linux-0.31.331-arm64.deb"},
+		{Name: "Veyra-Linux-0.31.331.AppImage"},
+		{Name: "Veyra-Desktop-0.31.331.exe"},
+		{Name: "Veyra-iOS-0.31.331.ipa"},
+	}
+	if a := updPickAsset("android", "0.31.331", assets); a == nil || a.Name != "Veyra-Android-TV-Pad.apk" {
+		t.Fatalf("android 应挑固定名 APK，得到 %+v", a)
+	}
+	if a := updPickAsset("linux", "0.31.331", assets); a == nil || a.Name != "Veyra-Linux-0.31.331.deb" {
+		t.Fatalf("linux 应挑 x64 deb，得到 %+v", a)
+	}
+	if a := updPickAsset("linux-arm64", "0.31.331", assets); a == nil || a.Name != "Veyra-Linux-0.31.331-arm64.deb" {
+		t.Fatalf("linux-arm64 应挑 arm64 deb，得到 %+v", a)
+	}
+	if updMatchesChannel("linux", "Veyra-Linux-0.31.331.AppImage") ||
+		updClientMatches("linux", "Veyra-Linux-0.31.331.AppImage", "appimage") {
+		t.Fatal("AppImage 不应再被 linux 渠道匹配")
+	}
+	if !updClientMatches("linux", "Veyra-Linux-0.31.331.deb", "appimage") {
+		t.Fatal("format=appimage 旧链接应落到 deb")
+	}
+	if !updFileRE.MatchString("Veyra-Android-TV-Pad.apk") ||
+		!updFileRE.MatchString("Veyra-Android-TV-Pad-0.31.331.apk") ||
+		!updFileRE.MatchString("Veyra-Linux-0.31.331-arm64.deb") ||
+		updFileRE.MatchString("Veyra-Linux-0.31.331.AppImage") {
+		t.Fatal("白名单正则口径不对（固定名/deb 放行、AppImage 挡下）")
+	}
+	if !updHasApks(assets, "0.31.331") {
+		t.Fatal("固定名 APK 在场时 updHasApks 应为 true")
+	}
+}
