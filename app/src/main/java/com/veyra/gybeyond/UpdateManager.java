@@ -42,13 +42,19 @@ final class UpdateManager {
     /** Pad 包的附件名里单独出现的 pad 记号：Veyra-Pad-0.31.228.apk / veyra.pad.apk 都算。
         与 tv 记号同理必须是独立记号，避免剧名式子串误判。 */
     private static final Pattern PAD_MARK = Pattern.compile("(?i)(^|[-_.])pad([-_.]|$)");
+    /** 通用包资产名（330 起安卓唯一包）：Veyra-Android-TV-Pad-<版本>.apk。
+        同时带 TV+Pad 记号是刻意的：328/329 分设备包的 channelMatches 谁都不挑它，
+        分设备包更新检测不会检测到通用包（只能经 329 弹窗迁移）；通用包自己只认这个形态，
+        固定名副本 Veyra-Android-TV-Pad.apk（无版本号）不匹配、不会被误挑。 */
+    private static final Pattern ANDROID_MARK =
+            Pattern.compile("(?i)^Veyra-Android-TV-Pad-\\d+\\.\\d+\\.\\d+\\.apk$");
     private static final long AUTO_INTERVAL_MS = 12 * 60 * 60 * 1000L;
 
     interface Progress { void onPercent(int percent); }
 
     private final Context context;
     private final SharedPreferences preferences;
-    /** 电视轻量包为 true，手机/Pad 包为 false（Pad 靠 BuildConfig.PAD 分道）；共用这份代码。 */
+    /** 电视轻量包为 true，手机/Pad 包为 false（Pad 靠 Form.isPad() 分道）；共用这份代码。 */
     private final boolean tvBuild;
     private Candidate candidate;
     private boolean downloading;
@@ -75,14 +81,17 @@ final class UpdateManager {
     }
 
     private String channel() {
+        // 通用包（.allinone）走 android 渠道，不按形态分道：四种形态装的是同一个包。
+        // 必须排在形态判定之前，否则 TV/Pad 形态会去问 tv/pad 旧渠道拿错包。
+        if (BuildConfig.UNIVERSAL || context.getPackageName().endsWith(".allinone")) return "android";
         // 老电视包是独立渠道：它的安装包和正式电视包不是同一个（minSdk 22），
         // 混在一个渠道里会把装不上的包推给对方。
-        if (BuildConfig.LEGACY) return "tvlegacy";
+        if (Form.isLegacy()) return "tvlegacy";
         // Pad 是独立渠道：包名带 .pad，不分道就会落进 mobile 收到手机包，
         // 下载完 verifyPackage 因包名不一致丢弃、每次检查反复提示。
         // 后端 app-updater 若还没支持 channel=pad，tryServer 拿不到可用清单，
         // 会安静回退 GitHub 兜底按 pad 记号挑包，不影响旧渠道。
-        if (BuildConfig.PAD) return "pad";
+        if (Form.isPad()) return "pad";
         return tvBuild ? "tv" : "mobile";
     }
 
@@ -109,12 +118,14 @@ final class UpdateManager {
         旧渠道（PAD=false）对不带 pad 记号的附件判定与改前逐字一致；带 pad 记号的
         附件只多一条排除，这正是防手机误挑 Pad 包所需的新行为。 */
     private static boolean channelMatches(String assetName, boolean tvBuild) {
+        // 通用包只认 Veyra-Android-TV-Pad-<版本>.apk，其余资产（桌面/旧分设备包）一律不挑。
+        if (BuildConfig.UNIVERSAL) return ANDROID_MARK.matcher(assetName).matches();
         boolean legacy = LEGACY_MARK.matcher(assetName).find();
         // Pad 双向隔离先行：带 pad 记号的只给 Pad，且不能同时带 tv/legacy 记号
         // （Veyra-TV-Pad-*.apk 这类怪名谁都不给）；不带 pad 记号的 Pad 一律不认。
-        if (isPadAsset(assetName)) return BuildConfig.PAD && !legacy && !isTvAsset(assetName);
-        if (BuildConfig.PAD) return false;
-        if (BuildConfig.LEGACY) return legacy;
+        if (isPadAsset(assetName)) return Form.isPad() && !legacy && !isTvAsset(assetName);
+        if (Form.isPad()) return false;
+        if (Form.isLegacy()) return legacy;
         // Veyra-TV-Legacy-*.apk 也含 tv 记号，必须先排掉，否则正式电视包会把它当成自己的
         if (legacy) return false;
         return isTvAsset(assetName) == tvBuild;
@@ -327,63 +338,6 @@ final class UpdateManager {
         }
     }
 
-    /** 通用包固定下载地址：330 起每版 Release 都附这个固定名资产，latest 永远指向最新版。
-        资产名同时带 TV 与 Pad 记号，是为了让分设备包的 channelMatches 谁都不挑
-        （带 pad 记号且带 tv 记号的怪名四渠道全排除），普通更新检测不会误报它。 */
-    private static final String UNIVERSAL_URL =
-            "https://github.com/gybeyond1/Veyra/releases/latest/download/Veyra-Android-TV-Pad.apk";
-    private static final String UNIVERSAL_PACKAGE = "com.veyra.gybeyond.allinone";
-    private boolean universalDownloading;
-
-    /**
-     * 329 迁移弹窗专用：下载最新版通用包（不同包名，与旧包共存安装）。
-     *
-     * <p>不能复用 {@link #download}：渠道挑包、清单校验、下载后包名校验三处都写死
-     * 「只装自己包名的包」，通用包会被挑不中或下载完被删。这里走独立路径：
-     * 直挂 latest 固定名资产（可走设置里的 GitHub 代理，open() 已处理），
-     * 落独立目录 cacheDir/universal/（别放 updates/，会被 dropOtherChannelFiles
-     * 按渠道判定清掉），校验 APK 包名必须是通用包包名后交回调用方拉起安装。</p>
-     *
-     * <p>330 发布前该链接暂无包（404）：报错说人话，让用户稍后再试，
-     * 不要把 HTTP 状态码甩到弹窗里。</p>
-     */
-    synchronized File downloadUniversal(Progress progress) throws Exception {
-        if (universalDownloading) throw new IllegalStateException("通用包正在下载");
-        universalDownloading = true;
-        try {
-            File directory = new File(context.getCacheDir(), "universal");
-            if (!directory.exists() && !directory.mkdirs()) {
-                throw new IllegalStateException("下载失败，请重试");
-            }
-            File apk = new File(directory, "Veyra-Android-TV-Pad.apk");
-            File partial = new File(directory, "Veyra-Android-TV-Pad.apk.part");
-            // 每次都从头下最新版，不续传旧 .part：latest 指向的版本会变，
-            // 拿旧版残片续新版的尾巴会拼出一个能解析但内容错位的包。
-            if (partial.exists()) partial.delete();
-            File done;
-            try {
-                done = downloadAttempt(UNIVERSAL_URL, 0, "", partial, apk, progress);
-            } catch (IllegalStateException error) {
-                String message = error.getMessage() != null ? error.getMessage() : "";
-                if (message.contains("404")) {
-                    throw new IllegalStateException("通用包即将发布，请稍后再试");
-                }
-                throw new IllegalStateException("下载失败，请重试");
-            } catch (Exception error) {
-                throw new IllegalStateException("下载失败，请重试");
-            }
-            PackageInfo info = context.getPackageManager()
-                    .getPackageArchiveInfo(done.getAbsolutePath(), 0);
-            if (info == null || !UNIVERSAL_PACKAGE.equals(info.packageName)) {
-                done.delete();
-                throw new IllegalStateException("下载到的不是通用包，已丢弃，请重试");
-            }
-            return done;
-        } finally {
-            universalDownloading = false;
-        }
-    }
-
     /** 装之前先看包里的 packageName：手机/Pad/电视/老电视互不装对方的包。 */
     private void verifyPackage(File apk) {
         String expected = context.getPackageName();
@@ -395,7 +349,8 @@ final class UpdateManager {
         if (!expected.equals(info.packageName)) {
             apk.delete();
             // 文案按实际下到的包名说，免得 Pad 包被说成电视版、手机包被说成电视版
-            String got = info.packageName.endsWith(".pad") ? "Pad 版"
+            String got = info.packageName.endsWith(".allinone") ? "通用版"
+                    : info.packageName.endsWith(".pad") ? "Pad 版"
                     : info.packageName.endsWith(".tv") || info.packageName.endsWith(".tvlegacy") ? "电视版"
                     : "手机版";
             throw new IllegalStateException("下载到的是" + got + "安装包，已丢弃");

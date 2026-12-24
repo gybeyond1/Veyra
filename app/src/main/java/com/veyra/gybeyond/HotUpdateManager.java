@@ -103,10 +103,10 @@ final class HotUpdateManager {
                一轮、下次冷启动就被回滚并 blocked，site 规则只生效一次。
                电视端不使用热更新 UI（check() 已跳过下载），load() 又已校验
                site/theme，能加载即视为健康，转正保留 site 规则持续生效；
-               加载失败仍按原逻辑回滚。手机 BuildConfig.TV=false，
+               加载失败仍按原逻辑回滚。手机 Form.isTv()=false，
                下面两处电视分支被 javac 折掉，trial/回滚行为不变。 */
             if (state.optLong("trial") != 0) {
-                if (BuildConfig.TV) {
+                if (Form.isTv()) {
                     try {
                         load(state.optLong("trial"), false);
                         state.put("active", state.optLong("trial")).put("trial", 0);
@@ -128,7 +128,7 @@ final class HotUpdateManager {
                 active = pending;
             }
             Session session = load(active, state.optLong("trial") == active && active != 0);
-            if (BuildConfig.TV && session.trial) {
+            if (Form.isTv() && session.trial) {
                 markHealthy(session);
                 session = new Session(session.revision, session.version, session.directory,
                         session.site, session.theme, false);
@@ -181,17 +181,20 @@ final class HotUpdateManager {
            结构上分不开：跳过下载意味着电视端不再收到新的 site 规则，
            但已经下载生效的 site 仍由 beginSession/currentSite 正常加载
            （生效路径保留）。将来若要给电视端更新 site 规则，需要服务端
-           拆一个 site-only 小包。BuildConfig.TV 是编译期常量，手机包
+           拆一个 site-only 小包。Form.isTv() 是编译期常量，手机包
            这条分支被 javac 折掉，行为不变。
 
+           通用包（UNIVERSAL）四形态全关热更新：热包 ui/ 是整套手机界面且入口走根目录 app.html，
+           通用包入口在 ui-* 子目录，手机形态开了也会盖错/404，TV/Pad 形态更不能开；
+           通用包靠整包更新（android 渠道），site 规则用内置 site-default.json。
            Pad 首版同样关热更新（渠道隔离）：现有热包 ui/ 是整套手机界面，
            Pad 一旦参与这个通道，第一次热更新就会把 Pad 界面整套换成手机版，
            而且 hot-ready 健康确认照常通过、不会回滚。Pad 先靠整包更新，
            site 规则用内置 site-default.json（与电视端现状同理，规则变更需发
            整包）；将来要热更 Pad，需独立热通道或热包内分 ui-pad/ 目录，
-           不能与手机共用这一条。BuildConfig.PAD 是编译期常量，mobile/tv/
+           不能与手机共用这一条。Form.isPad() 是编译期常量，mobile/tv/
            tvlegacy 包 PAD=false，这条分支被 javac 折掉，行为逐字不变。 */
-        if (BuildConfig.TV || BuildConfig.PAD) return status().put("enabled", false).put("checking", false);
+        if (BuildConfig.UNIVERSAL || Form.isTv() || Form.isPad()) return status().put("enabled", false).put("checking", false);
         if (INDEX.isEmpty()) return status().put("enabled", false);
         if (!checking.compareAndSet(false, true)) return status();
         try {

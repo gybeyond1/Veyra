@@ -10,8 +10,8 @@ android {
         applicationId 'com.veyra.gybeyond'
         minSdk 26
         targetSdk 36
-        versionCode 810
-        versionName "0.31.329"
+        versionCode 811
+        versionName "0.31.330"
         // 界面文案全是中文硬编码/默认资源，第三方库的几十种语言包纯占体积，只留中文。
         resConfigs "zh"
         testInstrumentationRunner 'com.veyra.gybeyond.PlaybackTestRunner'
@@ -34,6 +34,7 @@ android {
             buildConfigField "boolean", "TV", "false"
             buildConfigField "boolean", "LEGACY", "false"
             buildConfigField "boolean", "PAD", "false"
+            buildConfigField "boolean", "UNIVERSAL", "false"
         }
         // Pad 独立包：单独包名（.pad），能和手机包装在同一台平板上互不覆盖、数据互不共享。
         // TV/LEGACY 均为 false —— 触控、私密免码、投屏只发不收等行为全部按手机走；
@@ -47,6 +48,7 @@ android {
             buildConfigField "boolean", "TV", "false"
             buildConfigField "boolean", "LEGACY", "false"
             buildConfigField "boolean", "PAD", "true"
+            buildConfigField "boolean", "UNIVERSAL", "false"
         }
         tv {
             dimension 'form'
@@ -57,6 +59,23 @@ android {
             buildConfigField "boolean", "TV", "true"
             buildConfigField "boolean", "LEGACY", "false"
             buildConfigField "boolean", "PAD", "false"
+            buildConfigField "boolean", "UNIVERSAL", "false"
+        }
+        // 通用包（330 起安卓只发这一个）：包名 .allinone、minSdk 22，运行时 Form 自动识别
+        // 手机/Pad/TV/老TV 形态（ui-* 四套界面由 syncUniversalAssets 构建期生成，不入库）。
+        // TV/PAD/LEGACY 恒 false 只是占位，形态一律读 Form；UNIVERSAL=true 是门控开关，
+        // 非 universal 包 Form 直接按 flavor 常量定形态，行为与分设备包时代逐字一致。
+        // 签名与其它 flavor 共用 signingConfigs.release（同一 keystore），可覆盖更新；
+        // 不带 libffconcat.so（保 32 位电视可装），下载合并降级走 MediaMuxer。
+        universal {
+            dimension 'form'
+            applicationIdSuffix '.allinone'
+            minSdk 22
+            resValue "string", "app_name", "Veyra"
+            buildConfigField "boolean", "TV", "false"
+            buildConfigField "boolean", "LEGACY", "false"
+            buildConfigField "boolean", "PAD", "false"
+            buildConfigField "boolean", "UNIVERSAL", "true"
         }
         // 老电视包（Android 5.1 / API 22），单独一个 flavor，正式 tv 包完全不动。
         //
@@ -75,6 +94,7 @@ android {
             buildConfigField "boolean", "TV", "true"
             buildConfigField "boolean", "LEGACY", "true"
             buildConfigField "boolean", "PAD", "false"
+            buildConfigField "boolean", "UNIVERSAL", "false"
         }
     }
 
@@ -92,6 +112,43 @@ android {
     tasks.configureEach { task ->
         if (task.name.toLowerCase().contains('tvlegacy') && task.name != 'syncTvLegacyAssets') {
             task.dependsOn 'syncTvLegacyAssets'
+        }
+    }
+
+    // 通用包四套 UI 不做物理复制入库：构建期 Sync 生成 ui-mobile/ui-pad/ui-tv/ui-legacy，
+    // 每套 = 对应 flavor assets + main/assets（入口页相对路径引 runtime.js/vendor 等）。
+    // 改任一端 assets 自动同步进通用包，不会漏。正式版不注入左下角「形态」钮。
+    def universalAssetsDir = layout.buildDirectory.dir('universal-assets').get().asFile.path
+    tasks.register('syncUniversalAssets', Sync) {
+        duplicatesStrategy = DuplicatesStrategy.INCLUDE
+        from('src/mobile/assets') { into 'ui-mobile' }
+        from('src/main/assets') { into 'ui-mobile' }
+        from('src/pad/assets') { into 'ui-pad' }
+        from('src/main/assets') { into 'ui-pad' }
+        from('src/tv/assets') { into 'ui-tv' }
+        from('src/main/assets') { into 'ui-tv' }
+        from('src/tv/assets') { into 'ui-legacy' }
+        from('src/tvlegacy/assets') { into 'ui-legacy' }
+        from('src/main/assets') { into 'ui-legacy' }
+        into universalAssetsDir
+    }
+    // 通用包 Java = mobile 全量（Binge/QrScan/SMB/FTP 真实现），但 TvBackground/TvTheme
+    // 换 tv 真实现（mobile 里是空壳，电视形态要用真的）；同样 Sync 生成、不复制入库，
+    // mobile/pad 包里的空壳原样不动。
+    def universalJavaDir = layout.buildDirectory.dir('universal-java').get().asFile.path
+    tasks.register('syncUniversalJava', Sync) {
+        duplicatesStrategy = DuplicatesStrategy.INCLUDE
+        from 'src/mobile/java'
+        from('src/tv/java') {
+            include 'com/veyra/gybeyond/TvBackground.java'
+            include 'com/veyra/gybeyond/TvTheme.java'
+        }
+        into universalJavaDir
+    }
+    tasks.configureEach { task ->
+        if (task.name.toLowerCase().contains('universal')
+                && task.name != 'syncUniversalAssets' && task.name != 'syncUniversalJava') {
+            task.dependsOn 'syncUniversalAssets', 'syncUniversalJava'
         }
     }
 
@@ -113,6 +170,11 @@ android {
             assets.srcDirs = ['src/pad/assets']
         }
         tv { jniLibs.srcDirs = [] }
+        universal {
+            java.srcDirs = [universalJavaDir]
+            jniLibs.srcDirs = []
+            assets.srcDirs = [universalAssetsDir]
+        }
         // 老电视包共用 tv 的全部页面与脚本，只在同名文件上覆盖：
         // tv.html（解析期选样式表）、tv-polyfill.js（补 closest）、tv-legacy.css。
         // 前面的目录优先，所以 src/tvlegacy/assets 里的同名文件赢。
@@ -259,4 +321,20 @@ dependencies {
     }
     mobileImplementation 'commons-net:commons-net:3.10.0'
     padImplementation 'commons-net:commons-net:3.10.0'
+    // 通用包 minSdk 22：webkit/media3 停在老电视同档（1.7.0 / 1.4.1），
+    // 其余与 mobile/pad 同（扫码 CameraX/zxing、SMB/FTP）。
+    universalImplementation 'androidx.webkit:webkit:1.7.0'
+    universalImplementation 'androidx.media3:media3-exoplayer:1.4.1'
+    universalImplementation 'androidx.media3:media3-exoplayer-hls:1.4.1'
+    universalImplementation 'androidx.media3:media3-ui:1.4.1'
+    universalImplementation 'com.google.zxing:core:3.5.3'
+    universalImplementation "androidx.camera:camera-core:1.4.1"
+    universalImplementation "androidx.camera:camera-camera2:1.4.1"
+    universalImplementation "androidx.camera:camera-lifecycle:1.4.1"
+    universalImplementation "androidx.camera:camera-view:1.4.1"
+    universalImplementation('eu.agno3.jcifs:jcifs-ng:2.1.10') {
+        exclude group: 'javax.servlet', module: 'javax.servlet-api'
+        exclude group: 'javax.annotation', module: 'javax.annotation-api'
+    }
+    universalImplementation 'commons-net:commons-net:3.10.0'
 }

@@ -6,7 +6,7 @@ import android.content.res.Configuration;
 /**
  * 形态常量：phone / tablet / tv。
  *
- * <p>电视与手机是两个包，形态在<b>编译期</b>就定了（{@code BuildConfig.TV}），这里不再做任何探测。
+ * <p>电视与手机是两个包，形态在<b>编译期</b>就定了（{@code Form.isTv()}），这里不再做任何探测。
  * 以前靠 Leanback 特性、uiMode、触摸屏、视口宽度一层层猜：海信、创维、TCL 那批机器什么特性都不声明，
  * 猜错就是「电视包跑手机界面」，而且一条链上任何一环变化都会把另一端的界面带歪。
  *
@@ -21,18 +21,18 @@ final class DeviceProfile {
     private DeviceProfile() { }
 
     static String type(Context context) {
-        if (BuildConfig.TV) return TV;
+        if (Form.isTv()) return TV;
         return isTablet(context) ? TABLET : PHONE;
     }
 
     /** 电视包。编译期常量，不存在判错的情况。 */
     static boolean isTv(Context context) {
-        return BuildConfig.TV;
+        return Form.isTv();
     }
 
     /** 是否按「电视角色」工作（投屏发现、指令轮询间隔、接不接投屏指令）。 */
     static boolean isTvRole(Context context) {
-        return BuildConfig.TV;
+        return Form.isTv();
     }
 
     /** 平板：最小宽度 ≥ 600dp（与 Material 断点一致）。只在手机包里有意义。 */

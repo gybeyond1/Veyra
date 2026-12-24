@@ -352,7 +352,7 @@ public final class PlayerActivity extends Activity {
     /* ---- Pad 融合页（档 C）：左原生舞台 + 全屏 WebView 垫底画右栏/下方选集。
        padMode 是编译期常量：mobile/tv/tvlegacy 里下面所有融合分支被 javac 折掉，
        播放器行为逐字不变；只有 Pad 包会建 WebView、缩舞台。见 FUSION.md。 ---- */
-    private static final boolean padMode = BuildConfig.PAD;
+    private static final boolean padMode = Form.isPad();
     private FrameLayout fusionOuter;
     private WebView fusionWeb;
     private boolean fusionReady;
@@ -382,7 +382,7 @@ public final class PlayerActivity extends Activity {
     /* ---- 电视端：没有触摸、没有焦点导航，只有遥控器按键和一个常显的进度条 ----
        编译期常量而不是运行时探测：tvMode 一旦是常量，javac 会把 if (tvMode) 折叠掉，
        手机包里不会留下电视那半边代码，电视包里也不会留下手机那半边。 */
-    private static final boolean tvMode = BuildConfig.TV;
+    private static final boolean tvMode = Form.isTv();
     private boolean tvInfoShown;
     private android.app.Dialog exitDialog;
     private final Runnable hideTvInfo = () -> {
@@ -4355,7 +4355,7 @@ public final class PlayerActivity extends Activity {
         super.onDestroy();
     }
 
-    /* ================= Pad 融合页（档 C，仅 BuildConfig.PAD） =================
+    /* ================= Pad 融合页（档 C，仅 Form.isPad()） =================
      * 形态对齐桌面 06-player：左视频舞台 + 右等高详情卡 + 下方选集面板（24 集/组）
      * + 相关作品；竖屏剧舞台占满左栏高度、选集收进右栏滚动（桌面同理）；
      * 竖屏窗口/窄分屏上下堆叠。评论仍是原生右侧抽屉（420dp），弹幕仍飘在舞台上。
@@ -4401,7 +4401,8 @@ public final class PlayerActivity extends Activity {
                 return true;
             }
         });
-        web.loadUrl("file:///android_asset/fusion.html");
+        web.loadUrl(BuildConfig.UNIVERSAL ? "file:///android_asset/ui-pad/fusion.html"
+                : "file:///android_asset/fusion.html");
         handler.postDelayed(() -> {
             if (!fusionReady && !fusionFallback && !destroyed) {
                 Log.w("HuangGuo", "fusion page not ready in 5s, fallback to plain player");

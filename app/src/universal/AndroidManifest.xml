@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 手机/平板专属：扫码登录电视。电视包没有相机，这些内容不进 TV 产物。 -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+
+    <application>
+        <!-- 同样不锁方向：平板上扫码框跟着屏幕走，不再是一条竖窗口 -->
+        <!-- 刷剧：全屏竖滑连播。只在手机包里编译（BingeActivity/BingeEngine/BingeGlass
+             都在 src/mobile/java），电视端没有这个入口。 -->
+        <activity
+            android:name=".BingeActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:theme="@style/BingeTheme" />
+        <!-- 画中画：与 Pad 同声明。configChanges 补齐 PiP 进出会变的
+             screenSize/smallestScreenSize/screenLayout/orientation/density，
+             不重建 Activity、播放不中断；只覆盖这一个属性，其余合并 main。 -->
+        <activity
+            android:name=".PlayerActivity"
+            tools:replace="android:configChanges"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboardHidden|uiMode"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true" />
+        <activity
+            android:name=".QrScanActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+    </application>
+</manifest>

@@ -25,11 +25,11 @@ final class HongguoSearch {
        结果驱动轮次 8→2、每轮补探系列 4→2、探针档位步长 5 季→10 季（只探 10/20/30…）、
        特殊篇探针 4 词→2 词（番外/特别篇）、初始逐季变体去掉冒号形态（查询数约减半）、
        并发池 6→3。代价：老电视长系列可能少补几季/番外，换搜索耗时与桥线程占用下降。 */
-    private static final int PROBE_ROUNDS = BuildConfig.LEGACY ? 2 : 8;
-    private static final int PROBE_SERIES_MAX = BuildConfig.LEGACY ? 2 : 4;
-    private static final int PROBE_TIER_STEP = BuildConfig.LEGACY ? 10 : 5;
+    private static final int PROBE_ROUNDS = Form.isLegacy() ? 2 : 8;
+    private static final int PROBE_SERIES_MAX = Form.isLegacy() ? 2 : 4;
+    private static final int PROBE_TIER_STEP = Form.isLegacy() ? 10 : 5;
     private static final java.util.concurrent.ExecutorService POOL =
-            java.util.concurrent.Executors.newFixedThreadPool(BuildConfig.LEGACY ? 3 : 6);
+            java.util.concurrent.Executors.newFixedThreadPool(Form.isLegacy() ? 3 : 6);
     private final OkHttpClient http;
     private final HongguoAppApi appApi;
     HongguoSearch(OkHttpClient http) { this.http = http; this.appApi = new HongguoAppApi(http); }
@@ -363,7 +363,7 @@ final class HongguoSearch {
         for (String n : CN_NUM) {
             if (base.length() + n.length() + 3 <= 12) {
                 queries.add(base + "第" + n + "季");
-                if (!BuildConfig.LEGACY) queries.add(base + "：" + n + "季");
+                if (!Form.isLegacy()) queries.add(base + "：" + n + "季");
             }
         }
         /* 长剧名（>9 字）逐季变体查询串太长、联想窗口又只有 20 条，只靠原词必然截断
@@ -498,7 +498,7 @@ final class HongguoSearch {
     /* 探针安全上限：防异常数据把请求打爆的熔断值，不是业务季数上限；
        档位由已见最大季号自适应外推，正常系列远在熔断内。 */
     private static final int PROBE_SEASON_CAP = 200;
-    private static final String[] SPECIAL_PROBES = BuildConfig.LEGACY
+    private static final String[] SPECIAL_PROBES = Form.isLegacy()
             ? new String[] { "番外", "特别篇" } : new String[] { "番外", "外传", "前传", "特别篇" };
 
     /** 每 5 季一档的探针季号：5,10,15,… 一直外推到 maxSeason+5（熔断 200）。 */

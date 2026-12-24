@@ -24,7 +24,7 @@ func TestSettingsDefaultsMerge(t *testing.T) {
 		t.Fatal("registerOpen 缺失被读成 false")
 	}
 	normalizeSettings(&got)
-	if len(got.DownloadChannels) != 8 || got.DownloadChannels["ios"] || !got.DownloadChannels["mobile"] {
+	if len(got.DownloadChannels) != 5 || got.DownloadChannels["ios"] || !got.DownloadChannels["android"] {
 		t.Fatalf("渠道默认合并错: %v", got.DownloadChannels)
 	}
 }

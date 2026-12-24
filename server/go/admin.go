@@ -185,10 +185,10 @@ func handleAdminSetSettings(c *Ctx) {
 		for _, ch := range downloadChannelNames {
 			valid[ch] = true
 		}
+		// 旧渠道键（mobile/pad/tv/tvlegacy）容错忽略，不报错、不落盘
 		for ch := range body.DownloadChannels {
 			if !valid[ch] {
-				jsonErr(c, 400, "未知下载渠道: "+ch)
-				return
+				delete(body.DownloadChannels, ch)
 			}
 		}
 	}

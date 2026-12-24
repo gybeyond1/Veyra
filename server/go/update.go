@@ -32,7 +32,7 @@ import (
 //     → api.github.com/repos/<repo>/releases/latest
 //  2. 包体：先探测大小与 Range 支持，支持就切 6 段并发、每段独立 .part、
 //     每轮换源断点续传；不支持就单流多轮续传（-C -）。源 = 直连 + 公共反代镜像。
-//  3. 8 个渠道全拉包（管理员关掉的渠道不拉不分发）；必需渠道没齐 1 分钟重试，
+//  3. 5 个渠道全拉包（android/desktop/linux/linux-arm64/ios，330 起安卓只发通用包）（管理员关掉的渠道不拉不分发）；必需渠道没齐 1 分钟重试，
 //     webhook 快车道 5 秒一轮连打 24 轮。
 //  4. 落盘前校验大小 + 文件头魔数 + sha256（API 给了 digest 就用它的），旧版按
 //     APP_UPDATE_KEEP_VERSIONS 清理（默认只留最新 1 个）。
@@ -59,12 +59,12 @@ const (
 )
 
 var (
-	updChannels = []string{"mobile", "tv", "tvlegacy", "desktop", "pad", "linux", "linux-arm64", "ios"}
-	updRequired = []string{"mobile", "tv"}
+	updChannels = []string{"android", "desktop", "linux", "linux-arm64", "ios"}
+	updRequired = []string{"android"}
 	// release 里没这个渠道的包就跳过（可后补渠道），免得每轮白重试；
-	// mobile/tv/tvlegacy 不在此列，与原版一致。
+	// android 是必需渠道不在此列（通用包没齐就重试）。
 	updOptionalSkip = map[string]bool{
-		"desktop": true, "pad": true, "linux": true, "linux-arm64": true, "ios": true,
+		"desktop": true, "linux": true, "linux-arm64": true, "ios": true,
 	}
 	updDefaultMirrors = []string{"", "https://gh-proxy.com/", "https://ghfast.top/", "https://github.moeyy.xyz/"}
 )
@@ -193,8 +193,9 @@ var (
 
 var (
 	updTagRE       = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
-	updFileRE      = regexp.MustCompile(`^Veyra(?:-TV(?:-Legacy)?|-Desktop|-Pad|-Linux|-iOS)?-\d+\.\d+\.\d+(?:-arm64)?\.(?:apk|exe|AppImage|deb|ipa)$`)
-	updLocalNameRE = regexp.MustCompile(`^Veyra(?:-TV(?:-Legacy)?|-Desktop|-Pad|-Linux|-iOS)?-(\d+\.\d+\.\d+)(?:-arm64)?\.(?:apk|exe|AppImage|ipa)$`)
+	updFileRE      = regexp.MustCompile(`^Veyra(?:-Android-TV-Pad|-Desktop|-Linux|-iOS)?-\d+\.\d+\.\d+(?:-arm64)?\.(?:apk|exe|AppImage|deb|ipa)$`)
+	updLocalNameRE = regexp.MustCompile(`^Veyra(?:-Android-TV-Pad|-Desktop|-Linux|-iOS)?-(\d+\.\d+\.\d+)(?:-arm64)?\.(?:apk|exe|AppImage|ipa)$`)
+	updAndroidRE   = regexp.MustCompile(`(?i)^Veyra-Android-TV-Pad-\d+\.\d+\.\d+\.apk$`)
 	updLegacyRE    = regexp.MustCompile(`(?i)tv[-_.]?legacy`)
 	updPadRE       = regexp.MustCompile(`(?i)(^|[-_.])pad([-_.]|$)`)
 	updTVRE        = regexp.MustCompile(`(?i)(^|[-_.])tv([-_.]|$)`)
@@ -294,12 +295,9 @@ func updCompare(a, b string) int {
 // updFileName 渠道 → 约定附件名（老电视包名字排在 Veyra-TV-* 之前匹配不上，防误下）。
 func updFileName(ch, v string) string {
 	switch ch {
-	case "tvlegacy":
-		return "Veyra-TV-Legacy-" + v + ".apk"
-	case "pad":
-		return "Veyra-Pad-" + v + ".apk"
-	case "tv":
-		return "Veyra-TV-" + v + ".apk"
+	case "android":
+		// 通用包：同时带 TV+Pad 记号，分设备包更新检测谁都不挑（见客户端 channelMatches）
+		return "Veyra-Android-TV-Pad-" + v + ".apk"
 	case "desktop":
 		return "Veyra-Desktop-" + v + ".exe"
 	case "linux-arm64":
@@ -309,7 +307,7 @@ func updFileName(ch, v string) string {
 	case "ios":
 		return "Veyra-iOS-" + v + ".ipa"
 	default:
-		return "Veyra-" + v + ".apk"
+		return "Veyra-Android-TV-Pad-" + v + ".apk"
 	}
 }
 
@@ -370,25 +368,15 @@ func updClientMatches(ch, name, format string) bool {
 }
 
 func updAPKMatches(ch, name string) bool {
-	legacy := updLegacyRE.MatchString(name)
-	if ch == "tvlegacy" {
-		return legacy
-	}
-	if legacy {
+	// 330 起 APK 只有 android 通用包一个渠道：只认 Veyra-Android-TV-Pad-<版本>.apk
+	//（固定名副本无版本号不匹配，后端不缓存不分发它）；旧分设备包名谁都不认。
+	if ch != "android" {
 		return false
 	}
-	pad := updPadRE.MatchString(name)
-	tv := updTVRE.MatchString(name)
-	if ch == "pad" {
-		return pad && !tv
-	}
-	if pad {
-		return false
-	}
-	return tv == (ch == "tv")
+	return updAndroidRE.MatchString(name)
 }
 
-// updHasApks 手机/电视两个必需包是不是都传上去了（桌面等可后补渠道缺包不算残缺）。
+// updHasApks 必需包（android 通用包）是不是传上去了（桌面等可后补渠道缺包不算残缺）。
 func updHasApks(assets []updAsset, version string) bool {
 	if len(assets) == 0 || version == "" {
 		return false
@@ -656,7 +644,7 @@ func updReleaseByTag(tag string) (updInfo, error) {
 
 // updDiscover 查最新版本：webhook 资产 → 按 tag API → atom → API latest。
 func updDiscover(hint *updWake) (updInfo, error) {
-	// webhook 带来的一手资产列表：两个必需包都在就直接用，一个外部请求都不发。
+	// webhook 带来的一手资产列表：必需包（通用包）在就直接用，一个外部请求都不发。
 	if hint != nil && updHasApks(hint.Assets, hint.Version) {
 		return updInfo{Tag: hint.Tag, Version: hint.Version, Notes: hint.Notes, Assets: hint.Assets}, nil
 	}
@@ -1533,6 +1521,12 @@ func updRunPoll() {
 }
 
 func initAppUpdater() {
+	// 330 渠道清理：删旧分设备渠道的自动下载/登录页缓存目录（只删这四个渠道目录，
+	// 不动其它数据）；旧包不再分发，留着只占磁盘。重复启动时目录已不存在，无副作用。
+	for _, old := range []string{"mobile", "pad", "tv", "tvlegacy"} {
+		_ = os.RemoveAll(filepath.Join(updRoot(), old))
+		_ = os.RemoveAll(filepath.Join(cfg.DataDir, "client-download", old))
+	}
 	_ = os.MkdirAll(updRoot(), 0o755)
 	for _, ch := range updChannels {
 		_ = os.MkdirAll(updChannelDir(ch), 0o755)
@@ -1580,7 +1574,7 @@ func updWakeRelease(tag, body string, assets []updAsset) bool {
 	updMu.Unlock()
 	note := "还缺包，秒级重试"
 	if updHasApks(assets, version) {
-		note = "两个包都在"
+		note = "通用包都在"
 	}
 	log.Printf("[update] webhook 触发 %s（附件 %d 个，%s）", tag, len(assets), note)
 	updPoll()
@@ -1769,8 +1763,11 @@ func handleAppDownloadChannels(c *Ctx) {
 
 func handleAppUpdate(c *Ctx) {
 	channel := c.query("channel")
-	if channel != "tv" {
-		channel = "mobile"
+	if channel != "android" {
+		// 旧分设备渠道（mobile/pad/tv/tvlegacy）已停发：回 none 让客户端回退 GitHub
+		// 兜底（328 靠它更新到 329，再经 329 弹窗迁移通用包），绝不发错包。
+		jsonOK(c, map[string]any{"status": "none", "version": c.query("current")})
+		return
 	}
 	if !updEnabled(channel) {
 		// 关掉的渠道不走后端分发，改 GitHub Release 直链（省后端流量，用户仍能下）。
@@ -1784,12 +1781,14 @@ func handleAppUpdate(c *Ctx) {
 // 桌面端更新检测：跟 /api/app-update 同一个缓存，只是要 exe 和完整下载地址。
 func handleAppLatest(c *Ctx) {
 	platform := c.query("platform")
-	switch platform {
-	case "desktop", "linux", "linux-arm64", "ios", "tv":
-	default:
-		platform = "mobile"
-	}
 	current := strings.TrimSpace(c.query("current"))
+	switch platform {
+	case "desktop", "linux", "linux-arm64", "ios", "android":
+	default:
+		// 旧渠道/未知 platform：安全回 current，不发错包
+		jsonOK(c, map[string]any{"version": current, "url": "", "size": 0, "notes": "", "ready": true})
+		return
+	}
 	if !updEnabled(platform) {
 		jsonOK(c, map[string]any{"version": current, "url": "", "size": 0, "notes": "", "ready": true, "disabled": true})
 		return
@@ -2074,10 +2073,8 @@ func handleClientDownload(c *Ctx) {
 // 最新 APK 下载：WebUI 一键获取。先发后端已缓存的包，缓存没就绪时
 // 后端拉回缓存再发，保证刚发布、后台还没拉到时 WebUI 仍然能用。
 func handleUpdateAPK(c *Ctx) {
-	channel := c.query("channel")
-	if channel != "tv" {
-		channel = "mobile"
-	}
+	// WebUI 一键下最新 APK：330 起只有通用包，channel 参数不再分道
+	channel := "android"
 	data := updManifestCopy()
 	entry := data.Channels[channel]
 	if entry.File != "" {

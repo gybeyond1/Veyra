@@ -2113,9 +2113,9 @@ $('#auth-form').addEventListener('submit', async e => {
   } catch (err) { authError(err.message); }
   btn.disabled = false;
 });
-const CLIENT_DOWNLOAD_LIST = [['mobile', '手机端 · Android', '最新版本 · 安装在手机'], ['desktop', '电脑端 · Windows', '最新版本 · 桌面客户端'],
-  ['tv', '电视端 · TV 版', '最新版本 · 智能电视 / 电视盒子'], ['tvlegacy', '电视端 · Legacy 版', '最新版本 · 旧版电视 / 低版本系统'], ['pad', '平板端 · Pad 版', '最新版本 · Android 平板'], ['linux', '电脑端 · Linux x64', '最新版本 · AppImage，chmod +x 后运行'], ['linux-arm64', '电脑端 · Linux arm64', '最新版本 · AppImage，chmod +x 后运行'], ['ios', '手机端 · iOS', '最新版本 · 未签名 IPA，AltStore/SideStore 自签安装']];
-const CHANNEL_NAMES = { mobile: '手机端', pad: '平板端', tv: '电视端', tvlegacy: '电视 Legacy', desktop: '电脑端 Windows', linux: 'Linux x64 端', 'linux-arm64': 'Linux arm64 端', ios: 'iOS 端' };
+const CLIENT_DOWNLOAD_LIST = [['android', 'Android', '最新版本 · 手机 / 平板 / 电视通用'], ['desktop', '电脑端 · Windows', '最新版本 · 桌面客户端'],
+  ['linux', '电脑端 · Linux x64', '最新版本 · AppImage，chmod +x 后运行'], ['linux-arm64', '电脑端 · Linux arm64', '最新版本 · AppImage，chmod +x 后运行'], ['ios', '手机端 · iOS', '最新版本 · 未签名 IPA，AltStore/SideStore 自签安装']];
+const CHANNEL_NAMES = { android: 'Android 通用包', desktop: '电脑端 Windows', linux: 'Linux x64 端', 'linux-arm64': 'Linux arm64 端', ios: 'iOS 端' };
 function downloadSwitchRows(channels) {
   return Object.keys(CHANNEL_NAMES).map(ch =>
     '<div class="admin-row"><div><strong>' + CHANNEL_NAMES[ch] + '</strong><small>' + (channels && channels[ch] === false ? '已关闭：不走后端，改 GitHub 直链' : '开启：后端缓存并分发安装包') + '</small></div>'
@@ -2143,24 +2143,17 @@ async function openClientDownload() {
   if ($('#auth-overlay').hidden) return; // 等接口期间已登录：放弃弹出
   const CLI_DL_ICONS = {
     'phone': '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><line x1="10.5" y1="18.5" x2="13.5" y2="18.5"/>',
-    'mobile': '<rect x="2.5" y="6" width="12" height="13" rx="2"/><line x1="6" y1="16.5" x2="11" y2="16.5"/><rect x="14.5" y="3" width="7" height="12" rx="1.8"/><line x1="16.5" y1="12.8" x2="19.5" y2="12.8"/>',
+    'android': '<rect x="2.5" y="6" width="12" height="13" rx="2"/><line x1="6" y1="16.5" x2="11" y2="16.5"/><rect x="14.5" y="3" width="7" height="12" rx="1.8"/><line x1="16.5" y1="12.8" x2="19.5" y2="12.8"/>',
     'desktop': '<rect x="3" y="4.5" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/><line x1="9" y1="16.5" x2="15" y2="16.5"/>',
-    'tv': '<rect x="2.5" y="5" width="19" height="12.5" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17.5" x2="12" y2="21"/><line x1="6" y1="9" x2="10" y2="9"/>',
-    'pad': '<rect x="4" y="2.5" width="16" height="19" rx="2"/><line x1="10" y1="18.5" x2="14" y2="18.5"/>',
     'linux': '<rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 10.5 12 7 15"/><line x1="13" y1="15.5" x2="17" y2="15.5"/>',
     'ios': '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><line x1="10.5" y1="18.5" x2="13.5" y2="18.5"/>',
-    'tvlegacy': '<rect x="2.5" y="5" width="19" height="12.5" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17.5" x2="12" y2="21"/><line x1="6" y1="9" x2="10" y2="9"/>',
     'linux-arm64': '<rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 10.5 12 7 15"/><line x1="13" y1="15.5" x2="17" y2="15.5"/>' };
-  // 归组：Phone/Pad/TV/Windows/Linux；Linux 先选架构再选 deb/AppImage
+  // 归组：Phone（Android 通用包/iOS）/Windows/Linux；Linux 先选架构再选 deb/AppImage
   const leaf = (ch, t, sub, format) => ({ ch, t, sub, format });
   const GROUPS = [
     { id: 'phone', t: 'Phone', sub: 'Android / iOS', icon: 'phone', children: [
-      leaf('mobile', 'Android', '最新版本 · 安装在手机'),
+      leaf('android', 'Android', '最新版本 · 手机 / 平板 / 电视通用'),
       leaf('ios', 'iOS', '最新版本 · 未签名 IPA，AltStore/SideStore 自签安装')] },
-    { id: 'pad', t: 'Pad', sub: 'Android 平板', icon: 'pad', direct: leaf('pad', 'Pad', '最新版本 · Android 平板') },
-    { id: 'tv', t: 'TV', sub: 'TV 版 / TV Legacy 版', icon: 'tv', children: [
-      leaf('tv', 'TV 版', '最新版本 · 智能电视 / 电视盒子'),
-      leaf('tvlegacy', 'TV Legacy 版', '最新版本 · 旧版电视 / 低版本系统')] },
     { id: 'windows', t: 'Windows', sub: '桌面客户端 · exe', icon: 'desktop', direct: leaf('desktop', 'Windows', '最新版本 · 桌面客户端 exe') },
     { id: 'linux', t: 'Linux', sub: 'x64 / arm64 · deb / AppImage', icon: 'linux', children: [
       { id: 'linux-x64', t: 'x64', sub: 'Intel / AMD 64 位', icon: 'linux', children: [
@@ -2177,7 +2170,7 @@ async function openClientDownload() {
     const href = off ? (github[ghKey] || github[it.ch] || 'https://github.com/gybeyond1/Veyra/releases/latest')
       : '/api/client-download/' + it.ch + (it.format ? '?format=' + it.format : '');
     return '<a class="cli-dl-item" href="' + esc(href) + '" target="_blank" rel="noopener">'
-      + iconHtml(it.ch, it.ch === 'tvlegacy')
+      + iconHtml(it.ch, false)
       + '<span class="cli-dl-meta"><b>' + it.t + '</b><small>' + it.sub + (off ? ' · GitHub 直链' : '') + '</small></span><span class="cli-dl-arrow">↓</span></a>';
   };
   const groupHtml = (g) => '<button type="button" class="cli-dl-item cli-dl-group" data-dl-group="' + g.id + '">'

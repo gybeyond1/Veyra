@@ -360,7 +360,7 @@ public final class MainActivity extends Activity {
         hotPrefs.edit().putString("siteFingerprint", hotSession.site.fingerprint).apply();
         // 电视包不参与「老 file:// 存储迁移」：那是给 app.html 换源用的，
         // 而电视首启如果先加载 app.html，就会拿手机布局糊在电视上（甚至白屏卡住）。
-        migratingOrigin = !BuildConfig.TV
+        migratingOrigin = !BuildConfig.UNIVERSAL && !Form.isTv()
                 && !hotPrefs.getBoolean("originMigrated", false);
         account = new AccountService(this, store);
         try { store.activateUser(account.userId()); }
@@ -392,7 +392,7 @@ public final class MainActivity extends Activity {
            常驻注册后每次返回都问前端 hgBack，根层返回 false 才退到桌面，
            脱节最多是多问一次，永远不会误退。代价：根层侧滑没有系统退出动画，
            直接 moveTaskToBack（状态保留，和手机根层返回同一落点）。 */
-        if (liteBuild() || BuildConfig.PAD) updateBackRegistration(true);
+        if (liteBuild() || Form.isPad()) updateBackRegistration(true);
         hotHandler.postDelayed(this::hideSplash, 9000);
         startTextRelay();
         UiRefreshRate.apply(this, webView);
@@ -473,7 +473,7 @@ public final class MainActivity extends Activity {
                    onPageFinished 从 API 1 就有，老电视包在这里撤 splash；
                    hideSplash 幂等（splash 已撤时直接返回），9 秒超时仍作兜底。
                    LEGACY 是编译期常量，手机/新 TV 的这条分支会被 javac 折掉，行为不变。 */
-                if (BuildConfig.LEGACY) hideSplash();
+                if (Form.isLegacy()) hideSplash();
                 publishWindowInsets();
             }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -494,7 +494,7 @@ public final class MainActivity extends Activity {
                可信源内，放行的只是子资源加载。LEGACY 编译期折叠，手机/新 TV
                仍走系统默认（super 即取消加载），行为不变。 */
             @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-                if (BuildConfig.LEGACY) handler.proceed();
+                if (Form.isLegacy()) handler.proceed();
                 else super.onReceivedSslError(view, handler, error);
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
@@ -529,39 +529,29 @@ public final class MainActivity extends Activity {
         webView.loadUrl(migratingOrigin ? "file:///android_asset/app.html" : uiUrl());
         checkHotUpdates();
         checkLastCrash();
-        showUniversalMigrationPrompt();
-    }
-
-    /**
-     * 329 是分设备包（mobile/pad/tv/tvlegacy）最后一版：每次打开全屏弹窗引导
-     * 更新到 330 起的通用包，说明分设备包后期不再维护。四 flavor 共用 src/main
-     * 一份原生弹窗（UniversalMigrationDialog），进程内只弹一次，返回键可关、
-     * 下次打开再弹。下载走 UpdateManager 的通用包专用路径，装包复用 installUpdate。
-     */
-    private void showUniversalMigrationPrompt() {
-        if (root == null) return;
-        root.post(() -> {
-            if (isDestroyed() || isFinishing()) return;
-            UniversalMigrationDialog.showOnce(this, updates, this::installUpdate);
-        });
     }
 
     /** 电视构建走独立页面 tv.html（不再给 app.html 加 ?lite=1）；手机 / 平板仍是 app.html。 */
     private String uiUrl() {
+        // 通用包：四套 UI 在 ui-* 子目录（构建期 Sync 生成），按 Form 形态选入口，
+        // 不走热更新通道（通用包热更新全关，见 HotUpdateManager.check）。
+        if (BuildConfig.UNIVERSAL) {
+            return "file:///android_asset/" + Form.uiDir() + "/" + Form.entry();
+        }
         // 不走热更新资源通道：热更新包里没有 tv.html 时会 404 白屏，电视端不值得赌这一下。
         if (liteBuild()) return "file:///android_asset/tv.html";
         return HotUpdateManager.UI_URL;
     }
 
     /**
-     * 是否走电视页面。就是编译期常量 BuildConfig.TV，没有别的判据。
+     * 是否走电视页面。就是编译期常量 Form.isTv()，没有别的判据。
      *
      * 两个包的页面、样式、脚本、原生支持全部按 flavor 分开，
      * 所以这里不需要"再兜一次底"—— 电视包装在电视上一定是电视形态，
      * 手机包装在手机上一定是手机形态，不存在误判。
      */
     private boolean liteBuild() {
-        return BuildConfig.TV;
+        return Form.isTv();
     }
 
     private void checkHotUpdates() {
@@ -943,7 +933,7 @@ public final class MainActivity extends Activity {
     private void updateBackRegistration(boolean enabled) {
         /* Pad：回调常驻，前端 setBackEnabled(false) 不注销（理由见 onCreate）。
            前端照常调用无害；是否消费返回只看 hgBack 的返回值。 */
-        if (BuildConfig.PAD && !enabled) return;
+        if (Form.isPad() && !enabled) return;
         if (Build.VERSION.SDK_INT < 33 || enabled == backRegistered) return;
         if (enabled) {
             if (Build.VERSION.SDK_INT >= 34) {
@@ -1035,7 +1025,7 @@ public final class MainActivity extends Activity {
            前端按契约 return window.hgBack() 后根层退出自动恢复。
            手机端不加这层：手机 commit 在根层有意返回 undefined 走退出动画。 */
         String script;
-        if (BuildConfig.PAD && predictive) {
+        if (Form.isPad() && predictive) {
             script = "(function(){var f=window.hgPredictiveBackCommit||window.hgBack;"
                     + "if(!f)return false;var r=f();return r===undefined?true:r;})()";
         } else if (predictive) {
@@ -1238,7 +1228,7 @@ public final class MainActivity extends Activity {
      * 至少能一眼看出是「装不上」「白屏」「网络不通」里的哪一种。
      */
     private void watchTvRender() {
-        if (!BuildConfig.LEGACY || webView == null) return;
+        if (!Form.isLegacy() || webView == null) return;
         final WebView view = webView;
         hotHandler.postDelayed(() -> {
             if (isDestroyed() || webView != view) return;
@@ -1653,7 +1643,8 @@ public final class MainActivity extends Activity {
         switch (action) {
             // 电视端/Pad 首版不下热更新包（见 HotUpdateManager.check 的渠道隔离说明），
             // enabled 如实报 false，Pad 设置页据此呈现「暂无热更新」而不是留死按钮；手机不变
-            case "hot-update-status": return hotUpdates.status().put("enabled", !BuildConfig.TV && !BuildConfig.PAD && !HotUpdateManager.INDEX.isEmpty());
+            case "form-lock": Form.lock(this, args.optString("form", "auto")); runOnUiThread(this::recreate); return true;
+            case "hot-update-status": return hotUpdates.status().put("enabled", !BuildConfig.UNIVERSAL && !Form.isTv() && !Form.isPad() && !HotUpdateManager.INDEX.isEmpty());
             case "check-hot-update": return hotUpdates.check(true);
             case "apply-hot-update": runOnUiThread(this::applyPendingResources); return true;
             case "age-status": return ContentMode.PUBLIC.equals(mode.active()) || mode.adultConfirmed();
@@ -2016,7 +2007,7 @@ public final class MainActivity extends Activity {
                 String term = args.optString("query").trim();
                 JSONObject result = repository.search(term, args.optBoolean("suggest"));
                 /* Pad：联想 8 条不许覆盖正式搜索缓存，否则下次同词先闪 8 条再等全量 */
-                if (!(BuildConfig.PAD && args.optBoolean("suggest"))) {
+                if (!(Form.isPad() && args.optBoolean("suggest"))) {
                     store.saveCache("search:" + term, result);
                 }
                 return result;
@@ -2097,8 +2088,8 @@ public final class MainActivity extends Activity {
             case "open-binge": {
                 // 刷剧是手机端独有的全屏 feed。BingeActivity 只在手机包里编译，
                 // 所以这里按类名起（和 QrScanActivity 一样），电视端靠编译期常量挡掉 ——
-                // BuildConfig.TV 是常量，javac 会把整段折掉，电视包里不会留这个引用。
-                if (BuildConfig.TV) return false;
+                // Form.isTv() 是常量，javac 会把整段折掉，电视包里不会留这个引用。
+                if (Form.isTv()) return false;
                 args.put("source", mode.active());
                 Intent intent = new Intent();
                 intent.setClassName(this, "com.veyra.gybeyond.BingeActivity");
@@ -2471,7 +2462,7 @@ public final class MainActivity extends Activity {
         };
 
         @JavascriptInterface public void request(String requestId, String action, String argsText) {
-            boolean padSuggest = BuildConfig.PAD && "search".equals(action)
+            boolean padSuggest = Form.isPad() && "search".equals(action)
                     && argsText != null && argsText.contains("\"suggest\":true");
             ExecutorService executor = padSuggest ? suggestRequests
                     : "cached".equals(action) ? localRequests

@@ -37,7 +37,7 @@ type settingsData struct {
 	DownloadChannels map[string]bool `json:"downloadChannels"`
 }
 
-var downloadChannelNames = []string{"mobile", "pad", "tv", "tvlegacy", "desktop", "linux", "linux-arm64", "ios"}
+var downloadChannelNames = []string{"android", "desktop", "linux", "linux-arm64", "ios"}
 
 func defaultDownloadChannels() map[string]bool {
 	m := make(map[string]bool, len(downloadChannelNames))

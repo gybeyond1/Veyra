@@ -96,7 +96,8 @@ jobs:
           CHENGZI_STORE_PASS: ${{ secrets.Veyra_STORE_PASS }}
           CHENGZI_KEY_PASS: ${{ secrets.Veyra_KEY_PASS }}
           CHENGZI_KEY_ALIAS: ${{ secrets.Veyra_KEY_ALIAS }}
-        run: ./gradlew :app:assembleRelease --no-daemon
+        # 330 起安卓只发通用包一个（universal flavor，固定 release 签名同其它 flavor）
+        run: ./gradlew :app:assembleUniversalRelease --no-daemon
 
       - name: Prepare release assets
         run: |
@@ -110,29 +111,18 @@ jobs:
             if [ -n "$VER" ]; then TAG="v$VER"; else TAG="v$(date +%Y%m%d-%H%M)"; fi
           fi
           echo "TAG=$TAG" >> $GITHUB_ENV
-          # APK 改名：Veyra-<版本>.apk 给手机，Veyra-Pad-<版本>.apk 给 Pad，
-          # Veyra-TV-<版本>.apk 给电视（轻量构建），Veyra-TV-Legacy-<版本>.apk 给老电视。
-          # Pad 资产名里的 Pad 是独立记号，UpdateManager 的 PAD_MARK 靠它双向隔离：
-          # Pad 只认它、手机/电视一律排除它。排序上 '0' < 'P' < 'T'，手机包仍排第一，
-          # 老客户端取第一个 .apk 的行为不受影响。
-          # 名字里的版本号不带 v：GitHub 的 assets 是**按名字排序**返回的，
-          # 老版本 App 直接取「第一个 .apk」——Veyra-v0.24.2.apk 排在 Veyra-TV-v0.24.2.apk 后面，
-          # 于是手机端把电视包下走，装出个 TV App、版本号还不涨，下次启动继续提示更新。
-          # 去掉 v 之后 '0.24.3' < 'tv-0.24.3'，手机包稳定排第一，老客户端也能自己修好。
-          # 有 flavor 之后产物会多一层 flavor 目录（outputs/apk/<flavor>/release/），用 find 兜住两种结构
-          PHONE_APK="Veyra-${TAG#v}.apk"
-          PAD_APK="Veyra-Pad-${TAG#v}.apk"
-          TV_APK="Veyra-TV-${TAG#v}.apk"
-          # 老电视包（Android 5.1 / minSdk 22）：单独一个渠道，别和正式电视包混。
-          LEGACY_APK="Veyra-TV-Legacy-${TAG#v}.apk"
-          cp "$(find app/build/outputs/apk -name 'app-mobile-release.apk' | head -1)" "$PHONE_APK"
-          cp "$(find app/build/outputs/apk -name 'app-pad-release.apk' | head -1)" "$PAD_APK"
-          cp "$(find app/build/outputs/apk -name 'app-tv-release.apk' | head -1)" "$TV_APK"
-          cp "$(find app/build/outputs/apk -name 'app-tvlegacy-release.apk' | head -1)" "$LEGACY_APK"
-          echo "PHONE_APK=$PHONE_APK" >> $GITHUB_ENV
-          echo "PAD_APK=$PAD_APK" >> $GITHUB_ENV
-          echo "TV_APK=$TV_APK" >> $GITHUB_ENV
-          echo "LEGACY_APK=$LEGACY_APK" >> $GITHUB_ENV
+          # APK 改名：330 起安卓只发通用包 Veyra-Android-TV-Pad-<版本>.apk，
+          # 再附一份同包固定名副本 Veyra-Android-TV-Pad.apk（329 迁移弹窗直挂
+          # releases/latest/download/Veyra-Android-TV-Pad.apk，靠它永远指向最新版）。
+          # 名字同时带 TV+Pad 记号是刻意的：328/329 分设备包的更新检测谁都不挑它，
+          # 分设备包不会检测到通用包（换包名不能覆盖），只能经 329 弹窗迁移；
+          # 通用包自身按 android 渠道认带版本号的那份。
+          ANDROID_APK="Veyra-Android-TV-Pad-${TAG#v}.apk"
+          ANDROID_APK_FIXED="Veyra-Android-TV-Pad.apk"
+          cp "$(find app/build/outputs/apk -name 'app-universal-release.apk' | head -1)" "$ANDROID_APK"
+          cp "$ANDROID_APK" "$ANDROID_APK_FIXED"
+          echo "ANDROID_APK=$ANDROID_APK" >> $GITHUB_ENV
+          echo "ANDROID_APK_FIXED=$ANDROID_APK_FIXED" >> $GITHUB_ENV
           # 后端镜像：构建 → 推 Hub（amd64 + arm64 合成一个 manifest list）→ 再拉回本地导出两个离线包。
           # buildx 的产物留在 builder 里，docker save 拿不到，所以必须先 pull 回来。
           IMG="${{ secrets.DOCKERHUB_USERNAME }}/veyra-backend:latest"
@@ -169,8 +159,8 @@ jobs:
 
           echo "AMD64_TGZ=veyra-backend-${VER}-amd64.tar.gz" >> $GITHUB_ENV
           echo "ARM64_TGZ=veyra-backend-${VER}-arm64.tar.gz" >> $GITHUB_ENV
-          ls -la "$PHONE_APK" "$PAD_APK" "$TV_APK" "$LEGACY_APK" "veyra-backend-${VER}-amd64.tar.gz" "veyra-backend-${VER}-arm64.tar.gz"
-          sha256sum "$PHONE_APK" "$PAD_APK" "$TV_APK" "$LEGACY_APK"
+          ls -la "$ANDROID_APK" "$ANDROID_APK_FIXED" "veyra-backend-${VER}-amd64.tar.gz" "veyra-backend-${VER}-arm64.tar.gz"
+          sha256sum "$ANDROID_APK" "$ANDROID_APK_FIXED"
 
       - name: Create Release
         env:
@@ -190,6 +180,8 @@ jobs:
             fi
             NOTES=$(printf "## Veyra %s 更新内容\n\n%s" "$TAG" "$NOTES")
           fi
+          # 固定说明段：通用包迁移/签名/合并降级，每版都带（自动日志只列 commit 标题说不清）
+          NOTES=$(printf "%s\n\n## 安卓通用包说明\n\n- 330 起安卓只发一个通用包（手机/Pad/TV/老电视自动识别形态），分设备包不再更新；328 只能更新到 329，在 329 弹窗里下载通用包迁移。\n- 通用包包名 com.veyra.gybeyond.allinone，与旧包共存、不能覆盖旧包，装好后需重新登录，确认可用后可卸载旧包。\n- 通用包用固定正式签名，后续版本可直接覆盖更新；此前装过本地测试包（debug 签名）的需先卸载测试包一次再装正式版。\n- 通用包不带 libffconcat（保 32 位老电视可装），下载合并降级走系统 MediaMuxer，合集可能不如旧手机/Pad 包流畅。" "$NOTES")
           # 两段式发布：先建 draft 把资产传完，最后一步才正式发布。
           # 后端是靠 release published 的 webhook 立刻开始拉包的，如果边传边发，
           # 那一刻资产还在路上，后端只能对着 404 空转重试。draft 兜住这个时间差。
@@ -199,20 +191,16 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --draft=true
             gh release upload "$TAG" \
-              "$PHONE_APK" \
-              "$PAD_APK" \
-              "$TV_APK" \
-              "$LEGACY_APK" \
+              "$ANDROID_APK" \
+              "$ANDROID_APK_FIXED" \
               "$AMD64_TGZ" \
               "$ARM64_TGZ" \
               --clobber
             if [ -n "$NOTES" ]; then gh release edit "$TAG" --notes "$NOTES"; fi
           elif [ -n "$NOTES" ]; then
             gh release create "$TAG" \
-              "$PHONE_APK" \
-              "$PAD_APK" \
-              "$TV_APK" \
-              "$LEGACY_APK" \
+              "$ANDROID_APK" \
+              "$ANDROID_APK_FIXED" \
               "$AMD64_TGZ" \
               "$ARM64_TGZ" \
               --title "Veyra $TAG" \
@@ -220,10 +208,8 @@ jobs:
               --draft
           else
             gh release create "$TAG" \
-              "$PHONE_APK" \
-              "$PAD_APK" \
-              "$TV_APK" \
-              "$LEGACY_APK" \
+              "$ANDROID_APK" \
+              "$ANDROID_APK_FIXED" \
               "$AMD64_TGZ" \
               "$ARM64_TGZ" \
               --title "Veyra $TAG" \
