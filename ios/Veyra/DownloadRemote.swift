@@ -3371,7 +3371,7 @@ struct ShareSheet: UIViewControllerRepresentable {
 
 /// 启动更新提示：挂在 RootView/MainTabView 上，有新版自动弹 UpdateCheckView
 struct UpdatePromptModifier: ViewModifier {
-    @EnvironmentObject var appearance: AppearanceStore
+    let appearance: AppearanceStore
     let app: AppState
     @ObservedObject private var center = UpdateCenter.shared
     @State private var presented = false
@@ -3398,7 +3398,7 @@ struct UpdatePromptModifier: ViewModifier {
 }
 
 extension View {
-    func veyraUpdatePrompt(app: AppState) -> some View {
-        modifier(UpdatePromptModifier(app: app))
+    func veyraUpdatePrompt(app: AppState, appearance: AppearanceStore) -> some View {
+        modifier(UpdatePromptModifier(appearance: appearance, app: app))
     }
 }

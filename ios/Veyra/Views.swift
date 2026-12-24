@@ -45,7 +45,7 @@ struct RootView: View {
         .preferredColorScheme(appearance.value.dark ? .dark : .light)
         .animation(appearance.value.motion ? .easeOut(duration: 0.22) : nil,
                    value: app.toast)
-        .veyraUpdatePrompt(app: app)
+        .veyraUpdatePrompt(app: app, appearance: appearance)
         .task { await app.boot() }
         .onChange(of: app.bootState) { state in
             if state == .ready {
@@ -59,6 +59,8 @@ struct RootView: View {
             set: { if $0 == nil { deviceLink.clearCast() } })) { command in
             CastReceiverView(command: command)
                 .edgeSwipeBack(source: "投屏接收") { deviceLink.clearCast() }
+                .environmentObject(app)
+                .environmentObject(appearance)
         }
     }
 }
