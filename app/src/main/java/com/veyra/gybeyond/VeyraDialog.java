@@ -12,6 +12,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
@@ -25,8 +26,13 @@ import android.widget.TextView;
 final class VeyraDialog {
     private VeyraDialog() { }
 
-    static Dialog confirm(Context context, String title, String message,
-                          String positiveText, String negativeText, Runnable onPositive) {
+    /**
+     * 面板本体（标题/正文/双按钮），Dialog 与活动内 overlay 共用同一套长相。
+     * 按钮点击只回调，关窗/摘层由调用方负责。
+     */
+    private static LinearLayout buildPanel(Context context, String title, String message,
+                                           String positiveText, String negativeText,
+                                           Runnable onPositiveClick, Runnable onNegativeClick) {
         final float density = context.getResources().getDisplayMetrics().density;
 
         LinearLayout panel = new LinearLayout(context);
@@ -76,16 +82,24 @@ final class VeyraDialog {
         row.addView(negative, negativeParams);
         row.addView(positive, new LinearLayout.LayoutParams(px(density, 124), px(density, 46)));
 
+        negative.setOnClickListener(view -> { if (onNegativeClick != null) onNegativeClick.run(); });
+        positive.setOnClickListener(view -> { if (onPositiveClick != null) onPositiveClick.run(); });
+        /* 默认焦点落「取消/继续观看」：遥控器误按确定不会直接退出 */
+        panel.setTag(negative);
+        return panel;
+    }
+
+    static Dialog confirm(Context context, String title, String message,
+                          String positiveText, String negativeText, Runnable onPositive) {
+        final float density = context.getResources().getDisplayMetrics().density;
         final Dialog dialog = new Dialog(context,
                 android.R.style.Theme_Translucent_NoTitleBar_Fullscreen);
+        LinearLayout panel = buildPanel(context, title, message, positiveText, negativeText,
+                () -> { dialog.dismiss(); if (onPositive != null) onPositive.run(); },
+                dialog::dismiss);
         dialog.setContentView(panel);
         dialog.setCanceledOnTouchOutside(true);
-        negative.setOnClickListener(view -> dialog.dismiss());
-        positive.setOnClickListener(view -> {
-            dialog.dismiss();
-            if (onPositive != null) onPositive.run();
-        });
-        dialog.setOnShowListener(shown -> negative.requestFocus());
+        dialog.setOnShowListener(shown -> ((View) panel.getTag()).requestFocus());
 
         Window window = dialog.getWindow();
         if (window != null) {
@@ -100,6 +114,49 @@ final class VeyraDialog {
                     WindowManager.LayoutParams.WRAP_CONTENT);
         }
         return dialog;
+    }
+
+    /**
+     * 活动内 overlay 版确认框：整屏暗幕 + 居中面板，作为调用方根布局的顶层子 View 显示。
+     *
+     * <p>为什么不用 Dialog：通用包 TV 形态首页上，Dialog 独立半透明窗在 Gy 真机上
+     * 完全不合成（暗幕和面板都看不到，页面还是首页），但焦点与按键都在（右键+确定
+     * 能退出）；播放页同款 Dialog 却正常。首页原生层（splash/渲染自检）一直可见，
+     * 说明活动窗口内顶层 View 这条渲染路径没问题——首页退出确认走这条，不再赌
+     * Dialog 窗在各电视固件上的合成。调用方负责把返回的 View 加到根布局顶层、
+     * 在 dispatchKeyEvent 里把方向/确定键交给焦点系统、返回键摘层。</p>
+     */
+    static View confirmOverlay(Context context, String title, String message,
+                               String positiveText, String negativeText,
+                               Runnable onPositive, Runnable onDismiss) {
+        final float density = context.getResources().getDisplayMetrics().density;
+        FrameLayout dim = new FrameLayout(context);
+        dim.setBackgroundColor(0x94000000);
+        dim.setClickable(true);
+        dim.setFocusable(false);
+        final boolean[] done = {false};
+        Runnable dismiss = () -> {
+            if (done[0]) return;
+            done[0] = true;
+            if (onDismiss != null) onDismiss.run();
+        };
+        LinearLayout panel = buildPanel(context, title, message, positiveText, negativeText,
+                () -> { dismiss.run(); if (onPositive != null) onPositive.run(); },
+                dismiss);
+        panel.setClickable(true);
+        int width = Math.min(px(density, 430),
+                context.getResources().getDisplayMetrics().widthPixels - px(density, 48));
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(
+                width, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        dim.addView(panel, params);
+        dim.setOnClickListener(view -> dismiss.run());
+        dim.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {
+                ((View) panel.getTag()).requestFocus();
+            }
+            @Override public void onViewDetachedFromWindow(View view) { }
+        });
+        return dim;
     }
 
     private static TextView actionButton(Context context, float density, String text,

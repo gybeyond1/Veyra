@@ -169,8 +169,8 @@ public final class MainActivity extends Activity {
     private int lastUsableHeight = 0;
     private android.view.ViewTreeObserver.OnGlobalLayoutListener imeExitListener = null;
     private LanTextRelay textRelay;
-    /** 电视端退出确认弹窗（只在返回键落到首页时出现）。 */
-    private android.app.Dialog exitDialog;
+    /** 电视端首页退出确认层（活动内 overlay，只在返回键落到首页时出现）。 */
+    private View exitOverlay;
     /** 扫码登录：电视这边二维码里的一次性码（4 分钟内复用，避免重渲染就换码）。 */
     private volatile String activeLoginCode = "";
     private volatile long activeLoginCodeAt;
@@ -1016,8 +1016,8 @@ public final class MainActivity extends Activity {
     }
 
     private void handleBack(boolean predictive) {
-        /* 退出确认框开着的时候，返回键应该是"取消"，不是再弹一次 */
-        if (exitDialog != null && exitDialog.isShowing()) { exitDialog.dismiss(); return; }
+        /* 退出确认层开着的时候，返回键应该是"取消"，不是再弹一次 */
+        if (exitOverlay != null) { dismissExitConfirm(); return; }
         if (webView == null) { finish(); return; }
         /* 返回契约（手机/Pad 共用）：hgBack() 与 hgPredictiveBackCommit() 必须
            同步返回 boolean——true=已消费（关浮层/退一层），false=已在根层、
@@ -1040,7 +1040,7 @@ public final class MainActivity extends Activity {
         webView.evaluateJavascript(script, result -> {
             if ("true".equals(result)) return;
             // 电视端（单独 TV 包与通用包 TV/legacy 形态同路）返回不该直接掉到
-            // 桌面：先弹退出确认（VeyraDialog 自带遥控器焦点，默认落在「取消」），
+            // 桌面：先弹退出确认（活动内 overlay，遥控器焦点默认落在「取消」），
             // 确认后连进程一起收掉，否则盒子会留后台进程占内存。
             // 按 Form 形态判，不看 deviceType 字符串；手机/Pad 形态不弹框。
             if (Form.isTv()) { showExitConfirm(); return; }
@@ -1048,13 +1048,28 @@ public final class MainActivity extends Activity {
         });
     }
 
-    /** 电视端退出确认：遥控器方向键 + 确定键就能选，不需要触摸。 */
+    /**
+     * 电视端首页退出确认：遥控器方向键 + 确定键就能选，不需要触摸。
+     * 走活动内顶层 overlay（与 splash 同一渲染路径），不用 Dialog 独立窗——
+     * 通用包 TV 形态首页上 Dialog 窗在真机完全不合成（看不到但按键有效），
+     * 播放页 Dialog 正常故不动。面板样式/默认焦点（取消）与播放页一致。
+     */
     private void showExitConfirm() {
-        if (exitDialog != null && exitDialog.isShowing()) return;
-        exitDialog = VeyraDialog.confirm(this, "退出 Veyra", "确定要退出应用吗？",
-                "退出", "取消", this::exitApplication);
-        exitDialog.setOnDismissListener(dialog -> exitDialog = null);
-        exitDialog.show();
+        if (exitOverlay != null || root == null) return;
+        exitOverlay = VeyraDialog.confirmOverlay(this, "退出 Veyra", "确定要退出应用吗？",
+                "退出", "取消", this::exitApplication, this::dismissExitConfirm);
+        root.addView(exitOverlay, new FrameLayout.LayoutParams(-1, -1));
+        exitOverlay.bringToFront();
+        exitOverlay.setElevation(24f);
+    }
+
+    private void dismissExitConfirm() {
+        View layer = exitOverlay;
+        exitOverlay = null;
+        if (layer != null && root != null) {
+            try { root.removeView(layer); } catch (Exception ignored) { }
+        }
+        if (webView != null) webView.requestFocus();
     }
 
     private void exitApplication() {
@@ -1375,6 +1390,18 @@ public final class MainActivity extends Activity {
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         // 有人在按遥控器 = 电视正被使用，轮询退避清零（下一轮起回 5 秒）。
         if (event.getAction() == KeyEvent.ACTION_DOWN) deviceIdlePolls = 0;
+        /* 首页退出确认层开着：方向/确定键交给焦点系统在两颗按钮间走（不能被下面
+           tvCapture 截去网页），返回/ESC 摘层。 */
+        if (exitOverlay != null) {
+            int code = event.getKeyCode();
+            if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    dismissExitConfirm();
+                }
+                return true;
+            }
+            return super.dispatchKeyEvent(event);
+        }
         /* 返回类按键必须在 tvCapture 之前处理：页面里输入框一聚焦就会
            setTvCapture(false) 暂停按键接管，ESC 于是漏到系统手里，表现就是直接退桌面。 */
         if (liteBuild() && webView != null) {
