@@ -409,6 +409,12 @@ struct TopScrollFade: ViewModifier {
     // 时间底部 y77、新线 y86，即下沿往上约 23% 安全区
     // 高度）。仍硬裁剪、无渐变，首页与详情同一位置。
     // 坐标换算照 322 修法不重复计入安全区。
+    // 328 根因：326 线已算到安全区上方，但调用方 ScrollView
+    // frame 还在安全区内，rel 被 max(…,0) 钳成 0，线实际停在
+    // 状态栏下沿、内容露不到线以上（Gy 真机截图实证）。
+    // 调用方必须让滚动区 ignoresSafeArea(.top) 扩到屏顶，
+    // 并把初始 padding 补回安全区高：硬切线真上抬、初始
+    // 版式（banner 在搜索框下方）原位不动，两件事分开。
     func body(content: Content) -> some View {
         content
             .mask(GeometryReader { geo in

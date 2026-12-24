@@ -117,6 +117,7 @@ struct DetailView: View {
                         .ignoresSafeArea())
                     .ignoresSafeArea()
             }
+            GeometryReader { geo in
             ScrollView(showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 18) {
                     head
@@ -133,10 +134,14 @@ struct DetailView: View {
                         }
                     }
                 }
-                .padding(.top, 58)
+                // 328：同首页，扩进顶部安全区+初始 padding
+                // 补回安全区高，初始版式原位、硬切线真上抬
+                .padding(.top, 58 + geo.safeAreaInsets.top)
                 .padding(.bottom, 30)
             }
+            .ignoresSafeArea(.container, edges: .top)
             .topScrollFade()
+            }
         }
         .overlay(alignment: .topLeading) {
             // 深页可见返回（侧滑同时保留，HIG 不靠手势独撑导航）

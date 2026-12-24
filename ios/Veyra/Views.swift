@@ -3157,6 +3157,7 @@ struct HomeView: View {
     private var isPrivate: Bool { app.source != "hongguo" }
 
     var body: some View {
+        GeometryReader { geo in
         ScrollView(showsIndicators: false) {
             VStack(spacing: 0) {
                 if !slides.isEmpty { heroCarousel }
@@ -3200,10 +3201,16 @@ struct HomeView: View {
                     ProgressView().tint(T.muted(dark)).padding(.top, 60)
                 }
             }
-            .padding(.top, 58).padding(.bottom, 110)
+            // 328：滚动区扩进顶部安全区后初始 padding 补回
+            // 安全区高，banner 初始仍在搜索框下方原位；
+            // 硬切线由 topScrollFade 抬到时间底部下方约 9px
+            .padding(.top, 58 + geo.safeAreaInsets.top)
+            .padding(.bottom, 110)
         }
+        .ignoresSafeArea(.container, edges: .top)
         .scrollLock(scrollLocked)
         .topScrollFade()
+        }
         .background(T.bg(dark))
         .background(resumeLinks)
         .onReceive(NotificationCenter.default.publisher(
