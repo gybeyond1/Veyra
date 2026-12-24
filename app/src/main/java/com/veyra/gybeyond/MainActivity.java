@@ -1523,6 +1523,14 @@ public final class MainActivity extends Activity {
             return new JSONObject().put("ok", true);
         }
         if ("confirm-private-age".equals(action)) {
+            // 年龄门点确认关不掉的兜底：unlockedMemory 只存内存，进程/Activity
+            // 重建后它会丢，finishPrivateEntry 直接抛「请先验证动态码」，JS 旧
+            // 写法无 catch 就静默卡死。账号本身已解锁/管理员时重新标记再确认，
+            // 不让用户对着弹窗干点；真没解锁才抛错让 JS toast 出来。
+            String role = account.role();
+            if (!mode.unlocked() && (account.isPrivateUnlocked() || "admin".equals(role) || "vip".equals(role))) {
+                mode.markPrivateUnlocked();
+            }
             JSONObject result = mode.finishPrivateEntry(); rebindContent(); return result;
         }
         if ("leave-private".equals(action)) { mode.startPublic(); rebindContent(); return mode.status(); }
@@ -1799,7 +1807,10 @@ public final class MainActivity extends Activity {
             case "crash-log": return new JSONObject().put("log", crashLog());
             case "nas-download-start": {
                 JSONObject body = new JSONObject()
-                        .put("source", args.optString("source")).put("title", args.optString("title"))
+                        .put("source", args.optString("source"))
+                        // 私密五源 id 必须带给后端：只给 seriesId 后端分不清剧属哪源，
+                        // 旧链一律按黄果 AI 解析，非黄果 AI 的剧下载到 NAS 全失败
+                        .put("site", args.optString("site")).put("title", args.optString("title"))
                         .put("seriesId", args.optString("seriesId")).put("episodes", args.optJSONArray("episodes"))
                         // 封面带给后端落库：下载列表 NAS 行直接出图（此前 NAS 行永远灰块）
                         .put("cover", args.optString("cover"));

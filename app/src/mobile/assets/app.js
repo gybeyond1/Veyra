@@ -422,6 +422,38 @@ function askMergeChoice(title, message) {
     mergeOverlay.addEventListener('click', onMask);
   });
 }
+/* 年龄确认门：绑定必须靠前且自带容错。原绑定在文件尾部（7300+ 行），且
+   `await api(...); reload` 无 catch 无超时——原生抛错（如进程重建后
+   unlockedMemory 丢失）或桥回调丢失时弹窗静默卡死、点确认关不掉。 */
+(function bindAgeGate() {
+  const gate = document.getElementById('age-gate');
+  const confirmBtn = document.getElementById('age-confirm');
+  const exitBtn = document.getElementById('age-exit');
+  if (!gate || !confirmBtn || !exitBtn) return;
+  exitBtn.textContent = '返回红果';
+  let busy = false;
+  confirmBtn.addEventListener('click', async () => {
+    if (busy) return;
+    busy = true;
+    confirmBtn.disabled = true;
+    try {
+      await Promise.race([
+        api('confirm-private-age'),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('确认超时，请重试')), 8000)),
+      ]);
+      gate.hidden = true;
+      location.reload();
+    } catch (error) {
+      busy = false;
+      confirmBtn.disabled = false;
+      toast((error && error.message) || '确认失败，请重试', true);
+    }
+  });
+  exitBtn.addEventListener('click', () => {
+    gate.hidden = true;
+    api('leave-private').catch(() => {});
+  });
+})();
 document.getElementById('confirm-cancel').addEventListener('click', () => closeConfirmation(false));
 document.getElementById('confirm-accept').addEventListener('click', () => closeConfirmation(true));
 confirmOverlay.addEventListener('click', event => { if (event.target === confirmOverlay) closeConfirmation(false); });
@@ -2364,7 +2396,7 @@ async function startNasForwardDownload(episodes) {
   const seriesId = String(detail.seriesId || detail.id || '');
   if (!seriesId) throw new Error('缺少剧集 id，无法提交 NAS 下载');
   const created = await api('nas-download-start', {
-    source: 'huangguo', title: detail.title,
+    source: 'huangguo', site: currentSiteId(), title: detail.title,
     seriesId, episodes, cover: detail.cover || '',
   });
   const nasTaskId = String((created && created.task && created.task.id) || (created && created.id) || '');
@@ -2409,7 +2441,7 @@ async function submitDownloadTo(target, remoteId) {
     }
     if (target === 'nas') {
       // NAS 自主解析：只推 seriesId/title/集数，由后端调红果 App 接口取流（最高画质档）
-      await api('nas-download-start', { source: contentSource, title: state.detail.title, seriesId: String(state.detail.seriesId || state.detail.id), episodes, cover: state.detail.cover || '' });
+      await api('nas-download-start', { source: contentSource, site: privateMode() ? currentSiteId() : '', title: state.detail.title, seriesId: String(state.detail.seriesId || state.detail.id), episodes, cover: state.detail.cover || '' });
       nativeToast(`已提交 NAS 下载任务（${episodes.length} 集）`);
     } else {
       // 下载到手机 / 下载到远程服务器。
@@ -7304,9 +7336,6 @@ api('crash-log').then(result => {
     toast('检测到上次运行发生崩溃，崩溃日志已复制到剪贴板，请粘贴发给开发者', true);
   }
 }).catch(() => {});
-document.getElementById('age-confirm').addEventListener('click', async () => { await api('confirm-private-age'); location.reload(); });
-document.getElementById('age-exit').textContent = '返回红果';
-document.getElementById('age-exit').addEventListener('click', () => { document.getElementById('age-gate').hidden = true; });
 Promise.all([contentReady, sessionReady]).then(([, profile]) => {
   if (profile?.loggedIn) startHomeOnce(); // 强校验没过/未登录：停在登录页，不加载首页
 }).catch(error => renderError(error, 'home'));

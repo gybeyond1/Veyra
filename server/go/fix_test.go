@@ -221,3 +221,31 @@ func TestUpdateAssetNames332(t *testing.T) {
 		t.Fatal("固定名 APK 在场时 updHasApks 应为 true")
 	}
 }
+
+// 334：私密源下载到 NAS 必须按所属源取址。旧链不记 site、一律按黄果 AI 解析，
+// 黄果旧版的剧（封面 lkkwip.cn）在 Gy NAS 上 playback 回「无效的 ID」全失败。
+func TestValidPrivateSite(t *testing.T) {
+	for _, site := range []string{"huangju", "jinguoduanju", "cloudfront", "huangguoai", "dsd"} {
+		if got := validPrivateSite(site); got != site {
+			t.Fatalf("validPrivateSite(%q)=%q", site, got)
+		}
+	}
+	for _, site := range []string{"", "hongguo", "huangguo", "../etc", "HUANGJU"} {
+		if got := validPrivateSite(site); got != "" {
+			t.Fatalf("validPrivateSite(%q)=%q, want empty", site, got)
+		}
+	}
+}
+
+func TestHuangguoMirrorsAligned(t *testing.T) {
+	joined := ""
+	for _, m := range mirrorOrigins {
+		joined += m + " "
+	}
+	if !strings.Contains(joined, "huangguodrama.io") {
+		t.Fatalf("mirrorOrigins 缺现行镜像 huangguodrama.io: %s", joined)
+	}
+	if strings.Contains(joined, "0624.gitiecgad.cc") {
+		t.Fatalf("mirrorOrigins 还留着已不解析的 0624 旧镜像: %s", joined)
+	}
+}

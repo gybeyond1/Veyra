@@ -166,6 +166,7 @@ type uploadState struct {
 type downloadTask struct {
 	ID             string          `json:"id"`
 	Source         string          `json:"source"`
+	Site           string          `json:"site,omitempty"` // 私密五源 id（huangju/jinguoduanju/cloudfront/huangguoai/dsd），旧任务为空
 	Title          string          `json:"title"`
 	SeriesID       string          `json:"seriesId"`
 	Cover          string          `json:"cover"`

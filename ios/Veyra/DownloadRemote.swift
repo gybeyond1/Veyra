@@ -521,7 +521,8 @@ guard let targetJSON = target.backendJSON else {
 throw APIError(message: "本机下载请用 DownloadRemoteCenter.enqueueDirect")
 }
 let d = try await request("/api/download/dispatch", method: "POST", body: [
-"source": libSource, "title": item.title, "seriesId": item.id,
+"source": libSource, "site": source == "hongguo" ? "" : privateSite(for: item),
+"title": item.title, "seriesId": item.id,
 "cover": item.cover, "episodes": episodes, "target": targetJSON,
 ], timeout: 45)
 return d.str("message").isEmpty ? "下载任务已创建" : d.str("message")

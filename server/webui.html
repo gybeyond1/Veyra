@@ -4417,7 +4417,7 @@ async function openDownloadSheet(item, eps) {
     try {
       const d = await api('/api/download/dispatch', {
         body: {
-          source: libSource(), title: item.title || '', seriesId: String(item.id),
+          source: libSource(), site: source === 'hongguo' ? '' : source, title: item.title || '', seriesId: String(item.id),
           cover: item.cover || '', episodes: Array.from(selected).sort((a, b) => a - b), target
         }
       });

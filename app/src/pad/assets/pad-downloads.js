@@ -671,7 +671,7 @@ function startNasForwardDownload(episodes) {
   var seriesId = String(detail.seriesId || detail.id || '');
   if (!seriesId) return Promise.reject(new Error('缺少剧集 id，无法提交 NAS 下载'));
   return api('nas-download-start', {
-    source: 'huangguo', title: detail.title,
+    source: 'huangguo', site: currentSiteId(), title: detail.title,
     seriesId: seriesId, episodes: episodes, cover: detail.cover || ''
   }).then(function (created) {
     var nasTaskId = String((created && created.task && created.task.id) || (created && created.id) || '');
@@ -719,7 +719,7 @@ function submitDownloadTo(target, remoteId) {
       });
     } else if (target === 'nas') {
       work = api('nas-download-start', {
-        source: contentSource, title: state.detail.title,
+        source: contentSource, site: privateMode() ? currentSiteId() : '', title: state.detail.title,
         seriesId: String(state.detail.seriesId || state.detail.id),
         episodes: episodes, cover: state.detail.cover || ''
       }).then(function () {

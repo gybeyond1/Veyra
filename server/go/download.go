@@ -632,6 +632,12 @@ func createDownloadTask(actor *actorInfo, body map[string]any, upload *uploadSta
 	if asString(body["source"]) == "huangguo" {
 		source = "huangguo"
 	}
+	// 私密五源 id：下载到 NAS 必须按剧所属的源取址，只传 seriesId 后端无从分辨，
+	// 旧链一律按黄果 AI 解析，非黄果 AI 的剧全灭。非法/缺省留空走旧链+探源兜底。
+	site := ""
+	if source == "huangguo" {
+		site = validPrivateSite(asString(body["site"]))
+	}
 	owner := actor.Owner
 	if actor.IsAdmin {
 		asUser := asString(body["userId"])
@@ -652,7 +658,7 @@ func createDownloadTask(actor *actorInfo, body map[string]any, upload *uploadSta
 	}
 	now := nowMs()
 	t := &downloadTask{
-		ID: randHex(8), Source: source, Title: sanitizeName(asString(body["title"])),
+		ID: randHex(8), Source: source, Site: site, Title: sanitizeName(asString(body["title"])),
 		SeriesID: asString(body["seriesId"]), Cover: asString(body["cover"]),
 		Episodes: eps, Status: "queued", Owner: owner, Output: "",
 		FailedEpisodes: []failedEpisode{},
@@ -820,9 +826,12 @@ func markEpisodeFailed(id string, index int, msg string) {
 // ---------- 网页源保底（原版 hongguo-app.js fetchWebUrl） ----------
 // App 取流拿不到地址时，NAS 自抓镜像站播放页 #videoInitialData 的 videoSrc，
 // 2026-11 改版后详情页不塞地址，改由 /api/videos/:id/play 单独下发。
+// 与手机端 HuangguoAi.MIRRORS / 后端播放链 hgaiMirrors 对齐：0624.gitiecgad.cc
+// 已不解析（旧下载链还把它排第二，朋友 NAS 上页面全 404 就是走的这组旧镜像），
+// thu 保留作最后兜底。
 var mirrorOrigins = []string{
 	"https://huangguoai.io",
-	"https://0624.gitiecgad.cc",
+	"https://huangguodrama.io",
 	"https://thu.pqhybuxo.cc",
 }
 
@@ -1003,18 +1012,18 @@ var (
 // expandHuangguoM3U8 展开 m3u8：master 含子流则递归取子流（逐条试，失败换下一条；
 // 全失败但 master 自身有分片则回退自身）。双策略请求：先模仿播放代理（不带
 // Accept-Encoding），拿到乱码/二进制再换 identity 重试。
-func expandHuangguoM3U8(masterURL, referer string, depth int) (*hgM3U8Plan, error) {
+func expandHuangguoM3U8(masterURL, referer string, headers map[string]string, depth int) (*hgM3U8Plan, error) {
 	if depth > 5 {
 		return nil, fmt.Errorf("m3u8 层级过深")
 	}
-	body, err := hgRequest(masterURL, referer, 10<<20, hgRequestOpts{noIdentity: true})
+	body, err := hgRequest(masterURL, referer, 10<<20, hgRequestOpts{noIdentity: true, headers: headers})
 	if err != nil {
 		return nil, err
 	}
 	text := string(body)
 	if isGarbledText(text) {
 		log.Printf("[huangguo] master %s 无编码头请求返回乱码 bytes=%d，换 identity 重试", truncateStr(masterURL, 90), len(body))
-		body, err = hgRequest(masterURL, referer, 10<<20, hgRequestOpts{})
+		body, err = hgRequest(masterURL, referer, 10<<20, hgRequestOpts{headers: headers})
 		if err != nil {
 			return nil, err
 		}
@@ -1082,7 +1091,7 @@ func expandHuangguoM3U8(masterURL, referer string, depth int) (*hgM3U8Plan, erro
 		var lastErr error
 		for _, sub := range subStreams {
 			log.Printf("[huangguo] 展开子流 %s", truncateStr(sub, 90))
-			got, serr := expandHuangguoM3U8(sub, referer, depth+1)
+			got, serr := expandHuangguoM3U8(sub, referer, headers, depth+1)
 			if serr == nil {
 				return got, nil
 			}
@@ -1104,9 +1113,16 @@ func expandHuangguoM3U8(masterURL, referer string, depth int) (*hgM3U8Plan, erro
 // fetchHuangguoStreams 2026-11 改版：播放地址由 POST playback 下发（streams.main/hevc）。
 func fetchHuangguoStreams(site, seriesID string, number int) (main, hevc string, cdn map[string]any, err error) {
 	api := fmt.Sprintf("%s/api/videos/%s/episodes/%d/playback", site, seriesID, number)
-	raw, err := hgRequest(api, site+"/video/"+seriesID+"/", 1<<20, hgRequestOpts{
+	// 请求头与手机端 edgePost / 后端播放链 hgaiJSONAt 对齐（Origin + 站点根 Referer +
+	// Accept-Language）：旧下载链只带播放页 Referer、无 Origin，源站按出口/请求头
+	// 风控时 playback 直接不下发 streams，日志里只剩一句「未下发」无从排查。
+	raw, err := hgRequest(api, site+"/", 1<<20, hgRequestOpts{
 		method: "POST", body: []byte("{}"),
-		headers: map[string]string{"Content-Type": "application/json", "Accept": "application/json"},
+		headers: map[string]string{
+			"Content-Type": "application/json", "Accept": "application/json",
+			"Origin": site, "Accept-Language": "zh-CN,zh;q=0.9",
+			"User-Agent": "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+		},
 	})
 	if err != nil {
 		return "", "", nil, err
@@ -1115,49 +1131,44 @@ func fetchHuangguoStreams(site, seriesID string, number int) (main, hevc string,
 	if json.Unmarshal(raw, &root) != nil {
 		return "", "", nil, fmt.Errorf("playback 响应非 JSON")
 	}
+	// 信封 status/msg 必须透传：源站拒绝（地域/出口风控/剧不存在）时 status!=1 且
+	// msg 写明原因，旧代码吞掉只报「未下发 streams」，朋友与 Gy 两边都查无可查。
+	if st8 := asString(root["status"]); st8 != "" && st8 != "1" {
+		msg := strings.TrimSpace(asString(root["msg"]))
+		if msg == "" {
+			msg = "接口没有返回数据"
+		}
+		return "", "", nil, fmt.Errorf("playback 被源站拒绝：%s", truncateStr(msg, 120))
+	}
 	data := asMap(root["data"])
 	st := asMap(data["streams"])
 	main, hevc = asString(st["main"]), asString(st["hevc"])
+	if main == "" {
+		main = asString(data["video_url"])
+	}
+	if hevc == "" {
+		hevc = asString(data["video_url_hevc"])
+	}
 	if main == "" && hevc == "" {
+		msg := strings.TrimSpace(asString(root["msg"]))
+		if msg != "" {
+			return "", "", nil, fmt.Errorf("playback 未下发 streams（源站：%s）", truncateStr(msg, 120))
+		}
 		return "", "", nil, fmt.Errorf("playback 未下发 streams")
 	}
 	return main, hevc, asMap(data["cdn"]), nil
 }
 
-// resolveHuangguoSource 取一集播放地址：站点顺序 + 详情页 videoSrc 优先，空了走 playback。
+// resolveHuangguoSource 取一集播放地址：playback 优先（与手机/后端播放链一致，
+// 2026-11 后详情页已不塞 videoSrc，旧链先抓页面只会先吃一个 404 再走 playback），
+// playback 全镜像失败才回退页面 #videoInitialData.videoSrc。
 // codec=hevc 时主选 HEVC（同画质体积约 40%），源站没给 HEVC 自动落回 main。
 func resolveHuangguoSource(seriesID string, number int, codec string) (src string, cdn map[string]any, err error) {
 	var errs []string
 	for _, site := range huangguoSites {
 		pageReferer := site + "/video/" + seriesID + "/"
-		pageURL := pageReferer
-		if number != 1 {
-			pageURL = fmt.Sprintf("%s/video/%s/ep-%d/", site, seriesID, number)
-		}
-		src = ""
-		cdn = nil
-		if page, perr := hgRequest(pageURL, pageReferer, 3<<20, hgRequestOpts{}); perr == nil {
-			if m := videoInitialDataRE.FindSubmatch(page); m != nil {
-				var data map[string]any
-				if json.Unmarshal(m[1], &data) == nil {
-					src = asString(data["videoSrc"])
-					if src == "" {
-						if list := asSlice(data["videoSrcList"]); len(list) > 0 {
-							src = asString(list[0])
-						}
-					}
-				}
-			}
-		} else {
-			errs = append(errs, strings.TrimPrefix(site, "https://")+"页面:"+perr.Error())
-		}
-		if src == "" {
-			main, hevc, c, serr := fetchHuangguoStreams(site, seriesID, number)
-			if serr != nil {
-				errs = append(errs, strings.TrimPrefix(site, "https://")+":"+serr.Error())
-				log.Printf("[huangguo] 第 %d 集 页面解析失败 site=%s 原因: %v", number, strings.TrimPrefix(site, "https://"), serr)
-				continue
-			}
+		main, hevc, c, serr := fetchHuangguoStreams(site, seriesID, number)
+		if serr == nil {
 			cdn = c
 			if codec == "hevc" {
 				src = hevc
@@ -1171,16 +1182,44 @@ func resolveHuangguoSource(seriesID string, number int, codec string) (src strin
 					src = hevc
 				}
 			}
+			if src != "" {
+				log.Printf("[huangguo] 第 %d 集 playback 解析成功 site=%s codec=%s master=%s",
+					number, strings.TrimPrefix(site, "https://"), codec, truncateStr(src, 110))
+				return resolveHuangguoURI(src, pageReferer), cdn, nil
+			}
 		}
-		if src == "" {
-			errs = append(errs, strings.TrimPrefix(site, "https://")+":videoSrc 为空")
-			continue
+		errs = append(errs, strings.TrimPrefix(site, "https://")+":playback "+serr.Error())
+		log.Printf("[huangguo] 第 %d 集 playback 解析失败 site=%s seriesId=%s 原因: %v",
+			number, strings.TrimPrefix(site, "https://"), seriesID, serr)
+		// 页面兜底：老剧/老镜像详情页可能还塞 videoSrc
+		pageURL := pageReferer
+		if number != 1 {
+			pageURL = fmt.Sprintf("%s/video/%s/ep-%d/", site, seriesID, number)
 		}
-		log.Printf("[huangguo] 第 %d 集 页面解析成功 site=%s codec=%s master=%s",
-			number, strings.TrimPrefix(site, "https://"), codec, truncateStr(src, 110))
-		return resolveHuangguoURI(src, pageReferer), cdn, nil
+		if page, perr := hgRequest(pageURL, pageReferer, 3<<20, hgRequestOpts{}); perr == nil {
+			if m := videoInitialDataRE.FindSubmatch(page); m != nil {
+				var data map[string]any
+				if json.Unmarshal(m[1], &data) == nil {
+					src = asString(data["videoSrc"])
+					if src == "" {
+						if list := asSlice(data["videoSrcList"]); len(list) > 0 {
+							src = asString(list[0])
+						}
+					}
+				}
+			}
+			if src != "" {
+				log.Printf("[huangguo] 第 %d 集 页面解析成功 site=%s master=%s",
+					number, strings.TrimPrefix(site, "https://"), truncateStr(src, 110))
+				return resolveHuangguoURI(src, pageReferer), nil, nil
+			}
+			errs = append(errs, strings.TrimPrefix(site, "https://")+"页面:videoSrc 为空")
+		} else {
+			errs = append(errs, strings.TrimPrefix(site, "https://")+"页面:"+perr.Error())
+		}
 	}
-	return "", nil, fmt.Errorf("解析播放地址失败（%s）", strings.Join(errs, " | "))
+	return "", nil, fmt.Errorf("解析播放地址失败（%s）。若这部剧不是黄果 AI 源的，请确认提交下载时选对了内容源；"+
+		"若是黄果 AI，多半是 NAS 出口被源站风控/地域限制，可在管理台给后端配代理后重试", strings.Join(errs, " | "))
 }
 
 func cleanupHgFiles(files ...[]string) {
@@ -1208,22 +1247,37 @@ func huangguoDownloadEpisodeAs(seriesID string, number int, dir, plainFile, code
 	if cdn != nil && asString(cdn["authKey"]) != "" && asString(cdn["authValue"]) != "" {
 		authHeaders[asString(cdn["authKey"])] = asString(cdn["authValue"])
 	}
-	plan, err := expandHuangguoM3U8(masterURL, referer, 0)
+	segReferers := []string{referer}
+	for _, site := range []string{"https://huangguodrama.io", "https://thu.pqhybuxo.cc"} {
+		r := site + "/video/" + seriesID + "/"
+		if number != 1 {
+			r += fmt.Sprintf("ep-%d/", number)
+		}
+		segReferers = append(segReferers, r)
+	}
+	return downloadM3U8Episode(masterURL, referer, authHeaders, segReferers, number, dir, plainFile, codec == "hevc", "huangguo")
+}
+
+// downloadM3U8Episode 通用 m3u8 整集下载：展开 master/子流 → 并发下分片+KEY+MAP
+// → 本地 playlist → ffmpeg -c copy 封装 mp4。黄果 AI 与其余私密五源共用，
+// 差别只在取址链与 Referer/Cookie/UA 请求头。
+func downloadM3U8Episode(masterURL, referer string, headers map[string]string, segReferers []string, number int, dir, plainFile string, tagHEVC bool, tag string) error {
+	plan, err := expandHuangguoM3U8(masterURL, referer, headers, 0)
 	if err != nil {
-		log.Printf("[huangguo] 第 %d 集 m3u8 展开失败 master=%s 原因: %v", number, truncateStr(masterURL, 130), err)
+		log.Printf("[%s] 第 %d 集 m3u8 展开失败 master=%s 原因: %v", tag, number, truncateStr(masterURL, 130), err)
 		return err
 	}
 	if len(plan.segments) == 0 {
 		return fmt.Errorf("m3u8 无分片")
 	}
-	log.Printf("[huangguo] 第 %d 集 m3u8 展开成功 codec=%s 分片=%d keys=%d map=%v",
-		number, codec, len(plan.segments), len(plan.keys), plan.mapURI != "")
+	log.Printf("[%s] 第 %d 集 m3u8 展开成功 分片=%d keys=%d map=%v",
+		tag, number, len(plan.segments), len(plan.keys), plan.mapURI != "")
 
 	var keyFiles []string
 	for i, keyURL := range plan.keys {
-		k, kerr := hgRequest(keyURL, referer, 1<<20, hgRequestOpts{headers: authHeaders})
+		k, kerr := hgRequest(keyURL, referer, 1<<20, hgRequestOpts{headers: headers})
 		if kerr != nil {
-			log.Printf("[huangguo] 第 %d 集 KEY 下载失败 %s: %v", number, truncateStr(keyURL, 90), kerr)
+			log.Printf("[%s] 第 %d 集 KEY 下载失败 %s: %v", tag, number, truncateStr(keyURL, 90), kerr)
 			cleanupHgFiles(keyFiles)
 			return kerr
 		}
@@ -1236,9 +1290,9 @@ func huangguoDownloadEpisodeAs(seriesID string, number int, dir, plainFile, code
 	}
 	var mapFile string
 	if plan.mapURI != "" {
-		buf, merr := hgRequest(plan.mapURI, referer, 8<<20, hgRequestOpts{headers: authHeaders})
+		buf, merr := hgRequest(plan.mapURI, referer, 8<<20, hgRequestOpts{headers: headers})
 		if merr != nil {
-			log.Printf("[huangguo] 第 %d 集 init 段下载失败: %v", number, merr)
+			log.Printf("[%s] 第 %d 集 init 段下载失败: %v", tag, number, merr)
 			cleanupHgFiles(keyFiles)
 			return merr
 		}
@@ -1249,16 +1303,8 @@ func huangguoDownloadEpisodeAs(seriesID string, number int, dir, plainFile, code
 		}
 	}
 
-	// 并发下载全部分片；失败换 Referer 变体（三个站点域名各试一次）
+	// 并发下载全部分片；失败换 Referer 变体依次重试
 	segFiles := make([]string, len(plan.segments))
-	segReferers := []string{referer}
-	for _, site := range []string{"https://0624.gitiecgad.cc", "https://thu.pqhybuxo.cc"} {
-		r := site + "/video/" + seriesID + "/"
-		if number != 1 {
-			r += fmt.Sprintf("ep-%d/", number)
-		}
-		segReferers = append(segReferers, r)
-	}
 	type segJob struct{ i int }
 	jobs := make(chan segJob)
 	var wg sync.WaitGroup
@@ -1277,14 +1323,14 @@ func huangguoDownloadEpisodeAs(seriesID string, number int, dir, plainFile, code
 				var buf []byte
 				var lastErr error
 				for _, rf := range segReferers {
-					buf, lastErr = hgRequest(plan.segments[i], rf, 60<<20, hgRequestOpts{headers: authHeaders})
+					buf, lastErr = hgRequest(plan.segments[i], rf, 60<<20, hgRequestOpts{headers: headers})
 					if lastErr == nil {
 						break
 					}
 				}
 				if lastErr != nil {
-					log.Printf("[huangguo] 第 %d 集 分片 %d 下载失败(换 %d 个站点 Referer 均失败): %v url=%s",
-						number, i, len(segReferers), lastErr, truncateStr(plan.segments[i], 110))
+					log.Printf("[%s] 第 %d 集 分片 %d 下载失败(换 %d 个站点 Referer 均失败): %v url=%s",
+						tag, number, i, len(segReferers), lastErr, truncateStr(plan.segments[i], 110))
 					segErrMu.Lock()
 					if segErr == nil {
 						segErr = lastErr
@@ -1356,7 +1402,7 @@ func huangguoDownloadEpisodeAs(seriesID string, number int, dir, plainFile, code
 		return werr
 	}
 	args := []string{"-allowed_extensions", "ALL", "-i", playlist, "-c", "copy"}
-	if codec == "hevc" {
+	if tagHEVC {
 		args = append(args, "-tag:v", "hvc1")
 	}
 	args = append(args, "-f", "mp4", "-y", plainFile)
@@ -1370,7 +1416,7 @@ func huangguoDownloadEpisodeAs(seriesID string, number int, dir, plainFile, code
 		if msg == "" {
 			msg = runErr.Error()
 		}
-		return fmt.Errorf("黄果封装失败: %s", truncateStr(msg, 200))
+		return fmt.Errorf("封装失败: %s", truncateStr(msg, 200))
 	}
 	if st, serr := os.Stat(plainFile); serr != nil || st.Size() < 1024 {
 		return fmt.Errorf("合并产物无效")
@@ -1399,6 +1445,106 @@ func huangguoDownloadEpisode(seriesID string, number int, dir, plainFile string)
 		lastErr = fmt.Errorf("黄果下载失败")
 	}
 	return lastErr
+}
+
+// privateSiteDownloadEpisode 非黄果 AI 的私密源（剧果/禁果/黄果旧版/帝果）下载到 NAS：
+// 走后端播放链同一套 provider.episode 取址（Referer/Cookie/UA 都由源自己给），
+// m3u8 走通用分片下载封装，mp4 直链走 curl 落盘。旧链不管哪源都拿 seriesId 去
+// 黄果 AI playback 解析，非黄果 AI 的剧必然页面 404 + playback 不下发 streams——
+// 朋友飞牛 NAS 下私密源全失败、手机本地链正常，就是这个（手机按当前源取址）。
+func privateSiteDownloadEpisode(site, seriesID string, number int, dir, plainFile string) error {
+	provider := srcByID(site)
+	if provider == nil || provider.episode == nil {
+		return fmt.Errorf("未知私密源 %s，无法下载到 NAS", site)
+	}
+	play, err := provider.episode(seriesID, number)
+	if err != nil {
+		return fmt.Errorf("%s 第 %d 集取址失败：%v", provider.name, number, err)
+	}
+	if play == nil || !(strings.HasPrefix(play.URL, "http://") || strings.HasPrefix(play.URL, "https://")) {
+		return fmt.Errorf("%s 第 %d 集没有给出播放地址", provider.name, number)
+	}
+	headers := map[string]string{}
+	if play.Cookie != "" {
+		headers["Cookie"] = play.Cookie
+	}
+	if play.UserAgent != "" {
+		headers["User-Agent"] = play.UserAgent
+	}
+	log.Printf("[%s] 第 %d 集取址成功 master=%s", site, number, truncateStr(play.URL, 110))
+	lower := strings.ToLower(play.URL)
+	if strings.Contains(lower, ".mp4") || strings.Contains(lower, ".mov") || strings.Contains(lower, ".mkv") {
+		return downloadDirectFile(play.URL, play.Referer, headers, plainFile)
+	}
+	return downloadM3U8Episode(play.URL, play.Referer, headers, []string{play.Referer}, number, dir, plainFile, false, site)
+}
+
+// downloadDirectFile mp4 等直链整集落盘：带源站 Referer/Cookie/UA 与后端代理，
+// 与 hgRequest 同出口（管理台 backendProxy），避免播放能走代理、下载直连被风控。
+func downloadDirectFile(rawURL, referer string, headers map[string]string, dest string) error {
+	args := []string{"-fL", "-sS", "--globoff", "--retry", "2", "--retry-delay", "1",
+		"--connect-timeout", "15", "--max-time", "3600",
+		"--speed-limit", "1024", "--speed-time", "20",
+		"-A", srcUA, "-H", "Accept-Encoding: identity"}
+	if cfg.BackendProxy != "" {
+		args = append(args, "-x", cfg.BackendProxy)
+	}
+	if referer != "" {
+		args = append(args, "-e", referer)
+	}
+	for k, v := range headers {
+		if strings.EqualFold(k, "User-Agent") {
+			args = append(args, "-A", v)
+		} else {
+			args = append(args, "-H", k+": "+v)
+		}
+	}
+	args = append(args, "-o", dest, rawURL)
+	cmd := exec.Command("curl", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		_ = os.Remove(dest)
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			return fmt.Errorf("直链下载失败：%s", firstLine(msg))
+		}
+		return fmt.Errorf("直链下载失败：%v", err)
+	}
+	if st, err := os.Stat(dest); err != nil || st.Size() < 1024 {
+		return fmt.Errorf("直链下载产物无效")
+	}
+	return nil
+}
+
+// validPrivateSite 私密五源 id 白名单：非法/空返回空（走旧链+探源兜底）。
+func validPrivateSite(site string) string {
+	if srcByID(site) != nil {
+		return site
+	}
+	return ""
+}
+
+// probePrivateSite 旧客户端没传 site 时的兜底：逐个私密源查详情，标题与任务
+// 标题一致才认（防 id 跨源撞车下错剧）。查不到返回空，仍走黄果 AI 原链报错。
+func probePrivateSite(seriesID, title string) string {
+	want := strings.TrimSpace(title)
+	if want == "" || seriesID == "" {
+		return ""
+	}
+	for _, provider := range srcProviders {
+		if provider.id == "huangguoai" || provider.detail == nil {
+			continue
+		}
+		detail, err := provider.detail(seriesID)
+		if err != nil || detail == nil {
+			continue
+		}
+		if strings.TrimSpace(detail.Title) == want {
+			log.Printf("[download] 任务未带 site，按标题核验认出私密源 %s（%s）", provider.id, want)
+			return provider.id
+		}
+	}
+	return ""
 }
 
 // updateTaskLazy 只改内存 + 防抖落盘：下载进度/详情这类高频更新用，
@@ -1507,13 +1653,14 @@ func runDownload(id string) {
 		t.Progress.Detail = "准备下载"
 	})
 
-	var title, seriesID, source, dir string
+	var title, seriesID, source, site, dir string
 	var total, maxIndex int
 	eps := make([]episodeItem, 0)
 	withTask(id, func(t *downloadTask) {
 		title = t.Title
 		seriesID = t.SeriesID
 		source = t.Source
+		site = t.Site
 		dir = taskDir(t)
 		total = len(t.Episodes)
 		for _, e := range t.Episodes {
@@ -1609,14 +1756,32 @@ func runDownload(id string) {
 		referer := ""
 
 		if source == "huangguo" && seriesID != "" {
-			// 黄果每集解析 playback(m3u8) → 分片 → ffmpeg 封装，一次完成；
-			// 不能先走红果 App/网页取流，那条路对黄果取不到地址。
+			// 私密源每集按所属源取址 → 分片/直链 → ffmpeg 封装，一次完成；
+			// 不能先走红果 App/网页取流，那条路对私密源取不到地址。
+			// site 缺省（旧客户端/旧任务）先按黄果 AI 走，失败再探其余四源
+			// （标题核验防下错剧），探中就记回任务，后续集直接按该源下。
 			updateTaskLazy(id, func(t *downloadTask) {
 				t.Progress.Detail = fmt.Sprintf("第 %d 集处理中", idx)
 			})
-			if err := huangguoDownloadEpisode(seriesID, idx, dir, plainFile); err != nil {
+			if site != "" && site != "huangguoai" {
+				if err := privateSiteDownloadEpisode(site, seriesID, idx, dir, plainFile); err != nil {
+					return err
+				}
+			} else if err := huangguoDownloadEpisode(seriesID, idx, dir, plainFile); err != nil {
+				if site == "" {
+					if probed := probePrivateSite(seriesID, title); probed != "" {
+						site = probed
+						updateTaskLazy(id, func(t *downloadTask) { t.Site = probed })
+						if perr := privateSiteDownloadEpisode(probed, seriesID, idx, dir, plainFile); perr == nil {
+							goto privateDone
+						} else {
+							return perr
+						}
+					}
+				}
 				return err
 			}
+		privateDone:
 		} else {
 			if ep.URL == "" && source == "hongguo" {
 				if epID := epIDs[idx]; epID != "" {
@@ -2498,7 +2663,7 @@ func dispatchDownload(actor *actorInfo, body map[string]any) (map[string]any, er
 	for i, n := range eps {
 		epsAny[i] = n
 	}
-	payload := map[string]any{"source": source, "title": title, "seriesId": seriesID, "cover": cover, "episodes": epsAny}
+	payload := map[string]any{"source": source, "site": asString(body["site"]), "title": title, "seriesId": seriesID, "cover": cover, "episodes": epsAny}
 
 	switch kind {
 	case "device":
@@ -2539,7 +2704,7 @@ func dispatchDownload(actor *actorInfo, body map[string]any) (map[string]any, er
 			return nil, err
 		}
 		relay := map[string]any{
-			"source": source, "title": title, "seriesId": seriesID, "cover": cover,
+			"source": source, "site": asString(body["site"]), "title": title, "seriesId": seriesID, "cover": cover,
 			"episodes": epsAny, "remote": remotePayload(rec, aux), "remoteName": rec.Name,
 		}
 		cmd, err := createCommandInDevices(userID, aux.DeviceID, dev.Username, relay, "download")

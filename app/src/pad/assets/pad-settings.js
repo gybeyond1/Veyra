@@ -405,8 +405,16 @@ function hideAgeGate() {
   updateBackEnabled();
 }
 function confirmAge() {
-  api('confirm-private-age').then(function () { location.reload(); })
-    .catch(function (error) { toast(error.message || '确认失败', true); });
+  var btn = document.getElementById('age-confirm');
+  if (btn) btn.disabled = true;
+  Promise.race([
+    api('confirm-private-age'),
+    new Promise(function (_, reject) { setTimeout(function () { reject(new Error('确认超时，请重试')); }, 8000); })
+  ]).then(function () { hideAgeGate(); location.reload(); })
+    .catch(function (error) {
+      if (btn) btn.disabled = false;
+      toast(error.message || '确认失败', true);
+    });
 }
 function leavePrivate() {
   api('leave-private').then(function () { location.reload(); })

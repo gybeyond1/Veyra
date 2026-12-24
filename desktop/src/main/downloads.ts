@@ -165,6 +165,7 @@ export async function create(payload: {
       timeoutMs: 20000,
       body: {
         source: payload.source === 'huangguo' ? 'huangguo' : 'hongguo',
+        site: payload.source === 'huangguo' ? normalizeSite(readSettings().privateSite) : '',
         title,
         seriesId: String(payload.id || ''),
         cover: String(payload.cover || ''),

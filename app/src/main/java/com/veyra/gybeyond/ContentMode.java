@@ -21,7 +21,7 @@ final class ContentMode {
     void startPublic() { active = PUBLIC; }
     boolean unlocked() { return unlockedMemory; }
     boolean adultConfirmed() { return preferences.getBoolean("adultConfirmed", false); }
-    void confirmAdult() { preferences.edit().putBoolean("adultConfirmed", true).apply(); }
+    void confirmAdult() { preferences.edit().putBoolean("adultConfirmed", true).commit(); } // 同步落盘：确认后立刻 reload/进程被杀也不能丢，否则年龄门反复弹
     /** 动态码验证通过后调用（验证逻辑在 MainActivity，这里只记录解锁状态）。 */
     void markPrivateUnlocked() { unlockedMemory = true; }
     /** 已验证动态码并确认年龄后进入私密模式。 */
