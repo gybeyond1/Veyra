@@ -403,13 +403,12 @@ struct GlassPanel: ViewModifier {
 // Gy 真机否掉：只要状态栏下面一点点有过渡、不挡状态栏即可。
 // 背景层在滚动层之下不动、保持沉浸（照常铺到状态栏下）。
 struct TopScrollFade: ViewModifier {
-    // 325 Gy 纠正定版：删的是渐隐效果，不是消失本身。内容
-    // 上滑到状态栏下沿线（323 的 +0 位置）直接消失——硬
-    // 裁剪、无渐变带（323 还有 2pt 抗锯齿渐变，324 误作
-    // 空实现内容钻到搜索框/状态栏上方露出来）。首页与详情
-    // 共用同一 modifier、同一消失位置。坐标换算照 322 修法：
-    // 窗口安全区下沿全局 Y 减 mask 原点全局 Y，frame 全屏
-    // 或在安全区内都准，不重复计入安全区。
+    // 326 Gy 看概念图定版：消失线从状态栏下沿再往上抬，
+    // 抬到下沿与状态栏时间底部距离的 3/4 处（概念图
+    // ios-disappear-line-concept.png：截图当前线 y112、
+    // 时间底部 y77、新线 y86，即下沿往上约 23% 安全区
+    // 高度）。仍硬裁剪、无渐变，首页与详情同一位置。
+    // 坐标换算照 322 修法不重复计入安全区。
     func body(content: Content) -> some View {
         content
             .mask(GeometryReader { geo in
@@ -418,7 +417,8 @@ struct TopScrollFade: ViewModifier {
                     .flatMap { $0.windows }
                     .first { $0.isKeyWindow }?
                     .safeAreaInsets.top ?? geo.safeAreaInsets.top
-                let rel = max(winTop - geo.frame(in: .global).minY, 0)
+                let lineY = winTop * (86.0 / 112.0)
+                let rel = max(lineY - geo.frame(in: .global).minY, 0)
                 Rectangle()
                     .padding(.top, rel)
             })

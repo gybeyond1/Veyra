@@ -11,7 +11,7 @@ android {
         minSdk 26
         targetSdk 36
         versionCode 807
-        versionName "0.31.325"
+        versionName "0.31.326"
         // 界面文案全是中文硬编码/默认资源，第三方库的几十种语言包纯占体积，只留中文。
         resConfigs "zh"
         testInstrumentationRunner 'com.veyra.gybeyond.PlaybackTestRunner'
