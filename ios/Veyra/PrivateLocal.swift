@@ -469,7 +469,7 @@ enum PrivateCover {
     }
     /// 各源封面 Referer：图床多半不校验、带错反而 403，只有帝果认站点 Referer。
     static func referer(site: String) -> String {
-        site == "dsd" ? "https://www.dsd.com.se/" : ""
+        site == "dsd" ? "https://www.dsd901.lol/" : ""
     }
     /// 本机取封面并解密；失败返回 nil 让上层显示占位（不撞后端）。
     static func fetch(site: String, rawURL: String,
@@ -1816,7 +1816,7 @@ enum JinguoSource {
 
 enum DsdSource {
     static let site = "dsd"
-    private static let siteBase = "https://www.dsd.com.se"
+    private static let siteBase = "https://www.dsd901.lol"
     private static let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     private static let lock = NSLock()
     private static var coverMemo: [String: String] = [:]
@@ -1900,7 +1900,7 @@ enum DsdSource {
         if value.isEmpty { return nil }
         guard let url = URL(string: value, relativeTo: URL(string: siteBase + "/"))?.absoluteURL,
               let host = url.host,
-              host.lowercased() == "dsd.com.se" || host.lowercased() == "www.dsd.com.se"
+              host.lowercased() == "dsd901.lol" || host.lowercased() == "www.dsd901.lol" || host.lowercased() == "dsd.com.se" || host.lowercased() == "www.dsd.com.se"
         else { return nil }
         var pathname = url.path
         if pathname.hasPrefix("/index.php") { pathname = String(pathname.dropFirst(10)) }

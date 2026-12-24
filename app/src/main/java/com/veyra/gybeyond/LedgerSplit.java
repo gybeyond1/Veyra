@@ -41,7 +41,7 @@ final class LedgerSplit {
     static String siteOfCover(String cover) {
         String value = cover == null ? "" : cover.trim().toLowerCase(Locale.ROOT);
         if (value.isEmpty()) return "";
-        if (value.contains("dsd.com.se")) return "dsd";
+        if (value.contains("dsd901.lol") || value.contains("dsd.com.se")) return "dsd";
         if (value.contains("huangju.net")) return "huangju";
         if (value.contains("huangguoai.io") || value.contains("huangguodrama.io")) return "huangguoai";
         if (value.contains("jinguoduanju.app") || value.contains("jgdj.app")) return "jinguoduanju";

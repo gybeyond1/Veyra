@@ -16,7 +16,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 帝果（www.dsd.com.se，苹果 CMS 模板站）：端侧实现。
+ * 帝果（www.dsd901.lol，旧域名 dsd.com.se 已被出口拦截，苹果 CMS 模板站）：端侧实现。
  *
  * 这个站按出口 IP 拦机房，后端在国内云上直接超时；手机出口正常，
  * 所以解析挪到端上反而是「修好」它，而不是降级。
@@ -32,7 +32,7 @@ import java.util.regex.Pattern;
  */
 public final class Dsd implements LocalSource {
 
-    private static final String SITE = "https://www.dsd.com.se";
+    private static final String SITE = "https://www.dsd901.lol";
     private static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
             + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
@@ -120,7 +120,9 @@ public final class Dsd implements LocalSource {
         if (value.isEmpty()) return null;
         try {
             java.net.URI uri = java.net.URI.create(value);
-            if (uri.getHost() != null && !uri.getHost().equalsIgnoreCase("www.dsd.com.se")
+            if (uri.getHost() != null && !uri.getHost().equalsIgnoreCase("www.dsd901.lol")
+                    && !uri.getHost().equalsIgnoreCase("dsd901.lol")
+                    && !uri.getHost().equalsIgnoreCase("www.dsd.com.se")
                     && !uri.getHost().equalsIgnoreCase("dsd.com.se")) return null;
             String path = uri.getPath() == null ? "" : uri.getPath();
             if (path.startsWith("/index.php")) path = path.substring("/index.php".length());

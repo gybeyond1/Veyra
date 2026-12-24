@@ -16,7 +16,7 @@ var currentSiteId = function () { return (state.privateSite && state.privateSite
 
 /* 封面域名 → 私密源（与手机/LedgerSplit 同表）：片单/下载按源分账的界面兜底 */
 var COVER_SITES = [
-  ['dsd.com.se', 'dsd'], ['huangju.net', 'huangju'],
+  ['dsd901.lol', 'dsd'], ['dsd.com.se', 'dsd'], ['huangju.net', 'huangju'],
   ['huangguoai.io', 'huangguoai'], ['huangguodrama.io', 'huangguoai'],
   ['jinguoduanju.app', 'jinguoduanju'], ['jgdj.app', 'jinguoduanju'],
   ['zdmhyg.cn', 'cloudfront'], ['lkkwip.cn', 'cloudfront'],

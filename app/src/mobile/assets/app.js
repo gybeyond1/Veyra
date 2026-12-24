@@ -44,7 +44,7 @@ const currentSiteId = () => (state.privateSite && state.privateSite.id) || '';
    数据层已经按源分表，这里再兜一次：万一还有漏网的记录，
    界面上也不会把别人家源的封面画出来。 */
 const COVER_SITES = [
-  ['dsd.com.se', 'dsd'], ['huangju.net', 'huangju'],
+  ['dsd901.lol', 'dsd'], ['dsd.com.se', 'dsd'], ['huangju.net', 'huangju'],
   ['huangguoai.io', 'huangguoai'], ['huangguodrama.io', 'huangguoai'],
   ['jinguoduanju.app', 'jinguoduanju'], ['jgdj.app', 'jinguoduanju'],
   ['zdmhyg.cn', 'cloudfront'], ['lkkwip.cn', 'cloudfront'],

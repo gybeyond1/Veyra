@@ -18,7 +18,7 @@ import type { PrivateCard, PrivateDetail, PrivateHome, PrivateList, PrivateStrea
  * 所以元数据请求允许走「仅代理」通道。
  */
 
-const SITE = 'https://www.dsd.com.se';
+const SITE = 'https://www.dsd901.lol';
 const UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 

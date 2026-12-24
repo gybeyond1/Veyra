@@ -117,7 +117,7 @@ final class AppState: ObservableObject {
         let v = cover.lowercased()
         if v.isEmpty { return "" }
         let table: [(String, String)] = [
-            ("dsd.com.se", "dsd"), ("huangju.net", "huangju"),
+            ("dsd901.lol", "dsd"), ("dsd.com.se", "dsd"), ("huangju.net", "huangju"),
             ("huangguoai.io", "huangguoai"), ("huangguodrama.io", "huangguoai"),
             ("jinguoduanju.app", "jinguoduanju"), ("jgdj.app", "jinguoduanju"),
             ("zdmhyg.cn", "cloudfront"), ("lkkwip.cn", "cloudfront"),
