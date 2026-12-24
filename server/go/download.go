@@ -1275,7 +1275,17 @@ func downloadM3U8Episode(masterURL, referer string, headers map[string]string, s
 
 	var keyFiles []string
 	for i, keyURL := range plan.keys {
-		k, kerr := hgRequest(keyURL, referer, 1<<20, hgRequestOpts{headers: headers})
+		var k []byte
+		var kerr error
+		for attempt := 0; attempt < 4; attempt++ {
+			if attempt > 0 {
+				time.Sleep(time.Duration(attempt*attempt) * 5 * time.Second)
+			}
+			k, kerr = hgRequest(keyURL, referer, 1<<20, hgRequestOpts{headers: headers})
+			if kerr == nil {
+				break
+			}
+		}
 		if kerr != nil {
 			log.Printf("[%s] 第 %d 集 KEY 下载失败 %s: %v", tag, number, truncateStr(keyURL, 90), kerr)
 			cleanupHgFiles(keyFiles)
@@ -1303,65 +1313,104 @@ func downloadM3U8Episode(masterURL, referer string, headers map[string]string, s
 		}
 	}
 
-	// 并发下载全部分片；失败换 Referer 变体依次重试
+	// 并发下载全部分片；失败换 Referer 变体依次重试。
+	// 帝果(dsd)防盗链对突发并发敏感：NAS 实测 6 并发下到约 144 片后 TLS 被掐
+	// (curl exit 35)、随后整站 403，sign 为静态哈希不轮换、换 Referer 无效，
+	// 是出口被限流/封禁而非 sign 过期。故 dsd 降 2 并发，单片退避重试，
+	// 缺片多轮长暂停续下（等限流解除），不再一轮失败就整集重来继续猛打。
 	segFiles := make([]string, len(plan.segments))
-	type segJob struct{ i int }
-	jobs := make(chan segJob)
-	var wg sync.WaitGroup
-	var segErr error
-	var segErrMu sync.Mutex
 	workers := 6
+	if tag == "dsd" {
+		workers = 2
+	}
 	if len(plan.segments) < workers {
 		workers = len(plan.segments)
 	}
-	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for job := range jobs {
-				i := job.i
-				var buf []byte
-				var lastErr error
-				for _, rf := range segReferers {
-					buf, lastErr = hgRequest(plan.segments[i], rf, 60<<20, hgRequestOpts{headers: headers})
-					if lastErr == nil {
-						break
-					}
-				}
-				if lastErr != nil {
-					log.Printf("[%s] 第 %d 集 分片 %d 下载失败(换 %d 个站点 Referer 均失败): %v url=%s",
-						tag, number, i, len(segReferers), lastErr, truncateStr(plan.segments[i], 110))
-					segErrMu.Lock()
-					if segErr == nil {
-						segErr = lastErr
-					}
-					segErrMu.Unlock()
-					continue
-				}
-				// 扩展名必须跟源一致：m4s 分片存成 .ts 会被 ffmpeg 当 MPEG-TS 解，直接坏片
-				ext := "ts"
-				if u, uerr := url.Parse(plan.segments[i]); uerr == nil &&
-					strings.HasSuffix(strings.ToLower(u.Path), ".m4s") {
-					ext = "m4s"
-				}
-				f := filepath.Join(dir, fmt.Sprintf("seg-%d-%04d.%s", number, i, ext))
-				if werr := os.WriteFile(f, buf, 0o644); werr != nil {
-					segErrMu.Lock()
-					if segErr == nil {
-						segErr = werr
-					}
-					segErrMu.Unlock()
-					continue
-				}
-				segFiles[i] = f
+	var segErr error
+	pauses := []time.Duration{0, 30 * time.Second, 60 * time.Second, 120 * time.Second}
+	for round, pause := range pauses {
+		missing := []int{}
+		for i, f := range segFiles {
+			if f == "" {
+				missing = append(missing, i)
 			}
-		}()
+		}
+		if len(missing) == 0 {
+			segErr = nil
+			break
+		}
+		if pause > 0 {
+			log.Printf("[%s] 第 %d 集 剩余 %d 片未下，暂停 %s 等源站限流解除后第 %d 轮续下",
+				tag, number, len(missing), pause, round+1)
+			time.Sleep(pause)
+		}
+		type segJob struct{ i int }
+		jobs := make(chan segJob)
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		failCount := 0
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for job := range jobs {
+					i := job.i
+					var buf []byte
+					var lastErr error
+					for attempt := 0; attempt < 3; attempt++ {
+						if attempt > 0 {
+							time.Sleep(time.Duration(attempt*attempt) * 2 * time.Second)
+						}
+						for _, rf := range segReferers {
+							buf, lastErr = hgRequest(plan.segments[i], rf, 60<<20, hgRequestOpts{headers: headers})
+							if lastErr == nil {
+								break
+							}
+						}
+						if lastErr == nil {
+							break
+						}
+					}
+					if lastErr != nil {
+						mu.Lock()
+						failCount++
+						if segErr == nil {
+							segErr = lastErr
+						}
+						mu.Unlock()
+						continue
+					}
+					ext := "ts"
+					if u, uerr := url.Parse(plan.segments[i]); uerr == nil &&
+						strings.HasSuffix(strings.ToLower(u.Path), ".m4s") {
+						ext = "m4s"
+					}
+					f := filepath.Join(dir, fmt.Sprintf("seg-%d-%04d.%s", number, i, ext))
+					if werr := os.WriteFile(f, buf, 0o644); werr != nil {
+						mu.Lock()
+						failCount++
+						if segErr == nil {
+							segErr = werr
+						}
+						mu.Unlock()
+						continue
+					}
+					segFiles[i] = f
+				}
+			}()
+		}
+		for _, i := range missing {
+			jobs <- segJob{i: i}
+		}
+		close(jobs)
+		wg.Wait()
+		if failCount > 0 {
+			log.Printf("[%s] 第 %d 集 第 %d 轮分片失败 %d/%d 首错: %v",
+				tag, number, round+1, failCount, len(missing), segErr)
+		} else {
+			segErr = nil
+		}
 	}
-	for i := range plan.segments {
-		jobs <- segJob{i: i}
-	}
-	close(jobs)
-	wg.Wait()
 	if segErr != nil {
 		cleanupHgFiles(segFiles, keyFiles, []string{mapFile})
 		return segErr
