@@ -424,6 +424,18 @@ final class HotUpdateManager {
         }
     }
     static boolean trusted(Uri uri) {
+        if (uri == null) return false;
+        /* 通用包/TV 包入口是 file:///android_asset/...，页面内 location.reload()
+           （进/出私密模式、年龄确认、切源后重载）是 JS 发起的导航，会走
+           shouldOverrideUrlLoading；这里只认 https appassets 时 file 入口的
+           reload 被 return true 直接取消——点私密开关放完启动动画、弹窗原样
+           还在、开关仍关，就是这条（334/335 改年龄门/onCreate 都没碰到它）。
+           只放行 android_asset 目录内路径，其余 file 路径仍拦截。 */
+        if ("file".equals(uri.getScheme())) {
+            String path = uri.getPath();
+            return path != null && path.startsWith("/android_asset/")
+                    && !path.contains("..");
+        }
         return "https".equals(uri.getScheme()) && "appassets.androidplatform.net".equals(uri.getHost())
                 && uri.getUserInfo() == null && (uri.getPort() == -1 || uri.getPort() == 443) && uri.getPath().startsWith("/assets/");
     }
