@@ -420,14 +420,15 @@ struct TopScrollFade: ViewModifier {
                 // 推到搜索框下方（320 只挪 3pt、真机仍在老地方
                 // 即此）。改用窗口安全区下沿的全局 Y 减 mask
                 // 原点全局 Y 换算：frame 全屏或在安全区内都准，
-                // 消失线恒在状态栏下沿+3、搜索框顶（+7）上方
-                // 4pt，首页与详情同一位置。
+                // 消失线恒在状态栏下沿（+0，323 Gy 真机定版：
+                // 322 的 +3 感觉对了再往上一点、直接到下沿线）、
+                // 搜索框顶（+7）上方 7pt，首页与详情同一位置。
                 let winTop = UIApplication.shared.connectedScenes
                     .compactMap { $0 as? UIWindowScene }
                     .flatMap { $0.windows }
                     .first { $0.isKeyWindow }?
                     .safeAreaInsets.top ?? geo.safeAreaInsets.top
-                let rel = winTop + 3 - geo.frame(in: .global).minY
+                let rel = winTop - geo.frame(in: .global).minY
                 let top = min(max(rel, 0), h) / h
                 let band = 2 / h
                 LinearGradient(stops: [
