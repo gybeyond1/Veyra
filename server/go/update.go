@@ -32,7 +32,7 @@ import (
 //     → api.github.com/repos/<repo>/releases/latest
 //  2. 包体：先探测大小与 Range 支持，支持就切 6 段并发、每段独立 .part、
 //     每轮换源断点续传；不支持就单流多轮续传（-C -）。源 = 直连 + 公共反代镜像。
-//  3. 5 个渠道全拉包（android/desktop/linux/linux-arm64/ios，330 起安卓只发通用包）（管理员关掉的渠道不拉不分发）；必需渠道没齐 1 分钟重试，
+//  3. 4 个渠道全拉包（android/desktop/linux/ios；安卓只发通用包、Linux 332 起单 deb 双架构不分渠道）（管理员关掉的渠道不拉不分发）；必需渠道没齐 1 分钟重试，
 //     webhook 快车道 5 秒一轮连打 24 轮。
 //  4. 落盘前校验大小 + 文件头魔数 + sha256（API 给了 digest 就用它的），旧版按
 //     APP_UPDATE_KEEP_VERSIONS 清理（默认只留最新 1 个）。
@@ -50,7 +50,7 @@ import (
 
 const (
 	updUA          = "Veyra-Backend-Updater/1.0"
-	updMaxBytes    = 200 * 1024 * 1024
+	updMaxBytes    = 384 * 1024 * 1024 // Linux 单 deb 含双架构载荷，体积约两倍单架构包
 	updChunkCount  = 6
 	updMaxRounds   = 8
 	updWakeWindow  = 120 * 1000 // ms：唤醒后按 tag 精确查 API 的窗口
@@ -59,12 +59,12 @@ const (
 )
 
 var (
-	updChannels = []string{"android", "desktop", "linux", "linux-arm64", "ios"}
+	updChannels = []string{"android", "desktop", "linux", "ios"}
 	updRequired = []string{"android"}
 	// release 里没这个渠道的包就跳过（可后补渠道），免得每轮白重试；
 	// android 是必需渠道不在此列（通用包没齐就重试）。
 	updOptionalSkip = map[string]bool{
-		"desktop": true, "linux": true, "linux-arm64": true, "ios": true,
+		"desktop": true, "linux": true, "ios": true,
 	}
 	updDefaultMirrors = []string{"", "https://gh-proxy.com/", "https://ghfast.top/", "https://github.moeyy.xyz/"}
 )
@@ -195,14 +195,13 @@ var (
 	updTagRE       = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 	// 白名单：安卓固定名 Veyra-Android-TV-Pad.apk（331 起唯一 APK，版本看 tag）
 	// 或带版本号的各渠道包（后端本地缓存内部名/桌面/Linux deb/iOS）；AppImage 不再放行。
-	updFileRE      = regexp.MustCompile(`^(?:Veyra-Android-TV-Pad\.apk|Veyra(?:-Android-TV-Pad|-Desktop|-Linux|-iOS)-\d+\.\d+\.\d+(?:-arm64)?\.(?:apk|exe|deb|ipa))$`)
-	updLocalNameRE = regexp.MustCompile(`^Veyra(?:-Android-TV-Pad|-Desktop|-Linux|-iOS)-(\d+\.\d+\.\d+)(?:-arm64)?\.(?:apk|exe|deb|ipa)$`)
+	updFileRE      = regexp.MustCompile(`^(?:Veyra-Android-TV-Pad\.apk|Veyra(?:-Android-TV-Pad|-Desktop|-Linux|-iOS)-\d+\.\d+\.\d+\.(?:apk|exe|deb|ipa))$`)
+	updLocalNameRE = regexp.MustCompile(`^Veyra(?:-Android-TV-Pad|-Desktop|-Linux|-iOS)-(\d+\.\d+\.\d+)\.(?:apk|exe|deb|ipa)$`)
 	// 安卓资产：固定名为主，带版本号形态一并认（330 旧 Release/后端内部缓存名）
 	updAndroidRE = regexp.MustCompile(`(?i)^Veyra-Android-TV-Pad(-\d+\.\d+\.\d+)?\.apk$`)
 	updLegacyRE    = regexp.MustCompile(`(?i)tv[-_.]?legacy`)
 	updPadRE       = regexp.MustCompile(`(?i)(^|[-_.])pad([-_.]|$)`)
 	updTVRE        = regexp.MustCompile(`(?i)(^|[-_.])tv([-_.]|$)`)
-	updArmPkgRE    = regexp.MustCompile(`(?i)-arm64\.deb$`)
 	updBRRE        = regexp.MustCompile(`(?i)<br\s*/?>`)
 	updBlockEndRE  = regexp.MustCompile(`(?i)</(p|li|h\d|div)>`)
 	updHTMLTagRE   = regexp.MustCompile(`<[^>]+>`)
@@ -296,16 +295,15 @@ func updCompare(a, b string) int {
 }
 
 // updFileName 渠道 → GitHub Release 上的约定资产名。
-// 安卓 331 起只发一个固定名 Veyra-Android-TV-Pad.apk（329 弹窗 latest 直链靠它，
-// 版本号看 release tag）；Linux 331 起只发 deb（x64 无后缀、arm64 带 -arm64，
-// 两架构是两个资产、不能合并）。同时带 TV+Pad 记号是刻意的：分设备包更新
+// 安卓只发一个固定名 Veyra-Android-TV-Pad.apk（329 弹窗 latest 直链靠它，
+// 版本号看 release tag）；Linux 只发一个 deb（332 起单包双架构
+// Architecture: all，包内 x86_64+arm64 载荷、启动器按 uname -m 选）。
+// 同时带 TV+Pad 记号是刻意的：分设备包更新
 // 检测谁都不挑通用包（见客户端 channelMatches）。
 func updFileName(ch, v string) string {
 	switch ch {
 	case "desktop":
 		return "Veyra-Desktop-" + v + ".exe"
-	case "linux-arm64":
-		return "Veyra-Linux-" + v + "-arm64.deb"
 	case "linux":
 		return "Veyra-Linux-" + v + ".deb"
 	case "ios":
@@ -325,7 +323,7 @@ func updLocalFileName(ch, v string) string {
 	return updFileName(ch, v)
 }
 
-func updIsLinux(ch string) bool { return ch == "linux" || ch == "linux-arm64" }
+func updIsLinux(ch string) bool { return ch == "linux" }
 
 // updMatchesChannel 资产名是否属于某渠道（tv/legacy/pad/arm64 双向隔离，与原版同规则）。
 func updMatchesChannel(ch, name string) bool {
@@ -333,10 +331,10 @@ func updMatchesChannel(ch, name string) bool {
 	switch ch {
 	case "desktop":
 		return strings.HasSuffix(v, ".exe") && strings.Contains(v, "desktop")
-	case "linux-arm64":
-		return updArmPkgRE.MatchString(name) && strings.Contains(v, "linux")
 	case "linux":
-		return strings.HasSuffix(v, ".deb") && strings.Contains(v, "linux") && !updArmPkgRE.MatchString(name)
+		// 单 deb 双架构：只认 Veyra-Linux-<版本>.deb，旧 -arm64.deb 分架构包不认
+		return strings.HasSuffix(v, ".deb") && strings.Contains(v, "linux") &&
+			!strings.HasSuffix(v, "-arm64.deb")
 	case "ios":
 		return strings.HasSuffix(v, ".ipa") && strings.Contains(v, "ios")
 	}
@@ -352,17 +350,12 @@ func updClientMatches(ch, name, format string) bool {
 	switch ch {
 	case "desktop":
 		return strings.HasSuffix(v, ".exe") && strings.Contains(v, "desktop")
-	case "linux", "linux-arm64":
-		if !strings.Contains(v, "linux") {
-			return false
-		}
-		arm := updArmPkgRE.MatchString(name)
-		if (ch == "linux-arm64") != arm {
-			return false
-		}
-		// 331 起 Linux 只发 deb：format=appimage 的旧链接也落到 deb，不再找 AppImage。
+	case "linux":
+		// 332 起 Linux 单 deb 双架构：只认无架构后缀的 deb；
+		// format=appimage/deb 旧链接都落到这一个包。
 		_ = format
-		return strings.HasSuffix(v, ".deb")
+		return strings.Contains(v, "linux") && strings.HasSuffix(v, ".deb") &&
+			!strings.HasSuffix(v, "-arm64.deb")
 	case "ios":
 		return strings.HasSuffix(v, ".ipa") && strings.Contains(v, "ios")
 	}
@@ -1504,9 +1497,11 @@ func initAppUpdater() {
 		_ = os.RemoveAll(filepath.Join(updRoot(), old))
 		_ = os.RemoveAll(filepath.Join(cfg.DataDir, "client-download", old))
 	}
-	// 331 Linux 只留 deb：清旧 AppImage 缓存文件（app-update 与 client-download
-	// 的 linux/linux-arm64 目录，只删 *.AppImage 及其分段残片，不动 deb/其它文件）。
-	for _, ch := range []string{"linux", "linux-arm64"} {
+	// 332 Linux 单包单渠道：旧 linux-arm64 分架构缓存目录整体删（不再分类），
+	// linux 目录里只删旧 AppImage 缓存文件（不动 deb/其它文件）。
+	_ = os.RemoveAll(filepath.Join(updRoot(), "linux-arm64"))
+	_ = os.RemoveAll(filepath.Join(cfg.DataDir, "client-download", "linux-arm64"))
+	for _, ch := range []string{"linux"} {
 		for _, dir := range []string{updChannelDir(ch), updClientCacheDir(ch)} {
 			entries, err := os.ReadDir(dir)
 			if err != nil {
@@ -1745,7 +1740,7 @@ func handleAppDownloadChannels(c *Ctx) {
 		}
 		for _, ch := range disabled {
 			github[ch] = updGithubURL(ch, "", rel, tag)
-			if ch == "linux" || ch == "linux-arm64" {
+			if ch == "linux" {
 				github[ch+":deb"] = updGithubURL(ch, "deb", rel, tag)
 			}
 		}
@@ -1774,8 +1769,11 @@ func handleAppUpdate(c *Ctx) {
 func handleAppLatest(c *Ctx) {
 	platform := c.query("platform")
 	current := strings.TrimSpace(c.query("current"))
+	if platform == "linux-arm64" {
+		platform = "linux" // 332 起单 deb 双架构，旧 arm64 桌面端也拿这一个包
+	}
 	switch platform {
-	case "desktop", "linux", "linux-arm64", "ios", "android":
+	case "desktop", "linux", "ios", "android":
 	default:
 		// 旧渠道/未知 platform：安全回 current，不发错包
 		jsonOK(c, map[string]any{"version": current, "url": "", "size": 0, "notes": "", "ready": true})
@@ -1979,7 +1977,7 @@ func updClientContentType(ch, format, name string) string {
 		return "application/vnd.microsoft.portable-executable"
 	case format == "deb" || strings.HasSuffix(strings.ToLower(name), ".deb"):
 		return "application/vnd.debian.binary-package"
-	case ch == "linux" || ch == "linux-arm64":
+	case ch == "linux":
 		return "application/vnd.debian.binary-package"
 	case ch == "ios":
 		return "application/octet-stream"
@@ -2012,13 +2010,16 @@ func updSendClientFile(c *Ctx, ch, format, path, name string) {
 // 按渠道匹配资产、后端拉回缓存再发；拉不到才 302 让浏览器直连 GitHub。
 func handleClientDownload(c *Ctx) {
 	ch := c.param("channel")
+	if ch == "linux-arm64" {
+		ch = "linux" // 332 起单 deb 双架构，旧分架构下载链接落到单包
+	}
 	if !updKnownChannel(ch) {
 		writeJSON(c.W, http.StatusNotFound, map[string]any{"error": "客户端不存在"})
 		return
 	}
 	format := ""
-	if ch == "linux" || ch == "linux-arm64" {
-		format = "deb" // 331 起 Linux 只发 deb，format=appimage 旧链接也落 deb
+	if ch == "linux" {
+		format = "deb" // Linux 只发单 deb，format=appimage 旧链接也落这一个包
 	}
 	if !updEnabled(ch) {
 		redirect(c, updGithubForRequest(ch, format))

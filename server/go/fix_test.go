@@ -24,7 +24,7 @@ func TestSettingsDefaultsMerge(t *testing.T) {
 		t.Fatal("registerOpen 缺失被读成 false")
 	}
 	normalizeSettings(&got)
-	if len(got.DownloadChannels) != 5 || got.DownloadChannels["ios"] || !got.DownloadChannels["android"] {
+	if len(got.DownloadChannels) != 4 || got.DownloadChannels["ios"] || !got.DownloadChannels["android"] {
 		t.Fatalf("渠道默认合并错: %v", got.DownloadChannels)
 	}
 }
@@ -172,51 +172,52 @@ func TestSearchCoverFill(t *testing.T) {
 	}
 }
 
-// 331：安卓只发固定名一个 APK、Linux 只发 deb 的资产匹配口径。
-func TestUpdateAssetNames331(t *testing.T) {
-	if got := updFileName("android", "0.31.331"); got != "Veyra-Android-TV-Pad.apk" {
+// 332：安卓只发固定名一个 APK、Linux 单 deb 双架构单渠道的资产匹配口径。
+func TestUpdateAssetNames332(t *testing.T) {
+	if got := updFileName("android", "0.31.332"); got != "Veyra-Android-TV-Pad.apk" {
 		t.Fatalf("android 资产名应为固定名，得到 %s", got)
 	}
-	if got := updLocalFileName("android", "0.31.331"); got != "Veyra-Android-TV-Pad-0.31.331.apk" {
+	if got := updLocalFileName("android", "0.31.332"); got != "Veyra-Android-TV-Pad-0.31.332.apk" {
 		t.Fatalf("android 本地缓存名应带版本号，得到 %s", got)
 	}
-	if got := updFileName("linux", "0.31.331"); got != "Veyra-Linux-0.31.331.deb" {
-		t.Fatalf("linux 应只发 deb，得到 %s", got)
+	if got := updFileName("linux", "0.31.332"); got != "Veyra-Linux-0.31.332.deb" {
+		t.Fatalf("linux 应只发单 deb，得到 %s", got)
 	}
-	if got := updFileName("linux-arm64", "0.31.331"); got != "Veyra-Linux-0.31.331-arm64.deb" {
-		t.Fatalf("linux-arm64 应只发 deb，得到 %s", got)
+	for _, ch := range updChannels {
+		if ch == "linux-arm64" {
+			t.Fatal("不应再有 linux-arm64 渠道")
+		}
 	}
 	assets := []updAsset{
 		{Name: "Veyra-Android-TV-Pad.apk"},
-		{Name: "Veyra-Linux-0.31.331.deb"},
-		{Name: "Veyra-Linux-0.31.331-arm64.deb"},
-		{Name: "Veyra-Linux-0.31.331.AppImage"},
-		{Name: "Veyra-Desktop-0.31.331.exe"},
-		{Name: "Veyra-iOS-0.31.331.ipa"},
+		{Name: "Veyra-Linux-0.31.332-arm64.deb"},
+		{Name: "Veyra-Linux-0.31.332.deb"},
+		{Name: "Veyra-Linux-0.31.332.AppImage"},
+		{Name: "Veyra-Desktop-0.31.332.exe"},
+		{Name: "Veyra-iOS-0.31.332.ipa"},
 	}
-	if a := updPickAsset("android", "0.31.331", assets); a == nil || a.Name != "Veyra-Android-TV-Pad.apk" {
+	if a := updPickAsset("android", "0.31.332", assets); a == nil || a.Name != "Veyra-Android-TV-Pad.apk" {
 		t.Fatalf("android 应挑固定名 APK，得到 %+v", a)
 	}
-	if a := updPickAsset("linux", "0.31.331", assets); a == nil || a.Name != "Veyra-Linux-0.31.331.deb" {
-		t.Fatalf("linux 应挑 x64 deb，得到 %+v", a)
+	if a := updPickAsset("linux", "0.31.332", assets); a == nil || a.Name != "Veyra-Linux-0.31.332.deb" {
+		t.Fatalf("linux 应挑单 deb（不是 -arm64 分架构包），得到 %+v", a)
 	}
-	if a := updPickAsset("linux-arm64", "0.31.331", assets); a == nil || a.Name != "Veyra-Linux-0.31.331-arm64.deb" {
-		t.Fatalf("linux-arm64 应挑 arm64 deb，得到 %+v", a)
+	if updMatchesChannel("linux", "Veyra-Linux-0.31.332.AppImage") ||
+		updMatchesChannel("linux", "Veyra-Linux-0.31.332-arm64.deb") ||
+		updClientMatches("linux", "Veyra-Linux-0.31.332.AppImage", "appimage") {
+		t.Fatal("AppImage/-arm64 分架构包不应再被 linux 渠道匹配")
 	}
-	if updMatchesChannel("linux", "Veyra-Linux-0.31.331.AppImage") ||
-		updClientMatches("linux", "Veyra-Linux-0.31.331.AppImage", "appimage") {
-		t.Fatal("AppImage 不应再被 linux 渠道匹配")
-	}
-	if !updClientMatches("linux", "Veyra-Linux-0.31.331.deb", "appimage") {
-		t.Fatal("format=appimage 旧链接应落到 deb")
+	if !updClientMatches("linux", "Veyra-Linux-0.31.332.deb", "appimage") {
+		t.Fatal("format=appimage 旧链接应落到单 deb")
 	}
 	if !updFileRE.MatchString("Veyra-Android-TV-Pad.apk") ||
-		!updFileRE.MatchString("Veyra-Android-TV-Pad-0.31.331.apk") ||
-		!updFileRE.MatchString("Veyra-Linux-0.31.331-arm64.deb") ||
-		updFileRE.MatchString("Veyra-Linux-0.31.331.AppImage") {
-		t.Fatal("白名单正则口径不对（固定名/deb 放行、AppImage 挡下）")
+		!updFileRE.MatchString("Veyra-Android-TV-Pad-0.31.332.apk") ||
+		!updFileRE.MatchString("Veyra-Linux-0.31.332.deb") ||
+		updFileRE.MatchString("Veyra-Linux-0.31.332-arm64.deb") ||
+		updFileRE.MatchString("Veyra-Linux-0.31.332.AppImage") {
+		t.Fatal("白名单正则口径不对（固定名/单 deb 放行、AppImage/-arm64 挡下）")
 	}
-	if !updHasApks(assets, "0.31.331") {
+	if !updHasApks(assets, "0.31.332") {
 		t.Fatal("固定名 APK 在场时 updHasApks 应为 true")
 	}
 }

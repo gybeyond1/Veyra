@@ -44,11 +44,10 @@ async function checkGithub(): Promise<{ latest: string; exeUrl: string } | null>
     );
     const rel = JSON.parse(text) as GithubRelease;
     const latest = String(rel?.tag_name || '').replace(/^v/i, '');
-    // Linux 双架构包名（331 起只出 deb）：x64 无后缀 Veyra-Linux-<ver>.deb，
-    // arm64 带 -arm64 后缀，必须按本机架构精确选，find 到第一个就用会把
-    // arm64 包发给 x64 机器（反之亦然）。
+    // Linux 单包双架构（332 起）：只有一个 Veyra-Linux-<ver>.deb
+    // （Architecture: all，包内双载荷启动器按 uname -m 选），不分架构挑。
     const assetPattern = process.platform === 'linux'
-      ? (process.arch === 'arm64' ? /^Veyra-Linux-.*-arm64\.deb$/i : /^Veyra-Linux-(?!.*-arm64).*\.deb$/i)
+      ? /^Veyra-Linux-\d+\.\d+\.\d+\.deb$/i
       : /^Veyra-Desktop-.*\.exe$/i;
     const asset = (rel?.assets || []).find((item) => assetPattern.test(String(item?.name || '')));
     const exeUrl = String(asset?.browser_download_url || '');
@@ -72,7 +71,7 @@ export async function check(): Promise<UpdateInfo> {
   const [local, github] = await Promise.all([
     requestJson<{ version?: string; url?: string; notes?: string; size?: number }>(
       current.server,
-      `/api/app/latest?platform=${process.platform === 'linux' ? (process.arch === 'arm64' ? 'linux-arm64' : 'linux') : 'desktop'}`,
+      `/api/app/latest?platform=${process.platform === 'linux' ? 'linux' : 'desktop'}`,
       { token: current.token, timeoutMs: 15000 },
     ).catch(() => null),
     checkGithub(),
@@ -135,7 +134,7 @@ export function install(url: string, latest: string): Promise<{ file: string }> 
   fs.mkdirSync(dir, { recursive: true });
   const isLinux = process.platform === 'linux';
   const name = isLinux
-    ? `Veyra-Linux-${String(latest || '').replace(/[^0-9.]/g, '') || 'update'}${process.arch === 'arm64' ? '-arm64' : ''}.deb`
+    ? `Veyra-Linux-${String(latest || '').replace(/[^0-9.]/g, '') || 'update'}.deb`
     : `Veyra-${String(latest || '').replace(/[^0-9.]/g, '') || 'setup'}-setup.exe`;
   const file = path.join(dir, name);
   const partial = `${file}.part`;

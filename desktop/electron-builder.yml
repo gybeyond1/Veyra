@@ -81,36 +81,17 @@ nsis:
   uninstallerIcon: resources/icon.ico
 
 linux:
+  # 只出 unpacked 目录：正式单 deb（Architecture: all，双架构载荷）由 CI 双架构
+  # 原生构建后用 scripts/build-universal-deb.sh 组装，不走 electron-builder 的 deb 目标
   target:
-    - target: deb
+    - target: dir
       arch:
         - x64
         - arm64
   category: Video
   icon: resources/icon.png
-  artifactName: Veyra-Linux-${version}.${ext}
   synopsis: Veyra 短剧播放（Linux 桌面端）
-  description: 自建短剧播放系统 Linux 桌面端：本地解析、下载、合并，账号与片单与手机端同步。播放 H.265 原片建议安装系统 mpv（deb 包已声明 mpv 与 curl 依赖）。
+  description: 自建短剧播放系统 Linux 桌面端：本地解析、下载、合并，账号与片单与手机端同步。单包同时含 x86_64 与 arm64 载荷，启动器按机器架构选择。播放 H.265 原片建议安装系统 mpv（deb 已声明 mpv 与 curl 依赖）。
   maintainer: gybeyond1
-
-deb:
-  # 自定义 postinst：默认模板 + 权限防呆（构建机 umask 过严时 .desktop/图标 660
-  # 会导致应用菜单搜不到），安装时 chmod 放开并刷桌面/图标缓存
-  afterInstall: resources/deb-after-install.sh
-  # electron-builder 默认依赖 + mpv（H.265 原片直放）+ curl（抓取走系统 curl）
-  # + ffmpeg（自带静态版联网段错误，Linux 优先系统版，见 paths.ffmpegAvailable）
-  depends:
-    - libgtk-3-0
-    - libnotify4
-    - libnss3
-    - libxss1
-    - libxtst6
-    - xdg-utils
-    - libatspi2.0-0
-    - libuuid1
-    - libsecret-1-0
-    - mpv
-    - curl
-    - ffmpeg
 
 publish: null

@@ -2114,8 +2114,8 @@ $('#auth-form').addEventListener('submit', async e => {
   btn.disabled = false;
 });
 const CLIENT_DOWNLOAD_LIST = [['android', 'Android', '最新版本 · 手机 / 平板 / 电视通用'], ['ios', 'iOS', '最新版本 · 未签名 IPA，AltStore/SideStore 自签安装'],
-  ['desktop', 'Windows', '最新版本 · 桌面客户端 exe'], ['linux', 'Linux x64 deb', '最新版本 · 双击安装，带图标'], ['linux-arm64', 'Linux arm64 deb', '最新版本 · 双击安装，带图标']];
-const CHANNEL_NAMES = { android: 'Android 通用包', ios: 'iOS 端', desktop: 'Windows 端', linux: 'Linux x64 deb', 'linux-arm64': 'Linux arm64 deb' };
+  ['desktop', 'Windows', '最新版本 · 桌面客户端 exe'], ['linux', 'Linux', '最新版本 · 单包双架构 deb，双击安装带图标']];
+const CHANNEL_NAMES = { android: 'Android 通用包', ios: 'iOS 端', desktop: 'Windows 端', linux: 'Linux 单包 deb' };
 function downloadSwitchRows(channels) {
   return Object.keys(CHANNEL_NAMES).map(ch =>
     '<div class="admin-row"><div><strong>' + CHANNEL_NAMES[ch] + '</strong><small>' + (channels && channels[ch] === false ? '已关闭：不走后端，改 GitHub 直链' : '开启：后端缓存并分发安装包') + '</small></div>'
@@ -2146,17 +2146,14 @@ async function openClientDownload() {
     'android': '<rect x="2.5" y="6" width="12" height="13" rx="2"/><line x1="6" y1="16.5" x2="11" y2="16.5"/><rect x="14.5" y="3" width="7" height="12" rx="1.8"/><line x1="16.5" y1="12.8" x2="19.5" y2="12.8"/>',
     'desktop': '<rect x="3" y="4.5" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/><line x1="9" y1="16.5" x2="15" y2="16.5"/>',
     'linux': '<rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 10.5 12 7 15"/><line x1="13" y1="15.5" x2="17" y2="15.5"/>',
-    'ios': '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><line x1="10.5" y1="18.5" x2="13.5" y2="18.5"/>',
-    'linux-arm64': '<rect x="3" y="4" width="18" height="16" rx="2"/><polyline points="7 9 10.5 12 7 15"/><line x1="13" y1="15.5" x2="17" y2="15.5"/>' };
-  // 归组按系统：Android / iOS / Windows 直接下载，Linux 下分 x64 deb / arm64 deb
+    'ios': '<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><line x1="10.5" y1="18.5" x2="13.5" y2="18.5"/>' };
+  // 归组按系统：Android / iOS / Windows / Linux 全部一个按钮直接下载（Linux 单 deb 双架构，不用选架构）
   const leaf = (ch, t, sub, format) => ({ ch, t, sub, format });
   const GROUPS = [
     { id: 'android', t: 'Android', sub: '手机 / 平板 / 电视通用', icon: 'android', direct: leaf('android', 'Android', '最新版本 · 手机 / 平板 / 电视通用') },
     { id: 'ios', t: 'iOS', sub: '未签名 IPA · 自签安装', icon: 'ios', direct: leaf('ios', 'iOS', '最新版本 · 未签名 IPA，AltStore/SideStore 自签安装') },
     { id: 'windows', t: 'Windows', sub: '桌面客户端 · exe', icon: 'desktop', direct: leaf('desktop', 'Windows', '最新版本 · 桌面客户端 exe') },
-    { id: 'linux', t: 'Linux', sub: 'x64 / arm64 · deb', icon: 'linux', children: [
-      leaf('linux', 'x64 deb', '最新版本 · Intel / AMD 64 位，双击安装带图标', 'deb'),
-      leaf('linux-arm64', 'arm64 deb', '最新版本 · ARM 64 位，双击安装带图标', 'deb')] },
+    { id: 'linux', t: 'Linux', sub: '单包双架构 · deb', icon: 'linux', direct: leaf('linux', 'Linux', '最新版本 · x86_64/arm64 单包 deb，双击安装带图标', 'deb') },
   ];
   const iconHtml = (icon, legacy) => '<span class="cli-dl-ico' + (legacy ? ' cli-dl-ico-legacy' : '') + '"><svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + (CLI_DL_ICONS[icon] || CLI_DL_ICONS.phone) + '</svg>' + (legacy ? '<i class="cli-dl-legacy-tag">L</i>' : '') + '</span>';
   const leafHtml = (it) => {
@@ -2191,7 +2188,7 @@ async function openClientDownload() {
         const find = (arr) => { for (const g of arr) { if (g.id === btn.getAttribute('data-dl-group')) return g; if (g.children) { const r = find(g.children.filter(c => c.children)); if (r) return r; } } return null; };
         const g = find(GROUPS);
         if (!g) return;
-        stack.push({ title: g.t, sub: g.id === 'linux' ? '选择架构' : '选择版本', items: g.children });
+        stack.push({ title: g.t, sub: '选择版本', items: g.children });
         render();
       };
     });

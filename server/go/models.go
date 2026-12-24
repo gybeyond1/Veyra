@@ -37,7 +37,7 @@ type settingsData struct {
 	DownloadChannels map[string]bool `json:"downloadChannels"`
 }
 
-var downloadChannelNames = []string{"android", "desktop", "linux", "linux-arm64", "ios"}
+var downloadChannelNames = []string{"android", "desktop", "linux", "ios"} // 332 起 Linux 单包单渠道，不再分架构
 
 func defaultDownloadChannels() map[string]bool {
 	m := make(map[string]bool, len(downloadChannelNames))

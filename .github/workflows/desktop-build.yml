@@ -137,9 +137,9 @@ jobs:
           gh release upload "$TAG" release/*.exe --clobber
 
   linux:
-    # x64 在 ubuntu-latest，arm64 在 GitHub 的 arm runner（ubuntu-24.04-arm）原生构建：
-    # Electron/ffmpeg-static 都按 runner 架构拉二进制，arm runner 上拉到的就是 arm64 版，
-    # 不用交叉打包。产物名 x64 不带后缀（兼容已发版的更新渠道），arm64 加 -arm64 后缀。
+    # x64 在 ubuntu-latest，arm64 在 GitHub 的 arm runner（ubuntu-24.04-arm）原生构建 unpacked 载荷：
+    # Electron/ffmpeg-static 都按 runner 架构拉二进制，不用交叉打包。两套载荷最后组装成
+    # 一个 Architecture: all 单 deb（linux-deb job），Release 只挂一个 Linux 包。
     strategy:
       fail-fast: false
       matrix:
@@ -191,51 +191,82 @@ jobs:
       - name: 核对 ffmpeg 架构（应与 runner 一致）
         run: file desktop/node_modules/ffmpeg-static/ffmpeg || true
 
-      # electron-builder 自带 fpm 是 x86 二进制，arm runner 上 Exec format error；
-      # arm64 改用系统 ruby+fpm（USE_SYSTEM_FPM）。
-      - name: arm64 安装系统 fpm
-        if: matrix.arch == 'arm64'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ruby ruby-dev build-essential
-          sudo gem install --no-document fpm
-          echo "USE_SYSTEM_FPM=true" >> "$GITHUB_ENV"
-
-      - name: 打包 Linux（只 deb，331 起不再出 AppImage）
+      # 332 起 Linux 只出一个单 deb（Architecture: all，双架构载荷）：
+      # 这里在对应架构 runner 上原生构建 unpacked 载荷（自带 ffmpeg 架构正确），
+      # 打成 tar 交给 linux-deb job 组装单 deb，不再各出一个 deb。
+      - name: 构建 Linux unpacked 载荷（${{ matrix.arch }}）
         working-directory: desktop
-        run: npx electron-builder --linux deb --${{ matrix.arch }} --publish never
+        run: npx electron-builder --linux dir --${{ matrix.arch }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: false
           ELECTRON_BUILDER_BINARIES_MIRROR: https://npmmirror.com/mirrors/electron-builder-binaries/
 
-      # electron-builder 的 artifactName 不带架构，arm64 产物改名加 -arm64 后缀，
-      # 与 x64 包在同一个 Release 里区分；后端 linux / linux-arm64 双渠道按后缀隔离。
-      - name: arm64 产物改名
-        if: matrix.arch == 'arm64'
-        working-directory: desktop/release
+      - name: 打包载荷 tar
         run: |
-          for f in Veyra-Linux-*.deb; do
-            [ -e "$f" ] || continue
-            mv "$f" "${f%.*}-arm64.${f##*.}"
-          done
-          ls -lh
-
-      - name: 体积清单
-        if: always()
-        run: ls -lh desktop/release/*.deb 2>/dev/null || true
+          ls -lh desktop/release/
+          if [ "${{ matrix.arch }}" = "arm64" ]; then DIR=linux-arm64-unpacked; else DIR=linux-unpacked; fi
+          test -d "desktop/release/$DIR"
+          file "desktop/release/$DIR"/Veyra "desktop/release/$DIR"/veyra 2>/dev/null || true
+          tar -czf "veyra-linux-unpacked-${{ matrix.arch }}.tar.gz" -C desktop/release "$DIR"
+          ls -lh "veyra-linux-unpacked-${{ matrix.arch }}.tar.gz"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: veyra-desktop-linux-${{ matrix.arch }}
-          path: desktop/release/*.deb
+          name: veyra-linux-unpacked-${{ matrix.arch }}
+          path: veyra-linux-unpacked-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  linux-deb:
+    # 组装单 deb：x64 + arm64 两套载荷进一个 Architecture: all 包，
+    # /usr/bin/veyra 启动器按 uname -m 选载荷。Release 只挂这一个 deb。
+    needs: linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: veyra-linux-unpacked-x64
+      - uses: actions/download-artifact@v4
+        with:
+          name: veyra-linux-unpacked-arm64
+
+      - name: 组装单 deb（双架构）
+        shell: bash
+        run: |
+          set -e
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VER="${{ github.event.inputs.version }}"
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER=$(node -p "require('./desktop/package.json').version")
+          fi
+          echo "单 deb 版本: $VER"
+          echo "VER=$VER" >> "$GITHUB_ENV"
+          mkdir -p payload
+          tar -xzf veyra-linux-unpacked-x64.tar.gz -C payload
+          tar -xzf veyra-linux-unpacked-arm64.tar.gz -C payload
+          ls -lh payload/
+          bash desktop/scripts/build-universal-deb.sh \
+            payload/linux-unpacked payload/linux-arm64-unpacked "$VER" \
+            "Veyra-Linux-$VER.deb" desktop/resources/icon.png
+          echo "--- control ---"
+          dpkg-deb -f "Veyra-Linux-$VER.deb"
+          echo "--- 内容抽查（启动器/双载荷主二进制）---"
+          dpkg-deb -c "Veyra-Linux-$VER.deb" | grep -E "usr/bin/veyra|opt/Veyra/(x64|arm64)/[Vv]eyra$|applications/veyra.desktop" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: veyra-desktop-linux-deb
+          path: Veyra-Linux-*.deb
           if-no-files-found: error
 
       - name: 附到 Release（打 tag 时）
         if: startsWith(github.ref, 'refs/tags/v')
-        working-directory: desktop
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="${GITHUB_REF_NAME}"
           for i in $(seq 1 30); do
@@ -244,18 +275,17 @@ jobs:
           done
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" --title "Veyra $TAG" \
-              --notes "Linux 包：deb（双击安装）。H.265 原片直放需系统 mpv（deb 已声明依赖）。" --draft
-          gh release upload "$TAG" release/*.deb --clobber
+              --notes "Linux 包：单 deb 双架构（x86_64/arm64 同一个包，双击安装）。H.265 原片直放需系统 mpv（deb 已声明依赖）。" --draft
+          gh release upload "$TAG" "Veyra-Linux-$VER.deb" --clobber
 
       - name: 手动触发时上传到同版本 Release
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.version != ''
-        working-directory: desktop
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG="v${{ github.event.inputs.version }}"
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" --title "Veyra ${{ github.event.inputs.version }}" \
-              --notes "Linux 包：deb（双击安装）。H.265 原片直放需系统 mpv（deb 已声明依赖）。" --latest=false
-          gh release upload "$TAG" release/*.deb --clobber
+              --notes "Linux 包：单 deb 双架构（x86_64/arm64 同一个包，双击安装）。H.265 原片直放需系统 mpv（deb 已声明依赖）。" --latest=false
+          gh release upload "$TAG" "Veyra-Linux-$VER.deb" --clobber
