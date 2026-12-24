@@ -403,11 +403,25 @@ struct GlassPanel: ViewModifier {
 // Gy 真机否掉：只要状态栏下面一点点有过渡、不挡状态栏即可。
 // 背景层在滚动层之下不动、保持沉浸（照常铺到状态栏下）。
 struct TopScrollFade: ViewModifier {
-    // 324 Gy 定版：上滑消失渐隐删了，首页与详情都不再渐隐
-    // 消失，内容正常上滑。保留 modifier 空实现使两处调用点
-    // 不变，mask/渐变全删。
+    // 325 Gy 纠正定版：删的是渐隐效果，不是消失本身。内容
+    // 上滑到状态栏下沿线（323 的 +0 位置）直接消失——硬
+    // 裁剪、无渐变带（323 还有 2pt 抗锯齿渐变，324 误作
+    // 空实现内容钻到搜索框/状态栏上方露出来）。首页与详情
+    // 共用同一 modifier、同一消失位置。坐标换算照 322 修法：
+    // 窗口安全区下沿全局 Y 减 mask 原点全局 Y，frame 全屏
+    // 或在安全区内都准，不重复计入安全区。
     func body(content: Content) -> some View {
         content
+            .mask(GeometryReader { geo in
+                let winTop = UIApplication.shared.connectedScenes
+                    .compactMap { $0 as? UIWindowScene }
+                    .flatMap { $0.windows }
+                    .first { $0.isKeyWindow }?
+                    .safeAreaInsets.top ?? geo.safeAreaInsets.top
+                let rel = max(winTop - geo.frame(in: .global).minY, 0)
+                Rectangle()
+                    .padding(.top, rel)
+            })
     }
 }
 
