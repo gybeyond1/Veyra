@@ -206,7 +206,7 @@ jobs:
           ls -lh desktop/release/
           if [ "${{ matrix.arch }}" = "arm64" ]; then DIR=linux-arm64-unpacked; else DIR=linux-unpacked; fi
           test -d "desktop/release/$DIR"
-          file "desktop/release/$DIR"/Veyra "desktop/release/$DIR"/veyra 2>/dev/null || true
+          ls -lh "desktop/release/$DIR" | head -30; file "desktop/release/$DIR"/veyra
           tar -czf "veyra-linux-unpacked-${{ matrix.arch }}.tar.gz" -C desktop/release "$DIR"
           ls -lh "veyra-linux-unpacked-${{ matrix.arch }}.tar.gz"
 

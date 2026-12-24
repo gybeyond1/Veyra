@@ -81,6 +81,9 @@ nsis:
   uninstallerIcon: resources/icon.ico
 
 linux:
+  # 主二进制名钉死 veyra：不写时 electron-builder 用 package.json 的 name
+  # （veyra-desktop），单 deb 启动器按此名 exec，332 首跑就栽在这里
+  executableName: veyra
   # 只出 unpacked 目录：正式单 deb（Architecture: all，双架构载荷）由 CI 双架构
   # 原生构建后用 scripts/build-universal-deb.sh 组装，不走 electron-builder 的 deb 目标
   target:

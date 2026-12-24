@@ -15,11 +15,22 @@ OUT="${4:?缺输出 .deb 路径}"
 ICON="${5:-}"
 
 find_exe() {
-  # electron-builder linux 主二进制名随 productName（Veyra/veyra），两个都认
-  for name in Veyra veyra; do
+  # 主二进制名已在 electron-builder.yml 钉死 veyra；这里再兜底认旧名
+  # （Veyra / package.json name 的 veyra-desktop），最后扫顶层可执行 ELF
+  # （排除 chrome-sandbox 等 Electron 辅助二进制），防命名口径再变整包失败
+  for name in veyra Veyra veyra-desktop; do
     if [ -x "$1/$name" ]; then echo "$name"; return 0; fi
   done
-  echo "找不到主二进制: $1/Veyra 或 $1/veyra" >&2; return 1
+  for f in "$1"/*; do
+    [ -f "$f" ] && [ -x "$f" ] || continue
+    case "$(basename "$f")" in
+      chrome-sandbox|chrome_crashpad_handler|*.so|*.so.*|*.pak|*.dat|*.bin|*.json|*.txt|*.html) continue ;;
+    esac
+    if command -v file >/dev/null 2>&1 && file -b "$f" | grep -q '^ELF'; then
+      basename "$f"; return 0
+    fi
+  done
+  echo "找不到主二进制: $1（目录内容如下）" >&2; ls -la "$1" >&2; return 1
 }
 X64_EXE="$(find_exe "$X64_DIR")"
 ARM64_EXE="$(find_exe "$ARM64_DIR")"
