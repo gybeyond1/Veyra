@@ -2377,10 +2377,11 @@ public final class PlayerActivity extends Activity {
                 runOnUiThread(() -> {
                     if (token != prefetchToken || selectionToken != loadToken || destroyed) return;
                     prefetchTask = null;
-                    /* 预备播放器无缝切集：手机/Pad 提前建 standby 并 prepare 到 READY，
+                    /* 预备播放器无缝切集：提前建 standby 并 prepare 到 READY，
                        切集直接提升（reuse 路径+2.5s 首帧守卫兜底重建）。
-                       TV 盒子提升后经常不出首帧，TV 只预热地址不建 standby。 */
-                    if (!tvMode && standbyPlayer == null) {
+                       TV 默认也开（设置「无缝切集预载」可关）：老盒子提升后不出首帧时
+                       守卫丢弃重建、不会卡死，关掉则只预热地址。 */
+                    if ((!tvMode || PlaybackDecoders.tvStandbyEnabled(this)) && standbyPlayer == null) {
                         standbyKey = key;
                         standbySource = ready.optString("source");
                         standbyMime = ready.optString("mimeType", MimeTypes.APPLICATION_M3U8);

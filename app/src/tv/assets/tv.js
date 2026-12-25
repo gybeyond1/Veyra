@@ -368,6 +368,30 @@ function toggleDecode() {
   });
 }
 
+/* 无缝切集预载：后台预备播放器提前备好下一集，播完直接接上。默认开，
+   首帧守卫兜底；老盒子切集黑屏/不出画面就关掉，只预热地址。 */
+function standbyLabel(on) { return '无缝切集预载 · ' + (on ? '开' : '关'); }
+function paintStandbyButton() {
+  var btn = document.getElementById('account-standby');
+  if (!btn) return;
+  api('get-tv-standby').then(function (value) {
+    btn.textContent = standbyLabel(Number(value) !== 0);
+  }).catch(function () { });
+}
+function toggleStandby() {
+  api('get-tv-standby').then(function (value) {
+    var next = Number(value) !== 0 ? 0 : 1;
+    return api('set-tv-standby', { value: next }).then(function () {
+      var btn = document.getElementById('account-standby');
+      if (btn) btn.textContent = standbyLabel(next === 1);
+      toast(next === 1 ? '已开无缝切集预载：下一集提前备好直接接播'
+        : '已关无缝切集预载：切集现拉现播，老盒子更稳');
+    });
+  }).catch(function (error) {
+    toast('切换失败：' + (error && error.message ? error.message : error), true);
+  });
+}
+
 function themeExists(key) {
   for (var i = 0; i < THEMES.length; i++) if (THEMES[i].key === key) return true;
   return false;
@@ -4783,6 +4807,7 @@ document.addEventListener('click', function (event) {
   if (target.closest('[data-account]')) { openAccount(); return; }
   if (target.closest('#account-theme')) { openTheme(); return; }
   if (target.closest('#account-decode')) { toggleDecode(); return; }
+  if (target.closest('#account-standby')) { toggleStandby(); return; }
   if (target.closest('#account-quality')) { cycleQuality(); return; }
   if (target.closest('[data-tune-bake]')) { saveCustomBg(); return; }
   if (target.closest('[data-tune-reset]')) { resetHero(); return; }
@@ -5329,6 +5354,7 @@ function openAccount() {
   var versionEl = document.getElementById('account-version');
   if (versionEl) versionEl.textContent = state.version ? ('版本 v' + state.version) : '版本 —';
   paintDecodeButton();
+  paintStandbyButton();
   paintQualityButton();
   showAccountPage('main');
   accountPanel.hidden = false;

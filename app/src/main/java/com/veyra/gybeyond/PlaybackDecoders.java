@@ -34,6 +34,21 @@ final class PlaybackDecoders {
 
     private static final String PREFS = "playback";
     private static final String KEY_MODE = "decodeMode";
+    private static final String KEY_TV_STANDBY = "tvStandbyPrefetch";
+
+    /** TV 预备播放器（standby 无缝切集）：默认开，首帧守卫兜底；老盒子不出首帧可在 TV 设置关。 */
+    static boolean tvStandbyEnabled(Context context) {
+        try {
+            return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .getBoolean(KEY_TV_STANDBY, true);
+        } catch (Throwable ignored) { return true; }
+    }
+    static void setTvStandbyEnabled(Context context, boolean enabled) {
+        try {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    .edit().putBoolean(KEY_TV_STANDBY, enabled).apply();
+        } catch (Throwable ignored) { }
+    }
 
     private PlaybackDecoders() { }
 
