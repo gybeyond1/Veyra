@@ -1258,6 +1258,7 @@ public final class PlayerActivity extends Activity {
             grid.addView(option, params);
             option.setOnClickListener(v -> {
                 manualSpeed = speed;
+                if (danmakuPrefs != null) danmakuPrefs.edit().putFloat("speed", speed).apply();
                 speedLocked = false;
                 speedHoldActive = false;
                 applyPlaybackSpeed(speed);
@@ -1279,6 +1280,7 @@ public final class PlayerActivity extends Activity {
     private void loadDanmakuSettings() {
         if (danmakuPrefs == null) danmakuPrefs = getSharedPreferences("player-danmaku", MODE_PRIVATE);
         danmakuOn = danmakuPrefs.getBoolean("on", true);
+        manualSpeed = danmakuPrefs.getFloat("speed", 1f); // 倍速跟设备走不跟账号，换剧换集保持
         danmakuSize = danmakuPrefs.getInt("size", 22);
         danmakuLanes = danmakuPrefs.getInt("lanes", 6);
         danmakuArea = danmakuPrefs.getString("area", "top");
@@ -3806,6 +3808,7 @@ public final class PlayerActivity extends Activity {
                 int at = 0;
                 for (int i = 0; i < speeds.length; i++) if (Math.abs(speeds[i] - manualSpeed) < .01f) at = i;
                 manualSpeed = speeds[(at + 1) % speeds.length];
+                if (danmakuPrefs != null) danmakuPrefs.edit().putFloat("speed", manualSpeed).apply();
                 applyPlaybackSpeed(manualSpeed);
                 paintTvBar();
                 showTvInfo();

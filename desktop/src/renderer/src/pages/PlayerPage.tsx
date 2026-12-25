@@ -173,7 +173,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   /* ---- 弹幕 / 评论：完全独立于播放链路，拿不到数据也不影响播放 ---- */
   /** 本剧各集的 vid，评论/弹幕接口要用它当 group_id（不是集号） */
   const vidsRef = useRef<string[]>([]);
-  const [danmakuOn, setDanmakuOn] = useState(false);
+  const [danmakuOn, setDanmakuOn] = useState(() => { try { return localStorage.getItem('veyraDanmaku') === '1'; } catch { return false; } });
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [danmaku, setDanmaku] = useState<DanmakuItem[]>([]);
   const [comments, setComments] = useState<CommentItem[]>([]);
@@ -236,7 +236,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   const [curTime, setCurTime] = useState(0);
   const [totalTime, setTotalTime] = useState(0);
   const [buffered, setBuffered] = useState(0);
-  const [rate, setRate] = useState(1);
+  const [rate, setRate] = useState(() => { try { return Number(localStorage.getItem('veyraRate')) || 1; } catch { return 1; } });
   const [rateOpen, setRateOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isPip, setIsPip] = useState(false);
@@ -535,7 +535,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     video.addEventListener('play', onPlay);
     video.addEventListener('pause', onPause);
     setPlaying(!video.paused);
-    setRate(video.playbackRate || 1);
+    video.playbackRate = (() => { try { return Number(localStorage.getItem('veyraRate')) || 1; } catch { return 1; } })(); setRate(video.playbackRate);
 
     // 播放本集时后台预缓存下一集，点「下一集」就是完整文件秒开
     let preCacheNext = 0;
@@ -1060,6 +1060,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   const changeRate = (value: number) => {
     const video = videoRef.current;
     if (video) video.playbackRate = value;
+    try { localStorage.setItem('veyraRate', String(value)); } catch { /* 设备记忆 */ }
     setRate(value);
     setRateOpen(false);
   };
@@ -1349,7 +1350,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
                 {/* 时间文本在进度条右边；无 spacer，底栏随按钮收短居中 */}
                 {canSocial && (
                   <>
-                    <button type="button" className="pc-btn" onClick={() => setDanmakuOn((v) => !v)} title="弹幕开关"><img className="pc-icon" src={danmakuOn ? iconDanmakuOn : iconDanmakuOff} alt="" /></button>
+                    <button type="button" className="pc-btn" onClick={() => setDanmakuOn((v) => { try { localStorage.setItem('veyraDanmaku', v ? '0' : '1'); } catch { /* 设备记忆 */ } return !v; })} title="弹幕开关"><img className="pc-icon" src={danmakuOn ? iconDanmakuOn : iconDanmakuOff} alt="" /></button>
                     <button type="button" className="pc-btn" onClick={() => setCommentsOpen((v) => !v)} title="评论"><img className="pc-icon" src={iconComment} alt="" /></button>
                   </>
                 )}

@@ -1732,7 +1732,7 @@ struct EpisodeGrid: View {
 final class PlayerController: ObservableObject {
     let player = AVPlayer()
     @Published var episode: Int
-    @Published var rate: Float = 1.0
+    @Published var rate: Float = UserDefaults.standard.object(forKey: "playerRate") as? Float ?? 1.0 // 倍速跟设备走
     @Published var error: String? = nil
     @Published var loading = false
     @Published var playing = false
@@ -1940,6 +1940,7 @@ final class PlayerController: ObservableObject {
     }
     func setRate(_ r: Float) {
         rate = r
+        UserDefaults.standard.set(r, forKey: "playerRate")
         if player.timeControlStatus == .playing { player.rate = r }
     }
 

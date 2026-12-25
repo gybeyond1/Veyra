@@ -3341,7 +3341,7 @@ function closeCommentsDrawer() {
 function openPlayer(epNumber, resumeSec) {
   if (!detail) return;
   setRoute('player', route !== 'player'); pushHistory();
-  playerState = { episode: epNumber, hls: null, rate: 1, dmOn: localStorage.getItem('veyraDanmaku') === '1', dmItems: [], dmTimer: 0, commentsCursor: '', epGroup: groupOfEp(detail.eps, epPageSize(), epNumber) };
+  playerState = { episode: epNumber, hls: null, rate: Number(localStorage.getItem('veyraRate')) || 1, dmOn: localStorage.getItem('veyraDanmaku') === '1', dmItems: [], dmTimer: 0, commentsCursor: '', epGroup: groupOfEp(detail.eps, epPageSize(), epNumber) };
   const item = detail.item;
   const cover = coverUrl(item);
   contentEl.innerHTML = '<div class="fusion">'
@@ -3591,6 +3591,7 @@ function bindFusionControls(video) {
   if (rateBtn) rateBtn.onclick = () => {
     const next = rates[(rates.indexOf(playerState.rate || 1) + 1) % rates.length];
     playerState.rate = next;
+    localStorage.setItem('veyraRate', String(next));
     video.playbackRate = next;
     rateBtn.innerHTML = rateIcons[next] ? '<img class="fc-icon-wide" src="' + rateIcons[next] + '" alt="">' : next + 'x';
     show();
