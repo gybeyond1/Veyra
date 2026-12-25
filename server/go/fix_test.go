@@ -172,10 +172,11 @@ func TestSearchCoverFill(t *testing.T) {
 	}
 }
 
-// 332：安卓只发固定名一个 APK、Linux 单 deb 双架构单渠道的资产匹配口径。
+// 332：安卓只发一个通用 APK、Linux 单 deb 双架构单渠道的资产匹配口径
+// （资产名口径 347 已更新，见 TestUpdateAssetNames347）。
 func TestUpdateAssetNames332(t *testing.T) {
 	if got := updFileName("android", "0.31.332"); got != "Veyra-Android-TV-Pad-0.31.332.apk" {
-		t.Fatalf("android 资产名应为固定名，得到 %s", got)
+		t.Fatalf("android 资产名应为带版本号通用包名，得到 %s", got)
 	}
 	if got := updLocalFileName("android", "0.31.332"); got != "Veyra-Android-TV-Pad-0.31.332.apk" {
 		t.Fatalf("android 本地缓存名应带版本号，得到 %s", got)
@@ -197,7 +198,7 @@ func TestUpdateAssetNames332(t *testing.T) {
 		{Name: "Veyra-iOS-0.31.332.ipa"},
 	}
 	if a := updPickAsset("android", "0.31.332", assets); a == nil || a.Name != "Veyra-Android-TV-Pad-0.31.332.apk" {
-		t.Fatalf("android 应挑固定名 APK，得到 %+v", a)
+		t.Fatalf("android 应挑通用包 APK，得到 %+v", a)
 	}
 	if a := updPickAsset("linux", "0.31.332", assets); a == nil || a.Name != "Veyra-Linux-0.31.332.deb" {
 		t.Fatalf("linux 应挑单 deb（不是 -arm64 分架构包），得到 %+v", a)
@@ -215,10 +216,75 @@ func TestUpdateAssetNames332(t *testing.T) {
 		!updFileRE.MatchString("Veyra-Linux-0.31.332.deb") ||
 		updFileRE.MatchString("Veyra-Linux-0.31.332-arm64.deb") ||
 		updFileRE.MatchString("Veyra-Linux-0.31.332.AppImage") {
-		t.Fatal("白名单正则口径不对（固定名/单 deb 放行、AppImage/-arm64 挡下）")
+		t.Fatal("白名单正则口径不对（通用包/单 deb 放行、AppImage/-arm64 挡下）")
 	}
 	if !updHasApks(assets, "0.31.332") {
-		t.Fatal("固定名 APK 在场时 updHasApks 应为 true")
+		t.Fatal("通用包 APK 在场时 updHasApks 应为 true")
+	}
+}
+
+// 347：安卓/iOS 资产改带版本号（Veyra-Android-TV-Pad-<版本>.apk /
+// Veyra-iOS-iPad-<版本>.ipa）。348 加固：updHasApks 按渠道匹配不按精确名，
+// 资产再改名（改回历史固定名、iOS 改回旧名）也不能把后端拉包判成没齐。
+func TestUpdateAssetNames347(t *testing.T) {
+	if got := updFileName("android", "0.31.347"); got != "Veyra-Android-TV-Pad-0.31.347.apk" {
+		t.Fatalf("android 347 资产名不对，得到 %s", got)
+	}
+	if got := updFileName("ios", "0.31.347"); got != "Veyra-iOS-iPad-0.31.347.ipa" {
+		t.Fatalf("ios 347 资产名不对，得到 %s", got)
+	}
+	if got := updLocalFileName("android", "0.31.347"); got != "Veyra-Android-TV-Pad-0.31.347.apk" {
+		t.Fatalf("android 本地缓存名应与远端同名，得到 %s", got)
+	}
+	if got := updLocalFileName("ios", "0.31.347"); got != "Veyra-iOS-iPad-0.31.347.ipa" {
+		t.Fatalf("ios 本地缓存名应与远端同名，得到 %s", got)
+	}
+	assets := []updAsset{
+		{Name: "Veyra-Android-TV-Pad-0.31.347.apk"},
+		{Name: "Veyra-iOS-iPad-0.31.347.ipa"},
+		{Name: "Veyra-Desktop-0.31.347.exe"},
+		{Name: "Veyra-Linux-0.31.347.deb"},
+	}
+	if a := updPickAsset("android", "0.31.347", assets); a == nil || a.Name != "Veyra-Android-TV-Pad-0.31.347.apk" {
+		t.Fatalf("android 应挑 347 带版本号 APK，得到 %+v", a)
+	}
+	if a := updPickAsset("ios", "0.31.347", assets); a == nil || a.Name != "Veyra-iOS-iPad-0.31.347.ipa" {
+		t.Fatalf("ios 应挑 347 iOS-iPad 通用 IPA，得到 %+v", a)
+	}
+	if !updMatchesChannel("android", "Veyra-Android-TV-Pad-0.31.347.apk") ||
+		!updMatchesChannel("ios", "Veyra-iOS-iPad-0.31.347.ipa") ||
+		!updClientMatches("ios", "Veyra-iOS-iPad-0.31.347.ipa", "") {
+		t.Fatal("347 新名应被各自渠道匹配")
+	}
+	if !updFileRE.MatchString("Veyra-Android-TV-Pad-0.31.347.apk") ||
+		!updFileRE.MatchString("Veyra-iOS-iPad-0.31.347.ipa") ||
+		!updLocalNameRE.MatchString("Veyra-Android-TV-Pad-0.31.347.apk") ||
+		!updLocalNameRE.MatchString("Veyra-iOS-iPad-0.31.347.ipa") {
+		t.Fatal("347 新名应过白名单/本地名正则")
+	}
+	if !updHasApks(assets, "0.31.347") {
+		t.Fatal("347 资产齐时 updHasApks 应为 true")
+	}
+	// 改名容忍：安卓改回历史固定名、iOS 改回旧名，渠道匹配仍应判齐/挑中，
+	// 不能再因精确名对不上卡死后端拉包（348 加固的核心回归）。
+	renamed := []updAsset{
+		{Name: "Veyra-Android-TV-Pad.apk"},
+		{Name: "Veyra-iOS-0.31.347.ipa"},
+	}
+	if !updHasApks(renamed, "0.31.347") {
+		t.Fatal("安卓资产改回历史固定名时 updHasApks 仍应为 true（渠道匹配）")
+	}
+	if a := updPickAsset("android", "0.31.347", renamed); a == nil || a.Name != "Veyra-Android-TV-Pad.apk" {
+		t.Fatalf("改名后 android 应按渠道挑到真实资产名，得到 %+v", a)
+	}
+	if a := updPickAsset("ios", "0.31.347", renamed); a == nil || a.Name != "Veyra-iOS-0.31.347.ipa" {
+		t.Fatalf("改名后 ios 应按渠道挑到真实资产名，得到 %+v", a)
+	}
+	// 必需包真没传上来时仍判没齐（不能渠道匹配放宽到误判齐）。
+	if updHasApks([]updAsset{{Name: "Veyra-iOS-iPad-0.31.347.ipa"}}, "0.31.347") ||
+		updHasApks(nil, "0.31.347") ||
+		updHasApks(assets, "") {
+		t.Fatal("缺安卓通用包/空资产/空版本时 updHasApks 应为 false")
 	}
 }
 

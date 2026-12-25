@@ -192,13 +192,15 @@ var (
 )
 
 var (
-	updTagRE       = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
-	// 白名单：安卓固定名 Veyra-Android-TV-Pad.apk（331 起唯一 APK，版本看 tag）
-	// 或带版本号的各渠道包（后端本地缓存内部名/桌面/Linux deb/iOS）；AppImage 不再放行。
+	updTagRE = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
+	// 白名单：带版本号的各渠道包（347 起安卓/iOS 也带版本号：
+	// Veyra-Android-TV-Pad-<版本>.apk / Veyra-iOS-iPad-<版本>.ipa）；
+	// 历史固定名 Veyra-Android-TV-Pad.apk 仍放行（旧缓存/手动投递）；AppImage 不再放行。
 	updFileRE      = regexp.MustCompile(`^(?:Veyra-Android-TV-Pad\.apk|Veyra(?:-Android-TV-Pad|-Desktop|-Linux|-iOS-iPad|-iOS)-\d+\.\d+\.\d+\.(?:apk|exe|deb|ipa))$`)
 	updLocalNameRE = regexp.MustCompile(`^Veyra(?:-Android-TV-Pad|-Desktop|-Linux|-iOS-iPad|-iOS)-(\d+\.\d+\.\d+)\.(?:apk|exe|deb|ipa)$`)
-	// 安卓资产：固定名为主，带版本号形态一并认（330 旧 Release/后端内部缓存名）
-	updAndroidRE = regexp.MustCompile(`(?i)^Veyra-Android-TV-Pad(-\d+\.\d+\.\d+)?\.apk$`)
+	// 安卓资产：347 起带版本号 Veyra-Android-TV-Pad-<版本>.apk；
+	// 历史固定名（331–346）一并认，资产再改名时渠道匹配不至于全灭。
+	updAndroidRE   = regexp.MustCompile(`(?i)^Veyra-Android-TV-Pad(-\d+\.\d+\.\d+)?\.apk$`)
 	updLegacyRE    = regexp.MustCompile(`(?i)tv[-_.]?legacy`)
 	updPadRE       = regexp.MustCompile(`(?i)(^|[-_.])pad([-_.]|$)`)
 	updTVRE        = regexp.MustCompile(`(?i)(^|[-_.])tv([-_.]|$)`)
@@ -209,7 +211,7 @@ var (
 	updAtomBodyRE  = regexp.MustCompile(`(?s)<content[^>]*>(.*?)</content>`)
 	updAtomIDRE    = regexp.MustCompile(`(?s)<id>(.*?)</id>`)
 	updAtomVerRE   = regexp.MustCompile(`v(\d+\.\d+\.\d+)`)
-	updPkgNameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:apk|exe|deb|ipa)$`)
+	updPkgNameRE   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:apk|exe|deb|ipa)$`)
 	// 清理正则保留 AppImage：331 起不再拉它，旧缓存文件靠它被识别并删掉（不动 deb）。
 	updPruneNameRE = regexp.MustCompile(`(?i)\.(apk|exe|AppImage|deb|ipa)$`)
 	updPruneVerRE  = regexp.MustCompile(`(?i)(\d+\.\d+\.\d+)(?:-arm64)?\.(?:apk|exe|AppImage|deb|ipa)$`)
@@ -294,12 +296,14 @@ func updCompare(a, b string) int {
 	return 0
 }
 
-// updFileName 渠道 → GitHub Release 上的约定资产名。
-// 安卓只发一个固定名 Veyra-Android-TV-Pad.apk（329 弹窗 latest 直链靠它，
-// 版本号看 release tag）；Linux 只发一个 deb（332 起单包双架构
-// Architecture: all，包内 x86_64+arm64 载荷、启动器按 uname -m 选）。
-// 同时带 TV+Pad 记号是刻意的：分设备包更新
+// updFileName 渠道 → GitHub Release 上的约定资产名（347 起四渠道全带版本号；
+// 安卓 Veyra-Android-TV-Pad-<版本>.apk、iOS Veyra-iOS-iPad-<版本>.ipa）。
+// Linux 只发一个 deb（332 起单包双架构 Architecture: all，包内
+// x86_64+arm64 载荷、启动器按 uname -m 选）。
+// 安卓名同时带 TV+Pad 记号是刻意的：分设备包更新
 // 检测谁都不挑通用包（见客户端 channelMatches）。
+// 注意：这只是拼名约定，真实资产名以 API 资产列表为准（见 updPickAsset 与
+// updFetchChannelFile 的 API 回退），某次发版改了名不能把后端拉包卡死。
 func updFileName(ch, v string) string {
 	switch ch {
 	case "desktop":
@@ -313,13 +317,9 @@ func updFileName(ch, v string) string {
 	}
 }
 
-// updLocalFileName 后端本地缓存文件名：安卓远端是固定名，本地必须带版本号存，
-// 否则同名旧包会被当成新版直接分发（固定名缓存冒充新版）。其余渠道远端名
-// 本就带版本号，本地同名。
+// updLocalFileName 后端本地缓存文件名：347 起远端资产名全带版本号，
+// 本地缓存与远端同名即可（同名即同版，不会旧包冒充新版）。
 func updLocalFileName(ch, v string) string {
-	if ch == "android" {
-		return "Veyra-Android-TV-Pad-" + v + ".apk"
-	}
 	return updFileName(ch, v)
 }
 
@@ -366,9 +366,8 @@ func updClientMatches(ch, name, format string) bool {
 }
 
 func updAPKMatches(ch, name string) bool {
-	// APK 只有 android 通用包一个渠道：认固定名 Veyra-Android-TV-Pad.apk
-	//（331 起唯一 APK，版本取 release tag；带版本号形态兼容 330/内部缓存名）；
-	// 旧分设备包名谁都不认。
+	// APK 只有 android 通用包一个渠道：认 Veyra-Android-TV-Pad-<版本>.apk
+	//（347 起带版本号；331–346 的历史固定名一并认）；旧分设备包名谁都不认。
 	if ch != "android" {
 		return false
 	}
@@ -376,16 +375,16 @@ func updAPKMatches(ch, name string) bool {
 }
 
 // updHasApks 必需包（android 通用包）是不是传上去了（桌面等可后补渠道缺包不算残缺）。
+// 按渠道匹配（updMatchesChannel）判，不按约定文件名精确匹配：资产改名
+// （如 347 安卓固定名改带版本号）时精确名永远对不上，webhook 一手资产
+// 会被误判「还没齐」，后端拉包就此卡死。资产列表本就属于该 release，
+// 渠道对了即算到齐，具体拉哪个名由 updPickAsset 挑真实资产名。
 func updHasApks(assets []updAsset, version string) bool {
 	if len(assets) == 0 || version == "" {
 		return false
 	}
-	names := map[string]bool{}
-	for _, a := range assets {
-		names[a.Name] = true
-	}
 	for _, ch := range updRequired {
-		if !names[updFileName(ch, version)] {
+		if !updHasAsset(assets, ch) {
 			return false
 		}
 	}
@@ -732,7 +731,7 @@ func updGithubURL(ch, format string, rel updRelease, tag string) string {
 		}
 	}
 	if updTagRE.MatchString(tag) {
-		// 约定资产名即可拼直链：安卓固定名、Linux deb（format 仅兼容旧链接，不分道）
+		// 缓存里没有资产列表时按约定资产名拼直链（format 仅兼容旧链接，不分道）
 		_ = format
 		return updReleaseBase() + tag + "/" + url.PathEscape(updFileName(ch, updVersionOf(tag)))
 	}
@@ -937,8 +936,8 @@ func updProgressTicker(doneOf func() int64, roundOf func() int) chan struct{} {
 }
 
 // updFetchChannel 把某渠道的包拉到本地（原版 fetchChannel）。
-// 每渠道只拉一个包：安卓固定名资产、Linux 只拉 deb（331 起不再拉 AppImage）。
-// 本地缓存名走 updLocalFileName（安卓带版本号，防固定名旧包冒充新版）。
+// 每渠道只拉一个包（Linux 只拉 deb，331 起不再拉 AppImage）；
+// 本地缓存名走 updLocalFileName（与远端约定名同名，全带版本号）。
 func updFetchChannel(ch, version, tag string, assets []updAsset, quick *updQuick) (updChannelEntry, error) {
 	return updFetchChannelFile(ch, version, tag, assets, quick, updLocalFileName(ch, version))
 }
@@ -957,8 +956,9 @@ func updFetchChannelFile(ch, version, tag string, assets []updAsset, quick *updQ
 		return empty, fmt.Errorf("下载已禁用")
 	}
 
-	// 远端资产名以 API 为准（万一某次发布改了名）；API 没给就按约定拼
-	// （安卓固定名、Linux deb）。name 是本地缓存名，安卓与远端名不同。
+	// 远端资产名以 API 资产列表为准（万一某次发布改了名）；没有资产列表
+	//（atom 路径）就先按约定名拼，探测不到再回退 API 挑真实名（见下）。
+	// name 是本地缓存名。
 	assetName := updFileName(ch, version)
 	expectSha := ""
 	hit := updPickAsset(ch, version, assets)
@@ -969,6 +969,24 @@ func updFetchChannelFile(ch, version, tag string, assets []updAsset, quick *updQ
 	rawURL := updReleaseBase() + tag + "/" + url.PathEscape(assetName)
 
 	remote := updProbeRemote(rawURL, quick)
+	if (remote == nil || remote.Size == 0) && hit == nil {
+		// atom 路径只有版本号、资产名是按约定拼的；某次发版改了资产名
+		//（如 347 安卓/iOS 改带版本号），拼名就 404 探测不到，轮询重试
+		// 多少轮都卡死。回退 GitHub API 拿该 tag 的真实资产列表，按渠道
+		// 挑到真实资产名再探一次。hit 非空说明资产名本就来自 API/ webhook
+		// 列表，再查 API 也是同一个名，不重复查。
+		if info, err := updReleaseByTag(tag); err == nil {
+			if real := updPickAsset(ch, version, info.Assets); real != nil && real.Name != assetName {
+				log.Printf("[update] %s 拼名 %s 探测不到，API 资产名为 %s，改按真实名拉", ch, assetName, real.Name)
+				assetName = real.Name
+				expectSha = updDigest(real.Digest)
+				rawURL = updReleaseBase() + tag + "/" + url.PathEscape(assetName)
+				remote = updProbeRemote(rawURL, quick)
+			}
+		} else {
+			log.Printf("[update] %s 拼名探测失败后查 API 资产列表也失败：%v", ch, err)
+		}
+	}
 	if remote == nil || remote.Size == 0 {
 		return empty, fmt.Errorf("所有源都探测不到包大小")
 	}
@@ -1922,7 +1940,7 @@ func updClientFetchAsset(ch string, asset updAsset) (string, error) {
 	}
 	finalFile := filepath.Join(dir, name)
 	if st, err := os.Stat(finalFile); err == nil && st.Size() > 100000 {
-		// 安卓资产是固定名：同名缓存可能是上一版，必须按大小+digest 核对，
+		// 同名缓存可能是资产被替换/重传前的旧包，必须按大小+digest 核对，
 		// 对不上就删掉重下，绝不把旧包当新版发出去。
 		if (asset.Size == 0 || st.Size() == asset.Size) &&
 			(updDigest(asset.Digest) == "" || updFileSHA256(finalFile) == updDigest(asset.Digest)) {
@@ -1956,7 +1974,7 @@ func updClientFetchAsset(ch string, asset updAsset) (string, error) {
 		}
 		if err == nil && statErr == nil && st.Size() >= 100000 &&
 			(asset.Size == 0 || st.Size() == asset.Size) {
-			// 固定名 .tmp 可能是上一版残片续出来的：digest 对不上整份丢弃重下。
+			// .tmp 可能是旧包残片续出来的：digest 对不上整份丢弃重下。
 			if d := updDigest(asset.Digest); d != "" && updFileSHA256(tmp) != d {
 				_ = os.Remove(tmp)
 				lastErr = fmt.Errorf("下载包 sha256 校验失败，已丢弃重试")
