@@ -34,7 +34,7 @@ const SIGN_KEY = hex('b23c2a470a20d105dc3f8c4438f8272ed46d6c89ffdcdedd5108698d26
 const OHG_MAGIC = hex('f7e85ffad7d7dc3bd62ac87057cf6118');
 const OHG_LICENSE = 'AXYQOS6n2m60x1fVZHIrH3iol';
 const OHG_SIGN_KEY = hex('8ebdfa3806ecc5cee79423e6029ed82540bc2218bb7eaef71cb691f7aa8aa2f5');
-const OHG_FLAGS = hex('0800000000000000');
+const OHG_FLAGS = hex('0000000000000000');
 const VEYRA_FLAGS = hex('4480000000000000');
 const OHG_STATUS = 369;
 const OHG_JSON = '{"cmr":16777216,"cmr2":16777216,"un_h":2398682137,"vpn":0,"sts":27,"kd":0,"fkd":1963693275,"pd":1442983616,"lp":"2|520830913092|521433182354|2078052786776|1081701896","fl":"0|0|2523408538|2586339478|997724116|0|0|0|0|606600138","dyn":"","do":0,"tk":true}';
@@ -474,14 +474,59 @@ function openEmulatorEnv(ts, deviceId, launchMillis) {
     .sint(18, ts + 766353820).sint(19, ts + 16).sint(20, ts - 1072050540)
     .done();
 }
+/* openhongguo 0.4.2 真机布局：2026-12 起服务端查签名设备风险标志，
+   模拟器布局（flags 0800 + !notset! 信封）详情/播放一律 200 空正文。
+   改走干净真机：flags 全零 + medusaV5DeviceBlock，机型/品牌/系统取自请求。 */
+let medusaCount = 20 + (Date.now() % 100);
+function openDeviceOf(identity) {
+  const h = crypto.createHash('sha256').update(Buffer.concat([Buffer.from('medusa-device\0','utf8'), Buffer.from(String(identity.device_id),'utf8')])).digest();
+  const pick = (i,n) => h.readUInt32LE(i*4) % n;
+  const storage = [106.83,108.57,229.36,233.91,487.62][pick(0,5)] + pick(1,400)/1000;
+  const memory = [5.37,7.42,11.18,15.07][pick(2,4)] + pick(3,90)/1000;
+  const day = 24*3600*1000;
+  return {
+    appVersion: identity.version_name || '', model: identity.device_type || '',
+    brand: identity.device_brand || '', osVersion: identity.os_version || '',
+    installMillis: 1795440816000 - day - pick(4, 20*day),
+    storage, storageFree: storage*(0.25+pick(5,500)/1000),
+    memory, memoryFree: 0.35+pick(6,900)/1000,
+  };
+}
+function openDeviceBlock(deviceId, d, launchMillis, nowMillis) {
+  const str = (p,tag,v) => p.text(tag, v || '!notset!');
+  const p = new Proto()
+    .sint(1,1).text(3,'8662').text(4,deviceId).text(5,'!notset!').text(6,'!noperm!')
+    .sint(7,-888888).sint(8,-888888).sint(9,2).sint(10,-888888)
+    .text(11,'!notset!').text(12,'Asia/Shanghai,8').text(13,'zh_CN').sint(14,8)
+    .f32(16,d.storage).f32(17,d.storageFree).f32(18,d.memory).f32(19,d.memoryFree)
+    .f32(20,d.storage*2).f32(21,d.storageFree*2);
+  str(p,22,d.osVersion);
+  p.sint(23,60).sint(24,10).sint(25,d.installMillis).sint(26,launchMillis+540)
+    .sint(27,d.installMillis).sint(28,nowMillis).sint(29,1);
+  str(p,30,d.model); str(p,31,d.brand);
+  p.text(32,'!notset!').text(33,'!notset!').text(34,'!notset!');
+  str(p,35,d.brand);
+  p.text(36,'!notset!').sint(38,3).sint(40,launchMillis);
+  return p.done();
+}
+function openDeviceEnv(ts, deviceId, launchMillis, d, randField) {
+  const uptime = Math.max(1, ts - Math.floor(launchMillis/1000));
+  return new Proto()
+    .sint(1,uptime)
+    .text(6,'v04.10.03.04-bugfix').sint(7,4321).text(8,'xiaomi_8662_64')
+    .bytes(12, openDeviceBlock(deviceId, d, launchMillis, ts*1000 + ((randField>>>0)%1000)))
+    .empty(13).text(14, d.appVersion || '!notset!').sint(15,1234)
+    .sint(18, ts + 766353820).sint(19, ts + 16).sint(20, ts - 1072050540)
+    .done();
+}
 
 function b64(std) { return std ? buf => buf.toString('base64') : buf => buf.toString('base64url'); }
 
 function medusa(url, body, ts, identity, nonce, randField, packedRand, processNonce, processStarted, layout) {
   const ohg = layout === LAYOUT_OPEN_EMULATOR;
-  const magic = ohg ? OHG_MAGIC : MAGIC;
-  const signKey = ohg ? OHG_SIGN_KEY : SIGN_KEY;
-  const license = ohg ? OHG_LICENSE : LICENSE;
+  const magic = MAGIC;
+  const signKey = SIGN_KEY;
+  const license = LICENSE;
   const flags = ohg ? OHG_FLAGS : VEYRA_FLAGS;
   const query = url.substring(url.indexOf('?') + 1);
   const queryHash = sm3(Buffer.from(query, 'utf8'));
@@ -514,7 +559,8 @@ function medusa(url, body, ts, identity, nonce, randField, packedRand, processNo
     .text(34,brand).text(35,brand).text(36,brand).sint(38,31)
     .done();
 
-  const env = ohg ? openEmulatorEnv(ts, deviceId, processStarted) : new Proto()
+  const ohgDevice = ohg ? openDeviceOf(identity) : null;
+  const env = ohg ? openDeviceEnv(ts, deviceId, processStarted, ohgDevice, randField) : new Proto()
     .sint(1,envLaunch).sint(2,247235599).sint(3,247235596).sint(5,7)
     .text(6,'v04.10.03.04-bugfix').sint(7,envPid).text(8,channel)
     .bytes(12,deviceInfo)
@@ -522,13 +568,13 @@ function medusa(url, body, ts, identity, nonce, randField, packedRand, processNo
     .text(14,version).done();
 
   const counters = ohg
-    ? new Proto().sint(1,694367).sint(2,694367).sint(3,694367).sint(5,694367).done()
+    ? new Proto().sint(1,++medusaCount).sint(2,5).sint(3,694367).sint(5,694367).done()
     : new Proto().sint(1,305).sint(2,4).sint(3,694367).sint(5,1621072674).done();
 
   const message = new Proto()
     .bytes(1,magic).sint(2,5).sint(3, randField & 0xFFFFFFFF)
     .text(4,'8662').text(5,deviceId).text(6,license)
-    .text(7, ohg ? '' : version)
+    .text(7, version)
     .text(8,'v04.10.03-ml-android').sint(9, 0x040a0300)
     .bytes(10,flags).sint(12,ts).bytes(13,digest)
     .bytes(14, slice(queryHash,0,6))
@@ -688,7 +734,7 @@ function signPlayback(base, values, body, now, opts = {}) {
     const url = base + '?' + query;
     const headers = {
       'x-khronos': String(ts),
-      'x-helios': helios(ts, rand(), layout === LAYOUT_OPEN_EMULATOR ? OHG_LICENSE : LICENSE),
+      'x-helios': helios(ts, rand(), LICENSE),
       'x-medusa': medusa(url, body, ts, all, rand(), rand(), rand(), PROCESS_NONCE, PROCESS_STARTED, layout),
     };
     return { url, headers };

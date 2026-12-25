@@ -54,8 +54,9 @@ final class HongguoV5 {
     private static final String OHG_LICENSE = "AXYQOS6n2m60x1fVZHIrH3iol";
     private static final byte[] OHG_SIGN_KEY = hex(
             "8ebdfa3806ecc5cee79423e6029ed82540bc2218bb7eaef71cb691f7aa8aa2f5");
-    /** message 字段 10：模拟器布局 0800（真机布局是 0405）。 */
-    private static final byte[] OHG_FLAGS = hex("0800000000000000");
+    /** message 字段 10：干净真机全零。2026-12 起服务端查设备风险标志，
+        模拟器 0800 / 抓包机 0405 都回 200 空正文（openhongguo 0.4.2）。 */
+    private static final byte[] OHG_FLAGS = hex("0000000000000000");
     private static final byte[] VEYRA_FLAGS = hex("4480000000000000");
     /** message 字段 21 Status：模拟器布局 369（377 会被静默丢弃）。 */
     private static final int OHG_STATUS = 369;
@@ -676,9 +677,10 @@ final class HongguoV5 {
                          int nonce, int randField, int packedRand, String processNonce,
                          long processStarted, int layout) {
         boolean ohg = layout == LAYOUT_OPEN_EMULATOR;
-        byte[] magic = ohg ? OHG_MAGIC : MAGIC;
-        byte[] signKey = ohg ? OHG_SIGN_KEY : SIGN_KEY;
-        String license = ohg ? OHG_LICENSE : LICENSE;
+        /* 0.4.2 真机布局的 magic/license/signKey 就是原版那套。 */
+        byte[] magic = MAGIC;
+        byte[] signKey = SIGN_KEY;
+        String license = LICENSE;
         byte[] flags = ohg ? OHG_FLAGS : VEYRA_FLAGS;
 
         String query = url.substring(url.indexOf('?') + 1);
@@ -719,10 +721,8 @@ final class HongguoV5 {
                 .text(34, brand).text(35, brand).text(36, brand).sint(38, 31)
                 .done();
 
-        /* 模拟器布局：不带真机 device block，env.12 换成 SDK 的 !notset! / -999999
-           占位结构，env 补上 PID/PPID 与三个时钟字段，env.14 为 !notset!。
-           这正是 openhongguo 注释掉 env.Device = medusaDeviceOf(...) 后回落的形态。 */
-        byte[] env = ohg ? openEmulatorEnv(ts, deviceId, processStarted)
+        /* 真机布局（openhongguo 0.4.2 medusaV5Env 的 Device != nil 分支）。 */
+        byte[] env = ohg ? openDeviceEnv(ts, deviceId, processStarted, identity, randField)
                 : new Proto()
                     .sint(1, envLaunch).sint(2, 247235599).sint(3, 247235596).sint(5, 7)
                     .text(6, "v04.10.03.04-bugfix").sint(7, envPid).text(8, channel)
@@ -733,13 +733,13 @@ final class HongguoV5 {
 
         /* 字段 7 / 16 只有真机布局才有；Proto.text() 遇到空串直接跳过，正好用来省略。 */
         byte[] counters = ohg
-                ? new Proto().sint(1, 694367).sint(2, 694367).sint(3, 694367).sint(5, 694367).done()
+                ? new Proto().sint(1, nextMedusaCount()).sint(2, 5).sint(3, 694367).sint(5, 694367).done()
                 : new Proto().sint(1, 305).sint(2, 4).sint(3, 694367).sint(5, 1621072674L).done();
 
         byte[] message = new Proto()
                 .bytes(1, magic).sint(2, 5).sint(3, randField & 0xFFFFFFFFL)
                 .text(4, "8662").text(5, deviceId).text(6, license)
-                .text(7, ohg ? "" : version)
+                .text(7, version)
                 .text(8, "v04.10.03-ml-android").sint(9, 0x040a0300L)
                 .bytes(10, flags).sint(12, ts).bytes(13, digest)
                 .bytes(14, slice(queryHash, 0, 6))
@@ -775,6 +775,59 @@ final class HongguoV5 {
                 concat(prefix, new byte[]{(byte) nonce, (byte) (nonce >>> 8), 0, 1}),
                 encrypted);
         return Base64Compat.getEncoder().encodeToString(out);
+    }
+
+
+    private static final java.util.concurrent.atomic.AtomicLong MEDUSA_COUNT =
+            new java.util.concurrent.atomic.AtomicLong(20 + System.currentTimeMillis() % 100);
+    private static long nextMedusaCount() { return MEDUSA_COUNT.incrementAndGet(); }
+
+    /** openhongguo 0.4.2 medusaDeviceOf：存储/内存/安装时间由 device_id 派生。 */
+    private static byte[] openDeviceEnv(int ts, String deviceId, long launchMillis,
+                                        Map<String, String> identity, int randField) {
+        byte[] h;
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            md.update("medusa-device\0".getBytes(StandardCharsets.UTF_8));
+            h = md.digest(deviceId.getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) { h = new byte[32]; }
+        long[] picks = new long[7];
+        int[] mods = {5, 400, 4, 90, 20, 500, 900};
+        for (int i = 0; i < 7; i++) {
+            long v = (h[i*4] & 255L) | ((h[i*4+1] & 255L) << 8) | ((h[i*4+2] & 255L) << 16) | ((h[i*4+3] & 255L) << 24);
+            picks[i] = v % mods[i];
+        }
+        float storage = new float[]{106.83f,108.57f,229.36f,233.91f,487.62f}[(int)picks[0]] + picks[1]/1000f;
+        float memory = new float[]{5.37f,7.42f,11.18f,15.07f}[(int)picks[2]] + picks[3]/1000f;
+        long day = 24L*3600*1000;
+        long install = 1795440816000L - day - picks[4]*day;
+        float storageFree = storage * (0.25f + picks[5]/1000f);
+        float memoryFree = 0.35f + picks[6]/1000f;
+        String model = identity.get("device_type"), brand = identity.get("device_brand");
+        String osVer = identity.get("os_version"), appVer = identity.get("version_name");
+        Proto block = new Proto()
+                .sint(1,1).text(3,"8662").text(4,deviceId).text(5,"!notset!").text(6,"!noperm!")
+                .sint(7,-888888).sint(8,-888888).sint(9,2).sint(10,-888888)
+                .text(11,"!notset!").text(12,"Asia/Shanghai,8").text(13,"zh_CN").sint(14,8)
+                .f32(16,storage).f32(17,storageFree).f32(18,memory).f32(19,memoryFree)
+                .f32(20,storage*2).f32(21,storageFree*2)
+                .text(22, osVer == null || osVer.isEmpty() ? "!notset!" : osVer)
+                .sint(23,60).sint(24,10).sint(25,install).sint(26,launchMillis+540)
+                .sint(27,install).sint(28, ts*1000L + (randField & 0xFFFFFFFFL)%1000).sint(29,1)
+                .text(30, model == null || model.isEmpty() ? "!notset!" : model)
+                .text(31, brand == null || brand.isEmpty() ? "!notset!" : brand)
+                .text(32,"!notset!").text(33,"!notset!").text(34,"!notset!")
+                .text(35, brand == null || brand.isEmpty() ? "!notset!" : brand)
+                .text(36,"!notset!").sint(38,3).sint(40,launchMillis);
+        long uptime = Math.max(1, ts - launchMillis/1000);
+        return new Proto()
+                .sint(1, uptime)
+                .text(6,"v04.10.03.04-bugfix").sint(7,4321).text(8,"xiaomi_8662_64")
+                .bytes(12, block.done())
+                .empty(13).text(14, appVer == null || appVer.isEmpty() ? "!notset!" : appVer)
+                .sint(15,1234)
+                .sint(18, (long)ts + 766353820L).sint(19, (long)ts + 16L).sint(20, (long)ts - 1072050540L)
+                .done();
     }
 
     /** openhongguo 模拟器布局的 env（medusaV5Env 的 Device == nil 分支）。 */
@@ -1113,8 +1166,7 @@ final class HongguoV5 {
             String url = base + "?" + query;
             LinkedHashMap<String, String> headers = new LinkedHashMap<>();
             headers.put("x-khronos", String.valueOf(ts));
-            headers.put("x-helios", helios(ts, RANDOM.nextInt(),
-                    layout == LAYOUT_OPEN_EMULATOR ? OHG_LICENSE : LICENSE));
+            headers.put("x-helios", helios(ts, RANDOM.nextInt(), LICENSE));
             headers.put("x-medusa", medusaPlayback(url, body, ts, all));
             return new Signed(url, headers);
         }

@@ -419,7 +419,7 @@ enum HongguoV5 {
     private static let ohgMagic = hgHex("f7e85ffad7d7dc3bd62ac87057cf6118")
     private static let ohgLicense = "AXYQOS6n2m60x1fVZHIrH3iol"
     private static let ohgSignKey = hgHex("8ebdfa3806ecc5cee79423e6029ed82540bc2218bb7eaef71cb691f7aa8aa2f5")
-    private static let ohgFlags = hgHex("0800000000000000")
+    private static let ohgFlags = hgHex("0000000000000000") // 干净真机全零，2026-12 起服务端查风险标志
     private static let veyraFlags = hgHex("4480000000000000")
     private static let ohgStatus: Int64 = 369
     private static let ohgJSON = "{\"cmr\":16777216,\"cmr2\":16777216,\"un_h\":2398682137,\"vpn\":0,\"sts\":27,\"kd\":0,\"fkd\":1963693275,\"pd\":1442983616,\"lp\":\"2|520830913092|521433182354|2078052786776|1081701896\",\"fl\":\"0|0|2523408538|2586339478|997724116|0|0|0|0|606600138\",\"dyn\":\"\",\"do\":0,\"tk\":true}"
@@ -966,6 +966,53 @@ extension HongguoV5 {
     }
 
     // MARK: Medusa
+
+    private static var medusaCount: Int64 = 20 + Int64(Date().timeIntervalSince1970 * 1000) % 100
+    private static func nextMedusaCount() -> Int64 { medusaCount += 1; return medusaCount }
+
+    /// openhongguo 0.4.2 真机布局 env（Device != nil 分支）。
+    private static func openDeviceEnv(ts: Int32, deviceId: String,
+                                      launchMillis: Int64, identity: Params,
+                                      randField: UInt32) -> HGBytes {
+        func val(_ k: String) -> String {
+            let v = param(identity, k); return v.isEmpty ? "!notset!" : v
+        }
+        let storage: Float = 229.36, memory: Float = 11.18
+        let install: Int64 = 1795440816000 - 5 * 24 * 3600 * 1000
+        var block = Proto()
+        block.sint(1, 1); block.text(3, "8662"); block.text(4, deviceId)
+        block.text(5, "!notset!"); block.text(6, "!noperm!")
+        block.sint(7, -888888); block.sint(8, -888888)
+        block.sint(9, 2); block.sint(10, -888888)
+        block.text(11, "!notset!")
+        block.text(12, "Asia/Shanghai,8"); block.text(13, "zh_CN")
+        block.sint(14, 8)
+        block.f32(16, storage); block.f32(17, storage * 0.5)
+        block.f32(18, memory); block.f32(19, 0.8)
+        block.f32(20, storage * 2); block.f32(21, storage)
+        block.text(22, val("os_version"))
+        block.sint(23, 60); block.sint(24, 10)
+        block.sint(25, install); block.sint(26, launchMillis + 540)
+        block.sint(27, install)
+        block.sint(28, Int64(ts) * 1000 + Int64(randField % 1000))
+        block.sint(29, 1)
+        block.text(30, val("device_type")); block.text(31, val("device_brand"))
+        block.text(32, "!notset!"); block.text(33, "!notset!")
+        block.text(34, "!notset!"); block.text(35, val("device_brand"))
+        block.text(36, "!notset!"); block.sint(38, 3)
+        block.sint(40, launchMillis)
+        var p = Proto()
+        p.sint(1, max(1, Int64(ts) - launchMillis / 1000))
+        p.text(6, "v04.10.03.04-bugfix"); p.sint(7, 4321)
+        p.text(8, "xiaomi_8662_64")
+        p.bytes(12, block.done())
+        p.empty(13); p.text(14, val("version_name")); p.sint(15, 1234)
+        p.sint(18, Int64(ts) + 766353820)
+        p.sint(19, Int64(ts) + 16)
+        p.sint(20, Int64(ts) - 1072050540)
+        return p.done()
+    }
+
     private static func openEmulatorDevice(deviceId: String,
                                            launchMillis: Int64) -> HGBytes {
         var p = Proto()
@@ -1004,9 +1051,9 @@ extension HongguoV5 {
                        processNonce: String, processStarted: Int64,
                        layout: Int) -> String {
         let ohg = layout == layoutOpenEmulator
-        let magicBytes = ohg ? ohgMagic : magic
-        let key = ohg ? ohgSignKey : signKey
-        let licenseText = ohg ? ohgLicense : license
+        let magicBytes = magic
+        let key = signKey
+        let licenseText = license
         let flags = ohg ? ohgFlags : veyraFlags
         let query = url.components(separatedBy: "?").dropFirst()
             .joined(separator: "?")
@@ -1050,8 +1097,9 @@ extension HongguoV5 {
 
         let env: HGBytes
         if ohg {
-            env = openEmulatorEnv(ts: ts, deviceId: deviceId,
-                                  launchMillis: processStarted)
+            env = openDeviceEnv(ts: ts, deviceId: deviceId,
+                                launchMillis: processStarted,
+                                identity: identity, randField: randField)
         } else {
             var e = Proto()
             e.sint(1, envLaunch); e.sint(2, 247235599); e.sint(3, 247235596)
@@ -1067,7 +1115,7 @@ extension HongguoV5 {
         }
         var counters = Proto()
         if ohg {
-            counters.sint(1, 694367); counters.sint(2, 694367)
+            counters.sint(1, nextMedusaCount()); counters.sint(2, 5)
             counters.sint(3, 694367); counters.sint(5, 694367)
         } else {
             counters.sint(1, 305); counters.sint(2, 4)
@@ -1079,7 +1127,7 @@ extension HongguoV5 {
         message.sint(3, Int64(randField))
         message.text(4, "8662"); message.text(5, deviceId)
         message.text(6, licenseText)
-        message.text(7, ohg ? "" : version)
+        message.text(7, version)
         message.text(8, "v04.10.03-ml-android")
         message.sint(9, 0x040a0300)
         message.bytes(10, flags)
@@ -1266,10 +1314,7 @@ extension HongguoV5 {
             let url = base + "?" + query
             let headers: [(String, String)] = [
                 ("x-khronos", String(ts)),
-                ("x-helios", helios(
-                    ts: ts, random: rand(),
-                    license: chosenLayout == layoutOpenEmulator
-                        ? ohgLicense : license)),
+                ("x-helios", helios(ts: ts, random: rand(), license: license)),
                 ("x-medusa", medusa(url: url, body: body, ts: ts,
                                     identity: all, nonce: rand(),
                                     randField: rand(), packedRand: rand(),
