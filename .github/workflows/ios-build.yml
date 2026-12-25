@@ -57,13 +57,13 @@ jobs:
           rm -rf ios/Payload
           mkdir -p ios/Payload
           cp -R "$APP" ios/Payload/
-          (cd ios && zip -qr "Veyra-iOS-$VER.ipa" Payload)
-          ls -lh "ios/Veyra-iOS-$VER.ipa"
+          (cd ios && zip -qr "Veyra-iOS-iPad-$VER.ipa" Payload)
+          ls -lh "ios/Veyra-iOS-iPad-$VER.ipa"
 
       - uses: actions/upload-artifact@v4
         with:
           name: veyra-ios
-          path: ios/Veyra-iOS-*.ipa
+          path: ios/Veyra-iOS-iPad-*.ipa
           if-no-files-found: error
 
       - name: 附到 Release（打 tag 时）
@@ -80,7 +80,7 @@ jobs:
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" --title "Veyra $TAG" \
               --notes "iOS 未签名 IPA：用 AltStore/SideStore 以自己的 Apple ID 自签安装，7 天续签。" --draft
-          gh release upload "$TAG" "ios/Veyra-iOS-$VER.ipa" --clobber
+          gh release upload "$TAG" "ios/Veyra-iOS-iPad-$VER.ipa" --clobber
 
       - name: 手动触发时上传到同版本 Release
         if: github.event_name == 'workflow_dispatch' && github.event.inputs.version != ''
@@ -92,4 +92,4 @@ jobs:
           gh release view "$TAG" >/dev/null 2>&1 || \
             gh release create "$TAG" --title "Veyra ${{ github.event.inputs.version }}" \
               --notes "iOS 未签名 IPA：用 AltStore/SideStore 以自己的 Apple ID 自签安装，7 天续签。" --latest=false
-          gh release upload "$TAG" "ios/Veyra-iOS-$VER.ipa" --clobber
+          gh release upload "$TAG" "ios/Veyra-iOS-iPad-$VER.ipa" --clobber

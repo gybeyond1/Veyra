@@ -2318,7 +2318,7 @@ final class UpdateCenter: ObservableObject {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Updates", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dest = dir.appendingPathComponent("Veyra-iOS-\(info.version).ipa")
+        let dest = dir.appendingPathComponent("Veyra-iOS-iPad-\(info.version).ipa")
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: tmp, to: dest)
         let size = DRUtil.fileSize(dest)
@@ -3424,48 +3424,14 @@ struct UpdatePromptModifier: ViewModifier {
     let app: AppState
     @ObservedObject private var center = UpdateCenter.shared
     @State private var presented = false
-    // 346 桥接版：旧 iOS 分支最后一个版本，每次打开全屏提示迁移到
-    // 通用 IPA（347 起只发一个包，iPhone/iPad 自动识别界面）。
-    @State private var bridgePresented = true
-    @Environment(\.openURL) private var openURL
 
     func body(content: Content) -> some View {
         content
             .task {
                 guard !app.backend.isEmpty else { return }
                 if let info = await center.check(app: app, manual: false),
-                   info.isNewer, !bridgePresented {
+                   info.isNewer {
                     presented = true
-                }
-            }
-            .fullScreenCover(isPresented: $bridgePresented) {
-                ZStack {
-                    Color.black.ignoresSafeArea()
-                    VStack(spacing: 20) {
-                        Text("Veyra 通用版")
-                            .font(.system(size: 30, weight: .bold))
-                            .foregroundColor(.white)
-                        Text("旧的 iOS 分支不再维护。\n下一版起只发一个通用 IPA，\niPhone / iPad 自动识别界面。\n请更新到最新通用包后自签安装。")
-                            .font(.system(size: 17))
-                            .foregroundColor(.white.opacity(0.85))
-                            .multilineTextAlignment(.center)
-                            .lineSpacing(6)
-                        Button("下载最新通用包") {
-                            if let url = URL(string: "https://github.com/gybeyond1/Veyra/releases/latest") {
-                                openURL(url)
-                            }
-                        }
-                        .font(.system(size: 17, weight: .semibold))
-                        .padding(.horizontal, 28)
-                        .padding(.vertical, 14)
-                        .background(Color.teal)
-                        .foregroundColor(.white)
-                        .cornerRadius(999)
-                        Button("稍后再说") { bridgePresented = false }
-                            .font(.system(size: 15))
-                            .foregroundColor(.white.opacity(0.7))
-                    }
-                    .padding(32)
                 }
             }
             .sheet(isPresented: $presented) {

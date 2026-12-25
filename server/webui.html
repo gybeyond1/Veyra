@@ -2151,7 +2151,7 @@ async function openClientDownload() {
   const leaf = (ch, t, sub, format) => ({ ch, t, sub, format });
   const GROUPS = [
     { id: 'android', t: 'Android', sub: '手机 / 平板 / 电视通用', icon: 'android', direct: leaf('android', 'Android', '最新版本 · 手机 / 平板 / 电视通用') },
-    { id: 'ios', t: 'iOS', sub: '未签名 IPA · 自签安装', icon: 'ios', direct: leaf('ios', 'iOS', '最新版本 · 未签名 IPA，AltStore/SideStore 自签安装') },
+    { id: 'ios', t: 'iOS', sub: '手机 / 平板通用 · 未签名 IPA', icon: 'ios', direct: leaf('ios', 'iOS', '最新版本 · 未签名 IPA，AltStore/SideStore 自签安装') },
     { id: 'windows', t: 'Windows', sub: '桌面客户端 · exe', icon: 'desktop', direct: leaf('desktop', 'Windows', '最新版本 · 桌面客户端 exe') },
     { id: 'linux', t: 'Linux', sub: '单包双架构 · deb', icon: 'linux', direct: leaf('linux', 'Linux', '最新版本 · x86_64/arm64 单包 deb，双击安装带图标', 'deb') },
   ];

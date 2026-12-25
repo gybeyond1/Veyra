@@ -195,8 +195,8 @@ var (
 	updTagRE       = regexp.MustCompile(`^v\d+\.\d+\.\d+$`)
 	// 白名单：安卓固定名 Veyra-Android-TV-Pad.apk（331 起唯一 APK，版本看 tag）
 	// 或带版本号的各渠道包（后端本地缓存内部名/桌面/Linux deb/iOS）；AppImage 不再放行。
-	updFileRE      = regexp.MustCompile(`^(?:Veyra-Android-TV-Pad\.apk|Veyra(?:-Android-TV-Pad|-Desktop|-Linux|-iOS)-\d+\.\d+\.\d+\.(?:apk|exe|deb|ipa))$`)
-	updLocalNameRE = regexp.MustCompile(`^Veyra(?:-Android-TV-Pad|-Desktop|-Linux|-iOS)-(\d+\.\d+\.\d+)\.(?:apk|exe|deb|ipa)$`)
+	updFileRE      = regexp.MustCompile(`^(?:Veyra-Android-TV-Pad\.apk|Veyra(?:-Android-TV-Pad|-Desktop|-Linux|-iOS-iPad|-iOS)-\d+\.\d+\.\d+\.(?:apk|exe|deb|ipa))$`)
+	updLocalNameRE = regexp.MustCompile(`^Veyra(?:-Android-TV-Pad|-Desktop|-Linux|-iOS-iPad|-iOS)-(\d+\.\d+\.\d+)\.(?:apk|exe|deb|ipa)$`)
 	// 安卓资产：固定名为主，带版本号形态一并认（330 旧 Release/后端内部缓存名）
 	updAndroidRE = regexp.MustCompile(`(?i)^Veyra-Android-TV-Pad(-\d+\.\d+\.\d+)?\.apk$`)
 	updLegacyRE    = regexp.MustCompile(`(?i)tv[-_.]?legacy`)
@@ -307,7 +307,7 @@ func updFileName(ch, v string) string {
 	case "linux":
 		return "Veyra-Linux-" + v + ".deb"
 	case "ios":
-		return "Veyra-iOS-" + v + ".ipa"
+		return "Veyra-iOS-iPad-" + v + ".ipa"
 	default: // android
 		return "Veyra-Android-TV-Pad-" + v + ".apk"
 	}
@@ -1512,6 +1512,20 @@ func initAppUpdater() {
 				if strings.HasSuffix(low, ".appimage") || strings.Contains(low, ".appimage.") {
 					_ = os.Remove(filepath.Join(dir, e.Name()))
 				}
+			}
+		}
+	}
+	// 347 iOS 通用包：只留一个 ios 渠道，旧 Veyra-iOS-<版本>.ipa 缓存删掉，
+	// 只分发 Veyra-iOS-iPad-<版本>.ipa（手机/平板自动识别）。
+	for _, dir := range []string{updChannelDir("ios"), updClientCacheDir("ios")} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			low := strings.ToLower(e.Name())
+			if strings.HasPrefix(low, "veyra-ios-") && !strings.HasPrefix(low, "veyra-ios-ipad-") {
+				_ = os.Remove(filepath.Join(dir, e.Name()))
 			}
 		}
 	}
