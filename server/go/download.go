@@ -69,10 +69,7 @@ func keepEpisodesDefault() bool {
 }
 
 func transcodeHEVCEnabled() bool {
-	if cfg.loaded {
-		return cfg.TranscodeHEVC
-	}
-	return envNotZero("VEYRA_TRANSCODE_HEVC")
+	return transcodeEnabled()
 }
 
 func huangguoCodec() string {
@@ -190,10 +187,10 @@ func hgInCooldown(album bool) bool {
 // 下载是多集并发，转码同时跑会把 NAS CPU 打满还会拖慢下载：全局串行。
 var transcodeMu sync.Mutex
 
-func queueTranscodeToHevc(file, label string) {
+func queueTranscodeToHevc(file, label string) (bool, string) {
 	transcodeMu.Lock()
 	defer transcodeMu.Unlock()
-	transcodeToHevc(file, label)
+	return transcodeToHevc(file, label)
 }
 
 // ---------- 下载进度百分比 ----------
@@ -1922,9 +1919,13 @@ func runDownload(id string) {
 		// 手机拉到还没转完的旧文件。
 		if transcodeHEVCEnabled() {
 			updateTaskLazy(id, func(t *downloadTask) {
-				t.Progress.Detail = fmt.Sprintf("第 %d 集转码 H.265…", idx)
+				t.Progress.Detail = fmt.Sprintf("第 %d 集转码 H.265（%s）…", idx, transcodeActiveLabel())
 			})
-			queueTranscodeToHevc(plainFile, fmt.Sprintf("第 %d 集", idx))
+			if ok, used := queueTranscodeToHevc(plainFile, fmt.Sprintf("第 %d 集", idx)); ok {
+				updateTaskLazy(id, func(t *downloadTask) {
+					t.Progress.Detail = fmt.Sprintf("第 %d 集已转 H.265（%s）", idx, used)
+				})
+			}
 		}
 		if st, err := os.Stat(plainFile); err != nil || st.Size() <= 0 {
 			return fmt.Errorf("下载文件为空")
@@ -2392,17 +2393,17 @@ func mergeAsync(id string, keep bool) {
 			}
 		}
 	}
-	// 对照原版 mergeTask：合并产物统一转 H.265 省空间（VEYRA_MERGE_H265=0 关），
+	// 对照原版 mergeTask：合并产物统一转 H.265 省空间，由管理台总开关统一控制；
 	// 已是 HEVC 或转完没变小自动保留原文件，失败不影响已合并成片。
 	h265Note := ""
-	if mergeH265 {
+	if transcodeHEVCEnabled() {
 		updateTaskLazy(id, func(t *downloadTask) {
 			t.Progress.Phase = "merging"
 			t.Progress.Percent = 98
-			t.Progress.Detail = "合并产物转 H.265（省空间，可能几分钟）"
+			t.Progress.Detail = "合并产物转 H.265（" + transcodeActiveLabel() + "，可能几分钟）"
 		})
-		if transcodeToHevc(out, "合并成片") {
-			h265Note = "；成片已转 H.265"
+		if ok, used := transcodeToHevc(out, "合并成片"); ok {
+			h265Note = "；成片已转 H.265（" + used + "）"
 		} else {
 			h265Note = "；成片保持原编码"
 		}

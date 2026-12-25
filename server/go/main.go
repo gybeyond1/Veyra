@@ -37,9 +37,13 @@ func main() {
 	loadConfig()
 	log.SetFlags(log.LstdFlags | log.Lshortfile)
 	log.Printf("veyra-go dataDir=%s port=%s version=%s", cfg.DataDir, cfg.Port, cfg.BackendVer)
+	ensureFFmpeg()
 
 	initStores()
 	cfg.BackendProxy = settingsStore.get().BackendProxy
+	if u := strings.TrimSpace(settingsStore.get().HGFetchURL); u != "" {
+		cfg.HGFetchURL = strings.TrimRight(u, "/")
+	}
 	initOTP()
 	initAdminSessions()
 	initAppUpdater()
@@ -76,6 +80,8 @@ func initStores() {
 	pruneExpiredSessions()
 	settingsStore = newStore[settingsData]("settings.json", settingsData{
 		RegisterOpen: cfg.RegisterOpen, DownloadChannels: defaultDownloadChannels(),
+		TranscodeEnabled: cfg.TranscodeHEVC && mergeH265, TranscodeMode: transcodeModeHardware,
+		HGFetchURL: cfg.HGFetchURL,
 	})
 	_ = settingsStore.update(func(s *settingsData) error { normalizeSettings(s); return nil })
 	otpStore = newStore[otpData]("otp.json", otpData{})
