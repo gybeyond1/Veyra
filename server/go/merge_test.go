@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -169,5 +170,35 @@ func TestApplePlayableTagFix(t *testing.T) {
 		if again := applePlayableFile(src, dir); again != fixed {
 			t.Fatalf("%s cache path changed %s -> %s", tc.name, fixed, again)
 		}
+	}
+}
+
+// 成片转 H.265 回归：vaapi 不能再落到 libx265 分支，且完整参数必须带
+// init_hw_device（在 -i 前）与 format=nv12,hwupload，否则核显起不来、
+// 静默回退 CPU 软编。无核显环境走 libx265 时不应带任何 vaapi 参数。
+func TestHevcTranscodeVaapiArgs(t *testing.T) {
+	head := []string{"-i", "in.mp4", "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn"}
+	tail := []string{"-c:a", "copy", "-movflags", "+faststart", "-f", "mp4", "out.mp4"}
+
+	vaapi := strings.Join(hevcTranscodeArgs("hevc_vaapi", head, tail), " ")
+	for _, want := range []string{
+		"-init_hw_device vaapi=va:/dev/dri/renderD128 -i in.mp4",
+		"-vf format=nv12,hwupload",
+		"-c:v hevc_vaapi -qp 24 -profile:v main -tag:v hvc1",
+	} {
+		if !strings.Contains(vaapi, want) {
+			t.Fatalf("vaapi args missing %q: %s", want, vaapi)
+		}
+	}
+	if strings.Contains(vaapi, "libx265") {
+		t.Fatalf("vaapi args fell back to libx265: %s", vaapi)
+	}
+
+	soft := strings.Join(hevcTranscodeArgs("libx265", head, tail), " ")
+	if !strings.Contains(soft, "-c:v libx265") || !strings.Contains(soft, "-tag:v hvc1") {
+		t.Fatalf("libx265 args wrong: %s", soft)
+	}
+	if strings.Contains(soft, "vaapi") || strings.Contains(soft, "hwupload") {
+		t.Fatalf("libx265 args carry vaapi params: %s", soft)
 	}
 }

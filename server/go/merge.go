@@ -752,10 +752,14 @@ func hevcEncoderList(allowHardware bool) []string {
 	return list
 }
 
-// hevcEncoderArgs 对照原版成片转码参数（vaapi 在原版也落到 libx265 分支，照抄）。
+// hevcEncoderArgs 成片转码参数。vaapi 复用逐集合并已在用的参数
+// （qp24/main/hvc1）；原版 vaapi 落到 libx265 分支导致成片一直 CPU 软编，
+// 2026-12-25 Gy 批准改走核显，失败仍由调用方循环回退 libx265。
 func hevcEncoderArgs(enc string) []string {
 	crf := strconv.Itoa(transcodeCRF())
 	switch enc {
+	case "hevc_vaapi":
+		return []string{"-c:v", "hevc_vaapi", "-qp", "24", "-profile:v", "main", "-tag:v", "hvc1"}
 	case "hevc_qsv":
 		return []string{"-c:v", "hevc_qsv", "-preset", "medium", "-global_quality", crf, "-pix_fmt", "nv12", "-tag:v", "hvc1"}
 	case "hevc_nvenc":
@@ -784,7 +788,26 @@ func mergeHevcEncoderArgs(enc, pix string) []string {
 	return []string{"-c:v", "libx265", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", pix, "-tag:v", "hvc1"}
 }
 
+// hevcTranscodeArgs 成片转 H.265 的完整 ffmpeg 参数。vaapi 必须在 -i 前
+// init_hw_device、编码前 format=nv12,hwupload（与逐集合并同款拼法），
+// 缺了会直接报错回退软编，等于没走核显。
+func hevcTranscodeArgs(enc string, head, tail []string) []string {
+	var args []string
+	if enc == "hevc_vaapi" {
+		args = append(args, "-init_hw_device", "vaapi=va:/dev/dri/renderD128")
+	}
+	args = append(args, head...)
+	if enc == "hevc_vaapi" {
+		args = append(args, "-vf", "format=nv12,hwupload")
+	}
+	args = append(args, hevcEncoderArgs(enc)...)
+	args = append(args, tail...)
+	return args
+}
+
 // transcodeToHevc 对照原版合并产物转 H.265：已是 HEVC 跳过，转完没变小保留原文件。
+// 编码器顺序 hevcEncoderList(true)：核显 vaapi 优先，失败逐个回退到 libx265；
+// 无核显（arm64/无 /dev/dri）探测阶段就只剩软编，不报错。
 func transcodeToHevc(file, label string) bool {
 	info, err := probeFile(file)
 	if err != nil {
@@ -812,7 +835,7 @@ func transcodeToHevc(file, label string) bool {
 	tail = append(tail, "-movflags", "+faststart", "-f", "mp4", tmp)
 	for _, enc := range hevcEncoderList(true) {
 		_ = os.Remove(tmp)
-		args := append(append(append([]string{}, head...), hevcEncoderArgs(enc)...), tail...)
+		args := hevcTranscodeArgs(enc, head, tail)
 		if err := runFFmpeg(args...); err != nil {
 			log.Printf("[transcode] %s %s 失败: %s", label, enc, err)
 			_ = os.Remove(tmp)
@@ -844,7 +867,11 @@ func transcodeToHevc(file, label string) bool {
 		if err := os.Rename(tmp, file); err != nil {
 			return false
 		}
-		log.Printf("[transcode] %s H.264→HEVC %s crf%d: %.1fMB → %.1fMB", label, enc, transcodeCRF(), float64(before)/1048576, float64(st2.Size())/1048576)
+		quality := fmt.Sprintf("crf%d", transcodeCRF())
+		if enc == "hevc_vaapi" {
+			quality = "qp24"
+		}
+		log.Printf("[transcode] %s H.264→HEVC %s %s: %.1fMB → %.1fMB", label, enc, quality, float64(before)/1048576, float64(st2.Size())/1048576)
 		return true
 	}
 	return false
