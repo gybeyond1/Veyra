@@ -2377,12 +2377,25 @@ public final class PlayerActivity extends Activity {
                 runOnUiThread(() -> {
                     if (token != prefetchToken || selectionToken != loadToken || destroyed) return;
                     prefetchTask = null;
-                    /* 只预热「播放地址」，不再提前建一个 standby 播放器。
-                       提前建播放器确实能省掉 prepare 的两三百毫秒，但电视盒子上
-                       把它提升为主播放器后经常不出首帧，界面一直停在加载中 ——
-                       切回上一集再切回来（走重建）又好了。宁可按确定的路径重建，
-                       地址已经在 episodeCache 里，切集不会再走网络解析。 */
-                    Log.d("HuangGuoPlayback", "prefetch-address " + key + " ok");
+                    /* 预备播放器无缝切集：手机/Pad 提前建 standby 并 prepare 到 READY，
+                       切集直接提升（reuse 路径+2.5s 首帧守卫兜底重建）。
+                       TV 盒子提升后经常不出首帧，TV 只预热地址不建 standby。 */
+                    if (!tvMode && standbyPlayer == null) {
+                        standbyKey = key;
+                        standbySource = ready.optString("source");
+                        standbyMime = ready.optString("mimeType", MimeTypes.APPLICATION_M3U8);
+                        standbyFirstFrame = false;
+                        standbyPreparedAt = SystemClock.elapsedRealtime();
+                        standbyPlayer = createEpisodePlayer(true);
+                        standbyView.setPlayer(standbyPlayer);
+                        MediaItem item = new MediaItem.Builder().setUri(standbySource)
+                                .setMediaId(key).setMimeType(standbyMime).build();
+                        standbyPlayer.setMediaSource(
+                                VideoPlaybackCache.sources(this).createMediaSource(item));
+                        standbyPlayer.setPlayWhenReady(false);
+                        standbyPlayer.prepare();
+                    }
+                    Log.d("HuangGuoPlayback", "prefetch-standby " + key + " tv=" + tvMode);
                 });
             } catch (Exception error) {
                 runOnUiThread(() -> {

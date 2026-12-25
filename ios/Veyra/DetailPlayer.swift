@@ -1730,7 +1730,9 @@ struct EpisodeGrid: View {
 // MARK: 原生播放器
 @MainActor
 final class PlayerController: ObservableObject {
-    let player = AVPlayer()
+    @Published var player = AVPlayer()
+    private var standbyPlayer: AVPlayer? = nil
+    private var standbyEpisode: Int? = nil
     @Published var episode: Int
     @Published var rate: Float = UserDefaults.standard.object(forKey: "playerRate") as? Float ?? 1.0 // 倍速跟设备走
     @Published var error: String? = nil
@@ -1742,6 +1744,7 @@ final class PlayerController: ObservableObject {
     /// 本页是否已出过首帧：出过之后切集/缓冲静默加载，不再弹黄色加载圈
     @Published var hasPlayedOnce = false
     private var timeObserver: Any? = nil
+    private weak var timeObserverPlayer: AVPlayer? = nil
     private var endObserver: NSObjectProtocol? = nil
     private var statusObservation: NSKeyValueObservation? = nil
     private var timeControlObservation: NSKeyValueObservation? = nil
@@ -1783,6 +1786,25 @@ final class PlayerController: ObservableObject {
         fallbackResumeSec = resumeSec
         playGeneration += 1
         let generation = playGeneration
+        // 预备播放器无缝切集：下一集已 standby 预载就绪就整机换入
+        if standbyEpisode == episode, let standby = standbyPlayer,
+           let item = standby.currentItem, item.status == .readyToPlay {
+            standbyPlayer = nil; standbyEpisode = nil
+            player.pause()
+            player = standby
+            wantsPlay = true; hasStartedPlayback = false
+            loading = false; playing = false; error = nil
+            position = resumeSec > 3 ? resumeSec : 0
+            installObservers()
+            observeItem(item, generation: generation, resumeSec: resumeSec)
+            if resumeSec > 3 {
+                player.seek(to: CMTime(seconds: resumeSec, preferredTimescale: 600),
+                            toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+                    Task { @MainActor in self?.player.play() }
+                }
+            } else { player.play() }
+            return
+        }
         wantsPlay = true
         hasStartedPlayback = false
         loading = true
@@ -1910,6 +1932,18 @@ final class PlayerController: ObservableObject {
         }
     }
 
+    /// 预载下一集到 standby 播放器（暂停态缓冲），切集时整机换入无缝接播。
+    func prepareStandby(episode: Int, urls: [URL]) {
+        guard let url = urls.first, standbyEpisode != episode else { return }
+        let asset = HongguoStreamLoader.makeAsset(url: url)
+        let item = AVPlayerItem(asset: asset)
+        item.preferredForwardBufferDuration = 10
+        let standby = AVPlayer(playerItem: item)
+        standby.automaticallyWaitsToMinimizeStalling = true
+        standbyPlayer = standby
+        standbyEpisode = episode
+    }
+
     func pause() {
         wantsPlay = false
         player.pause()
@@ -1955,9 +1989,10 @@ final class PlayerController: ObservableObject {
 
     private func installObservers() {
         if let timeObserver {
-            player.removeTimeObserver(timeObserver)
+            (timeObserverPlayer ?? player).removeTimeObserver(timeObserver)
             self.timeObserver = nil
         }
+        timeObserverPlayer = player
         var lastSave = Date.distantPast
         timeObserver = player.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.5, preferredTimescale: 2), queue: .main
@@ -2003,7 +2038,7 @@ final class PlayerController: ObservableObject {
         statusObservation = nil
         timeControlObservation?.invalidate()
         timeControlObservation = nil
-        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        if let timeObserver { (timeObserverPlayer ?? player).removeTimeObserver(timeObserver) }
         timeObserver = nil
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
         endObserver = nil
@@ -3836,6 +3871,14 @@ struct PlayerView: View {
             if let next = episodes.first(
                 where: { $0.number == number + 1 }) {
                 app.prefetchStream(item: item, episode: next, album: album)
+                Task {
+                    if let nextPlan = try? await app.streamPlan(
+                        item: item, episode: next, album: album,
+                        speculative: true, consumePrefetch: false) {
+                        controller.prepareStandby(episode: next.number,
+                                                  urls: nextPlan.urls)
+                    }
+                }
             }
         } catch {
             controller.loading = false
