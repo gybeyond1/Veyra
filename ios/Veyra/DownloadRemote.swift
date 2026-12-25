@@ -2267,6 +2267,26 @@ final class UpdateCenter: ObservableObject {
 
     /// 查 /api/app/latest?platform=ios。manual 时先触发后端当场拉包，
     /// 包还没就绪（ready=false/url 空）时等几轮再看，与安卓手动检查同策略。
+    /// GitHub 兜底：后端没拉到包/停旧版时直查 Releases 最新通用 IPA。
+    private func checkGithub() async -> AppUpdateInfo? {
+        guard let url = URL(string: "https://api.github.com/repos/gybeyond1/Veyra/releases/latest") else { return nil }
+        var req = URLRequest(url: url, timeoutInterval: 15)
+        req.setValue("Veyra-iOS/updater", forHTTPHeaderField: "User-Agent")
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200,
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let version = String((obj["tag_name"] as? String ?? "").drop(while: { $0 == "v" || $0 == "V" }))
+        let assets = obj["assets"] as? [[String: Any]] ?? []
+        let asset = assets.first { ($0["name"] as? String) == "Veyra-iOS-iPad-\(version).ipa" }
+        guard !version.isEmpty, let asset,
+              let dl = asset["browser_download_url"] as? String, let dlURL = URL(string: dl) else { return nil }
+        return AppUpdateInfo(version: version, downloadURL: dlURL,
+                             size: Int64((asset["size"] as? NSNumber)?.int64Value ?? 0),
+                             notes: obj["body"] as? String ?? "", ready: true,
+                             currentVersion: currentVersion)
+    }
+
     @discardableResult
     func check(app: AppState, manual: Bool) async -> AppUpdateInfo? {
         checking = true
@@ -2275,6 +2295,7 @@ final class UpdateCenter: ObservableObject {
             _ = try? await app.request("/api/update/check?channel=ios",
                                        method: "POST", body: [:], auth: false, timeout: 15)
         }
+        var server: AppUpdateInfo? = nil
         for attempt in 0..<(manual ? 6 : 1) {
             if attempt > 0 { try? await Task.sleep(nanoseconds: 1_200_000_000) }
             do {
@@ -2284,19 +2305,28 @@ final class UpdateCenter: ObservableObject {
                 let rawURL = d.str("url")
                 let url: URL? = rawURL.isEmpty ? nil
                     : URL(string: rawURL.hasPrefix("/") ? app.backend + rawURL : rawURL)
-                let result = AppUpdateInfo(
+                server = AppUpdateInfo(
                     version: d.str("version"), downloadURL: url,
                     size: Int64(d.dbl("size")), notes: d.str("notes"),
                     ready: d.bool("ready"), currentVersion: currentVersion)
-                info = result
-                lastError = nil
-                if !result.isNewer || result.downloadURL != nil { return result }
-                // 有新版但后端还没拉到包：手动检查时继续等，自动检查直接返回提示
+                if server?.isNewer == true && server?.downloadURL != nil { break }
+                if server?.isNewer != true { break }
             } catch {
                 lastError = error.localizedDescription
-                return info
+                break
             }
         }
+        // 后端停旧版/没包不能当最新：再问 GitHub，取更新的；同版后端优先。
+        let github = await checkGithub()
+        let result: AppUpdateInfo?
+        if let github, github.isNewer,
+           server == nil || DRUtil.compareVersion(github.version, server!.version) > 0
+            || server!.downloadURL == nil {
+            result = github
+        } else {
+            result = server ?? github
+        }
+        if let result { info = result; lastError = nil }
         return info
     }
 

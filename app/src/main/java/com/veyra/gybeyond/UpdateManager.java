@@ -247,38 +247,39 @@ final class UpdateManager {
             try { Thread.sleep(1200); } catch (InterruptedException stop) { break; }
             viaServer = tryServer(localVersion);
         }
-        if (viaServer != null) {
-            String serverState = viaServer.optString("status");
-            if ("current".equals(serverState)) {
-                clearCandidate();
-                return status("current").put("version", localVersion);
-            }
-            if ("available".equals(serverState)) {
-                JSONObject manifest = manifestOfServer(viaServer);
-                if (manifest != null) {
-                    candidate = candidateFrom(manifest);
-                    preferences.edit().putString("available_manifest", manifest.toString()).apply();
-                    return availableStatus(candidate, localVersion);
-                }
-            }
-            // none / preparing：后端还没有包，落下去走 GitHub
+        // 后端可能停在旧版（没拉到新包）却回 current/旧 available，不能据此提前返回；
+        // 必须再问 GitHub 交叉校验，取两边更新的。后端同版优先（下得快）。
+        JSONObject serverManifest = null;
+        if (viaServer != null && "available".equals(viaServer.optString("status"))) {
+            serverManifest = manifestOfServer(viaServer);
         }
-
-        JSONObject release = fetchRelease();
+        JSONObject release = null;
+        try { release = fetchRelease(); } catch (Exception ignored) { }
         if (manual) preferences.edit().putLong("last_auto_check", now).apply();
         if (release == null) {
+            if (serverManifest != null) {
+                candidate = candidateFrom(serverManifest);
+                preferences.edit().putString("available_manifest", serverManifest.toString()).apply();
+                return availableStatus(candidate, localVersion);
+            }
+            if (viaServer != null) { clearCandidate(); return status("current").put("version", localVersion); }
             clearCandidate();
             return status("unpublished");
         }
         String tag = release.optString("tag_name", "");
         String version = tag.replaceFirst("^[vV]", "");
         JSONObject asset = pickAsset(release);
-        if (asset == null) {
-            // 新版发布了但还没打本渠道的包：不能说「已经是最新」，得让界面讲清楚
-            clearCandidate();
-            return status("channel-missing").put("channel", channel()).put("version", version);
-        }
-        if (!isNewer(version, localVersion)) {
+        if (asset == null || !isNewer(version, localVersion)
+                || (serverManifest != null && !isNewer(version, serverManifest.optString("versionName")))) {
+            if (serverManifest != null) {
+                candidate = candidateFrom(serverManifest);
+                preferences.edit().putString("available_manifest", serverManifest.toString()).apply();
+                return availableStatus(candidate, localVersion);
+            }
+            if (asset == null && isNewer(version, localVersion)) {
+                clearCandidate();
+                return status("channel-missing").put("channel", channel()).put("version", version);
+            }
             clearCandidate();
             return status("current").put("version", localVersion);
         }

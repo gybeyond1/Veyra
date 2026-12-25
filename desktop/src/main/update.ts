@@ -98,7 +98,7 @@ export function resolveUpdate(
   const latest = compare(localVersion, githubVersion) >= 0 ? (localVersion || currentVersion) : githubVersion;
   const rawUrl = String(local.url || '');
   const localUrl = rawUrl.startsWith('http') ? rawUrl : rawUrl ? new URL(rawUrl, serverBase).toString() : '';
-  const localReady = Boolean(localUrl && compare(localVersion, currentVersion) > 0);
+  const localReady = Boolean(localUrl && compare(localVersion, currentVersion) > 0 && compare(localVersion, githubVersion) >= 0);
   const githubUrl = String(github.exeUrl || '');
   const hasUpdate = compare(latest, currentVersion) > 0;
 
