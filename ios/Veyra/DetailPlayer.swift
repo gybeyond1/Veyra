@@ -2248,8 +2248,8 @@ struct PlayerView: View {
                             onLayer: { layer in helper.attach(layer: layer) })
                 .ignoresSafeArea()
                 .offset(y: dragOffsetY)
-            if controller.loading && !controller.hasPlayedOnce {
-                // 首次打开海报垫底（安卓 poster CENTER_CROP），首帧到才撤
+            if controller.loading && !controller.hasPlayedOnce && !fullscreenMode {
+                // 手机全屏切集间隙纯黑，不垫封面（Gy 2026-12-25）；非全屏首次打开海报垫底（安卓 poster CENTER_CROP），首帧到才撤
                 let posterURLs = app.coverURLs(item)
                 if !posterURLs.isEmpty {
                     CachedCoverImage(urls: posterURLs)

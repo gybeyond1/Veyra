@@ -1863,7 +1863,7 @@ public final class PlayerActivity extends Activity {
                 return;
             }
             target.setImageBitmap(cached);
-            if (target == poster && !activeFirstFrame) { target.setVisibility(View.VISIBLE); skeleton.setVisibility(View.GONE); loading.setVisibility(View.GONE); }
+            if (target == poster && !activeFirstFrame && !phoneFullscreen()) { target.setVisibility(View.VISIBLE); skeleton.setVisibility(View.GONE); loading.setVisibility(View.GONE); }
             return;
         }
         worker.execute(() -> {
@@ -1882,7 +1882,7 @@ public final class PlayerActivity extends Activity {
                             return;
                         }
                         target.setImageBitmap(bitmap);
-                        if (target == poster && !activeFirstFrame) { target.setVisibility(View.VISIBLE); skeleton.setVisibility(View.GONE); loading.setVisibility(View.GONE); }
+                        if (target == poster && !activeFirstFrame && !phoneFullscreen()) { target.setVisibility(View.VISIBLE); skeleton.setVisibility(View.GONE); loading.setVisibility(View.GONE); }
                     }
                 });
             } catch (Exception ignored) { }
@@ -2116,13 +2116,13 @@ public final class PlayerActivity extends Activity {
             seekBar.setProgress(0);
             updateMiniProgress(0, 1);
             timeText.setText("0:00 / 0:00");
-            if (keepPlaceholder) {
+            if (keepPlaceholder && !phoneFullscreen()) {
                 skeleton.setVisibility(View.GONE);
                 loading.setVisibility(View.GONE);
             } else {
                 posterPlaceholder = false;
                 poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                skeleton.setVisibility(View.VISIBLE);
+                skeleton.setVisibility(phoneFullscreen() ? View.GONE : View.VISIBLE);
                 poster.setVisibility(View.INVISIBLE);
                 poster.setImageDrawable(null);
                 loading.setVisibility(View.VISIBLE);
@@ -2752,7 +2752,14 @@ public final class PlayerActivity extends Activity {
         backdrop.setVisibility(blur ? View.VISIBLE : View.GONE);
         if (backdropScrim != null) backdropScrim.setVisibility(blur ? View.VISIBLE : View.GONE);
         if (phone && root != null) root.setBackgroundColor(blur ? 0xFF171210 : Color.BLACK);
+        /* 手机全屏切集间隙纯黑：封面占位/骨架都不许闪（Gy 2026-12-25） */
+        if (phone && fullscreenMode) {
+            if (poster != null) poster.setVisibility(View.INVISIBLE);
+            if (skeleton != null) skeleton.setVisibility(View.GONE);
+        }
     }
+
+    private boolean phoneFullscreen() { return !padMode && !tvMode && fullscreenMode; }
 
     /** 详情页同参模糊背景：降采样后多轮盒式模糊近似 blur(16px)，
      *  色彩矩阵 saturate(1.4)+brightness(1.05)，与详情页 CSS 一致。 */
