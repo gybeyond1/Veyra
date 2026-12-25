@@ -51,7 +51,7 @@ final class UpdateManager {
     private static final Pattern ANDROID_MARK =
             Pattern.compile("(?i)^Veyra-Android-TV-Pad(-\\d+\\.\\d+\\.\\d+)?\\.apk$");
     /** 通用包在 GitHub Release 里的固定资产名（331 起唯一 APK）。 */
-    private static final String ANDROID_ASSET = "Veyra-Android-TV-Pad.apk";
+    private static final String ANDROID_ASSET_PREFIX = "Veyra-Android-TV-Pad-";
     private static final long AUTO_INTERVAL_MS = 12 * 60 * 60 * 1000L;
 
     interface Progress { void onPercent(int percent); }
@@ -335,7 +335,7 @@ final class UpdateManager {
                         candidate.source = "github";
                         // GitHub 上只有固定名那一个 APK（后端清单里可能是带版本号的缓存名）
                         candidate.url = RELEASE_BASE + "v" + candidate.version + "/"
-                                + (BuildConfig.UNIVERSAL ? ANDROID_ASSET : name);
+                                + (BuildConfig.UNIVERSAL ? ANDROID_ASSET_PREFIX + candidate.version + ".apk" : name);
                         partial = new File(directory, localName + ".github.part");
                     }
                     progress.onPercent(0);

@@ -118,7 +118,7 @@ jobs:
           # UpdateManager 都按固定名挑包（版本取 tag）。
           # 名字同时带 TV+Pad 记号是刻意的：328/329 分设备包的更新检测谁都不挑它，
           # 分设备包不会检测到通用包（换包名不能覆盖），只能经 329 弹窗迁移。
-          ANDROID_APK="Veyra-Android-TV-Pad.apk"
+          ANDROID_APK="Veyra-Android-TV-Pad-${TAG#v}.apk"
           cp "$(find app/build/outputs/apk -name 'app-universal-release.apk' | head -1)" "$ANDROID_APK"
           echo "ANDROID_APK=$ANDROID_APK" >> $GITHUB_ENV
           # 后端镜像：构建 → 推 Hub（amd64 + arm64 合成一个 manifest list）→ 再拉回本地导出两个离线包。

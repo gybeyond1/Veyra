@@ -8,6 +8,102 @@ import AVFoundation
 // library-count 12、empty-state 48/23 居中 13、settings-link 16/12、
 // appearance-pop 标题 16、ap-row 14/600、ap-switch 47x28、quality-chip 高40 胶囊。
 
+
+// iPad 全局令牌（安卓 Pad）：恒深色底 #0e1116，青 #12b8a6=T.accent2、
+// 金 #d9a441=T.accent 已同值；边距 24、卡圆角 14 在各页 Pad 分支落。
+// 手机形态一律走原值不动。
+private func padPageBg(_ dark: Bool) -> Color {
+    PadLayout.isPad ? T.hex(0x0E1116) : T.bg(dark)
+}
+
+/// Pad 设置长弹窗限宽 760 居中（pad.css .pop-settings-long），
+/// 二级页同宽；手机形态原样全宽。
+private struct PadSettingsWidth: ViewModifier {
+    func body(content: Content) -> some View {
+        if PadLayout.isPad {
+            content
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
+                .background(T.hex(0x0E1116).ignoresSafeArea())
+        } else {
+            content
+        }
+    }
+}
+
+private extension View {
+    func padSettingsWidth() -> some View { modifier(PadSettingsWidth()) }
+}
+
+/// Pad 设置弹窗形态（pad.css .pop-scrim/.pop-settings-long）：
+/// 居中弹窗宽 min(760,94vw)、高 max 92dvh、圆角 16，scrim
+/// 黑 .62 + backdrop blur(4px) 背景墙模糊透出。呈现仍走壳层
+/// .sheet，本桥只把被呈现 VC 的 preferredContentSize 钉到该尺寸、
+/// 清掉 sheet 容器底色（圆角外透出背景），并给呈现方盖一层
+/// 深色模糊；弹窗关闭时撤掉模糊。手机形态不挂本桥。
+private struct PadSettingsModalChrome: UIViewRepresentable {
+    final class Coordinator {
+        var applied = false
+        weak var blurView: UIView?
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        guard !context.coordinator.applied, view.window != nil else { return }
+        context.coordinator.applied = true
+        DispatchQueue.main.async {
+            // 沿响应链找到被呈现的 VC，再上溯到 sheet 顶层 VC
+            var responder: UIResponder? = view
+            var presented: UIViewController? = nil
+            while let current = responder {
+                if let vc = current as? UIViewController,
+                   vc.presentingViewController != nil {
+                    presented = vc
+                    break
+                }
+                responder = current.next
+            }
+            guard var top = presented else { return }
+            while let parent = top.parent { top = parent }
+            let screen = UIScreen.main.bounds.size
+            top.preferredContentSize = CGSize(
+                width: min(760, screen.width * 0.94),
+                height: screen.height * 0.92)
+            top.view.backgroundColor = .clear
+            top.view.layer.cornerRadius = 16
+            top.view.layer.masksToBounds = true
+            // sheet 容器底色清掉，圆角外才透得出模糊背景墙
+            var ancestor = top.view.superview
+            for _ in 0..<2 {
+                ancestor?.backgroundColor = .clear
+                ancestor = ancestor?.superview
+            }
+            // 背景墙模糊：给呈现方盖深色模糊 + 暗罩，不挡点按
+            if let presenter = top.presentingViewController {
+                let blur = UIVisualEffectView(
+                    effect: UIBlurEffect(style: .dark))
+                blur.frame = presenter.view.bounds
+                blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                blur.isUserInteractionEnabled = false
+                let dim = UIView(frame: blur.bounds)
+                dim.backgroundColor = UIColor.black.withAlphaComponent(0.45)
+                dim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                blur.contentView.addSubview(dim)
+                presenter.view.addSubview(blur)
+                context.coordinator.blurView = blur
+            }
+        }
+    }
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        coordinator.blurView?.removeFromSuperview()
+    }
+}
+
 // MARK: 我的叶子（历史/收藏/预约/下载各一叶，294 扁平序列）
 // 标题+分段栏由壳层 GroupChrome 钉住派生气泡，本叶只剩列表
 // 滚动；常驻保活，落定为当前叶时刷新片单（预约叶另拉预约）。
@@ -29,12 +125,14 @@ struct LibraryLeaf: View {
                 else if id == "reservations" { reservationsPane }
                 else { DownloadsList() }
             }
-            // 顶部让出壳层 chrome（标题 top68+分段栏），底部让出
-            // dock 且列表延伸到 dock 之下透玻璃
-            .padding(.top, 185).padding(.bottom, 110)
+            // 顶部让出壳层 chrome（手机标题+分段栏；Pad 无标题
+            // 分段贴顶 22+51+下距），底部手机让 dock、Pad 让
+            // 左下头像且列表延伸到其下
+            .padding(.top, PadLayout.isPad ? 96 : 185)
+            .padding(.bottom, PadLayout.isPad ? 120 : 110)
         }
         .scrollLock(scrollLocked)
-        .background(T.bg(dark))
+        .background(padPageBg(dark))
         .onChange(of: isCurrent) { now in
             if now { refresh() }
         }
@@ -54,7 +152,7 @@ struct LibraryLeaf: View {
     private func countLine(_ text: String) -> some View {
         Text(text).font(.system(size: 12)).foregroundColor(T.muted(dark))
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 17)
+            .padding(.horizontal, PadLayout.isPad ? 24 : 17)
     }
     private func emptyState(_ text: String) -> some View {
         Text(text).font(.system(size: 13)).foregroundColor(T.muted(dark))
@@ -70,7 +168,13 @@ struct LibraryLeaf: View {
             if rows.isEmpty {
                 emptyState("还没有观看记录，播放作品后会出现在这里")
             } else {
-                LazyVStack(spacing: 10) {
+                // Pad 历史双列卡片墙（pad.css 我的页同一套封面卡
+                // 思路：横屏两列历史卡，不拉满成一条长行）
+                LazyVGrid(
+                    columns: Array(
+                        repeating: GridItem(.flexible(), spacing: 16),
+                        count: PadLayout.isPad ? 2 : 1),
+                    spacing: PadLayout.isPad ? 16 : 10) {
                     ForEach(rows, id: \.item.id) { row in
                         NavigationLink(destination: DetailView(item: row.item)) {
                             historyCard(row.item, row.progress)
@@ -78,7 +182,7 @@ struct LibraryLeaf: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.horizontal, 17).padding(.top, 17)
+                .padding(.horizontal, PadLayout.isPad ? 24 : 17).padding(.top, 17)
             }
         }
     }
@@ -108,7 +212,7 @@ struct LibraryLeaf: View {
         .padding(10)
         .frame(minHeight: 118)
         .background(T.surface(dark))
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .clipShape(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 16))
         .contentShape(Rectangle())
     }
 
@@ -144,14 +248,18 @@ struct LibraryLeaf: View {
                 emptyState("还没有预约的剧，未上线的剧在详情页点「立即预约」，上线后会提醒你")
             } else {
                 countLine("已预约 \(rows.count) 部作品")
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10),
-                                         count: 3),
-                          spacing: 18) {
+                LazyVGrid(columns: Array(
+                              repeating: GridItem(
+                                  .flexible(),
+                                  spacing: PadLayout.isPad ? 16 : 10),
+                              count: PadLayout.wallColumns(
+                                  width: UIScreen.main.bounds.width)),
+                          spacing: PadLayout.isPad ? 22 : 18) {
                     ForEach(rows) { entry in
                         reservationCard(entry)
                     }
                 }
-                .padding(.horizontal, 18).padding(.top, 17)
+                .padding(.horizontal, PadLayout.margin).padding(.top, 17)
             }
         }
     }
@@ -210,7 +318,7 @@ struct DownloadsList: View {
         VStack(alignment: .leading, spacing: 18) {
             OfflineDownloadsView()
             if !locals.isEmpty {
-                VStack(alignment: .leading, spacing: 10) {
+                downloadGrid {
                     ForEach(locals) { entry in localCard(entry) }
                 }
             }
@@ -222,14 +330,16 @@ struct DownloadsList: View {
                 } else if let error, tasks.isEmpty {
                     Text(error).font(.system(size: 13))
                         .foregroundColor(T.muted(dark))
-                        .padding(.horizontal, 17)
+                        .padding(.horizontal, PadLayout.isPad ? 24 : 17)
                 } else if tasks.isEmpty && locals.isEmpty
                             && DownloadRemoteCenter.shared.packs.isEmpty {
                     Text("还没有下载任务，在详情页点「下载」创建")
                         .font(.system(size: 13)).foregroundColor(T.muted(dark))
-                        .padding(.horizontal, 17)
+                        .padding(.horizontal, PadLayout.isPad ? 24 : 17)
                 } else {
-                    ForEach(tasks) { task in taskCard(task) }
+                    downloadGrid {
+                        ForEach(tasks) { task in taskCard(task) }
+                    }
                 }
             }
             deviceSection
@@ -246,6 +356,24 @@ struct DownloadsList: View {
         .onChange(of: app.sourceEpoch) { _ in
             tasks = []
             Task { await reload() }
+        }
+    }
+
+    /// Pad 下载双列墙（边距 24、列/行距 16）；统一列表靠卡内
+    /// 标签区分本机/NAS/其他设备，不分设备标题。手机单列原样。
+    @ViewBuilder
+    private func downloadGrid<Content: View>(
+        @ViewBuilder content: () -> Content) -> some View {
+        if PadLayout.isPad {
+            LazyVGrid(columns: Array(
+                          repeating: GridItem(.flexible(), spacing: 16),
+                          count: 2),
+                      spacing: 16) {
+                content()
+            }
+            .padding(.horizontal, 24)
+        } else {
+            VStack(alignment: .leading, spacing: 10) { content() }
         }
     }
 
@@ -277,11 +405,11 @@ struct DownloadsList: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundColor(T.text(dark)).lineLimit(2)
                 HStack(spacing: 6) {
-                    Text("手机 · 本机")
+                    Text(PadLayout.isPad ? "本机" : "手机 · 本机")
                         .font(.system(size: 10, weight: .bold))
                         .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(T.hex(0x2F7FE0).opacity(0.14))
-                        .foregroundColor(T.hex(0x2F7FE0))
+                        .background((PadLayout.isPad ? T.accent2 : T.hex(0x2F7FE0)).opacity(0.14))
+                        .foregroundColor((PadLayout.isPad ? T.accent2 : T.hex(0x2F7FE0)))
                         .clipShape(Capsule())
                     Text("已下载 · 已合并")
                         .font(.system(size: 11))
@@ -304,7 +432,7 @@ struct DownloadsList: View {
                         Text("播放")
                             .font(.system(size: 12, weight: .semibold))
                             .padding(.horizontal, 14).frame(minHeight: 36)
-                            .background(T.hex(0x2F7FE0))
+                            .background((PadLayout.isPad ? T.accent2 : T.hex(0x2F7FE0)))
                             .foregroundColor(.white)
                             .clipShape(RoundedRectangle(cornerRadius: 9))
                             .contentShape(Rectangle())
@@ -321,11 +449,11 @@ struct DownloadsList: View {
             .padding(.horizontal, 14).padding(.vertical, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(T.surface(dark))
-            .overlay(RoundedRectangle(cornerRadius: 13)
+            .overlay(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 13)
                 .stroke(T.line(dark), lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 13))
+            .clipShape(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 13))
         }
-        .padding(.horizontal, 17)
+        .padding(.horizontal, PadLayout.isPad ? 0 : 17)
     }
 
     // 安卓 download-card：封面 78x104 + 任务卡（标题/来源徽标/状态/进度/动作）
@@ -376,7 +504,7 @@ struct DownloadsList: View {
                 .padding(.top, 7).padding(.bottom, 8)
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(T.bg(dark))
+                        Capsule().fill(padPageBg(dark))
                         Capsule().fill(T.accent)
                             .frame(width: geo.size.width
                                    * CGFloat(min(100, max(0, task.percent)) / 100))
@@ -398,11 +526,11 @@ struct DownloadsList: View {
             .padding(.horizontal, 14).padding(.vertical, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(T.surface(dark))
-            .overlay(RoundedRectangle(cornerRadius: 13)
+            .overlay(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 13)
                 .stroke(T.line(dark), lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 13))
+            .clipShape(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 13))
         }
-        .padding(.horizontal, 17)
+        .padding(.horizontal, PadLayout.isPad ? 0 : 17)
     }
 
     private func metaText(_ task: DownloadTaskInfo) -> String {
@@ -504,10 +632,10 @@ struct DownloadsList: View {
             Text(title)
                 .font(.system(size: 12, weight: primary ? .semibold : .regular))
                 .padding(.horizontal, 14).frame(minHeight: 36)
-                .background(primary ? T.hex(0x2F7FE0) : T.bg(dark))
+                .background(primary ? (PadLayout.isPad ? T.accent2 : T.hex(0x2F7FE0)) : padPageBg(dark))
                 .foregroundColor(primary ? .white : T.text(dark))
                 .overlay(RoundedRectangle(cornerRadius: 9)
-                    .stroke(primary ? T.hex(0x2F7FE0) : T.line(dark), lineWidth: 1))
+                    .stroke(primary ? (PadLayout.isPad ? T.accent2 : T.hex(0x2F7FE0)) : T.line(dark), lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 9))
                 .contentShape(Rectangle())
         }
@@ -521,7 +649,7 @@ struct DownloadsList: View {
             .filter { $0.id != DeviceLinkCenter.shared.deviceId && $0.online }
             .flatMap { device in device.tasks.map { (device, $0) } }
         if !rows.isEmpty {
-            VStack(alignment: .leading, spacing: 10) {
+            downloadGrid {
                 ForEach(rows, id: \.1.id) { device, task in
                     deviceCard(device, task)
                 }
@@ -575,8 +703,8 @@ struct DownloadsList: View {
                     Text("\(device.platformLabel) · \(device.name)")
                         .font(.system(size: 10, weight: .bold))
                         .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(T.hex(0x2F7FE0).opacity(0.14))
-                        .foregroundColor(T.hex(0x2F7FE0))
+                        .background((PadLayout.isPad ? T.accent2 : T.hex(0x2F7FE0)).opacity(0.14))
+                        .foregroundColor((PadLayout.isPad ? T.accent2 : T.hex(0x2F7FE0)))
                         .clipShape(Capsule())
                     Text(task.merged ? "已下载 · 已合并"
                          : urls.isEmpty ? "还没下完" : "已下载 · 分集")
@@ -591,7 +719,7 @@ struct DownloadsList: View {
                 .padding(.top, 7).padding(.bottom, 8)
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(T.bg(dark))
+                        Capsule().fill(padPageBg(dark))
                         Capsule().fill(T.accent)
                             .frame(width: geo.size.width
                                    * CGFloat(min(100, max(0, task.percent))) / 100)
@@ -602,11 +730,11 @@ struct DownloadsList: View {
             .padding(.horizontal, 14).padding(.vertical, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(T.surface(dark))
-            .overlay(RoundedRectangle(cornerRadius: 13)
+            .overlay(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 13)
                 .stroke(T.line(dark), lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 13))
+            .clipShape(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 13))
         }
-        .padding(.horizontal, 17)
+        .padding(.horizontal, PadLayout.isPad ? 0 : 17)
     }
 
     private func reload() async {
@@ -687,14 +815,42 @@ struct SettingsView: View {
     @Environment(\.presentationMode) var presentationMode
     // 单 item 呈现（同视图多 .sheet 只认一个，设置行点了没反应的根因）
     enum SettingsSheet: Identifiable {
-        case account, route, proxy, remote, appearance, about
+        case account, route, proxy, remote, appearance, about, avatar, update
         var id: Int { hashValue }
     }
     @State private var activeSheet: SettingsSheet? = nil
+    // Pad 单页分组卡内联状态（pad-settings.js 各段展开/表单）
+    @Environment(\.openURL) var openURL
+    @ObservedObject private var remoteStore = RemoteServerStore.shared
+    @State private var padShowPassword = false
+    @State private var padOldPassword = ""
+    @State private var padNewPassword = ""
+    @State private var padPasswordBusy = false
+    enum PadConfirm: Identifiable {
+        case logout, remoteDelete
+        var id: Int { hashValue }
+    }
+    @State private var padConfirm: PadConfirm? = nil
+    @State private var padProxyText = ""
+    @State private var padRemoteFormOpen = false
+    @State private var padRemoteEditingId: String? = nil
+    @State private var padRemoteDraft = RemoteServerConfig()
+    @State private var padRemotePortText = ""
+    @State private var padRemotePassword = ""
+    @State private var padRemoteTestResult = ""
 
     private var dark: Bool { appearance.value.dark }
 
     var body: some View {
+        if PadLayout.isPad {
+            padBody
+        } else {
+            phoneBody
+        }
+    }
+
+    // 手机形态原样：六行入口 + 二级弹窗，不动
+    private var phoneBody: some View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
@@ -706,22 +862,32 @@ struct SettingsView: View {
                         activeSheet = .account
                     }
                     settingsRow("取址方式", app.routeSummary) { activeSheet = .route }
-                    settingsRow("内容与网络",
+                    // Pad 设置无「外观」整段（268 已删）、无清理
+                    // 缓存/崩溃日志/链路检测/设备管理；原「内容与
+                    // 网络」改名「私密模式」，切源仍在首页顶栏。
+                    settingsRow(PadLayout.isPad ? "私密模式" : "内容与网络",
                                 (app.source == "hongguo" ? "公开模式 · " : "私密模式 · ")
                                 + app.proxySummary) { activeSheet = .proxy }
                     settingsRow("远程服务器", "SMB / WebDAV / FTP") {
                         activeSheet = .remote
                     }
-                    settingsRow("外观", appearance.summary) {
-                        activeSheet = .appearance
+                    if !PadLayout.isPad {
+                        settingsRow("外观", appearance.summary) {
+                            activeSheet = .appearance
+                        }
                     }
                     settingsRow("关于 Veyra", "项目地址 · GPL-3.0 开源") {
                         activeSheet = .about
                     }
                 }
-                .padding(.horizontal, 17).padding(.bottom, 24)
+                .padding(.horizontal, PadLayout.isPad ? 24 : 17).padding(.bottom, 24)
+                // Pad 设置长弹窗宽 760 居中（pad.css
+                // .pop-settings-long），不拉满横屏
+                .frame(maxWidth: PadLayout.isPad ? 760 : .infinity,
+                       alignment: .leading)
+                .frame(maxWidth: .infinity)
             }
-            .background(T.bg(dark))
+            .background(padPageBg(dark))
             .navigationBarHidden(true)
             .sheet(item: $activeSheet) { sheet in
                 // 288 设置二级补 EdgeSwipeBack：双侧边缘内滑逐层
@@ -733,21 +899,30 @@ struct SettingsView: View {
                         presentationMode.wrappedValue.dismiss()
                     })
                     .edgeSwipeBack(source: "设置二级-账号") { activeSheet = nil }
+                    .padSettingsWidth()
                 case .route:
                     RouteSettingsView()
                         .edgeSwipeBack(source: "设置二级-取址") { activeSheet = nil }
+                    .padSettingsWidth()
                 case .proxy:
                     PrivateNetworkView()
                         .edgeSwipeBack(source: "设置二级-网络") { activeSheet = nil }
+                    .padSettingsWidth()
                 case .remote:
                     RemoteServersView()
                         .edgeSwipeBack(source: "设置二级-远程") { activeSheet = nil }
+                    .padSettingsWidth()
                 case .appearance:
                     AppearanceView()
                         .edgeSwipeBack(source: "设置二级-外观") { activeSheet = nil }
+                    .padSettingsWidth()
                 case .about:
                     AboutView()
                         .edgeSwipeBack(source: "设置二级-关于") { activeSheet = nil }
+                    .padSettingsWidth()
+                case .avatar, .update:
+                    // Pad 单页专用，手机形态不触发
+                    EmptyView()
                 }
             }
         }
@@ -776,6 +951,797 @@ struct SettingsView: View {
         .buttonStyle(.plain)
         .overlay(alignment: .top) {
             Rectangle().fill(T.line(dark)).frame(height: 1)
+        }
+    }
+
+    // MARK: Pad 设置（pad-settings.js openSettings + pad.css 逐段移植：
+    // pop-scrim 黑 .62 模糊4、pop-panel.pop-settings-long 宽
+    // min(760,94vw) 高 max 92dvh 圆角16 底 #141a22 内距 24/26、
+    // pop-head sticky、settings-group 分组卡五段内联展开不叠二级；
+    // 数值均为 pad.css 原值 1:1 落 pt）
+    private var padBody: some View {
+        VStack(spacing: 0) {
+            // pop-head：sticky top:-24，padding 12/0/10，margin-bottom 6
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("设置")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundColor(T.text(true))
+                    Text("改动即时保存")
+                        .font(.system(size: 13))
+                        .foregroundColor(T.muted(true))
+                }
+                Spacer()
+                // pop-close：44 圆，底白 .05，边 line，字 text-2 15
+                Button {
+                    presentationMode.wrappedValue.dismiss()
+                } label: {
+                    Text("✕")
+                        .font(.system(size: 15))
+                        .foregroundColor(T.text2(true))
+                        .frame(width: 44, height: 44)
+                        .background(Color.white.opacity(0.05))
+                        .overlay(Circle().stroke(T.line(true), lineWidth: 1))
+                        .clipShape(Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 26)
+            .padding(.top, 36)
+            .padding(.bottom, 10)
+            .background(T.hex(0x141A22))
+            ScrollView {
+                // settings-group margin-bottom 16
+                VStack(alignment: .leading, spacing: 16) {
+                    padAccountGroup
+                    padLinkGroup
+                    padContentGroup
+                    padRemotesGroup
+                    padAboutGroup
+                }
+                .padding(.horizontal, 26)
+                .padding(.top, 6)
+                .padding(.bottom, 40)
+            }
+        }
+        .background(T.hex(0x141A22))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16)
+            .stroke(T.line(true), lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.55), radius: 40, y: 32)
+        .background(PadSettingsModalChrome())
+        .modifier(PadSettingsPresentation())
+        .onAppear { padProxyText = app.proxyAddress }
+        // 单 item alert/sheet（同视图多 alert/sheet 只认一个）
+        .alert(item: $padConfirm) { confirm in
+            switch confirm {
+            case .logout:
+                return Alert(
+                    title: Text("退出登录"),
+                    message: Text("退出后需要重新登录，片单与历史保存在云端。"),
+                    primaryButton: .cancel(Text("取消")),
+                    secondaryButton: .destructive(Text("退出")) {
+                        Task {
+                            await app.logout()
+                            presentationMode.wrappedValue.dismiss()
+                        }
+                    })
+            case .remoteDelete:
+                return Alert(
+                    title: Text("删除服务器"),
+                    message: Text("删除后将无法再传到这台服务器。"),
+                    primaryButton: .cancel(Text("取消")),
+                    secondaryButton: .destructive(Text("删除")) {
+                        if let id = padRemoteEditingId {
+                            remoteStore.remove(id: id)
+                        }
+                        padCloseRemoteForm()
+                    })
+            }
+        }
+        .sheet(item: $activeSheet) { sheet in
+            switch sheet {
+            case .avatar:
+                AvatarPicker { image in
+                    activeSheet = nil
+                    guard let image else { return }
+                    Task {
+                        guard let jpeg =
+                            AccountSettingsView.avatarJPEG(image)
+                        else {
+                            app.showToast("头像处理失败"); return
+                        }
+                        do {
+                            try await app.uploadAvatar(jpeg: jpeg)
+                            app.showToast("头像已更换")
+                        } catch {
+                            app.showToast(error.localizedDescription)
+                        }
+                    }
+                }
+            case .update:
+                UpdateCheckView()
+                    .edgeSwipeBack(source: "检查更新") { activeSheet = nil }
+                    .padSettingsWidth()
+            default:
+                EmptyView()
+            }
+        }
+    }
+
+    // settingsSection：settings-group 卡 + h3 青 16 + sub 12.5
+    private func padGroup<Content: View>(
+        _ title: String, _ sub: String,
+        @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundColor(T.accent2)
+                .padding(.bottom, 4)
+            Text(sub)
+                .font(.system(size: 12.5))
+                .foregroundColor(T.muted(true))
+                .padding(.bottom, 14)
+            content()
+        }
+        .padding(.vertical, 20).padding(.horizontal, 22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(T.surface(true))
+        .overlay(RoundedRectangle(cornerRadius: 16)
+            .stroke(T.line(true), lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    // settings-entry：min-h58、padding 12/16、圆角12、底白 .03、
+    // 边 line、gap14；main strong15/small12.5 gap2；chevron ›19
+    private func padEntry(_ title: String, _ sub: String,
+                          chevron: Bool = true,
+                          action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(T.text(true))
+                    Text(sub)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(T.muted(true))
+                }
+                Spacer()
+                if chevron {
+                    Text("›")
+                        .font(.system(size: 19))
+                        .foregroundColor(T.muted(true))
+                }
+            }
+            .padding(.vertical, 12).padding(.horizontal, 16)
+            .frame(minHeight: 58)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.white.opacity(0.03))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .stroke(T.line(true), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .allowsHitTesting(chevron)
+    }
+
+    // settings-row：padding 14/2、gap18、底边 line（末行无）
+    private func padRow<Trailing: View>(
+        _ title: String, _ sub: String = "", divider: Bool = true,
+        @ViewBuilder trailing: () -> Trailing) -> some View {
+        HStack(spacing: 18) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(T.text(true))
+                if !sub.isEmpty {
+                    Text(sub)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(T.muted(true))
+                }
+            }
+            Spacer()
+            trailing()
+        }
+        .padding(.vertical, 14).padding(.horizontal, 2)
+        .overlay(alignment: .bottom) {
+            if divider {
+                Rectangle().fill(T.line(true)).frame(height: 1)
+            }
+        }
+    }
+
+    // .switch：54x32 胶囊，关底白 .14 边 line，开底青，
+    // 钮 24 白 top/left 3，开 translateX 22
+    private func padSwitch(_ isOn: Binding<Bool>) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                isOn.wrappedValue.toggle()
+            }
+        } label: {
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(isOn.wrappedValue ? T.accent2
+                          : Color.white.opacity(0.14))
+                    .overlay(Capsule().stroke(T.line(true), lineWidth: 1))
+                Circle().fill(Color.white)
+                    .frame(width: 24, height: 24)
+                    .shadow(color: Color.black.opacity(0.35),
+                            radius: 4, y: 2)
+                    .offset(x: isOn.wrappedValue ? 25 : 3)
+            }
+            .frame(width: 54, height: 32)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // quality-chip：min-h40、padding 0/16、胶囊、边 line、13.5；
+    // active 底青 .14、字青、边青、600
+    private func padChip(_ title: String, active: Bool,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13.5,
+                              weight: active ? .semibold : .regular))
+                .lineLimit(1)
+                .padding(.horizontal, 16)
+                .frame(minHeight: 40)
+                .background(active ? T.accent2.opacity(0.14) : Color.clear)
+                .foregroundColor(active ? T.accent2 : T.text(true))
+                .overlay(Capsule().stroke(active ? T.accent2 : T.line(true),
+                                          lineWidth: 1))
+                .clipShape(Capsule())
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // pop-buttons：gap12、margin-top18、子项 flex1；
+    // btn-* min-h48、padding 0/22、圆角9、14.5/600
+    private func padPrimaryButton(_ title: String,
+                                  action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundColor(T.hex(0x062621))
+                .padding(.horizontal, 22)
+                .frame(maxWidth: .infinity).frame(minHeight: 48)
+                .background(T.accent2)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+    private func padSecondaryButton(_ title: String,
+                                    action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundColor(T.text(true))
+                .padding(.horizontal, 22)
+                .frame(maxWidth: .infinity).frame(minHeight: 48)
+                .background(Color.white.opacity(0.04))
+                .overlay(RoundedRectangle(cornerRadius: 9)
+                    .stroke(T.line(true), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+    private func padDangerButton(_ title: String,
+                                 action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundColor(T.hex(0xE87A7A))
+                .padding(.horizontal, 22)
+                .frame(maxWidth: .infinity).frame(minHeight: 48)
+                .background(T.hex(0xE5484D).opacity(0.12))
+                .overlay(RoundedRectangle(cornerRadius: 9)
+                    .stroke(T.hex(0xE5484D).opacity(0.35), lineWidth: 1))
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    // field-label 13.5/600 margin 14/0/7 + field-input 高50
+    // 圆角10 padding 0/14 字15 底白 .04 边 line-strong
+    private func padField(_ label: String, placeholder: String = "",
+                          text: Binding<String>, secure: Bool = false,
+                          keyboard: UIKeyboardType = .default) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(label)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundColor(T.text(true))
+                .padding(.top, 14).padding(.bottom, 7)
+            Group {
+                if secure {
+                    SecureField(placeholder, text: text)
+                } else {
+                    TextField(placeholder, text: text)
+                        .keyboardType(keyboard)
+                        .autocapitalization(.none)
+                        .disableAutocorrection(true)
+                }
+            }
+            .font(.system(size: 15))
+            .foregroundColor(T.text(true))
+            .padding(.horizontal, 14)
+            .frame(height: 50)
+            .background(Color.white.opacity(0.04))
+            .overlay(RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.white.opacity(0.14), lineWidth: 1))
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+        }
+    }
+
+    // pop-note：muted 13.5、行高1.6、margin-bottom14
+    private func padNote(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13.5))
+            .foregroundColor(T.muted(true))
+            .lineSpacing(5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // accountBodyHtml
+    private var padAccountGroup: some View {
+        padGroup("账号管理", "切源在首页顶栏源标签，不用进设置") {
+            if app.user == nil {
+                padNote("登录后可以同步历史、收藏与下载任务，也能把下载推送到其他设备。")
+                    .padding(.bottom, 14)
+                padPrimaryButton("登录 / 注册") {
+                    presentationMode.wrappedValue.dismiss()
+                }
+                .padding(.top, 18)
+            } else {
+                // account-card：gap16、padding 4/2/16
+                HStack(spacing: 16) {
+                    Button { activeSheet = .avatar } label: {
+                        ZStack(alignment: .bottom) {
+                            LinearGradient(
+                                colors: [T.hex(0x2A3442), T.hex(0x3A4658)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing)
+                            if let avatar = app.user?.avatar,
+                               !avatar.isEmpty,
+                               let url = URL(string: avatar.hasPrefix("http")
+                                             ? avatar
+                                             : app.backend + avatar) {
+                                AsyncImage(url: url) { phase in
+                                    if let image = phase.image {
+                                        image.resizable().scaledToFill()
+                                    }
+                                }
+                            } else {
+                                Text(String((app.user?.username ?? "V")
+                                    .prefix(1)))
+                                    .font(.system(size: 28))
+                                    .foregroundColor(T.accent)
+                                    .frame(maxWidth: .infinity,
+                                           maxHeight: .infinity)
+                            }
+                            Text("换头像")
+                                .font(.system(size: 10.5))
+                                .foregroundColor(.white)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 2)
+                                .background(Color.black.opacity(0.5))
+                        }
+                        .frame(width: 72, height: 72)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(
+                            T.accent.opacity(0.4), lineWidth: 2))
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(app.user?.username ?? "")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundColor(T.text(true)).lineLimit(1)
+                        Text(padRoleLabel)
+                            .font(.system(size: 12.5))
+                            .foregroundColor(T.muted(true))
+                    }
+                    Spacer()
+                }
+                .padding(.top, 4).padding(.horizontal, 2)
+                .padding(.bottom, 16)
+                // settings-list gap10
+                VStack(spacing: 10) {
+                    padEntry("修改密码", "需要输入当前密码") {
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            padShowPassword.toggle()
+                        }
+                    }
+                    if padShowPassword {
+                        padPasswordInline
+                    }
+                    padEntry("立即同步", "历史、收藏与片单") {
+                        Task {
+                            await app.refreshLibrary("hongguo")
+                            await app.refreshLibrary("huangguo")
+                            await app.loadReservations()
+                            app.showToast("同步完成")
+                        }
+                    }
+                }
+                padDangerButton("退出登录") {
+                    padConfirm = .logout
+                }
+                .padding(.top, 18)
+            }
+        }
+    }
+
+    // openPasswordPop 行内展开：settings-inline padding 6/2/14
+    private var padPasswordInline: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            padField("当前密码", text: $padOldPassword, secure: true)
+            padField("新密码", text: $padNewPassword, secure: true)
+            padPrimaryButton("保存新密码") {
+                if padOldPassword.isEmpty || padNewPassword.isEmpty {
+                    app.showToast("请填写完整"); return
+                }
+                if padOldPassword == padNewPassword {
+                    app.showToast("新密码不能与当前密码相同"); return
+                }
+                guard !padPasswordBusy else { return }
+                padPasswordBusy = true
+                Task {
+                    do {
+                        try await app.changePassword(
+                            old: padOldPassword, new: padNewPassword)
+                        padOldPassword = ""
+                        padNewPassword = ""
+                        padShowPassword = false
+                        app.showToast("密码已修改")
+                    } catch {
+                        app.showToast(error.localizedDescription)
+                    }
+                    padPasswordBusy = false
+                }
+            }
+            .padding(.top, 18)
+        }
+        .padding(.top, 6).padding(.horizontal, 2).padding(.bottom, 14)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(T.line(true)).frame(height: 1)
+        }
+    }
+
+    private var padRoleLabel: String {
+        switch app.user?.role {
+        case "admin": return "管理员"
+        case "vip": return "特权组"
+        default: return "普通用户"
+        }
+    }
+
+    // linkBodyHtml：本地优先 switch 行 + 画质 quality-chips 行
+    private var padLinkGroup: some View {
+        padGroup("取址方式", "播放地址从哪里来") {
+            VStack(spacing: 0) {
+                padRow("本地优先",
+                       "先在平板本地解析播放地址，失败再走后端。关掉则后端优先。") {
+                    padSwitch(Binding(
+                        get: { app.localFirst },
+                        set: { on in
+                            app.setLocalFirst(on)
+                            app.showToast(on ? "已切换为本地优先"
+                                          : "已切换为后端优先")
+                        }))
+                }
+                padRow("画质",
+                       "只针对红果，选了全局该画质；没有该档时就近取低一档。",
+                       divider: false) {
+                    HStack(spacing: 8) {
+                        ForEach([("auto", "自动"), ("1080", "1080p"),
+                                 ("720", "720p"), ("480", "480p"),
+                                 ("360", "360p")], id: \.0) { option in
+                            padChip(option.1,
+                                    active: app.quality == option.0) {
+                                app.setQuality(option.0)
+                                app.showToast("画质已切换：\(option.1)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // contentBodyHtml：私密流量走法 chips + 代理地址 + 保存
+    private var padContentGroup: some View {
+        padGroup("私密模式", "私密流量走法与代理地址；切源在首页顶栏") {
+            VStack(alignment: .leading, spacing: 0) {
+                padRow("私密流量走法",
+                       "直连不走代理；代理走下方地址；后端转发全部经后端中转（仅管理员与特权组）。") {
+                    HStack(spacing: 8) {
+                        ForEach([(1, "直连"), (2, "代理"),
+                                 (3, "后端转发")], id: \.0) { option in
+                            padChip(option.1,
+                                    active: app.proxyMode == option.0) {
+                                let blocked = option.0 == 3
+                                    && !app.canUseBackendForward
+                                app.setProxy(mode: option.0,
+                                             address: padProxyText)
+                                if !blocked {
+                                    app.showToast(
+                                        "私密流量已切换：\(option.1)")
+                                }
+                            }
+                        }
+                    }
+                }
+                padField("代理地址（走法选「代理」时生效）",
+                         placeholder: "http://127.0.0.1:7890",
+                         text: $padProxyText)
+                padPrimaryButton("保存") {
+                    app.setProxy(mode: app.proxyMode,
+                                 address: padProxyText)
+                    padProxyText = app.proxyAddress
+                    app.showToast("代理已保存")
+                }
+                .padding(.top, 18)
+            }
+        }
+    }
+
+    // remotesBodyHtml：列表 entries + 行内表单 slot + 添加服务器
+    private var padRemotesGroup: some View {
+        padGroup("远程服务器", "SMB / WebDAV / FTP，下载成品可自动上传") {
+            VStack(alignment: .leading, spacing: 0) {
+                if remoteStore.servers.isEmpty {
+                    padNote("还没有服务器。支持 SMB、WebDAV、FTP。")
+                        .padding(.bottom, 14)
+                } else {
+                    VStack(spacing: 10) {
+                        ForEach(remoteStore.servers) { server in
+                            padEntry(server.name,
+                                     "\(server.kind.label) · \(server.addressDescription)") {
+                                padOpenRemoteForm(server)
+                            }
+                        }
+                    }
+                }
+                if padRemoteFormOpen {
+                    padRemoteForm
+                        .padding(.top, 10)
+                }
+                padPrimaryButton("添加服务器") {
+                    padOpenRemoteForm(nil)
+                }
+                .padding(.top, 18)
+            }
+        }
+    }
+
+    // remoteFormHtml 行内展开（settings-inline）
+    private var padRemoteForm: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            // pop-head（表单内 ✕ 照源码关整个设置模态）
+            HStack(alignment: .top, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(padRemoteEditingId == nil ? "添加服务器" : "编辑服务器")
+                        .font(.system(size: 22, weight: .bold))
+                        .foregroundColor(T.text(true))
+                    Text(padRemoteDraft.kind.label)
+                        .font(.system(size: 13))
+                        .foregroundColor(T.muted(true))
+                }
+                Spacer()
+                Button {
+                    presentationMode.wrappedValue.dismiss()
+                } label: {
+                    Text("✕")
+                        .font(.system(size: 15))
+                        .foregroundColor(T.text2(true))
+                        .frame(width: 44, height: 44)
+                        .background(Color.white.opacity(0.05))
+                        .overlay(Circle().stroke(T.line(true), lineWidth: 1))
+                        .clipShape(Circle())
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.bottom, 14)
+            // proxy-mode-row filter-chip：高42、padding 0/18、
+            // 13.5、muted、底白 .04、边 line；active 青 .14/青/边青.4
+            HStack(spacing: 9) {
+                ForEach([RemoteServerConfig.Kind.smb, .webdav, .ftp],
+                        id: \.self) { kind in
+                    let active = padRemoteDraft.kind == kind
+                    Button {
+                        padRemoteDraft.kind = kind
+                        // secure 默认：webdav 新建开、其余关（源码口径）
+                        if padRemoteEditingId == nil {
+                            padRemoteDraft.secure = kind == .webdav
+                        }
+                    } label: {
+                        Text(kind.label)
+                            .font(.system(size: 13.5,
+                                          weight: active ? .semibold
+                                              : .regular))
+                            .padding(.horizontal, 18)
+                            .frame(height: 42)
+                            .background(active ? T.accent2.opacity(0.14)
+                                        : Color.white.opacity(0.04))
+                            .foregroundColor(active ? T.accent2
+                                             : T.muted(true))
+                            .overlay(Capsule().stroke(
+                                active ? T.accent2.opacity(0.4)
+                                    : T.line(true), lineWidth: 1))
+                            .clipShape(Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.top, 14).padding(.bottom, 6)
+            padField("名称", text: $padRemoteDraft.name)
+            padField("主机", placeholder: "192.168.1.10",
+                     text: $padRemoteDraft.host)
+            padField("端口（留空用默认）", text: $padRemotePortText,
+                     keyboard: .numberPad)
+            if padRemoteDraft.kind == .smb {
+                padField("共享名", text: $padRemoteDraft.share)
+            }
+            padField("目录", placeholder: "/Veyra",
+                     text: $padRemoteDraft.path)
+            padField("用户名", text: $padRemoteDraft.user)
+            padField("密码" + (padRemoteEditingId != nil
+                              && remoteStore.hasPassword(
+                                for: padRemoteEditingId ?? "")
+                              ? "（留空不改）" : ""),
+                     text: $padRemotePassword, secure: true)
+            if padRemoteDraft.kind != .smb {
+                padRow(padRemoteDraft.kind == .webdav
+                       ? "HTTPS" : "FTPS（显式 TLS）") {
+                    padSwitch($padRemoteDraft.secure)
+                }
+                padRow("允许自签证书", "家用 NAS 常见") {
+                    padSwitch($padRemoteDraft.insecure)
+                }
+            }
+            padRow("传完清理本机成品") {
+                padSwitch($padRemoteDraft.cleanup)
+            }
+            if !padRemoteTestResult.isEmpty {
+                padNote(padRemoteTestResult).padding(.top, 14)
+            }
+            HStack(spacing: 12) {
+                if padRemoteEditingId != nil {
+                    padDangerButton("删除") {
+                        padConfirm = .remoteDelete
+                    }
+                }
+                padSecondaryButton("测试连接") {
+                    padRemoteTestResult = "测试中…"
+                    let draft = padRemoteDraftWithPort()
+                    let password = padRemotePassword.isEmpty
+                        ? nil : padRemotePassword
+                    Task {
+                        do {
+                            try await remoteStore.testConnection(
+                                draft, password: password)
+                            padRemoteTestResult =
+                                "连接成功 · \(draft.addressDescription)"
+                        } catch {
+                            padRemoteTestResult =
+                                "连接失败：\(error.localizedDescription)"
+                        }
+                    }
+                }
+                padPrimaryButton("保存") {
+                    if padRemoteDraft.name
+                        .trimmingCharacters(in: .whitespaces).isEmpty
+                        || padRemoteDraft.host
+                        .trimmingCharacters(in: .whitespaces).isEmpty {
+                        app.showToast("名称和主机不能为空"); return
+                    }
+                    do {
+                        _ = try remoteStore.save(
+                            padRemoteDraftWithPort(),
+                            password: padRemoteEditingId != nil
+                                && padRemotePassword.isEmpty
+                                ? nil : padRemotePassword)
+                        padCloseRemoteForm()
+                        app.showToast("已保存")
+                    } catch {
+                        app.showToast(error.localizedDescription)
+                    }
+                }
+            }
+            .padding(.top, 18)
+        }
+        .padding(.top, 6).padding(.horizontal, 2).padding(.bottom, 14)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(T.line(true)).frame(height: 1)
+        }
+    }
+
+    private func padRemoteDraftWithPort() -> RemoteServerConfig {
+        var draft = padRemoteDraft
+        draft.port = Int(padRemotePortText
+            .trimmingCharacters(in: .whitespaces)) ?? 0
+        return draft
+    }
+    private func padOpenRemoteForm(_ server: RemoteServerConfig?) {
+        // openRemoteForm：新增默认 SMB，secure/insecure/cleanup
+        // 按源码默认（webdav secure 开、自签开、清理开）
+        if let server {
+            padRemoteEditingId = server.id
+            padRemoteDraft = server
+            padRemotePortText = server.port > 0 ? String(server.port) : ""
+        } else {
+            padRemoteEditingId = nil
+            var draft = RemoteServerConfig()
+            draft.kind = .smb
+            draft.secure = false
+            draft.insecure = true
+            draft.cleanup = true
+            padRemoteDraft = draft
+            padRemotePortText = ""
+        }
+        padRemotePassword = ""
+        padRemoteTestResult = ""
+        withAnimation(.easeOut(duration: 0.18)) {
+            padRemoteFormOpen = true
+        }
+    }
+    private func padCloseRemoteForm() {
+        withAnimation(.easeOut(duration: 0.18)) {
+            padRemoteFormOpen = false
+        }
+        padRemoteEditingId = nil
+        padRemotePassword = ""
+        padRemoteTestResult = ""
+    }
+
+    // aboutBodyHtml
+    private var padAboutGroup: some View {
+        padGroup("关于 Veyra", "版本与更新") {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(spacing: 10) {
+                    padEntry("版本",
+                             "v" + (Bundle.main.infoDictionary?[
+                                "CFBundleShortVersionString"] as? String
+                                ?? ""),
+                             chevron: false) {}
+                    padEntry("检查更新", "整包更新") {
+                        activeSheet = .update
+                    }
+                    padEntry("项目地址", "github.com/gybeyond1/Veyra") {
+                        if let url = URL(
+                            string: "https://github.com/gybeyond1/Veyra") {
+                            openURL(url)
+                        }
+                    }
+                }
+                padNote("Veyra 以 GPL-3.0 发布。Pad 版与手机版共用后端与账号，片单、历史、下载任务云端同步。")
+                    .padding(.bottom, 14)
+            }
+        }
+    }
+}
+
+/// Pad 设置 sheet 呈现修饰（iOS 16.4+）：容器底色透明、圆角 16
+/// （.pop-panel border-radius），圆角外透出模糊背景墙；
+/// 低版本靠 PadSettingsModalChrome 清底色。
+private struct PadSettingsPresentation: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.4, *) {
+            content
+                .presentationBackground(.clear)
+                .presentationCornerRadius(16)
+        } else {
+            content
         }
     }
 }
@@ -925,10 +1891,10 @@ struct AccountSettingsView: View {
                     }
                 }
             }
-            .padding(16)
+            .padding(PadLayout.isPad ? 24 : 16)
         }
             .keyboardDismissOnScroll()
-        .background(T.bg(dark).ignoresSafeArea())
+        .background(padPageBg(dark).ignoresSafeArea())
         .sheet(isPresented: $showAvatarPicker) {
             AvatarPicker { image in
                 showAvatarPicker = false
@@ -990,7 +1956,7 @@ struct AccountSettingsView: View {
         }
         .buttonStyle(.plain)
     }
-    private static func avatarJPEG(_ image: UIImage) -> Data? {
+    static func avatarJPEG(_ image: UIImage) -> Data? {
         let size = CGSize(width: 256, height: 256)
         let renderer = UIGraphicsImageRenderer(size: size)
         let scaled = renderer.image { _ in
@@ -1026,7 +1992,7 @@ struct PrivateNetworkView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PopHeader(title: "内容与网络")
+                PopHeader(title: PadLayout.isPad ? "私密模式" : "内容与网络")
                 SwitchRow(title: "私密模式",
                           sub: isPrivate ? "正在看私密源" : "正在看红果公开内容",
                           isOn: Binding(
@@ -1054,7 +2020,7 @@ struct PrivateNetworkView: View {
                                 .foregroundColor(T.muted(dark))
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 17).padding(.vertical, 16)
+                        .padding(.horizontal, PadLayout.isPad ? 24 : 17).padding(.vertical, 16)
                         .background(T.surface(dark))
                         .overlay(RoundedRectangle(cornerRadius: 14)
                             .stroke(T.line(dark), lineWidth: 1))
@@ -1152,16 +2118,16 @@ struct PrivateNetworkView: View {
                         .padding(6)
                     }
                 }
-                .background(T.bg(dark))
+                .background(padPageBg(dark))
                 .overlay(RoundedRectangle(cornerRadius: 10)
                     .stroke(T.line(dark), lineWidth: 1))
                 .clipShape(RoundedRectangle(cornerRadius: 10))
                 .padding(.top, 12)
             }
-            .padding(16)
+            .padding(PadLayout.isPad ? 24 : 16)
         }
             .keyboardDismissOnScroll()
-        .background(T.bg(dark).ignoresSafeArea())
+        .background(padPageBg(dark).ignoresSafeArea())
         .onAppear { proxyText = app.proxyAddress }
         .onDisappear {
             // 代理地址改完离开即保存（安卓 input change 保存同口径）
@@ -1173,6 +2139,7 @@ struct PrivateNetworkView: View {
         .sheet(isPresented: $showSourceList) {
             PrivateSourceListView()
                 .edgeSwipeBack(source: "私密源列表") { showSourceList = false }
+                .padSettingsWidth()
         }
         .alert("验证动态码", isPresented: $showUnlock) {
             TextField("6 位动态码", text: $unlockCode).keyboardType(.numberPad)
@@ -1207,7 +2174,7 @@ struct PrivateSourceListView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 11) {
                 PopHeader(title: "私密内容源")
-                PopNote(text: "剧果 / 禁果短剧 / 黄果旧版 / 黄果 AI / 帝果 —— 与网页端同一份清单。列表与播放按「内容与网络」里的直连 / 代理 / 后端转发走，切完自动刷新首页。")
+                PopNote(text: "剧果 / 禁果短剧 / 黄果旧版 / 黄果 AI / 帝果 —— 与网页端同一份清单。列表与播放按「\(PadLayout.isPad ? "私密模式" : "内容与网络")」里的直连 / 代理 / 后端转发走，切完自动刷新首页。")
                 ForEach(app.sites) { site in
                     Button {
                         if site.id != app.source {
@@ -1226,7 +2193,7 @@ struct PrivateSourceListView: View {
                                 .foregroundColor(T.muted(dark))
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 17).padding(.vertical, 16)
+                        .padding(.horizontal, PadLayout.isPad ? 24 : 17).padding(.vertical, 16)
                         .background(T.surface(dark))
                         .overlay(RoundedRectangle(cornerRadius: 14)
                             .stroke(app.source == site.id ? T.accent : T.line(dark),
@@ -1237,9 +2204,9 @@ struct PrivateSourceListView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(16)
+            .padding(PadLayout.isPad ? 24 : 16)
         }
-        .background(T.bg(dark).ignoresSafeArea())
+        .background(padPageBg(dark).ignoresSafeArea())
         .task { await app.loadSites() }
     }
 }
@@ -1283,7 +2250,7 @@ struct AboutView: View {
                             .font(.system(size: 12, weight: .bold))
                             .foregroundColor(dark ? T.accent : T.hex(0x6B4A00))
                             .padding(.horizontal, 10).frame(height: 26)
-                            .background(T.bg(dark))
+                            .background(padPageBg(dark))
                             .overlay(RoundedRectangle(cornerRadius: 8)
                                 .stroke(T.line(dark), lineWidth: 1))
                             .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -1297,12 +2264,13 @@ struct AboutView: View {
                 PopNote(text: "iOS 自签侧载版：未签名 IPA 用自己的 Apple ID 经 AltStore/SideStore 安装，7 天续签。")
                     .padding(.top, 8)
             }
-            .padding(16)
+            .padding(PadLayout.isPad ? 24 : 16)
         }
-        .background(T.bg(dark).ignoresSafeArea())
+        .background(padPageBg(dark).ignoresSafeArea())
         .sheet(isPresented: $showUpdate) {
             UpdateCheckView()
                 .edgeSwipeBack(source: "检查更新") { showUpdate = false }
+                .padSettingsWidth()
         }
     }
 }
@@ -1369,9 +2337,9 @@ struct RouteSettingsView: View {
                 }
                 .padding(.bottom, 14)
             }
-            .padding(16)
+            .padding(PadLayout.isPad ? 24 : 16)
         }
-        .background(T.bg(dark).ignoresSafeArea())
+        .background(padPageBg(dark).ignoresSafeArea())
     }
 }
 
@@ -1416,9 +2384,9 @@ struct AppearanceView: View {
                     .padding(.horizontal, -14)
                     .padding(.top, 22)
             }
-            .padding(16)
+            .padding(PadLayout.isPad ? 24 : 16)
         }
-        .background(T.bg(dark).ignoresSafeArea())
+        .background(padPageBg(dark).ignoresSafeArea())
     }
 
     private func sliderRow(_ title: String, _ value: Binding<Double>,

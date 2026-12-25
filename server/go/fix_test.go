@@ -174,7 +174,7 @@ func TestSearchCoverFill(t *testing.T) {
 
 // 332：安卓只发固定名一个 APK、Linux 单 deb 双架构单渠道的资产匹配口径。
 func TestUpdateAssetNames332(t *testing.T) {
-	if got := updFileName("android", "0.31.332"); got != "Veyra-Android-TV-Pad.apk" {
+	if got := updFileName("android", "0.31.332"); got != "Veyra-Android-TV-Pad-0.31.332.apk" {
 		t.Fatalf("android 资产名应为固定名，得到 %s", got)
 	}
 	if got := updLocalFileName("android", "0.31.332"); got != "Veyra-Android-TV-Pad-0.31.332.apk" {
@@ -189,14 +189,14 @@ func TestUpdateAssetNames332(t *testing.T) {
 		}
 	}
 	assets := []updAsset{
-		{Name: "Veyra-Android-TV-Pad.apk"},
+		{Name: "Veyra-Android-TV-Pad-0.31.332.apk"},
 		{Name: "Veyra-Linux-0.31.332-arm64.deb"},
 		{Name: "Veyra-Linux-0.31.332.deb"},
 		{Name: "Veyra-Linux-0.31.332.AppImage"},
 		{Name: "Veyra-Desktop-0.31.332.exe"},
 		{Name: "Veyra-iOS-0.31.332.ipa"},
 	}
-	if a := updPickAsset("android", "0.31.332", assets); a == nil || a.Name != "Veyra-Android-TV-Pad.apk" {
+	if a := updPickAsset("android", "0.31.332", assets); a == nil || a.Name != "Veyra-Android-TV-Pad-0.31.332.apk" {
 		t.Fatalf("android 应挑固定名 APK，得到 %+v", a)
 	}
 	if a := updPickAsset("linux", "0.31.332", assets); a == nil || a.Name != "Veyra-Linux-0.31.332.deb" {

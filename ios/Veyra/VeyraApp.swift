@@ -6,7 +6,8 @@ import SwiftUI
 // 自己的 Apple ID 经 AltStore/SideStore 自签安装，包内不含任何密钥。
 
 /// 方向锁（播放页全屏用）：AppDelegate 的 supportedInterfaceOrientationsFor
-/// 读这里的 mask。默认集与 Info.plist 一致（iPhone 竖屏+双横屏、iPad 全向）；
+/// 读这里的 mask。默认集与 Info.plist 一致（iPhone 竖屏+双横屏、
+/// iPad 抄安卓 Pad 恒横屏双向）；
 /// 全屏横屏视频锁 .landscape、退出锁 .portrait 请求转回后交还默认集。
 /// 只改 mask 不会自己旋转，必须配合 requestGeometryUpdate（iOS 16+）；
 /// iOS 15 走旧 setValue orientation 兜底（新系统上该私有法已无效，
@@ -16,8 +17,10 @@ enum OrientationLock {
     private static var generation = 0
 
     static var defaultMask: UIInterfaceOrientationMask {
+        // iPad = 安卓 Pad 形态：恒横屏，播放退出/关全屏都不许
+        // 把整机带回竖屏（releaseToDefault 交还的也是横屏集）。
         UIDevice.current.userInterfaceIdiom == .pad
-            ? .all : [.portrait, .landscapeLeft, .landscapeRight]
+            ? .landscape : [.portrait, .landscapeLeft, .landscapeRight]
     }
 
     private static var activeScene: UIWindowScene? {
@@ -74,6 +77,10 @@ enum OrientationLock {
         }
         func poll(_ left: Int) {
             guard generation == token else { return }
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                mask = defaultMask
+                return
+            }
             let portrait = activeScene?.interfaceOrientation.isPortrait
                 ?? (UIScreen.main.bounds.height
                     >= UIScreen.main.bounds.width)

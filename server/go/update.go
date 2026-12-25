@@ -309,7 +309,7 @@ func updFileName(ch, v string) string {
 	case "ios":
 		return "Veyra-iOS-" + v + ".ipa"
 	default: // android
-		return "Veyra-Android-TV-Pad.apk"
+		return "Veyra-Android-TV-Pad-" + v + ".apk"
 	}
 }
 

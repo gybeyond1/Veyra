@@ -2556,6 +2556,30 @@ final class IOSLanMediaServer {
     }
 }
 
+
+// iPad 全局令牌（安卓 Pad）：恒深色底 #0e1116（青/金同 T.accent2/
+// T.accent）；设置类长弹窗限宽 760 居中。手机形态走原值不动。
+private func drPadBg(_ dark: Bool) -> Color {
+    PadLayout.isPad ? T.hex(0x0E1116) : T.bg(dark)
+}
+
+private struct PadSheet760: ViewModifier {
+    func body(content: Content) -> some View {
+        if PadLayout.isPad {
+            content
+                .frame(maxWidth: 760)
+                .frame(maxWidth: .infinity)
+                .background(T.hex(0x0E1116).ignoresSafeArea())
+        } else {
+            content
+        }
+    }
+}
+
+private extension View {
+    func padSheet760() -> some View { modifier(PadSheet760()) }
+}
+
 struct OfflineDownloadsView: View {
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
@@ -2567,17 +2591,36 @@ struct OfflineDownloadsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                ForEach(center.packs) { pack in
-                    packCard(pack)
-                }
-                ForEach(transfers.jobs) { job in
-                    transferCard(job)
+            Group {
+                if PadLayout.isPad {
+                    // Pad 下载双列墙：边距 24、列/行距 16，与
+                    // DownloadsList 的 NAS/其他设备段同一墙规格，
+                    // 统一列表靠卡内标签区分来源
+                    LazyVGrid(columns: Array(
+                                  repeating: GridItem(.flexible(),
+                                                      spacing: 16),
+                                  count: 2),
+                              spacing: 16) {
+                        ForEach(center.packs) { pack in packCard(pack) }
+                        ForEach(transfers.jobs) { job in
+                            transferCard(job)
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                } else {
+                    VStack(alignment: .leading, spacing: 18) {
+                        ForEach(center.packs) { pack in
+                            packCard(pack)
+                        }
+                        ForEach(transfers.jobs) { job in
+                            transferCard(job)
+                        }
+                    }
                 }
             }
             .padding(.vertical, 14)
         }
-        .background(T.bg(dark).ignoresSafeArea())
+        .background(drPadBg(dark).ignoresSafeArea())
         .navigationTitle("本机离线")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $uploadPack) { pack in
@@ -2617,13 +2660,13 @@ struct OfflineDownloadsView: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundColor(T.text(dark)).lineLimit(2)
                 HStack(spacing: 6) {
-                    Text("手机 · 本机")
+                    Text(PadLayout.isPad ? "本机" : "手机 · 本机")
                         .font(.system(size: 10, weight: .bold))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(T.hex(0x2F7FE0).opacity(0.14))
-                        .foregroundColor(T.hex(0x2F7FE0))
+                        .background((PadLayout.isPad ? T.accent2 : T.hex(0x2F7FE0)).opacity(0.14))
+                        .foregroundColor((PadLayout.isPad ? T.accent2 : T.hex(0x2F7FE0)))
                         .clipShape(Capsule())
                     Text(pack.isComplete ? "已下载 · 单集MP4"
                          : downloading ? "下载中"
@@ -2650,7 +2693,7 @@ struct OfflineDownloadsView: View {
                 .padding(.top, 7).padding(.bottom, 8)
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(T.bg(dark))
+                        Capsule().fill(drPadBg(dark))
                         Capsule().fill(T.accent)
                             .frame(width: geo.size.width
                                    * CGFloat(min(1, max(0, pack.progress))))
@@ -2667,7 +2710,7 @@ struct OfflineDownloadsView: View {
                                 .lineLimit(1)
                                 .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 14).frame(minHeight: 36)
-                                .background(T.hex(0x2F7FE0))
+                                .background((PadLayout.isPad ? T.accent2 : T.hex(0x2F7FE0)))
                                 .foregroundColor(.white)
                                 .clipShape(RoundedRectangle(cornerRadius: 9))
                                 .contentShape(Rectangle())
@@ -2692,11 +2735,11 @@ struct OfflineDownloadsView: View {
             .padding(.horizontal, 14).padding(.vertical, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(T.surface(dark))
-            .overlay(RoundedRectangle(cornerRadius: 13)
+            .overlay(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 13)
                 .stroke(T.line(dark), lineWidth: 1))
-            .clipShape(RoundedRectangle(cornerRadius: 13))
+            .clipShape(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 13))
         }
-        .padding(.horizontal, 17)
+        .padding(.horizontal, PadLayout.isPad ? 0 : 17)
     }
 
     private func cardButton(_ title: String,
@@ -2707,7 +2750,7 @@ struct OfflineDownloadsView: View {
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 .padding(.horizontal, 14).frame(minHeight: 36)
-                .background(T.bg(dark))
+                .background(drPadBg(dark))
                 .foregroundColor(T.text(dark))
                 .overlay(RoundedRectangle(cornerRadius: 9)
                     .stroke(T.line(dark), lineWidth: 1))
@@ -2756,8 +2799,8 @@ struct OfflineDownloadsView: View {
         }
         .padding(14)
         .background(T.surface(dark))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .padding(.horizontal, 14)
+        .clipShape(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 12))
+        .padding(.horizontal, PadLayout.isPad ? 0 : 14)
     }
 
     private func uploadSheet(_ pack: OfflineSeriesPack) -> some View {
@@ -2790,11 +2833,12 @@ struct OfflineDownloadsView: View {
                     }
                 }
             }
-            .background(T.bg(dark).ignoresSafeArea())
+            .background(drPadBg(dark).ignoresSafeArea())
             .navigationTitle("传到远程服务器")
             .navigationBarTitleDisplayMode(.inline)
         }
         .navigationViewStyle(.stack)
+        .padSheet760()
         .edgeSwipeBack(source: "上传到远程") { uploadPack = nil }
     }
 }
@@ -2916,7 +2960,7 @@ struct DownloadTargetPickerView: View {
                     }
                 }
             }
-            .background(T.bg(dark).ignoresSafeArea())
+            .background(drPadBg(dark).ignoresSafeArea())
             .preferredColorScheme(.dark)
             .edgeSwipeBack(source: "下载目标sheet根") {
                 presentationMode.wrappedValue.dismiss()
@@ -2934,6 +2978,7 @@ struct DownloadTargetPickerView: View {
             }
         }
         .navigationViewStyle(.stack)
+        .padSheet760()
     }
 
     private func targetRow(title: String, note: String,
@@ -3041,7 +3086,8 @@ struct RemoteServersView: View {
                 }
             }
         }
-        .background(T.bg(dark).ignoresSafeArea())
+        .background(drPadBg(dark).ignoresSafeArea())
+        .padSheet760()
         .navigationTitle("远程服务器")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $adding) {
@@ -3155,7 +3201,7 @@ struct RemoteServerFormView: View {
                     }
                 }
             }
-            .background(T.bg(dark).ignoresSafeArea())
+            .background(drPadBg(dark).ignoresSafeArea())
             .navigationTitle(isNew ? "添加远程服务器" : "编辑远程服务器")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -3165,6 +3211,7 @@ struct RemoteServerFormView: View {
             }
         }
         .navigationViewStyle(.stack)
+        .padSheet760()
     }
 
     private func draftWithPort() -> RemoteServerConfig {
@@ -3209,7 +3256,8 @@ struct CastReceiverView: View {
             .foregroundColor(T.accent2)
             Spacer()
         }
-        .background(T.bg(dark).ignoresSafeArea())
+        .padding(.horizontal, PadLayout.isPad ? 24 : 0)
+        .background(drPadBg(dark).ignoresSafeArea())
         .task { await start() }
         .onDisappear { player?.pause() }
     }
@@ -3346,7 +3394,8 @@ struct UpdateCheckView: View {
                 }
             }
         }
-        .background(T.bg(dark).ignoresSafeArea())
+        .background(drPadBg(dark).ignoresSafeArea())
+        .padSheet760()
         .navigationTitle("检查更新")
         .navigationBarTitleDisplayMode(.inline)
         .task { _ = await center.check(app: app, manual: false) }
@@ -3375,14 +3424,48 @@ struct UpdatePromptModifier: ViewModifier {
     let app: AppState
     @ObservedObject private var center = UpdateCenter.shared
     @State private var presented = false
+    // 346 桥接版：旧 iOS 分支最后一个版本，每次打开全屏提示迁移到
+    // 通用 IPA（347 起只发一个包，iPhone/iPad 自动识别界面）。
+    @State private var bridgePresented = true
+    @Environment(\.openURL) private var openURL
 
     func body(content: Content) -> some View {
         content
             .task {
                 guard !app.backend.isEmpty else { return }
                 if let info = await center.check(app: app, manual: false),
-                   info.isNewer {
+                   info.isNewer, !bridgePresented {
                     presented = true
+                }
+            }
+            .fullScreenCover(isPresented: $bridgePresented) {
+                ZStack {
+                    Color.black.ignoresSafeArea()
+                    VStack(spacing: 20) {
+                        Text("Veyra 通用版")
+                            .font(.system(size: 30, weight: .bold))
+                            .foregroundColor(.white)
+                        Text("旧的 iOS 分支不再维护。\n下一版起只发一个通用 IPA，\niPhone / iPad 自动识别界面。\n请更新到最新通用包后自签安装。")
+                            .font(.system(size: 17))
+                            .foregroundColor(.white.opacity(0.85))
+                            .multilineTextAlignment(.center)
+                            .lineSpacing(6)
+                        Button("下载最新通用包") {
+                            if let url = URL(string: "https://github.com/gybeyond1/Veyra/releases/latest") {
+                                openURL(url)
+                            }
+                        }
+                        .font(.system(size: 17, weight: .semibold))
+                        .padding(.horizontal, 28)
+                        .padding(.vertical, 14)
+                        .background(Color.teal)
+                        .foregroundColor(.white)
+                        .cornerRadius(999)
+                        Button("稍后再说") { bridgePresented = false }
+                            .font(.system(size: 15))
+                            .foregroundColor(.white.opacity(0.7))
+                    }
+                    .padding(32)
                 }
             }
             .sheet(isPresented: $presented) {

@@ -717,8 +717,8 @@ struct DanmakuSettingsPanel: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(PlayerPanelColor.shellAlt.opacity(0.95))
-        .clipShape(RoundedRectangle(cornerRadius: 13))
-        .overlay(RoundedRectangle(cornerRadius: 13)
+        .clipShape(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 13))
+        .overlay(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 13)
             .stroke(PlayerPanelColor.goldStroke, lineWidth: 1))
         .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
     }
@@ -815,10 +815,10 @@ struct CommentDrawerView: View {
                     .ignoresSafeArea()
                     .onTapGesture { close() }
                 panel
-                    .frame(width: min(340, geo.size.width * 0.86))
+                    .frame(width: min(PadLayout.isPad ? 420 : 340, geo.size.width * 0.86))
                     .padding(.top, 72)
                     .padding(.bottom, 84)
-                    .offset(x: appeared ? 0 : min(340, geo.size.width * 0.86))
+                    .offset(x: appeared ? 0 : min(PadLayout.isPad ? 420 : 340, geo.size.width * 0.86))
             }
         }
         .onAppear {
@@ -856,7 +856,7 @@ struct CommentDrawerView: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                         .background(Color(red: 0.149, green: 0.165, blue: 0.192))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                        .clipShape(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 12))
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -867,8 +867,9 @@ struct CommentDrawerView: View {
         .padding(.top, 14)
         .padding(.bottom, 12)
         .frame(maxHeight: .infinity)
-        .background(Color(red: 0.078, green: 0.082, blue: 0.098).opacity(0.95))
-        .clipShape(RoundedRectangle(cornerRadius: 18))
+        .background((PadLayout.isPad ? T.hex(0x0E1116)
+                     : Color(red: 0.078, green: 0.082, blue: 0.098)).opacity(0.95))
+        .clipShape(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 18))
         .shadow(color: .black.opacity(0.45), radius: 14, y: 4)
     }
 
@@ -900,7 +901,7 @@ struct CommentDrawerView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
         .background(Color(red: 0.114, green: 0.125, blue: 0.153))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 12))
     }
 
     private func close() {
@@ -1038,7 +1039,7 @@ struct CastPanelView: View {
                     .onTapGesture { isPresented = false }
                 panel
                     .frame(width: 286)
-                    .padding(.trailing, 13)
+                    .padding(.trailing, PadLayout.isPad ? 24 : 13)
                     .padding(.bottom, 88)
             }
         }
@@ -1092,8 +1093,8 @@ struct CastPanelView: View {
         .padding(.top, 18)
         .padding(.bottom, 16)
         .background(PlayerPanelColor.shell.opacity(0.97))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12)
+        .clipShape(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 12))
+        .overlay(RoundedRectangle(cornerRadius: PadLayout.isPad ? 14 : 12)
             .stroke(PlayerPanelColor.goldStroke, lineWidth: 1))
         .shadow(color: .black.opacity(0.45), radius: 14, y: 4)
     }
@@ -1224,7 +1225,8 @@ struct BingeView: View {
     @State private var message: String? = nil
     @State private var dragY: CGFloat = 0
     @State private var animating = false
-    @State private var gravity: AVLayerVideoGravity = .resizeAspectFill
+    @State private var gravity: AVLayerVideoGravity =
+        PadLayout.isPad ? .resizeAspect : .resizeAspectFill
     @State private var videoLandscape = false
     @State private var lastDragAt: Date? = nil
     @State private var lastDragY: CGFloat = 0
@@ -1282,8 +1284,11 @@ struct BingeView: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 24).padding(.vertical, 12)
                 }
-                bingeDock
-                exitFab
+                // Pad 刷剧页无底栏、无退出钮与计数（侧滑逐层退）
+                if !PadLayout.isPad {
+                    bingeDock
+                    exitFab
+                }
             }
             .contentShape(Rectangle())
             .gesture(swipeGesture(height: geo.size.height,
@@ -1344,8 +1349,11 @@ struct BingeView: View {
                 CachedCoverImage(urls: posterURLs)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
-                    .blur(radius: isCurrent && videoLandscape ? 24 : 0)
-                    .brightness(isCurrent && videoLandscape ? -0.25 : 0)
+                    .blur(radius: isCurrent
+                          && (videoLandscape || PadLayout.isPad) ? 24 : 0)
+                    .brightness(isCurrent
+                                && (videoLandscape || PadLayout.isPad)
+                                ? -0.25 : 0)
                     .ignoresSafeArea()
             }
             if isCurrent {
@@ -1405,10 +1413,13 @@ struct BingeView: View {
         }
         .padding(.horizontal, 15)
         .padding(.vertical, 14)
-        .glassPanel(dark: dark, radius: 10)
-        .padding(.leading, 14)
-        .padding(.trailing, 76)
-        .padding(.bottom, 92)
+        .glassPanel(dark: dark, radius: PadLayout.isPad ? 14 : 10)
+        // Pad 信息卡限宽靠左下（横屏不拉满），无底栏让位
+        .frame(maxWidth: PadLayout.isPad ? 560 : .infinity,
+               alignment: .leading)
+        .padding(.leading, PadLayout.isPad ? 24 : 14)
+        .padding(.trailing, PadLayout.isPad ? 24 : 76)
+        .padding(.bottom, PadLayout.isPad ? 32 : 92)
     }
 
     /// 刷剧底栏（安卓 BingeActivity buildDock / 首页全局底栏同形态）：
@@ -1810,8 +1821,12 @@ struct BingeView: View {
     private func updateGravity() {
         guard let size = playerBox.player.currentItem?.presentationSize,
               size.width > 0, size.height > 0 else { return }
-        let next: AVLayerVideoGravity = size.height >= size.width
-            ? .resizeAspectFill : .resizeAspect
+        // Pad 横屏刷竖屏剧：FIT 完整显示 + 海报模糊垫边，
+        // 不 Fill 裁掉上下（手机竖屏 Fill 全屏原样）
+        let next: AVLayerVideoGravity = PadLayout.isPad
+            ? .resizeAspect
+            : (size.height >= size.width
+               ? .resizeAspectFill : .resizeAspect)
         if next != gravity { gravity = next }
         let landscape = size.width > size.height
         if landscape != videoLandscape { videoLandscape = landscape }

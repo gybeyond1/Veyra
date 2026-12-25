@@ -22,7 +22,11 @@ struct Appearance: Codable, Equatable {
 
 final class AppearanceStore: ObservableObject {
     @Published var value: Appearance {
-        didSet { save() }
+        didSet {
+            // iPad 恒深色：任何路径（重置/旧存档）都不许把 Pad 带回浅色
+            if PadLayout.isPad && !value.dark { value.dark = true }
+            save()
+        }
     }
     init() {
         if let data = UserDefaults.standard.data(forKey: "veyra.appearance.v2"),
@@ -31,13 +35,20 @@ final class AppearanceStore: ObservableObject {
         } else {
             value = Appearance()
         }
+        // iPad 抄安卓 Pad：恒深色桌面色板，设置里无「外观」整段，
+        // 不让存下的浅色档把 Pad 界面带成浅色（didSet 恒钉深色）。
+        if PadLayout.isPad { value.dark = true }
     }
     private func save() {
         if let data = try? JSONEncoder().encode(value) {
             UserDefaults.standard.set(data, forKey: "veyra.appearance.v2")
         }
     }
-    func reset() { value = Appearance() }
+    func reset() {
+        var v = Appearance()
+        if PadLayout.isPad { v.dark = true }
+        value = v
+    }
     var summary: String {
         "\(value.liquidGlass ? "液态玻璃" : "模糊") · \(value.dark ? "暗色" : "浅色")"
             + " · 高光 \(Int(value.specular))% · 模糊 \(String(format: "%.1f", value.blur))dp"
@@ -67,14 +78,41 @@ extension Appearance {
 
 enum T {
     // 令牌随明暗切换；视图通过 @EnvironmentObject AppearanceStore 读 dark
-    static func bg(_ dark: Bool) -> Color { dark ? hex(0x24232C) : hex(0xF4EEE7) } // 317 向安卓暖粉米靠
-    static func surface(_ dark: Bool) -> Color { dark ? hex(0x302E3A) : hex(0xF7F1EA) }
-    static func surface2(_ dark: Bool) -> Color { dark ? hex(0x202834) : hex(0xE7E9ED) }
-    static func softBase(_ dark: Bool) -> Color { dark ? hex(0x2B2936) : hex(0xECEEF1) }
-    static func text(_ dark: Bool) -> Color { dark ? hex(0xE9EEF6) : hex(0x18212E) }
-    static func text2(_ dark: Bool) -> Color { dark ? hex(0xBCC7D6) : hex(0x465468) }
-    static func muted(_ dark: Bool) -> Color { dark ? hex(0x93A1B4) : hex(0x6C7A8D) }
-    static func line(_ dark: Bool) -> Color { dark ? hex(0x2B3542) : hex(0xD8DCE2) }
+    // iPad 抄安卓 Pad 恒深色板（pad.css：底 #0e1116、面板
+    // #161c25/#1c232e、字 #e9edf3/#b6bfcc、muted #8b95a7、
+    // 线 rgba(255,255,255,.08)）；手机形态明暗原值不动。
+    static func bg(_ dark: Bool) -> Color {
+        PadLayout.isPad ? hex(0x0E1116)
+            : dark ? hex(0x24232C) : hex(0xF4EEE7) // 317 向安卓暖粉米靠
+    }
+    static func surface(_ dark: Bool) -> Color {
+        PadLayout.isPad ? hex(0x161C25)
+            : dark ? hex(0x302E3A) : hex(0xF7F1EA)
+    }
+    static func surface2(_ dark: Bool) -> Color {
+        PadLayout.isPad ? hex(0x1C232E)
+            : dark ? hex(0x202834) : hex(0xE7E9ED)
+    }
+    static func softBase(_ dark: Bool) -> Color {
+        PadLayout.isPad ? hex(0x161C25)
+            : dark ? hex(0x2B2936) : hex(0xECEEF1)
+    }
+    static func text(_ dark: Bool) -> Color {
+        PadLayout.isPad ? hex(0xE9EDF3)
+            : dark ? hex(0xE9EEF6) : hex(0x18212E)
+    }
+    static func text2(_ dark: Bool) -> Color {
+        PadLayout.isPad ? hex(0xB6BFCC)
+            : dark ? hex(0xBCC7D6) : hex(0x465468)
+    }
+    static func muted(_ dark: Bool) -> Color {
+        PadLayout.isPad ? hex(0x8B95A7)
+            : dark ? hex(0x93A1B4) : hex(0x6C7A8D)
+    }
+    static func line(_ dark: Bool) -> Color {
+        PadLayout.isPad ? Color.white.opacity(0.08)
+            : dark ? hex(0x2B3542) : hex(0xD8DCE2)
+    }
     static let accent = hex(0xD9A441)      // 金
     static let accent2 = hex(0x12B8A6)     // 青
     static let accent3 = hex(0xB98A32)
@@ -84,6 +122,40 @@ enum T {
         Color(red: Double((v >> 16) & 0xFF) / 255,
               green: Double((v >> 8) & 0xFF) / 255,
               blue: Double(v & 0xFF) / 255)
+    }
+}
+
+// MARK: iPad（安卓 Pad）布局判定
+// 形态判定只看 idiom：iPad 横屏全屏是 Pad 形态（Info.plist 已把
+// iPad 方向收成双横屏 + UIRequiresFullScreen，分屏/台前调度不会
+// 把窗口压成手机宽）。列数/边距再按实际宽度算，11 吋与 13 吋
+// 横屏自动多一列，数值对齐 pad.css：边距 24、海报墙
+// auto-fill minmax(170px,1fr) 列距 16 行距 22、顶栏高 66。
+enum PadLayout {
+    static var isPad: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+    /// 海报墙列数（pad.css .wall）：170 最小卡宽 + 16 列距，
+    /// 两侧边距 24；手机恒 3 列（安卓 .search-grid）。
+    static func wallColumns(width: CGFloat) -> Int {
+        guard isPad, width > 0 else { return 3 }
+        let inner = width - 48
+        return max(3, min(8, Int((inner + 16) / 186)))
+    }
+    static var margin: CGFloat { isPad ? 24 : 18 }
+    /// pad.css --masthead-h 66（胶囊 48 + 上下 9）；源/分类
+    /// 下拉 top = masthead + 6、左缘对齐按钮左缘
+    /// （pad-main anchorPopLeft），宽 source-pop
+    /// min(400px,92vw) / cat-menu min(360px,92vw)。
+    static let mastheadHeight: CGFloat = 66
+    static let popTopGap: CGFloat = 6
+    static let sourcePopWidth: CGFloat = 400
+    static let categoryPopWidth: CGFloat = 360
+    /// 选集格列数（pad.css .episode-grid minmax(64px,1fr) 间距 10）；
+    /// 手机恒 8 列。详情内容宽已扣边距时直接传内容宽。
+    static func episodeColumns(contentWidth: CGFloat) -> Int {
+        guard isPad, contentWidth > 0 else { return 8 }
+        return max(8, min(20, Int((contentWidth + 10) / 74)))
     }
 }
 
@@ -1126,45 +1198,72 @@ struct SegmentedTabs: View {
     var onSelect: (Int) -> Void
 
     private func textColor(_ i: Int) -> Color {
-        i == Int(bubblePos.rounded()) ? T.text(dark) : T.muted(dark)
+        let selected = i == Int(bubblePos.rounded())
+        if PadLayout.isPad {
+            return selected ? T.accent2 : T.muted(dark)
+        }
+        return selected ? T.text(dark) : T.muted(dark)
     }
 
     var body: some View {
         GeometryReader { geo in
             let count = max(1, titles.count)
-            let cellW = (geo.size.width - 8
-                         - CGFloat(count - 1) * 3) / CGFloat(count)
-            let blobW = max(0, cellW - 8)
+            // Pad：padding 3 / gap 2 / 选中底满格（pad.css）；
+            // 手机：padding 4 / gap 3 / 透镜左右各内缩 4
+            let inset: CGFloat = PadLayout.isPad ? 3 : 4
+            let gap: CGFloat = PadLayout.isPad ? 2 : 3
+            let cellW = (geo.size.width - inset * 2
+                         - CGFloat(count - 1) * gap) / CGFloat(count)
+            let blobW = max(0, PadLayout.isPad ? cellW : cellW - 8)
             let pos = min(max(bubblePos, 0), Double(count - 1))
             ZStack(alignment: .topLeading) {
-                LiquidGlassBackground(dark: dark, radius: 15,
-                                      tintOpacity: dark ? 0.12 : 0.11,
-                                      highlight: dark ? 0.34 : 0.72,
-                                      interactive: true,
-                                      liquid: liquid)
-                    .frame(width: blobW, height: 41)
-                    .offset(x: 4 + CGFloat(pos) * (cellW + 3) + 4, y: 5)
-                HStack(spacing: 3) {
+                Group {
+                    if PadLayout.isPad {
+                        // pad.css .segmented button.selected：
+                        // rgba(18,184,166,.14) 青底，无液态玻璃
+                        RoundedRectangle(cornerRadius: 9)
+                            .fill(T.accent2.opacity(0.14))
+                    } else {
+                        LiquidGlassBackground(
+                            dark: dark, radius: 15,
+                            tintOpacity: dark ? 0.12 : 0.11,
+                            highlight: dark ? 0.34 : 0.72,
+                            interactive: true, liquid: liquid)
+                    }
+                }
+                    .frame(width: blobW,
+                           height: PadLayout.isPad ? 44 : 41)
+                    .offset(x: inset + CGFloat(pos) * (cellW + gap)
+                                + (PadLayout.isPad ? 0 : 4),
+                            y: PadLayout.isPad ? 3 : 5)
+                HStack(spacing: gap) {
                     ForEach(titles.indices, id: \.self) { i in
                         Button { onSelect(i) } label: {
                             Text(titles[i])
-                                .font(.system(size: 14, weight: .bold))
+                                .font(.system(
+                                    size: 14,
+                                    weight: PadLayout.isPad
+                                        ? .semibold : .bold))
                                 .lineLimit(1)
-                                .frame(width: cellW, height: 43)
+                                .frame(width: cellW,
+                                       height: PadLayout.isPad ? 44 : 43)
                                 .foregroundColor(textColor(i))
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(4)
+                .padding(PadLayout.isPad ? 3 : 4)
             }
-            .contentShape(RoundedRectangle(cornerRadius: 19))
+            .contentShape(RoundedRectangle(
+                cornerRadius: PadLayout.isPad ? 12 : 19))
         }
-        .frame(height: 51)
+        .frame(height: PadLayout.isPad ? 50 : 51)
         .background(T.surface(dark))
-        .clipShape(RoundedRectangle(cornerRadius: 19))
-        .overlay(RoundedRectangle(cornerRadius: 19)
+        .clipShape(RoundedRectangle(
+            cornerRadius: PadLayout.isPad ? 12 : 19))
+        .overlay(RoundedRectangle(
+            cornerRadius: PadLayout.isPad ? 12 : 19)
             .stroke(T.line(dark), lineWidth: 1))
     }
 }

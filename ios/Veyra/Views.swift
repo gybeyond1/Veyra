@@ -1245,6 +1245,49 @@ struct AuthBackdrop<Content: View>: View {
                            startRadius: 60, endRadius: 620)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
+            if PadLayout.isPad {
+                // Pad 登录页（Gy 定版）：横屏左右分栏，左侧扇形
+                // 海报 + slogan、右侧登录卡片；整页一屏放下、
+                // 禁止上下滑动，扇形缩小不压登录卡。
+                HStack(alignment: .center, spacing: 56) {
+                    VStack(spacing: 0) {
+                        HStack(spacing: 10) {
+                            Image("veyra-logo").resizable().scaledToFill()
+                                .frame(width: 36, height: 36)
+                                .clipShape(RoundedRectangle(cornerRadius: 9))
+                                .shadow(color: .black.opacity(0.4),
+                                        radius: 6, x: 0, y: 6)
+                            Text("veyra 短剧聚合平台")
+                                .font(.system(size: 26, weight: .semibold))
+                                .foregroundColor(.white)
+                        }
+                        Text("短剧与漫剧，一处聚合")
+                            .font(.system(size: 14))
+                            .foregroundColor(T.hex(0x9AA5BB))
+                            .padding(.top, 8).padding(.bottom, 28)
+                        fanPosters
+                            .scaleEffect(1.45)
+                            .frame(height: 170)
+                        HStack(spacing: 22) {
+                            feat("海量短剧", "film")
+                            feat("智能聚合", "list.bullet")
+                            feat("极速播放", "bolt.fill")
+                        }
+                        .padding(.top, 18)
+                    }
+                    .frame(maxWidth: 480)
+                    content
+                        .padding(.horizontal, 24).padding(.top, 22)
+                        .padding(.bottom, 18)
+                        .frame(width: 440)
+                        .background(T.hex(0xF7F8FA))
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .shadow(color: .black.opacity(0.4),
+                                radius: 20, x: 0, y: 16)
+                }
+                .padding(.horizontal, 56)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
             ScrollView {
                 VStack(spacing: 0) {
                     Spacer(minLength: 44)
@@ -1278,6 +1321,7 @@ struct AuthBackdrop<Content: View>: View {
                 }
             }
             .keyboardDismissOnScroll()
+            }
         }
     }
 
@@ -1756,6 +1800,174 @@ final class LanLoginHost: ObservableObject {
     }
 }
 
+// MARK: iPad 壳层共用件（安卓 Pad pad.css）
+// 顶栏胶囊玻璃：rgba(8,11,16,.42) + backdrop blur16 saturate130%
+// + 1px rgba(255,255,255,.16) 边、圆角全圆；聚焦搜索 .62 底 +
+// 青边 rgba(18,184,166,.42)；私密源胶囊金字金边金底 .1。
+// SwiftUI 无 backdrop saturate 旋钮：ultraThinMaterial 负责
+// 背景模糊，暗色 tint 压到规格不透明度，观感对齐规格值。
+struct PadGlass: ViewModifier {
+    var strong: Bool = false
+    var gold: Bool = false
+    var focused: Bool = false
+    func body(content: Content) -> some View {
+        content
+            .background {
+                ZStack {
+                    Capsule().fill(.ultraThinMaterial)
+                    Capsule().fill(gold
+                        ? T.accent.opacity(0.10)
+                        : Color(red: 8 / 255, green: 11 / 255,
+                                blue: 16 / 255)
+                            .opacity(strong || focused ? 0.62 : 0.42))
+                }
+            }
+            .overlay(Capsule().stroke(
+                focused ? T.accent2.opacity(0.42)
+                    : gold ? T.accent.opacity(0.32)
+                    : Color.white.opacity(0.16),
+                lineWidth: 1))
+            .shadow(color: focused ? T.accent2.opacity(0.08) : .clear,
+                    radius: 3)
+    }
+}
+extension View {
+    func padGlass(strong: Bool = false, gold: Bool = false,
+                  focused: Bool = false) -> some View {
+        modifier(PadGlass(strong: strong, gold: gold,
+                          focused: focused))
+    }
+    /// 搜索胶囊双形态：Pad 走 padGlass，手机原液态玻璃不动
+    @ViewBuilder
+    func searchPillGlass(dark: Bool, liquid: Bool,
+                         focused: Bool) -> some View {
+        if PadLayout.isPad {
+            padGlass(focused: focused)
+        } else {
+            glassPanel(dark: dark, radius: 15, liquid: liquid)
+        }
+    }
+    /// 浮层面板双形态：Pad 深色锚定浮层 rgba(20,26,34,.96)
+    /// 圆角16 + 强线边 + 大投影（pad.css source-pop/suggest）；
+    /// 手机原玻璃不动。
+    @ViewBuilder
+    func shellPanel(dark: Bool, liquid: Bool) -> some View {
+        if PadLayout.isPad {
+            background(Color(red: 20 / 255, green: 26 / 255,
+                             blue: 34 / 255).opacity(0.96))
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .overlay(RoundedRectangle(cornerRadius: 16)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1))
+                .shadow(color: .black.opacity(0.55),
+                        radius: 24, x: 0, y: 18)
+        } else {
+            glassPanel(dark: dark, radius: 16, liquid: liquid)
+        }
+    }
+    /// 顶栏下拉面板（pad.css #source-pop rgba(20,26,34,.96)
+    /// 圆角16 阴影 0 24px 60px；.cat-menu .97 圆角14
+    /// 阴影 0 18px 42px；边框 --line-strong 白 .14）
+    func padPopPanel(radius: CGFloat, opacity: Double,
+                     shadowRadius: CGFloat,
+                     shadowY: CGFloat) -> some View {
+        background(Color(red: 20 / 255, green: 26 / 255,
+                         blue: 34 / 255).opacity(opacity))
+            .clipShape(RoundedRectangle(cornerRadius: radius))
+            .overlay(RoundedRectangle(cornerRadius: radius)
+                .stroke(Color.white.opacity(0.14), lineWidth: 1))
+            .shadow(color: .black.opacity(0.55),
+                    radius: shadowRadius, x: 0, y: shadowY)
+    }
+}
+
+/// 顶栏下拉锚点（pad-main anchorPopLeft：面板左缘对齐按钮
+/// 左缘、右界不超屏）：源胶囊/分类胶囊把自身 frame 上报
+/// 壳层，壳层据此定位浮层。仅 Pad 用，手机不挂。
+struct PadAnchorKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect],
+                       nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+extension View {
+    func padAnchor(_ name: String) -> some View {
+        background {
+            GeometryReader { geo in
+                Color.clear.preference(
+                    key: PadAnchorKey.self,
+                    value: [name: geo.frame(in: .named("padShell"))])
+            }
+        }
+    }
+}
+
+/// 每日壁纸底（pad.css #wallpaper + pad-core loadWallpaper）：
+/// dailybing 当日图（按本地日期拼 dated URL，同一天命中
+/// CoverCache 秒开、换日自动换图），拉不到退昨天，再退首图，
+/// 都没有纯深底 #0e1116；私密模式不借通用取图通道，只用
+/// 首图/深底。图 cover + blur6 + saturate1.1 + brightness.55
+/// + scale1.06，遮罩渐变 rgba(8,11,16,.5→.42@40%→.58)。
+struct PadWallpaper: View {
+    var fallbackURLs: [URL] = []
+    var useDaily: Bool = true
+    private var urls: [URL] {
+        var list: [URL] = []
+        if useDaily {
+            let fmt = DateFormatter()
+            fmt.locale = Locale(identifier: "en_US_POSIX")
+            fmt.dateFormat = "yyyy-MM-dd"
+            for offset in [0, -1] {
+                if let day = Calendar.current.date(
+                    byAdding: .day, value: offset, to: Date()),
+                   let url = URL(string:
+                    "https://dailybing.com/api/v1/today/zh-cn/FHD?d="
+                    + fmt.string(from: day)) {
+                    list.append(url)
+                }
+            }
+        }
+        return list + fallbackURLs
+    }
+    var body: some View {
+        GeometryReader { geo in
+            ZStack {
+                T.hex(0x0E1116)
+                if !urls.isEmpty {
+                    CachedCoverImage(urls: urls)
+                        .frame(width: geo.size.width,
+                               height: geo.size.height)
+                        .clipped()
+                        .blur(radius: 6)
+                        .saturation(1.1)
+                        .brightness(-0.45)
+                        .scaleEffect(1.06)
+                }
+                LinearGradient(
+                    stops: [
+                        .init(color: Color(red: 8 / 255,
+                                           green: 11 / 255,
+                                           blue: 16 / 255)
+                            .opacity(0.50), location: 0),
+                        .init(color: Color(red: 8 / 255,
+                                           green: 11 / 255,
+                                           blue: 16 / 255)
+                            .opacity(0.42), location: 0.4),
+                        .init(color: Color(red: 8 / 255,
+                                           green: 11 / 255,
+                                           blue: 16 / 255)
+                            .opacity(0.58), location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom)
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .clipped()
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+}
+
 // MARK: 壳层（顶栏 + dock + 页面横滑切换 + 搜索）
 // 对齐安卓：底栏页常驻保活（切 tab 不销毁滚动/数据）、整页横滑切 tab
 // 但 hero/segmented 等自带横滑区让位（SWIPE_IGNORE）、搜索结果是整页
@@ -1793,12 +2005,24 @@ struct ShellView: View {
     @State private var suggestTarget: Item? = nil
     // 头像点按/长按判定（见 avatarButton）：长按切源菜单开关与按压计时
     @State private var showSourceMenu = false
+    @State private var showCategoryMenu = false
+    // Pad 分类下拉（pad-pages catMenuHtml 两维）：形态
+    // all/short/comic 决定首页墙池子，catKey/catLabel 是
+    // 菜单选中键与胶囊文案（题材/榜单/私密分类覆盖形态，
+    // 选形态清题材——桌面语义逐段对应）
+    @State private var padHomeShape = "all"
+    @State private var padCatKey = "shape:all"
+    @State private var padCatLabel = "全部"
+    @State private var padGenres: [CategoryTag] = []
+    @State private var padPrivateCats: [(id: String, name: String)] = []
+    @State private var padAnchors: [String: CGRect] = [:]
     @State private var avatarPressStart: Date? = nil
     @State private var avatarLongFired = false
     struct TagTarget: Identifiable {
         var title: String
         var slug: String // 空 = 全部类型页
-        var id: String { slug + "|" + title }
+        var kind: String = "genre"
+        var id: String { kind + "|" + slug + "|" + title }
     }
 
     private var dark: Bool { appearance.value.dark }
@@ -1858,7 +2082,8 @@ struct ShellView: View {
                     LeafTrack(engine: engine, kinds: leafKinds,
                               isPrivate: isPrivate,
                               width: geo.size.width,
-                              interactive: pagerEnabled)
+                              interactive: pagerEnabled,
+                              padHomeShape: padHomeShape)
                     GroupChrome(engine: engine, isPrivate: isPrivate,
                                 dark: dark,
                                 liquid: appearance.value.liquidGlass,
@@ -1872,15 +2097,32 @@ struct ShellView: View {
                     if suggestVisible {
                         searchOverlay
                     }
-                    topBar
-                    if !isPrivate && results == nil && !searchLoading {
+                    // iPad 抄安卓 Pad：顶栏只属于首页（搜索态除外，
+                    // 搜索框须常驻可改词）、无底栏 dock、无刷剧悬浮
+                    // 钮（刷剧进顶栏胶囊）、设置入口是左下孤头像。
+                    if PadLayout.isPad { padTopBar } else { topBar }
+                    if !PadLayout.isPad && !isPrivate
+                        && results == nil && !searchLoading {
                         BingeFabGate(engine: engine) { bingeFab }
+                    }
+                    // 左下孤头像：首页 + 搜索态（安卓 avatar-dock
+                    // 路由含 search），榜单/我的叶子收起
+                    if PadLayout.isPad {
+                        PadHomeGate(engine: engine) { padAvatarDock }
+                    }
+                    // 源/分类下拉浮层（pad.css source-pop/cat-menu
+                    // 锚定顶栏按钮下，盖海报墙；点外关闭）
+                    if PadLayout.isPad
+                        && (showSourceMenu || showCategoryMenu) {
+                        padDropdownLayer(width: geo.size.width,
+                                         height: geo.size.height)
                     }
                     if let alert = app.reservationAlerts.first {
                         reservationBubble(alert)
                     }
                     // dock 贴屏幕底（安卓 bottom:12+safe；当前 safe 区内
                     // 再垫 12 会悬在 home indicator 上方 46pt，像没适配）
+                    if !PadLayout.isPad {
                     VStack {
                         Spacer()
                         AndroidDock(
@@ -1891,8 +2133,13 @@ struct ShellView: View {
                             safeBottom: geo.safeAreaInsets.bottom)
                     }
                     .ignoresSafeArea(.container, edges: .bottom)
+                    }
                     tagLink
                     suggestLink
+                }
+                .coordinateSpace(name: "padShell")
+                .onPreferenceChange(PadAnchorKey.self) {
+                    padAnchors = $0
                 }
             }
             .background(InteractivePopEnabler())
@@ -1971,8 +2218,21 @@ struct ShellView: View {
                 // 叶子序列随源重建回首页（同序列 configure 不重置）
                 syncEngine()
                 clearSearch()
+                // Pad：分类回「全部」、下拉收起，题材/私密分类
+                // 按新源重拉（公开题材不混私密分类）
+                padHomeShape = "all"
+                padCatKey = "shape:all"
+                padCatLabel = "全部"
+                padPrivateCats = []
+                showSourceMenu = false
+                showCategoryMenu = false
+                Task { await loadPadMenuData() }
+            }
+            .task {
+                if PadLayout.isPad { await loadPadMenuData() }
             }
             .onChange(of: searchFocused) { focused in
+                if focused { closePadMenus() }
                 if focused && results == nil
                     && !query.trimmingCharacters(in: .whitespaces).isEmpty {
                     onQuery(query)
@@ -2021,8 +2281,9 @@ struct ShellView: View {
     private var tagLink: some View {
         NavigationLink(
             destination: Group {
-                if let target = tagTarget, !target.slug.isEmpty {
-                    ListPageView(title: target.title, kind: "genre",
+                if let target = tagTarget, target.kind != "tags"
+                    && !(target.kind == "genre" && target.slug.isEmpty) {
+                    ListPageView(title: target.title, kind: target.kind,
                                  slug: target.slug)
                 } else {
                     TagsPageView()
@@ -2092,7 +2353,7 @@ struct ShellView: View {
                     }
                 }
                 .padding(14).frame(maxWidth: 320)
-                .glassPanel(dark: dark, radius: 16,
+                .shellPanel(dark: dark,
                             liquid: appearance.value.liquidGlass)
                 .padding(.trailing, 12)
             }
@@ -2114,67 +2375,9 @@ struct ShellView: View {
         VStack {
             HStack(spacing: 12) {
                 if results == nil && !searchLoading {
-                    avatarButton
+                    avatarButton()
                 }
-                // 整框可点聚焦：旧版 pill 高 43 但 TextField 只有
-                // 文字行高，上下/左右内边距/图标区全是死区（点
-                // 搜索框 7 次 5 次无反应）。TextField 撑满框高，
-                // pill 整块 contentShape+点按聚焦兜住全部死区；
-                // 命中区上报收键盘中心，点框内不被收键盘手势吞。
-                // 扫码不可见命中框扩到 pill 右段（左邻 9 间距+
-                // 原 44+右 13 内边距=66 宽整高），图标位置与
-                // 视觉尺寸不变，只是命中矩形变大，不必点准图标。
-                HStack(spacing: 0) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: 16)).foregroundColor(T.muted(dark))
-                        .padding(.trailing, 9)
-                    TextField("", text: $query,
-                              prompt: Text("搜索剧名").foregroundColor(T.muted(dark)))
-                        .font(.system(size: 13))
-                        .foregroundColor(T.text(dark))
-                        .autocapitalization(.none).disableAutocorrection(true)
-                        .submitLabel(.search)
-                        .focused($searchFocused)
-                        .onSubmit { Task { await doSearch() } }
-                        .onChange(of: query) { q in onQuery(q) }
-                        .frame(height: 43)
-                        .frame(maxWidth: .infinity)
-                    if !query.isEmpty {
-                        Button { clearSearch() } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundColor(T.muted(dark))
-                                .frame(width: 32, height: 43)
-                                .padding(.horizontal, 9)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    Button {
-                        searchFocused = false
-                        activeSheet = .scanner
-                    } label: {
-                        // 安卓 search-scan 原图标：四角框+横线 17px accent
-                        ScanIcon().stroke(T.accent, style: StrokeStyle(
-                            lineWidth: 2, lineCap: .round, lineJoin: .round))
-                            .frame(width: 17, height: 17)
-                            .padding(.leading, 22.5)
-                            .frame(width: 66, height: 43,
-                                   alignment: .leading)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("扫码登录")
-                }
-                .padding(.leading, 13)
-                .frame(height: 43)
-                // 背景层整框点按：只接子控件没接住的死区点按，
-                // 不与扫码/清除钮和输入框自身点按竞速互吞。
-                .background(Color.clear
-                    .contentShape(Rectangle())
-                    .onTapGesture { searchFocused = true })
-                .keyboardDismissExclusion(id: "search-pill")
-                .glassPanel(dark: dark, radius: 15,
-                            liquid: appearance.value.liquidGlass)
+                searchPill
             }
             .pagerRegion("topbar", engine: engine)
             .padding(.horizontal, 18)
@@ -2183,41 +2386,661 @@ struct ShellView: View {
         }
     }
 
+    // 搜索胶囊（手机顶栏与 Pad 顶栏共用同一份：整框可点聚焦、
+    // 扫码大命中框、收键盘排除区都在里面，Pad 只换外层排布）
+    private var searchPill: some View {
+            // 整框可点聚焦：旧版 pill 高 43 但 TextField 只有
+            // 文字行高，上下/左右内边距/图标区全是死区（点
+            // 搜索框 7 次 5 次无反应）。TextField 撑满框高，
+            // pill 整块 contentShape+点按聚焦兜住全部死区；
+            // 命中区上报收键盘中心，点框内不被收键盘手势吞。
+            // 扫码不可见命中框扩到 pill 右段（左邻 9 间距+
+            // 原 44+右 13 内边距=66 宽整高），图标位置与
+            // 视觉尺寸不变，只是命中矩形变大，不必点准图标。
+            HStack(spacing: 0) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: PadLayout.isPad ? 17 : 16))
+                    .foregroundColor(T.muted(dark))
+                    .padding(.trailing, 9)
+                TextField("", text: $query,
+                          prompt: Text(PadLayout.isPad ? "搜索剧名，回车" : "搜索剧名")
+                              .foregroundColor(T.muted(dark)))
+                    .font(.system(size: PadLayout.isPad ? 14 : 13))
+                    .foregroundColor(T.text(dark))
+                    .autocapitalization(.none).disableAutocorrection(true)
+                    .submitLabel(.search)
+                    .focused($searchFocused)
+                    .onSubmit { Task { await doSearch() } }
+                    .onChange(of: query) { q in onQuery(q) }
+                    .frame(height: PadLayout.isPad ? 48 : 43)
+                    .frame(maxWidth: .infinity)
+                if !query.isEmpty {
+                    Button { clearSearch() } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundColor(T.muted(dark))
+                            .frame(width: 32,
+                                   height: PadLayout.isPad ? 32 : 43)
+                            .background(PadLayout.isPad
+                                        ? Color.white.opacity(0.08)
+                                        : Color.clear)
+                            .clipShape(Circle())
+                            .padding(.horizontal, 9)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Button {
+                    searchFocused = false
+                    activeSheet = .scanner
+                } label: {
+                    // 安卓 search-scan 原图标：四角框+横线 17px accent
+                    ScanIcon().stroke(
+                        PadLayout.isPad ? T.muted(dark) : T.accent,
+                        style: StrokeStyle(
+                        lineWidth: 2, lineCap: .round, lineJoin: .round))
+                        .frame(width: PadLayout.isPad ? 19 : 17,
+                               height: PadLayout.isPad ? 19 : 17)
+                        .padding(.leading, 22.5)
+                        .frame(width: 66,
+                               height: PadLayout.isPad ? 48 : 43,
+                               alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("扫码登录")
+            }
+            .padding(.leading, PadLayout.isPad ? 14 : 13)
+            .frame(height: PadLayout.isPad ? 48 : 43)
+            // 背景层整框点按：只接子控件没接住的死区点按，
+            // 不与扫码/清除钮和输入框自身点按竞速互吞。
+            .background(Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { searchFocused = true })
+            .keyboardDismissExclusion(id: "search-pill")
+            .searchPillGlass(dark: dark,
+                             liquid: appearance.value.liquidGlass,
+                             focused: searchFocused)
+    }
+
+    // MARK: iPad 顶栏（安卓 Pad masthead：品牌 + 搜索胶囊 340
+    // + 源标签 + 历史图标「我的」+ 「全部」分类胶囊常驻刷剧旁
+    // + 刷剧胶囊；高 66、边距 24、胶囊高 48 圆角全圆。只在
+    // 首页叶子出现，搜索态常驻；深页/我的/榜单收顶栏靠侧滑）
+    private var padTopBar: some View {
+        PadTopBarGate(engine: engine,
+                      searching: results != nil || searchLoading
+                          || searchFocused || suggestVisible) {
+            VStack {
+                HStack(spacing: 12) {
+                    Button {
+                        closePadMenus()
+                        clearSearch()
+                        // goHome 清题材/分类，形态保留
+                        if padCatKey.hasPrefix("genre:")
+                            || padCatKey.hasPrefix("cat:") {
+                            padCatKey = "shape:" + padHomeShape
+                            padCatLabel = padHomeShape == "short"
+                                ? "短剧" : padHomeShape == "comic"
+                                ? "漫剧" : "全部"
+                        }
+                        engine.selectDock(0)
+                    } label: {
+                        HStack(spacing: 8) {
+                            Image("veyra-logo").resizable().scaledToFill()
+                                .frame(width: 26, height: 26)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            Text("Veyra")
+                                .font(.system(size: 15, weight: .bold))
+                                .tracking(0.6)
+                                .foregroundColor(T.text(dark))
+                                .shadow(color: .black.opacity(0.85),
+                                        radius: 3, y: 1)
+                        }
+                        .frame(height: 48)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
+                    .accessibilityLabel("回到首页")
+                    searchPill
+                        .frame(width: searchFocused ? 430 : 340)
+                        .animation(.easeOut(duration: 0.22),
+                                   value: searchFocused)
+                    padSourceCapsule
+                    Button {
+                        closePadMenus()
+                        engine.selectSub(dock: isPrivate ? 1 : 3, sub: 0)
+                    } label: {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.system(size: 20))
+                            .foregroundColor(T.text(dark))
+                            .frame(width: 48, height: 48)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .padGlass()
+                    .accessibilityLabel("我的（观看历史、收藏与下载）")
+                    // 「全部」常驻刷剧旁（Gy 2026-12-14）：文案随
+                    // 当前分类（pad-pages catCurrentLabel），点开
+                    // 两维下拉（分类+题材+榜单/私密分类+全部类型），
+                    // 面板左缘对齐本按钮（anchorPopLeft）。
+                    Button {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            showSourceMenu = false
+                            showCategoryMenu.toggle()
+                        }
+                        if showCategoryMenu {
+                            Task { await loadPadMenuData() }
+                        }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(padCatLabel)
+                                .font(.system(size: 13.5))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 10))
+                                .foregroundColor(T.muted(dark))
+                        }
+                        .foregroundColor(T.text(dark))
+                        .padding(.horizontal, 16).frame(height: 48)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .padGlass()
+                    .padAnchor("category")
+                    .accessibilityLabel("选择分类")
+                    if !isPrivate {
+                        Button {
+                            closePadMenus()
+                            activeCover = .binge
+                        } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: "arrow.left.arrow.right")
+                                    .font(.system(size: 15,
+                                                  weight: .semibold))
+                                Text("刷剧")
+                                    .font(.system(size: 13.5,
+                                                  weight: .semibold))
+                            }
+                            .foregroundColor(T.text(dark))
+                            .padding(.horizontal, 16).frame(height: 48)
+                            .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .padGlass()
+                        .accessibilityLabel("刷剧模式")
+                    }
+                    Spacer(minLength: 0)
+                }
+                .pagerRegion("topbar", engine: engine)
+                .padding(.horizontal, 24)
+                .padding(.top, 9).padding(.bottom, 9)
+                Spacer()
+            }
+        }
+    }
+
+    // 源标签胶囊（安卓 #source-capsule：公开灰字、私密金字金边；
+    // 点开切源菜单，切源不在设置里）
+    private var padSourceCapsule: some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.14)) {
+                showCategoryMenu = false
+                showSourceMenu.toggle()
+            }
+        } label: {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(isPrivate ? T.accent : T.muted(dark))
+                    .frame(width: 6, height: 6)
+                Text(isPrivate
+                     ? (app.sites.first { $0.id == app.source }?.name
+                        ?? app.source)
+                     : "公开 · 红果")
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+            }
+            .foregroundColor(isPrivate ? T.accent : T.muted(dark))
+            .padding(.horizontal, 14).frame(height: 48)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .padGlass(gold: isPrivate)
+        .padAnchor("source")
+        .accessibilityLabel("切换内容源")
+    }
+
+    // MARK: Pad 顶栏下拉（pad-main sourcePopHtml/toggleSourcePop
+    // + pad-pages catMenuHtml 逐段移植：锚定按钮左缘、顶栏下
+    // 6px、点外关闭、两菜单互斥；pop-in .14s 上移 4px 淡入）
+    private func loadPadMenuData() async {
+        guard PadLayout.isPad else { return }
+        if isPrivate {
+            let cats = await app.privateCategories()
+            if isPrivate { padPrivateCats = cats }
+        } else if padGenres.isEmpty {
+            // ensureGenres：tags 接口下发后原地补齐菜单题材
+            let tags = await app.tags()
+            if !tags.isEmpty { padGenres = tags }
+        }
+    }
+    private func closePadMenus() {
+        withAnimation(.easeOut(duration: 0.14)) {
+            showSourceMenu = false
+            showCategoryMenu = false
+        }
+    }
+    @ViewBuilder
+    private func padDropdownLayer(width: CGFloat,
+                                  height: CGFloat) -> some View {
+        let isSource = showSourceMenu
+        let panelW = min(isSource ? PadLayout.sourcePopWidth
+                                  : PadLayout.categoryPopWidth,
+                         width * 0.92)
+        let anchor = padAnchors[isSource ? "source" : "category"]
+        // anchorPopLeft：左缘对齐按钮，右界不超屏（留 8）
+        let x = min(max(anchor?.minX ?? PadLayout.margin, 8),
+                    max(8, width - panelW - 8))
+        // top = masthead(66) + 6；锚点底 57 + 下内距 9 + 6
+        let y = (anchor?.maxY ?? 57) + 9 + PadLayout.popTopGap
+        let maxH = isSource ? height * 0.72
+            : min(height * 0.70, height - y - 24)
+        ZStack(alignment: .topLeading) {
+            VStack(spacing: 0) {
+                // 顶栏区不拦截：源/分类胶囊可再点切换/关闭
+                Color.clear.frame(height: y)
+                    .allowsHitTesting(false)
+                Color.clear.contentShape(Rectangle())
+                    .onTapGesture { closePadMenus() }
+            }
+            Group {
+                if isSource {
+                    padSourcePanel(maxHeight: maxH)
+                } else {
+                    padCategoryPanel(maxHeight: maxH)
+                }
+            }
+            .frame(width: panelW)
+            .offset(x: x, y: y)
+            .transition(.opacity
+                .combined(with: .offset(y: -4)))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .topLeading)
+    }
+
+    // 组头（pad.css .source-group h3/.cat-group h3：11px
+    // 字距 .08em muted 600，margin 10px 10px 6px，首组顶 2）
+    private func padPopHeader(_ title: String,
+                              first: Bool = false) -> some View {
+        Text(title)
+            .font(.system(size: 11, weight: .semibold))
+            .tracking(0.88)
+            .foregroundColor(T.muted(dark))
+            .padding(.horizontal, 10)
+            .padding(.top, first ? 2 : 10)
+            .padding(.bottom, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    // 源行（.source-item：min-height52、padding 8/12、圆角10；
+    // 选中青底 rgba(18,184,166,.12) 青字 + 右侧 ✓）
+    private func padSourceRow(title: String, subtitle: String,
+                              selected: Bool,
+                              action: @escaping () -> Void) -> some View {
+        Button {
+            closePadMenus()
+            action()
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(selected ? T.accent2
+                                                  : T.text(dark))
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundColor(T.muted(dark))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if selected {
+                    Text("✓")
+                        .font(.system(size: 12, weight: .heavy))
+                        .foregroundColor(T.accent2)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .frame(minHeight: 52)
+            .background(selected ? T.accent2.opacity(0.12)
+                                 : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+    // 源清单顺序/副标题照安卓实物（黄果 AI 带「换脸」，
+    // 本地清单副标题缺此词，面板内按 id 对齐截图文案）
+    private var padSourceRows: [(id: String, name: String, sub: String)] {
+        let known: [(String, String, String)] = [
+            ("huangju", "剧果", "热门 · 最新 · 分类短剧"),
+            ("jinguoduanju", "禁果短剧", "推荐 · 分类短剧 · 在线搜索"),
+            ("cloudfront", "黄果旧版", "旧 API 剧库 · 分类与搜索"),
+            ("huangguoai", "黄果 AI", "AI 短剧 · 漫剧 · 换脸 · 热门榜"),
+            ("dsd", "帝果", "帝果剧库 · 分类齐全"),
+        ]
+        var rows = known.compactMap { item -> (id: String, name: String, sub: String)? in
+            guard app.sites.contains(where: { $0.id == item.0 })
+            else { return nil }
+            return (item.0, item.1, item.2)
+        }
+        for site in app.sites
+        where !known.contains(where: { $0.0 == site.id }) {
+            rows.append((site.id, site.name, site.description))
+        }
+        return rows
+    }
+    private func padSourcePanel(maxHeight: CGFloat) -> some View {
+        let rows = padSourceRows
+        // 内容高：内距20+两组头54+行52×(1+私密数)+说明60
+        let panelH = min(maxHeight, 186 + CGFloat(rows.count) * 52)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                padPopHeader("公开", first: true)
+                padSourceRow(title: "公开 · 红果",
+                             subtitle: "公开内容，不用动态码",
+                             selected: !isPrivate) {
+                    pickSource("hongguo")
+                }
+                padPopHeader("私密源")
+                if rows.isEmpty {
+                    Text("没有可用的私密源")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(T.muted(dark))
+                        .padding(.horizontal, 10)
+                        .padding(.top, 12).padding(.bottom, 4)
+                } else {
+                    ForEach(rows, id: \.0) { row in
+                        padSourceRow(title: row.name, subtitle: row.sub,
+                                     selected: app.source == row.id) {
+                            pickSource(row.id)
+                        }
+                    }
+                }
+                // .source-note：12.5px muted 行高1.55
+                Text("解锁与年龄确认沿用账号规则；代理在设置「内容与网络」里改。")
+                    .font(.system(size: 12.5))
+                    .lineSpacing(6)
+                    .foregroundColor(T.muted(dark))
+                    .padding(.horizontal, 10)
+                    .padding(.top, 12).padding(.bottom, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(10)
+        }
+        .frame(height: panelH)
+        .padPopPanel(radius: 16, opacity: 0.96,
+                     shadowRadius: 30, shadowY: 24)
+    }
+
+    // 分类行（.cat-item：min-height48、13.5px，余同源行）
+    private func padCatRow(key: String, label: String,
+                           action: @escaping () -> Void) -> some View {
+        let selected = padCatKey == key
+        return Button {
+            closePadMenus()
+            action()
+        } label: {
+            HStack(spacing: 10) {
+                Text(label)
+                    .font(.system(size: 13.5))
+                    .foregroundColor(selected ? T.accent2
+                                              : T.text(dark))
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+                if selected {
+                    Text("✓")
+                        .font(.system(size: 12, weight: .heavy))
+                        .foregroundColor(T.accent2)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 8)
+            .frame(minHeight: 48)
+            .background(selected ? T.accent2.opacity(0.12)
+                                 : Color.clear)
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+    // 题材：tags 下发（短剧组在前、漫剧组在后，行文案带
+    // 「短剧 · /漫剧 · 」前缀）；未下发先用安卓
+    // publicPopularTags 兜底，接口到了原地换全表
+    private var padGenreRows: [(slug: String, name: String, group: String)] {
+        if padGenres.isEmpty {
+            return [("short:romance", "爱情", "short"),
+                    ("short:period", "年代", "short"),
+                    ("short:comeback", "逆袭", "short"),
+                    ("short:suspense", "悬疑", "short"),
+                    ("comic:creative", "脑洞", "comic"),
+                    ("comic:fantasy", "玄幻", "comic"),
+                    ("comic:apocalypse", "末世", "comic"),
+                    ("comic:adventure", "冒险", "comic")]
+        }
+        let short = padGenres.filter { $0.group != "comic" }
+        let comic = padGenres.filter { $0.group == "comic" }
+        return (short + comic).map { ($0.slug, $0.name, $0.group) }
+    }
+    private func pickPadShape(_ shape: String, _ label: String) {
+        // data-cat-home/data-cat-shape：选形态清题材/分类，
+        // 回首页墙按形态取池（短剧=推荐池、漫剧=漫剧池）
+        padHomeShape = shape
+        padCatKey = "shape:" + shape
+        padCatLabel = label
+        clearSearch()
+        engine.selectDock(0)
+    }
+    private func padCategoryPanel(maxHeight: CGFloat) -> some View {
+        let genres = padGenreRows
+        let cats = padPrivateCats.filter {
+            !($0.id.isEmpty && $0.name == "全部")
+        }
+        let rowCount = isPrivate ? 1 + cats.count + 1
+            : 3 + genres.count + 4 + 1
+        let headCount = isPrivate ? 1 : 3
+        let panelH = min(maxHeight,
+                         24 + CGFloat(headCount) * 29
+                             + CGFloat(rowCount) * 48)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                if isPrivate {
+                    // 私密：全部 + 当前源分类表（公开分类不混入）
+                    padPopHeader("分类", first: true)
+                    padCatRow(key: "shape:all", label: "全部") {
+                        pickPadShape("all", "全部")
+                    }
+                    ForEach(cats, id: \.0) { cat in
+                        padCatRow(key: "cat:" + cat.id,
+                                  label: cat.name) {
+                            padCatKey = "cat:" + cat.id
+                            padCatLabel = cat.name
+                            tagTarget = TagTarget(
+                                title: cat.name, slug: cat.id,
+                                kind: "private-cat")
+                        }
+                    }
+                } else {
+                    padPopHeader("分类", first: true)
+                    padCatRow(key: "shape:all", label: "全部") {
+                        pickPadShape("all", "全部")
+                    }
+                    padCatRow(key: "shape:short", label: "短剧") {
+                        pickPadShape("short", "短剧")
+                    }
+                    padCatRow(key: "shape:comic", label: "漫剧") {
+                        pickPadShape("comic", "漫剧")
+                    }
+                    padPopHeader("题材")
+                    ForEach(genres, id: \.0) { genre in
+                        padCatRow(
+                            key: "genre:" + genre.slug,
+                            label: (genre.group == "comic"
+                                    ? "漫剧 · " : "短剧 · ")
+                                + genre.name) {
+                            padCatKey = "genre:" + genre.slug
+                            padCatLabel = genre.name
+                            tagTarget = TagTarget(
+                                title: genre.name, slug: genre.slug,
+                                kind: "genre")
+                        }
+                    }
+                    padPopHeader("榜单")
+                    padCatRow(key: "cat:hot-drama", label: "热播榜") {
+                        padCatKey = "cat:hot-drama"
+                        padCatLabel = "热播榜"
+                        clearSearch()
+                        engine.selectSub(dock: 1, sub: 0)
+                    }
+                    padCatRow(key: "cat:hot-real-drama",
+                              label: "真人榜") {
+                        padCatKey = "cat:hot-real-drama"
+                        padCatLabel = "真人榜"
+                        clearSearch()
+                        engine.selectSub(dock: 1, sub: 1)
+                    }
+                    padCatRow(key: "cat:hot-comic-drama",
+                              label: "漫剧榜") {
+                        padCatKey = "cat:hot-comic-drama"
+                        padCatLabel = "漫剧榜"
+                        clearSearch()
+                        engine.selectSub(dock: 2, sub: 0)
+                    }
+                    padCatRow(key: "cat:hot-ai-drama", label: "AI榜") {
+                        padCatKey = "cat:hot-ai-drama"
+                        padCatLabel = "AI榜"
+                        clearSearch()
+                        engine.selectSub(dock: 2, sub: 1)
+                    }
+                }
+                // .cat-all：上边线 + 全部类型 ›
+                Divider().background(Color.white.opacity(0.08))
+                    .padding(.top, 6)
+                Button {
+                    closePadMenus()
+                    tagTarget = TagTarget(title: "全部类型",
+                                          slug: "", kind: "tags")
+                } label: {
+                    HStack(spacing: 10) {
+                        Text("全部类型")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .foregroundColor(T.text(dark))
+                        Spacer(minLength: 0)
+                        Text("›")
+                            .font(.system(size: 13.5))
+                            .foregroundColor(T.text(dark))
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .frame(minHeight: 48)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(8)
+        }
+        .frame(height: panelH)
+        .padPopPanel(radius: 14, opacity: 0.97,
+                     shadowRadius: 21, shadowY: 18)
+    }
+
+    // 左下孤头像（安卓 .avatar-dock：76px + 金环 + 角色签，
+    // 点开设置、长按切源；首页/搜索态出现，深页/我的不显示）
+    private var padAvatarDock: some View {
+        VStack {
+            Spacer()
+            HStack {
+                avatarButton(pad: true)
+                Spacer()
+            }
+            .padding(.leading, 24).padding(.bottom, 26)
+        }
+    }
+
     // 头像整区可点：视觉 38，命中区 52×52 整块（旧版 44 且挂
     // contextMenu，contextMenu 的长按交互会吞/延迟 Button 点按，
     // 表现为点头像时灵时不灵）。改自定义按压判定：短按进设置、
     // 长按 0.45s 弹切源菜单，两者互斥不打架。
-    private var avatarButton: some View {
+    private func avatarButton(pad: Bool = false) -> some View {
         ZStack {
-            Circle().fill(T.hex(0xE5DDCA))
+            if pad {
+                // pad.css .dock-avatar 渐变底 #2a3442→#3a4658
+                Circle().fill(LinearGradient(
+                    colors: [T.hex(0x2A3442), T.hex(0x3A4658)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing))
+            } else {
+                Circle().fill(T.hex(0xE5DDCA))
+            }
             if let avatar = app.user?.avatar, !avatar.isEmpty,
                let url = URL(string: avatar.hasPrefix("http")
                              ? avatar : app.backend + avatar) {
                 CachedCoverImage(url: url)
             } else { avatarFallback }
         }
-        .frame(width: 38, height: 38)
+        .frame(width: pad ? 76 : 38, height: pad ? 76 : 38)
         .clipShape(Circle())
-        .overlay(Circle().stroke(T.accent, lineWidth: 2).padding(-2))
+        // Pad 环：白 .14，管理员金 .55（pad.css role-admin）；
+        // 手机金环原样。Pad 另带 0 12px 30px 投影。
+        .overlay(Circle().stroke(
+            pad ? (app.user?.role == "admin"
+                   ? T.accent.opacity(0.55)
+                   : Color.white.opacity(0.14))
+                : T.accent,
+            lineWidth: 2).padding(pad ? 0 : -2))
+        .shadow(color: pad ? .black.opacity(0.5) : .clear,
+                radius: 15, x: 0, y: 6)
         // 角色徽标（安卓 .account-role-badge：头像底部居中压边，
         // 9px 字、底色按角色、1.5px 页面底色描边）
         .overlay(alignment: .bottom) {
             if let user = app.user {
                 Text(user.roleText)
-                    .font(.system(size: 9))
+                    .font(.system(size: pad ? 11 : 9,
+                                  weight: pad && user.role == "admin"
+                                      ? .semibold : .regular))
                     .lineLimit(1)
-                    .padding(.horizontal, 5).padding(.vertical, 3)
-                    .background(user.role == "admin" ? T.hex(0xB3332A)
-                                : user.role == "vip" ? T.hex(0xC08A2E)
-                                : T.hex(0x6B6457))
-                    .foregroundColor(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7)
-                        .stroke(T.bg(dark), lineWidth: 1.5))
-                    .offset(y: 6)
+                    .padding(.horizontal, pad ? 10 : 5)
+                    .padding(.vertical, pad ? 2 : 3)
+                    // Pad 角色签：普通 #141a22 灰字、管理员金底
+                    // 深字（pad.css #account-role-badge）；手机原样
+                    .background(pad
+                        ? (user.role == "admin" ? T.accent
+                           : user.role == "vip"
+                               ? T.accent.opacity(0.14)
+                               : T.hex(0x141A22))
+                        : (user.role == "admin" ? T.hex(0xB3332A)
+                           : user.role == "vip" ? T.hex(0xC08A2E)
+                           : T.hex(0x6B6457)))
+                    .foregroundColor(pad
+                        ? (user.role == "admin" ? T.hex(0x1A1E26)
+                           : user.role == "vip" ? T.accent
+                           : T.muted(dark))
+                        : .white)
+                    .clipShape(RoundedRectangle(
+                        cornerRadius: pad ? 8 : 7))
+                    .overlay(RoundedRectangle(
+                        cornerRadius: pad ? 8 : 7)
+                        .stroke(pad && user.role == "admin"
+                                ? Color.clear
+                                : pad && user.role == "vip"
+                                    ? T.accent.opacity(0.34)
+                                    : T.bg(dark),
+                                lineWidth: pad ? 2 : 1.5))
+                    .offset(y: pad ? 9 : 6)
             }
         }
-        .frame(width: 52, height: 52)
+        // Pad 命中框 88 向右上扩：本体左缘/底缘精确贴 24/26
+        .frame(width: pad ? 88 : 52, height: pad ? 88 : 52,
+               alignment: pad ? .bottomLeading : .center)
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 0)
             .onChanged { _ in
@@ -2228,6 +3051,7 @@ struct ShellView: View {
                         deadline: .now() + 0.45) {
                         if avatarPressStart != nil && !avatarLongFired {
                             avatarLongFired = true
+                            showCategoryMenu = false
                             showSourceMenu = true
                         }
                     }
@@ -2246,8 +3070,14 @@ struct ShellView: View {
         .accessibilityLabel("打开账号与设置，长按切换内容源")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { activeSheet = .settings }
-        .confirmationDialog("切换内容源", isPresented: $showSourceMenu,
-                            titleVisibility: .visible) {
+        // Pad 的切源菜单挂在顶栏源标签上（同一状态双挂会双弹），
+        // 头像长按只置状态、由源标签那份呈现；手机挂头像自己。
+        .confirmationDialog(
+            "切换内容源",
+            isPresented: Binding(
+                get: { showSourceMenu && !PadLayout.isPad },
+                set: { if !$0 { showSourceMenu = false } }),
+            titleVisibility: .visible) {
             Button(app.source == "hongguo"
                    ? "红果（公开）✓" : "红果（公开）") {
                 pickSource("hongguo")
@@ -2290,7 +3120,10 @@ struct ShellView: View {
 
     // 搜索结果可见返回（HIG：手势只补充不替代可见导航——旧版搜索
     // 结果只有左缘手势，顶栏头像又藏起，无钮可点就回不去）
+    @ViewBuilder
     private var searchBackButton: some View {
+        // Pad 无返回钮（侧滑逐层退，搜索层 edgeSwipeBack 已挂）
+        if PadLayout.isPad { EmptyView() } else {
         Button { clearSearch() } label: {
             HStack(spacing: 2) {
                 Image(systemName: "chevron.left")
@@ -2303,6 +3136,7 @@ struct ShellView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("返回上一页")
+        }
     }
 
     // 搜索结果整页（安卓 renderSearch：h1 + query·N部 + 筛选行 + 三列
@@ -2327,13 +3161,34 @@ struct ShellView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
                         searchBackButton.padding(.leading, -8)
-                        Text("搜索结果")
-                            .font(.system(size: 26, weight: .bold))
-                            .foregroundColor(T.text(dark))
-                        Text("\(query) · \(shown.count) 部作品")
-                            .font(.system(size: 12))
-                            .foregroundColor(T.muted(dark))
-                            .padding(.top, 5)
+                        if PadLayout.isPad {
+                            // pad renderSearch：wall-head 20px
+                            // 「“词” N 部」+ 清除搜索 chip
+                            HStack(spacing: 12) {
+                                Text("“\(query)” \(shown.count) 部")
+                                    .font(.system(size: 20,
+                                                  weight: .semibold))
+                                    .foregroundColor(T.text(dark))
+                                Button { clearSearch() } label: {
+                                    Text("清除搜索")
+                                        .font(.system(size: 13.5))
+                                        .foregroundColor(T.muted(dark))
+                                        .padding(.horizontal, 8)
+                                        .frame(minHeight: 44)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                Spacer()
+                            }
+                        } else {
+                            Text("搜索结果")
+                                .font(.system(size: 26, weight: .bold))
+                                .foregroundColor(T.text(dark))
+                            Text("\(query) · \(shown.count) 部作品")
+                                .font(.system(size: 12))
+                                .foregroundColor(T.muted(dark))
+                                .padding(.top, 5)
+                        }
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 7) {
                                 ForEach(isPrivate
@@ -2342,28 +3197,53 @@ struct ShellView: View {
                                         : ["全部", "短剧", "漫剧"],
                                         id: \.self) { f in
                                     Button { resultFilter = f } label: {
-                                        Text(f).font(.system(size: 12))
-                                            .padding(.horizontal, 12)
-                                            .frame(height: 32)
-                                            .background(resultFilter == f
-                                                        ? T.accent
-                                                        : T.surface(dark))
-                                            .foregroundColor(resultFilter == f
-                                                             ? T.accentInk
-                                                             : T.text(dark))
-                                            .clipShape(RoundedRectangle(
-                                                cornerRadius: 18))
-                                            .overlay(RoundedRectangle(
-                                                cornerRadius: 18)
-                                                .stroke(T.line(dark),
-                                                        lineWidth: resultFilter == f ? 0 : 1))
-                                            .contentShape(Rectangle())
+                                        // Pad filter-row：高40 全圆、
+                                        // 选中青底青字（pad.css）；
+                                        // 手机金底原样
+                                        Text(f).font(.system(
+                                                size: PadLayout.isPad
+                                                    ? 14 : 12))
+                                            .padding(.horizontal,
+                                                     PadLayout.isPad
+                                                         ? 16 : 12)
+                                            .frame(height: PadLayout.isPad
+                                                   ? 40 : 32)
+                                            .background(
+                                                PadLayout.isPad
+                                                ? (resultFilter == f
+                                                   ? T.accent2
+                                                       .opacity(0.14)
+                                                   : Color.white
+                                                       .opacity(0.04))
+                                                : (resultFilter == f
+                                                   ? T.accent
+                                                   : T.surface(dark)))
+                                            .foregroundColor(
+                                                PadLayout.isPad
+                                                ? (resultFilter == f
+                                                   ? T.accent2
+                                                   : T.text(dark))
+                                                : (resultFilter == f
+                                                   ? T.accentInk
+                                                   : T.text(dark)))
+                                            .clipShape(Capsule())
+                                            .overlay(Capsule().stroke(
+                                                PadLayout.isPad
+                                                && resultFilter == f
+                                                ? T.accent2.opacity(0.45)
+                                                : T.line(dark),
+                                                lineWidth:
+                                                    !PadLayout.isPad
+                                                    && resultFilter == f
+                                                    ? 0 : 1))
+                                            .contentShape(Capsule())
                                     }
                                     .buttonStyle(.plain)
                                 }
                             }
                         }
-                        .padding(.top, 18).padding(.bottom, 3)
+                        .padding(.top, PadLayout.isPad ? 16 : 18)
+                        .padding(.bottom, 3)
                         if shown.isEmpty {
                             Text("没有找到匹配的影片")
                                 .font(.system(size: 13))
@@ -2372,17 +3252,30 @@ struct ShellView: View {
                                 .padding(.vertical, 48)
                         } else {
                             WallGrid(items: shown)
-                                .padding(.horizontal, -18)
+                                .padding(.horizontal,
+                                         PadLayout.isPad ? -24 : -18)
                                 .padding(.top, 15)
                         }
                     }
-                    .padding(.horizontal, 17)
-                    .padding(.top, 64).padding(.bottom, 110)
+                    .padding(.horizontal, PadLayout.isPad ? 24 : 17)
+                    .padding(.top, PadLayout.isPad ? 84 : 64)
+                    .padding(.bottom, PadLayout.isPad ? 92 : 110)
                 }
                 .keyboardDismissOnScroll()
             }
         }
-        .background(T.bg(dark).ignoresSafeArea())
+        // Pad 搜索路由同铺每日壁纸底（pad.css wallpaper 路由
+        // 含 search）；手机纯底原样
+        .background {
+            if PadLayout.isPad {
+                PadWallpaper(
+                    fallbackURLs: results?.first
+                        .map { app.coverURLs($0) } ?? [],
+                    useDaily: !isPrivate)
+            } else {
+                T.bg(dark).ignoresSafeArea()
+            }
+        }
         .edgeSwipeBack(source: "搜索结果") { clearSearch() }
     }
 
@@ -2394,7 +3287,7 @@ struct ShellView: View {
         // 时点搜索框/扫码全被暗幕吃掉只关面板（扫码须点准图标
         // 的另一半根因）。ZStack 里本层亦在 topBar 之下。
         VStack(spacing: 0) {
-            Color.clear.frame(height: 58)
+            Color.clear.frame(height: PadLayout.isPad ? 76 : 58)
                 .allowsHitTesting(false)
             ZStack(alignment: .top) {
                 Color.black.opacity(0.18)
@@ -2495,8 +3388,15 @@ struct ShellView: View {
                 .padding(.bottom, 14)
             }
             .frame(maxHeight: 560)
-            .glassPanel(dark: dark, radius: 16)
-            .padding(.horizontal, 18)
+            .shellPanel(dark: dark,
+                        liquid: appearance.value.liquidGlass)
+            // Pad 联想面板锚定搜索框下（pad.css left 24+120、
+            // 宽 min(480px,92vw)），不拉满横屏整宽
+            .frame(maxWidth: PadLayout.isPad ? 480 : .infinity,
+                   alignment: .leading)
+            .padding(.leading, PadLayout.isPad ? 144 : PadLayout.margin)
+            .padding(.trailing, PadLayout.margin)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .keyboardDismissOnScroll()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity,
@@ -2675,6 +3575,7 @@ struct LeafTrack: View {
     var isPrivate: Bool
     var width: CGFloat
     var interactive: Bool
+    var padHomeShape: String = "all"
 
     var body: some View {
         ZStack {
@@ -2697,7 +3598,7 @@ struct LeafTrack: View {
         switch kinds[i] {
         case .home:
             HomeView(isActive: engine.index == i, scrollLocked: locked,
-                     engine: engine)
+                     engine: engine, padHomeShape: padHomeShape)
         case .rank(let kind, let rank):
             RankLeaf(kind: kind, rank: rank,
                      active: abs(Double(i) - engine.pos) < 1.5,
@@ -2723,17 +3624,26 @@ struct GroupChrome: View {
 
     var body: some View {
         ZStack(alignment: .top) {
+            // iPad 抄安卓 Pad：顶栏只在首页，榜单/我的页分段栏
+            // 直接贴顶（边距 24）；我的页无「我的」标题、无管理员
+            // 黑条与片单搜索框，只留分段 + 卡片墙，分段名不带
+            // 「我的」前缀（私密无预约）。手机形态原样。
             if !isPrivate {
                 chrome(dock: 1, titles: ["热播榜", "真人榜"],
-                       topPadding: 70, header: nil)
+                       topPadding: PadLayout.isPad ? 22 : 70, header: nil)
                 chrome(dock: 2, titles: ["漫剧榜", "AI榜"],
-                       topPadding: 70, header: nil)
+                       topPadding: PadLayout.isPad ? 22 : 70, header: nil)
             }
             chrome(dock: isPrivate ? 1 : 3,
-                   titles: isPrivate
-                       ? ["观看历史", "我的收藏", "我的下载"]
-                       : ["观看历史", "我的收藏", "我的预约", "我的下载"],
-                   topPadding: 18, header: "我的")
+                   titles: PadLayout.isPad
+                       ? (isPrivate
+                           ? ["观看历史", "收藏", "下载"]
+                           : ["观看历史", "收藏", "预约", "下载"])
+                       : (isPrivate
+                           ? ["观看历史", "我的收藏", "我的下载"]
+                           : ["观看历史", "我的收藏", "我的预约", "我的下载"]),
+                   topPadding: PadLayout.isPad ? 22 : 18,
+                   header: PadLayout.isPad ? nil : "我的")
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity,
                alignment: .top)
@@ -2758,14 +3668,21 @@ struct GroupChrome: View {
                     }
                     .padding(.horizontal, 17).padding(.top, 68)
                 }
-                SegmentedTabs(dark: dark, titles: titles,
-                              bubblePos: engine.subBubble(dock: dock),
-                              liquid: liquid,
-                              onSelect: {
-                                  engine.selectSub(dock: dock, sub: $0)
-                              })
+                // Pad 分段栏是桌面 inline-flex（不拉满整宽）：
+                // 按每段约 132 宽收短靠左，手机整宽原样。
+                HStack(spacing: 0) {
+                    SegmentedTabs(dark: dark, titles: titles,
+                                  bubblePos: engine.subBubble(dock: dock),
+                                  liquid: liquid,
+                                  onSelect: {
+                                      engine.selectSub(dock: dock, sub: $0)
+                                  })
+                        .frame(maxWidth: PadLayout.isPad
+                               ? CGFloat(titles.count) * 132 : .infinity)
+                    if PadLayout.isPad { Spacer(minLength: 0) }
+                }
                     .pagerRegion("seg-\(dock)", engine: engine)
-                    .padding(.horizontal, 17)
+                    .padding(.horizontal, PadLayout.isPad ? 24 : 17)
                     .padding(.top, topPadding)
                     .padding(.bottom, header == nil ? 19 : 17)
             }
@@ -2777,6 +3694,25 @@ struct GroupChrome: View {
                               && range.contains(engine.index))
             .accessibilityHidden(!range.contains(engine.index))
         }
+    }
+}
+
+/// iPad 顶栏/左下头像只属于首页（安卓 masthead/avatar-dock
+/// 路由门控）：pos 过半即收，横滑去我的/榜单途中就让位，
+/// 不等落定；搜索态顶栏常驻（searching 由壳层传入）。
+struct PadTopBarGate<Content: View>: View {
+    @ObservedObject var engine: PagerEngine
+    var searching: Bool
+    @ViewBuilder var content: Content
+    var body: some View {
+        if searching || engine.pos < 0.5 { content }
+    }
+}
+struct PadHomeGate<Content: View>: View {
+    @ObservedObject var engine: PagerEngine
+    @ViewBuilder var content: Content
+    var body: some View {
+        if engine.pos < 0.5 { content }
     }
 }
 
@@ -3051,6 +3987,7 @@ struct CoverImage: View {
 }
 
 struct ItemCard: View {
+    @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
     let item: Item
     // nil = 按安卓 itemCard 自动取 film-info（待上线/集数标签/题材/打开
@@ -3065,7 +4002,68 @@ struct ItemCard: View {
         }
         return "打开详情"
     }
+    // Pad 角标（pad itemCard）：badge 优先、过长退评分
+    private var padBadge: String {
+        let badge = item.badge.isEmpty ? item.score : item.badge
+        return badge.count > 10 ? item.score : badge
+    }
     var body: some View {
+        if PadLayout.isPad {
+            padCard
+        } else {
+            phoneCard
+        }
+    }
+    // iPad 抄安卓 Pad film-card：海报 3:4 圆角14 面板底+线边、
+    // 左下 11px 角标（rgba(8,11,15,.72) 圆角6）、标题 13.5/600
+    // 固定两行高、无信息行（调用方显式给 sub 才显，如历史进度）
+    private var padCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack(alignment: .bottomLeading) {
+                LinearGradient(
+                    colors: [T.hex(0x1D2530), T.hex(0x151B23)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing)
+                Text(String(item.title.prefix(1)))
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundColor(T.hex(0x47515F))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                let urls = app.coverURLs(item)
+                if !urls.isEmpty { CachedCoverImage(urls: urls) }
+                if !padBadge.isEmpty {
+                    Text(padBadge)
+                        .font(.system(size: 11))
+                        .lineLimit(1)
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Color(red: 8 / 255,
+                                          green: 11 / 255,
+                                          blue: 15 / 255)
+                            .opacity(0.72))
+                        .foregroundColor(T.hex(0xDFE5EE))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                        .padding(8)
+                }
+            }
+            .aspectRatio(3.0 / 4.0, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(RoundedRectangle(cornerRadius: 14)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1))
+            Text(item.title)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundColor(T.text(true))
+                .lineLimit(2)
+                .lineSpacing(2.2)
+                .multilineTextAlignment(.leading)
+                .frame(height: 36.5, alignment: .topLeading)
+            if let sub, !sub.isEmpty {
+                Text(sub).font(.system(size: 11.5))
+                    .foregroundColor(T.muted(true))
+                    .lineLimit(1)
+                    .padding(.top, -4)
+            }
+        }
+        .contentShape(Rectangle())
+    }
+    private var phoneCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             CoverImage(item: item)
             Text(item.title)
@@ -3087,15 +4085,27 @@ struct ItemCard: View {
     }
 }
 
-// 三列墙（安卓 .search-grid：3列 列距9 行距17 边距18）
+// 海报墙：手机三列（安卓 .search-grid 列距9 行距17 边距18）；
+// iPad 抄 Pad .wall（auto-fill minmax(170px,1fr) 列距16 行距22
+// 边距24，11 吋横屏 6 列、13 吋 7 列，列数随实际宽度算）。
 struct WallGrid: View {
     let items: [Item]
     var subOf: (Item) -> String? = { _ in nil }
     var onReachEnd: (() -> Void)? = nil
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 9), count: 3)
+    var padRowSpacing: CGFloat = 22
 
     var body: some View {
-        LazyVGrid(columns: columns, spacing: 17) {
+        // 列数按屏宽算（iPad 已锁全屏横屏、手机恒 3 列）：
+        // 不用 GeometryReader——它在 ScrollView 里无内在高度，
+        // 会把整面墙压塌；旋转时系统重排会重算 body。
+        let cols = PadLayout.wallColumns(
+            width: UIScreen.main.bounds.width)
+        LazyVGrid(
+            columns: Array(
+                repeating: GridItem(.flexible(),
+                                    spacing: PadLayout.isPad ? 16 : 9),
+                count: cols),
+            spacing: PadLayout.isPad ? padRowSpacing : 17) {
             ForEach(items) { item in
                 NavigationLink(destination: DetailView(item: item)) {
                     ItemCard(item: item, sub: subOf(item))
@@ -3106,7 +4116,7 @@ struct WallGrid: View {
                 }
             }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, PadLayout.margin)
     }
 }
 
@@ -3119,18 +4129,21 @@ struct SectionHeading: View {
                 .foregroundColor(T.text(appearance.value.dark))
             Spacer()
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, PadLayout.margin)
         .padding(.bottom, 13)
     }
 }
 
-// MARK: 首页（安卓 renderHome：hero 轮播 + 圆点 + 继续观看 + 双板块
-// 3×2 六格（5 剧 + 更多瓦片）；无分类胶囊行（已删）、无切源行、
-// 无下方无限墙。私密双板块 = 源站前两个分类，标题/更多按分类走）
+// MARK: 首页（手机：安卓 renderHome hero 轮播 + 圆点 + 继续观看 +
+// 双板块 3×2；iPad：安卓 Pad 单面无限墙，见 padHome。私密双
+// 板块 = 源站前两个分类，标题/更多按分类走）
 struct HomeView: View {
     var isActive: Bool = true
     var scrollLocked: Bool = false   // 横滑中锁纵滚（安卓 overflowY hidden）
     var engine: PagerEngine
+    // Pad 分类形态（pad-pages feedItems）：all 交错两池、
+    // short 只推荐池、comic 只漫剧池；手机恒 all 不受影响
+    var padHomeShape: String = "all"
     @EnvironmentObject var app: AppState
     @EnvironmentObject var appearance: AppearanceStore
     @State private var loading = false
@@ -3141,6 +4154,9 @@ struct HomeView: View {
     @State private var newest: [Item] = []
     @State private var heroIndex = 0
     @State private var loadGeneration = 0
+    // Pad 单墙已展开条数（触底/点「加载更多」逐页展开，
+    // 数据仍是 reload 的 slides/recommend/newest 交错去重）
+    @State private var padVisible = 42
     // 继续观看直达续播（安卓 resumeFromHome：先取详情再进播放器，
     // 不是只进详情页）；取不到详情才退回详情页
     @State private var resume: ResumeTarget? = nil
@@ -3159,6 +4175,227 @@ struct HomeView: View {
     private var isPrivate: Bool { app.source != "hongguo" }
 
     var body: some View {
+        Group {
+            if PadLayout.isPad {
+                padHome
+            } else {
+                phoneHome
+            }
+        }
+        .background(resumeLinks)
+        .onReceive(NotificationCenter.default.publisher(
+            for: .veyraForceClearNavLinks)) { _ in
+            resume = nil
+            resumeDetail = nil
+        }
+        .task {
+            if slides.isEmpty && recommend.isEmpty { await reload() }
+            await app.refreshLibrary(app.libSource)
+        }
+        .onChange(of: app.sourceEpoch) { _ in
+            // 切源/切模式：分类与板块先全清再重拉，旧源分类不残留一帧
+            privateCats = []
+            Task { await reload() }
+        }
+        .onChange(of: padHomeShape) { _ in padVisible = 42 }
+    }
+
+    // MARK: iPad 首页（安卓 Pad renderHome：一面无限墙）
+    // 无 Banner/hero、无板块标题、无继续观看、无底栏；每日
+    // 壁纸底 + 透明悬浮顶栏（壳层）+ 左下孤头像（壳层）。
+    // 数据 featured(slides) 在前，推荐/漫剧两池交错，按 id
+    // 去重；触底（末行出现）或点「加载更多」逐页展开，
+    // 展开完显示「没有更多了」。
+    private var padItems: [Item] {
+        var seen = Set<String>()
+        var out: [Item] = []
+        func push(_ item: Item) {
+            guard !item.id.isEmpty,
+                  seen.insert(item.id).inserted else { return }
+            out.append(item)
+        }
+        // feedItems：私密恒 all；short=featured+推荐池，
+        // comic=漫剧池，all=featured+两池交错
+        let shape = isPrivate ? "all" : padHomeShape
+        if shape == "comic" {
+            newest.forEach(push)
+            return out
+        }
+        slides.forEach(push)
+        if shape == "short" {
+            recommend.forEach(push)
+            return out
+        }
+        for i in 0..<max(recommend.count, newest.count) {
+            if i < recommend.count { push(recommend[i]) }
+            if i < newest.count { push(newest[i]) }
+        }
+        return out
+    }
+    // from = 本帧渲染时的展开数：末行多卡同帧 onAppear 只展开一页，
+    // 不连跳（后续卡的 from 已小于当前展开数，直接让行）
+    private func padReveal(total: Int, from: Int) {
+        guard padVisible <= from, from < total else { return }
+        padVisible = min(total, from + 42)
+    }
+    private var padHome: some View {
+        GeometryReader { geo in
+            let items = padItems
+            let cols = PadLayout.wallColumns(width: geo.size.width)
+            ZStack {
+                PadWallpaper(
+                    fallbackURLs: items.first
+                        .map { app.coverURLs($0) } ?? [],
+                    useDaily: !isPrivate)
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 0) {
+                        if items.isEmpty {
+                            padHomeEmpty(height: geo.size.height,
+                                         cols: cols)
+                        } else {
+                            LazyVGrid(
+                                columns: Array(
+                                    repeating: GridItem(
+                                        .flexible(), spacing: 16),
+                                    count: cols),
+                                spacing: 12) {
+                                ForEach(
+                                    Array(items.prefix(padVisible)
+                                        .enumerated()),
+                                    id: \.element.id) { idx, item in
+                                    NavigationLink(
+                                        destination:
+                                            DetailView(item: item)) {
+                                        ItemCard(item: item)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .onAppear {
+                                        // 触底续页：末行进屏即展开
+                                        // 下一页（哨兵提前一屏量级）
+                                        if idx >= padVisible - cols {
+                                            padReveal(total: items.count, from: padVisible)
+                                        }
+                                    }
+                                }
+                            }
+                            padWallFooter(total: items.count)
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    // 顶栏 66 + 10 间距，内容从透明顶栏下穿过；
+                    // 底部让出左下孤头像（92，pad.css #content）
+                    .padding(.top, 76 + geo.safeAreaInsets.top)
+                    .padding(.bottom, 92)
+                }
+                .ignoresSafeArea(.container, edges: .top)
+                .scrollLock(scrollLocked)
+            }
+        }
+    }
+    @ViewBuilder
+    private func padWallFooter(total: Int) -> some View {
+        // list-footer：加载更多钮 / 没有更多了
+        Group {
+            if padVisible < total {
+                Button { padReveal(total: total, from: padVisible) } label: {
+                    Text("加载更多")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(T.text(true))
+                        .padding(.horizontal, 22)
+                        .frame(minHeight: 44)
+                        .background(Color.white.opacity(0.05))
+                        .clipShape(Capsule())
+                        .overlay(Capsule()
+                            .stroke(Color.white.opacity(0.08),
+                                    lineWidth: 1))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text("没有更多了")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(T.muted(true))
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 22).padding(.bottom, 4)
+    }
+    @ViewBuilder
+    private func padHomeEmpty(height: CGFloat, cols: Int) -> some View {
+        if let error {
+            VStack(spacing: 12) {
+                Text(error)
+                    .font(.system(size: 14))
+                    .foregroundColor(T.muted(true))
+                    .multilineTextAlignment(.center)
+                Button { Task { await reload() } } label: {
+                    Text("重试")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(T.hex(0x062621))
+                        .padding(.horizontal, 22)
+                        .frame(minHeight: 48)
+                        .background(T.accent2)
+                        .clipShape(RoundedRectangle(cornerRadius: 9))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+            .frame(maxWidth: 460)
+            .padding(.horizontal, 24).padding(.vertical, 36)
+            .background(Color(red: 14 / 255, green: 17 / 255,
+                              blue: 22 / 255).opacity(0.45))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16)
+                .stroke(Color.white.opacity(0.14),
+                        style: StrokeStyle(lineWidth: 1,
+                                           dash: [5, 4])))
+            .frame(maxWidth: .infinity)
+            .padding(.top, height * 0.18)
+        } else if loading {
+            // 骨架墙（pad renderSkeleton：18 格海报+标题线）
+            LazyVGrid(
+                columns: Array(
+                    repeating: GridItem(.flexible(), spacing: 16),
+                    count: cols),
+                spacing: 12) {
+                ForEach(0..<18, id: \.self) { _ in
+                    VStack(alignment: .leading, spacing: 8) {
+                        RoundedRectangle(cornerRadius: 14)
+                            .fill(T.surface(true))
+                            .aspectRatio(3.0 / 4.0,
+                                         contentMode: .fit)
+                        RoundedRectangle(cornerRadius: 6)
+                            .fill(T.surface(true))
+                            .frame(height: 13)
+                            .padding(.trailing, 30)
+                    }
+                }
+            }
+            .accessibilityLabel("正在加载内容")
+        } else {
+            VStack(spacing: 8) {
+                Text("没有内容")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundColor(T.text(true))
+                Text("换个分类试试")
+                    .font(.system(size: 14))
+                    .foregroundColor(T.muted(true))
+            }
+            .frame(maxWidth: 460)
+            .padding(.horizontal, 24).padding(.vertical, 36)
+            .background(Color(red: 14 / 255, green: 17 / 255,
+                              blue: 22 / 255).opacity(0.45))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16)
+                .stroke(Color.white.opacity(0.14),
+                        style: StrokeStyle(lineWidth: 1,
+                                           dash: [5, 4])))
+            .frame(maxWidth: .infinity)
+            .padding(.top, height * 0.18)
+        }
+    }
+
+    private var phoneHome: some View {
         GeometryReader { geo in
         ScrollView(showsIndicators: false) {
             VStack(spacing: 0) {
@@ -3166,6 +4403,7 @@ struct HomeView: View {
                 continueSection
                 if !recommend.isEmpty {
                     sectionGrid(
+                        width: geo.size.width,
                         title: isPrivate
                             ? (privateCats.first?.name ?? "热门推荐")
                             : "真人短剧",
@@ -3175,6 +4413,7 @@ struct HomeView: View {
                             ? (privateCats.first?.id ?? "") : "")
                     if !newest.isEmpty {
                         sectionGrid(
+                            width: geo.size.width,
                             title: isPrivate
                                 ? (privateCats.dropFirst().first?.name
                                    ?? "最新上架")
@@ -3206,29 +4445,17 @@ struct HomeView: View {
             // 328：滚动区扩进顶部安全区后初始 padding 补回
             // 安全区高，banner 初始仍在搜索框下方原位；
             // 硬切线由 topScrollFade 抬到时间底部下方约 9px
-            .padding(.top, 58 + geo.safeAreaInsets.top)
-            .padding(.bottom, 110)
+            // Pad 顶栏高 66 + 10 间距（pad.css #content），
+            // 底部让出左下头像（92）；手机原值不动。
+            .padding(.top, (PadLayout.isPad ? 76 : 58)
+                     + geo.safeAreaInsets.top)
+            .padding(.bottom, PadLayout.isPad ? 120 : 110)
         }
         .ignoresSafeArea(.container, edges: .top)
         .scrollLock(scrollLocked)
         .topScrollFade()
         }
         .background(T.bg(dark))
-        .background(resumeLinks)
-        .onReceive(NotificationCenter.default.publisher(
-            for: .veyraForceClearNavLinks)) { _ in
-            resume = nil
-            resumeDetail = nil
-        }
-        .task {
-            if slides.isEmpty && recommend.isEmpty { await reload() }
-            await app.refreshLibrary(app.libSource)
-        }
-        .onChange(of: app.sourceEpoch) { _ in
-            // 切源/切模式：分类与板块先全清再重拉，旧源分类不残留一帧
-            privateCats = []
-            Task { await reload() }
-        }
     }
 
     private var resumeLinks: some View {
@@ -3282,10 +4509,12 @@ struct HomeView: View {
                         .foregroundColor(T.hex(0xFFBD43))
                         .clipShape(RoundedRectangle(cornerRadius: 4))
                     Text(item.title)
-                        .font(.system(size: 26, weight: .bold))
+                        .font(.system(size: PadLayout.isPad ? 34 : 26,
+                                      weight: .bold))
                         .foregroundColor(dark ? T.text(dark) : T.hex(0x272117))
                         .lineLimit(2)
-                        .frame(maxWidth: 170, alignment: .leading)
+                        .frame(maxWidth: PadLayout.isPad ? 460 : 170,
+                               alignment: .leading)
                         .padding(.top, 6).padding(.bottom, 8)
                     // 317：Banner 既要热度也要简介，热度 🔥+数值
                     if !item.heatText.isEmpty {
@@ -3304,7 +4533,8 @@ struct HomeView: View {
                             .foregroundColor(dark ? T.hex(0xF0E9DD)
                                                   : T.hex(0x302720))
                             .lineLimit(2)
-                            .frame(maxWidth: 170, alignment: .leading)
+                            .frame(maxWidth: PadLayout.isPad ? 460 : 170,
+                                   alignment: .leading)
                             .padding(.bottom, 17)
                     }
                     // 「立即观看」直接播放（Gy 定版）：按钮独立接点击，
@@ -3337,10 +4567,11 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
                 .padding(.trailing, 17).padding(.bottom, 19)
             }
-            .frame(height: 250)
+            .frame(height: PadLayout.isPad ? 340 : 250)
             .clipShape(RoundedRectangle(cornerRadius: 15))
             .contentShape(RoundedRectangle(cornerRadius: 15))
-            .padding(.horizontal, 16).padding(.top, 4)
+            .padding(.horizontal, PadLayout.isPad ? 24 : 16)
+            .padding(.top, 4)
         }
         .buttonStyle(.plain)
     }
@@ -3402,7 +4633,7 @@ struct HomeView: View {
                         .background(T.surface(dark))
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                         .contentShape(Rectangle())
-                        .padding(.horizontal, 18)
+                        .padding(.horizontal, PadLayout.margin)
                     }
                     .buttonStyle(.plain)
                     .disabled(resuming)
@@ -3468,6 +4699,7 @@ struct HomeView: View {
     }
 
     private func reload() async {
+        padVisible = 42
         loadGeneration += 1
         let generation = loadGeneration
         let epoch = app.sourceEpoch
@@ -3516,7 +4748,7 @@ struct HomeView: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: 254)
+            .frame(height: PadLayout.isPad ? 344 : 254)
             HStack(spacing: 5) {
                 ForEach(slides.indices, id: \.self) { i in
                     Capsule()
@@ -3547,15 +4779,22 @@ struct HomeView: View {
 
     // 板块 3×2：前 5 格剧 + 第 6 格更多瓦片（安卓 section()；
     // 标题行不再带「更多」按钮）
-    private func sectionGrid(title: String, items: [Item],
+    private func sectionGrid(width: CGFloat, title: String,
+                             items: [Item],
                              moreKind: String, moreSlug: String) -> some View {
-        VStack(spacing: 0) {
+        // 手机 3×2（5 剧 + 更多）；Pad 按墙列数两行
+        // （6 列 = 11 剧 + 更多，13 吋 7 列 = 13 剧 + 更多）
+        let cols = PadLayout.wallColumns(width: width)
+        return VStack(spacing: 0) {
             SectionHeading(title: title)
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 10),
-                               count: 3),
-                alignment: .leading, spacing: 18) {
-                ForEach(items.prefix(5)) { item in
+                columns: Array(
+                    repeating: GridItem(.flexible(),
+                                        spacing: PadLayout.isPad ? 16 : 10),
+                    count: cols),
+                alignment: .leading,
+                spacing: PadLayout.isPad ? 22 : 18) {
+                ForEach(items.prefix(cols * 2 - 1)) { item in
                     NavigationLink(destination: DetailView(item: item)) {
                         ItemCard(item: item)
                     }
@@ -3567,7 +4806,7 @@ struct HomeView: View {
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.horizontal, 18)
+            .padding(.horizontal, PadLayout.margin)
         }
         .padding(.top, 18).padding(.bottom, 11)
     }
@@ -3712,9 +4951,8 @@ struct RankLeaf: View {
                         .font(.system(size: 13)).foregroundColor(T.muted(dark))
                         .padding(.top, 60)
                 } else {
-                    WallGrid(items: items) {
-                        Task { await loadMore() }
-                    }
+                    WallGrid(items: items,
+                             onReachEnd: { Task { await loadMore() } })
                     if loading {
                         ProgressView().tint(T.muted(dark))
                             .padding(.vertical, 12)
@@ -3738,7 +4976,9 @@ struct RankLeaf: View {
             }
             // 顶部让出壳层 chrome（分段栏 top70+高51+下距19），
             // 底部让出 dock 且墙延伸到 dock 之下透玻璃
-            .padding(.top, 140).padding(.bottom, 110)
+            // Pad 分段栏贴顶（22+51+下距），无底栏，底部只让头像
+            .padding(.top, PadLayout.isPad ? 96 : 140)
+            .padding(.bottom, PadLayout.isPad ? 120 : 110)
         }
         .scrollLock(scrollLocked)
         .background(T.bg(dark))
@@ -3811,6 +5051,8 @@ struct DeepBackHeader: View {
     @Environment(\.presentationMode) var presentationMode
     var body: some View {
         HStack(spacing: 4) {
+            // Pad 无返回钮，靠侧滑逐层退（标题保留）
+            if !PadLayout.isPad {
             Button { presentationMode.wrappedValue.dismiss() } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 17, weight: .semibold))
@@ -3820,11 +5062,13 @@ struct DeepBackHeader: View {
             }
             .accessibilityLabel("返回上一页")
             .buttonStyle(.plain)
+            }
             Text(title).font(.system(size: 17, weight: .bold))
                 .foregroundColor(T.text(dark)).lineLimit(1)
             Spacer()
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, PadLayout.isPad ? 24 : 6)
+        .padding(.top, PadLayout.isPad ? 14 : 0)
     }
 }
 
@@ -3868,7 +5112,7 @@ struct ListPageView: View {
                         .font(.system(size: 13)).foregroundColor(T.muted(dark))
                         .padding(.top, 60)
                 } else {
-                    WallGrid(items: items) { Task { await loadMore() } }
+                    WallGrid(items: items, onReachEnd: { Task { await loadMore() } })
                     if loading {
                         ProgressView().tint(T.muted(dark))
                             .padding(.vertical, 12)
@@ -3973,7 +5217,7 @@ struct TagsPageView: View {
                         LazyVGrid(
                             columns: Array(
                                 repeating: GridItem(.flexible(), spacing: 8),
-                                count: 4),
+                                count: PadLayout.isPad ? 8 : 4),
                             spacing: 8) {
                             ForEach(rows) { tag in
                                 NavigationLink(destination: ListPageView(
@@ -4014,7 +5258,7 @@ struct TagsPageView: View {
                     }
                     .frame(maxWidth: .infinity).padding(.top, 40)
                 }
-            }.padding(18)
+            }.padding(PadLayout.margin)
         }
         .background(T.bg(dark))
         .background(InteractivePopEnabler())
