@@ -1,9 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -15,6 +18,7 @@ func registerAdminRoutes(r *router) {
 	r.GET("/api/admin/settings", handleAdminGetSettings)
 	r.PUT("/api/admin/settings", handleAdminSetSettings)
 	r.POST("/api/admin/proxy-test", handleProxyTest)
+	r.POST("/api/admin/fetch-test", handleFetchTest)
 	r.GET("/api/debug/proxy", handleDebugProxy)
 	r.GET("/api/debug/site", handleDebugSite)
 }
@@ -157,6 +161,9 @@ func handleAdminGetSettings(c *Ctx) {
 	s := settingsStore.get()
 	jsonOK(c, map[string]any{
 		"registerOpen": s.RegisterOpen, "backendProxy": s.BackendProxy, "downloadChannels": s.DownloadChannels,
+		"transcodeEnabled": s.TranscodeEnabled, "transcodeMode": s.TranscodeMode, "transcodeDevice": s.TranscodeDevice,
+		"transcodeStatus": transcodeStatusCurrent(),
+		"hgFetchURL": effectiveHGFetchURL(s.HGFetchURL), "hgFetchStatus": probeHGFetchStatus(),
 	})
 }
 
@@ -168,10 +175,30 @@ func handleAdminSetSettings(c *Ctx) {
 		RegisterOpen     *bool           `json:"registerOpen"`
 		BackendProxy     *string         `json:"backendProxy"`
 		DownloadChannels map[string]bool `json:"downloadChannels"`
+		TranscodeEnabled *bool           `json:"transcodeEnabled"`
+		TranscodeMode    *string         `json:"transcodeMode"`
+		TranscodeDevice  *string         `json:"transcodeDevice"`
+		HGFetchURL       *string         `json:"hgFetchURL"`
 	}
 	if c.bodyJSON(&body) != nil {
 		jsonErr(c, 400, "参数错误")
 		return
+	}
+	if body.TranscodeMode != nil && !validTranscodeMode(*body.TranscodeMode) {
+		jsonErr(c, 400, "转码方式非法")
+		return
+	}
+	if body.TranscodeDevice != nil && !validTranscodeDevice(*body.TranscodeDevice) {
+		jsonErr(c, 400, "转码显卡参数非法")
+		return
+	}
+	if body.HGFetchURL != nil {
+		u := strings.TrimSpace(*body.HGFetchURL)
+		if u != "" && !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+			jsonErr(c, 400, "取流服务地址需为 http:// 或 https://")
+			return
+		}
+		body.HGFetchURL = &u
 	}
 	if body.BackendProxy != nil {
 		p := strings.TrimSpace(*body.BackendProxy)
@@ -207,14 +234,103 @@ func handleAdminSetSettings(c *Ctx) {
 				s.DownloadChannels[k] = v
 			}
 		}
+		if body.TranscodeEnabled != nil {
+			s.TranscodeEnabled = *body.TranscodeEnabled
+		}
+		if body.TranscodeMode != nil {
+			s.TranscodeMode = *body.TranscodeMode
+		}
+		if body.TranscodeDevice != nil {
+			s.TranscodeDevice = normalizeTranscodeDevice(*body.TranscodeDevice)
+		}
+		if body.HGFetchURL != nil {
+			s.HGFetchURL = strings.TrimRight(*body.HGFetchURL, "/")
+		}
 		normalizeSettings(s)
 		return nil
 	})
+	if body.TranscodeMode != nil || body.TranscodeDevice != nil {
+		invalidateTranscodeCache()
+	}
 	cfg.BackendProxy = settingsStore.get().BackendProxy
+	cfg.HGFetchURL = effectiveHGFetchURL(settingsStore.get().HGFetchURL)
 	s := settingsStore.get()
 	jsonOK(c, map[string]any{
 		"ok": true, "registerOpen": s.RegisterOpen, "backendProxy": s.BackendProxy, "downloadChannels": s.DownloadChannels,
+		"transcodeEnabled": s.TranscodeEnabled, "transcodeMode": s.TranscodeMode, "transcodeDevice": s.TranscodeDevice,
+		"transcodeStatus": transcodeStatusCurrent(),
+		"hgFetchURL": effectiveHGFetchURL(s.HGFetchURL), "hgFetchStatus": probeHGFetchStatus(),
 	})
+}
+
+func effectiveHGFetchURL(saved string) string {
+	if u := strings.TrimSpace(saved); u != "" {
+		return strings.TrimRight(u, "/")
+	}
+	if u := strings.TrimSpace(os.Getenv("HG_FETCH_URL")); u != "" {
+		return strings.TrimRight(u, "/")
+	}
+	return "http://127.0.0.1:18098"
+}
+
+var (
+	fetchProbeMu   sync.Mutex
+	fetchProbeAt   time.Time
+	fetchProbeResp map[string]any
+)
+
+func probeHGFetchStatus() map[string]any {
+	fetchProbeMu.Lock()
+	defer fetchProbeMu.Unlock()
+	if time.Since(fetchProbeAt) < 20*time.Second && fetchProbeResp != nil {
+		return fetchProbeResp
+	}
+	fetchProbeResp = checkHGFetch(cfg.HGFetchURL, 3*time.Second)
+	fetchProbeAt = time.Now()
+	return fetchProbeResp
+}
+
+func checkHGFetch(rawURL string, timeout time.Duration) map[string]any {
+	u := strings.TrimRight(strings.TrimSpace(rawURL), "/")
+	if u == "" {
+		u = effectiveHGFetchURL("")
+	}
+	start := time.Now()
+	fr, err := curlFetch(u+"/search?q=test&page=1", fetchOptions{Timeout: timeout, MaxBytes: 1 << 20})
+	if err != nil {
+		return map[string]any{"ok": false, "url": u, "error": err.Error()}
+	}
+	if fr == nil || fr.Status != http.StatusOK {
+		code := 0
+		if fr != nil {
+			code = fr.Status
+		}
+		return map[string]any{"ok": false, "url": u, "code": code, "error": "取流服务未返回 200（端口可能被其他服务占用）"}
+	}
+	var root map[string]any
+	if json.Unmarshal(fr.Body, &root) != nil || (root["items"] == nil && root["episodes"] == nil) {
+		return map[string]any{"ok": false, "url": u, "code": fr.Status, "error": "该地址不是 hongguo-fetch 取流服务（注意与后端端口冲突）"}
+	}
+	return map[string]any{"ok": true, "url": u, "code": fr.Status, "ms": time.Since(start).Milliseconds()}
+}
+
+func handleFetchTest(c *Ctx) {
+	if !requireAdmin(c) {
+		return
+	}
+	var body struct {
+		URL string `json:"url"`
+	}
+	_ = c.bodyJSON(&body)
+	target := strings.TrimSpace(body.URL)
+	if target == "" {
+		target = effectiveHGFetchURL(settingsStore.get().HGFetchURL)
+	}
+	if !strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://") {
+		jsonErr(c, 400, "取流服务地址需为 http:// 或 https://")
+		return
+	}
+	jsonOK(c, checkHGFetch(target, 8*time.Second))
 }
 
 func handleProxyTest(c *Ctx) {

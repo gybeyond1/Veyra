@@ -4717,6 +4717,7 @@ async function adminOverview(main) {
       + '<div class="stat-cell"><b>' + asArray(users.users).length + '</b><span>注册用户</span></div>'
       + '<div class="stat-cell"><b>' + online + ' / ' + asArray(devices.devices).length + '</b><span>在线设备 / 全部设备</span></div>'
       + '<div class="stat-cell"><b>' + (settings.registerOpen ? '开放' : '关闭') + '</b><span>开放注册</span></div>'
+      + '<div class="stat-cell"><b>' + esc(settings.transcodeEnabled === false ? '已关闭' : ((settings.transcodeStatus && settings.transcodeStatus.encoderLabel) || 'CPU 软件')) + '</b><span>转码硬件</span></div>'
       + '<div class="stat-cell"><b>' + esc((health.update && health.update.version) || '-') + '</b><span>更新包版本</span></div>'
       + '<div class="stat-cell"><b>' + esc(settings.backendProxy ? '已配置' : '未配置') + '</b><span>后端代理</span></div>'
       + '</div>');
@@ -4844,12 +4845,58 @@ async function adminDownloads(main) {
   } catch (e) { main.innerHTML = adminCard('下载总览', '', '<p class="muted-note">加载失败：' + esc(e.message) + '</p>'); }
 }
 async function adminSettings(main) {
-  main.innerHTML = adminCard('系统设置', '开放注册与后端代理（实时生效，持久化保存）', '<p class="muted-note">加载中…</p>');
+  const renderTranscode = st => {
+    if (!st) return '<p class="muted-note">加载中…</p>';
+    let html = '<p class="muted-note" style="margin:0 0 10px">当前实际：' + esc(st.encoderLabel || st.encoder || '-');
+    if (st.reason) html += '；' + esc(st.reason);
+    if (!st.enabled) html += '（转码已关闭）';
+    html += '</p>';
+    const gpus = st.gpus || [];
+    if (!gpus.length) return html + '<p class="muted-note">未识别到核显或独显</p>';
+    return html + gpus.map(g => '<div class="admin-row"><div><strong>' + esc(g.name) + '</strong>'
+      + '<small>' + (g.type === 'igpu' ? '核显' : '独显') + (g.encoder ? ' · ' + esc(g.encoder) : '') + (st.device && g.id === st.device ? ' · 当前指定' : '') + '</small></div>'
+      + '<span class="muted-note">' + (g.available ? '硬件编码可用' : '硬件编码不可用') + '</span></div>').join('');
+  };
+  // 转码设备下拉：自动（独显优先→核显→CPU）、每块识别到的核显/独显、CPU 软件转码。
+  // 指定了但当前识别不到的设备也保留一项，提示已不可用并可改回自动。
+  const renderDeviceOptions = (mode, device, gpus) => {
+    gpus = gpus || [];
+    const cur = mode === 'cpu' ? 'cpu' : (device || 'auto');
+    let html = '';
+    if (cur !== 'auto' && cur !== 'cpu' && !gpus.some(g => g.id === cur)) {
+      html += '<option value="' + esc(cur) + '" selected>已指定：' + esc(cur) + '（当前不可用）</option>';
+    }
+    html += '<option value="auto"' + (cur === 'auto' ? ' selected' : '') + '>自动（独显优先，其次核显，不可用回退 CPU）</option>';
+    gpus.forEach(g => {
+      const label = g.name + '（' + (g.type === 'igpu' ? '核显' : '独显') + (g.encoder ? ' · ' + g.encoder : '') + (g.available ? '' : ' · 硬件编码不可用') + '）';
+      html += '<option value="' + esc(g.id || '') + '"' + (cur === g.id ? ' selected' : '') + (g.available ? '' : ' disabled') + '>' + esc(label) + '</option>';
+    });
+    html += '<option value="cpu"' + (cur === 'cpu' ? ' selected' : '') + '>CPU 软件转码（libx265）</option>';
+    return html;
+  };
+  const renderFetchStatus = st => {
+    if (!st) return '';
+    return st.ok ? '取流服务可达（' + (st.code || 200) + ' · ' + (st.ms || 0) + 'ms）：' + esc(st.url)
+      : '取流服务不可达：' + esc(st.error || '未知错误') + '（当前 ' + esc(st.url) + '）';
+  };
+  main.innerHTML = adminCard('系统设置', '开放注册、硬件转码、远程取流与后端代理（实时生效，持久化保存）', '<p class="muted-note">加载中…</p>');
   try {
     const s = await api('/api/admin/settings', { admin: true });
-    main.innerHTML = adminCard('系统设置', '开放注册与后端代理（实时生效，持久化保存，无需重启）',
+    main.innerHTML = adminCard('系统设置', '开放注册、硬件转码与后端代理（实时生效，持久化保存，无需重启）',
       '<div class="admin-row"><div><strong>开放注册</strong><small>关闭后新账号无法注册（仍需动态码）</small></div>'
       + '<button type="button" class="switch" id="admin-reg-open" role="switch" aria-checked="' + !!s.registerOpen + '"><i></i></button></div>'
+      + '<div class="admin-row"><div><strong>开启转码</strong><small>分片下载后逐集转 H.265、合并成片转码；关闭后保留源编码</small></div>'
+      + '<button type="button" class="switch" id="admin-transcode-enabled" role="switch" aria-checked="' + !!s.transcodeEnabled + '"><i></i></button></div>'
+      + '<div style="margin-top:18px"><label class="field-label" for="admin-transcode-device">转码设备</label>'
+      + '<p class="sub">自动模式优先独显、其次核显，硬件不可用时回退 CPU；同时有核显和独显时可指定用哪一块，也可固定 CPU 软件转码。</p>'
+      + '<select id="admin-transcode-device" class="admin-input">' + renderDeviceOptions(s.transcodeMode, s.transcodeDevice, (s.transcodeStatus || {}).gpus) + '</select>'
+      + '<div id="admin-transcode-box" style="margin-top:12px">' + renderTranscode(s.transcodeStatus) + '</div></div>'
+      + '<div style="margin-top:18px"><label class="field-label" for="admin-hg-fetch">远程取流服务（HG_FETCH_URL）</label>'
+      + '<p class="sub">Windows 开发机复用 Linux/NAS 的取流服务时填 http://NAS-IP:18098（Linux 侧需设 HG_LISTEN=0.0.0.0:18098）；留空 = 本机 127.0.0.1:18098。实时生效，无需重启。</p>'
+      + '<input id="admin-hg-fetch" class="admin-input" placeholder="http://192.168.1.10:18098" value="' + esc(s.hgFetchURL || '') + '">'
+      + '<div class="admin-btns"><button type="button" class="btn-primary" id="admin-fetch-save">保存</button>'
+      + '<button type="button" class="btn-secondary" id="admin-fetch-test">测试连通性</button></div>'
+      + '<p class="muted-note" id="admin-fetch-status" style="margin-top:10px">' + renderFetchStatus(s.hgFetchStatus) + '</p></div>'
       + '<div style="margin-top:18px"><label class="field-label" for="admin-backend-proxy">后端代理</label>'
       + '<p class="sub">视频走「后端转发」时用的代理（http://ip:port 或 socks5://ip:port），留空 = 后端直连。</p>'
       + '<input id="admin-backend-proxy" class="admin-input" placeholder="http://ip:port 或 socks5://ip:port" value="' + esc(s.backendProxy || '') + '">'
@@ -4864,6 +4911,46 @@ async function adminSettings(main) {
         btn.setAttribute('aria-checked', String(!!r.registerOpen));
         toast('开放注册已' + (r.registerOpen ? '开启' : '关闭'));
       } catch (err) { toast(err.message, true); }
+    };
+    $('#admin-transcode-enabled', main).onclick = async e => {
+      const btn = e.currentTarget;
+      const next = btn.getAttribute('aria-checked') !== 'true';
+      try {
+        const r = await api('/api/admin/settings', { method: 'PUT', body: { transcodeEnabled: next }, admin: true });
+        btn.setAttribute('aria-checked', String(!!r.transcodeEnabled));
+        $('#admin-transcode-box', main).innerHTML = renderTranscode(r.transcodeStatus);
+        toast('H.265 转码已' + (r.transcodeEnabled ? '开启' : '关闭'));
+      } catch (err) { toast(err.message, true); }
+    };
+    $('#admin-transcode-device', main).onchange = async e => {
+      const sel = e.currentTarget;
+      const box = $('#admin-transcode-box', main);
+      const v = sel.value;
+      const body = v === 'cpu' ? { transcodeMode: 'cpu' }
+        : (v === 'auto' ? { transcodeMode: 'hardware', transcodeDevice: '' } : { transcodeMode: 'hardware', transcodeDevice: v });
+      box.innerHTML = '<p class="muted-note">正在检测硬件编码器…</p>';
+      try {
+        const r = await api('/api/admin/settings', { method: 'PUT', body, admin: true });
+        sel.innerHTML = renderDeviceOptions(r.transcodeMode, r.transcodeDevice, (r.transcodeStatus || {}).gpus);
+        box.innerHTML = renderTranscode(r.transcodeStatus);
+        toast('转码设备已切换：' + (v === 'cpu' ? 'CPU 软件转码' : (v === 'auto' ? '自动选择' : v)));
+      } catch (err) { box.innerHTML = esc(err.message); toast(err.message, true); }
+    };
+    $('#admin-fetch-save', main).onclick = async () => {
+      try {
+        const r = await api('/api/admin/settings', { method: 'PUT', body: { hgFetchURL: $('#admin-hg-fetch', main).value.trim() }, admin: true });
+        $('#admin-hg-fetch', main).value = r.hgFetchURL || '';
+        $('#admin-fetch-status', main).textContent = renderFetchStatus(r.hgFetchStatus);
+        toast('取流服务地址已保存');
+      } catch (e) { $('#admin-fetch-status', main).textContent = e.message; toast(e.message, true); }
+    };
+    $('#admin-fetch-test', main).onclick = async () => {
+      const el = $('#admin-fetch-status', main);
+      el.textContent = '测试中…';
+      try {
+        const r = await api('/api/admin/fetch-test', { body: { url: $('#admin-hg-fetch', main).value.trim() }, admin: true });
+        el.textContent = renderFetchStatus(r);
+      } catch (e) { el.textContent = e.message; }
     };
     $('#admin-proxy-save', main).onclick = async () => {
       try {

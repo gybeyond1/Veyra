@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -169,5 +170,48 @@ func TestApplePlayableTagFix(t *testing.T) {
 		if again := applePlayableFile(src, dir); again != fixed {
 			t.Fatalf("%s cache path changed %s -> %s", tc.name, fixed, again)
 		}
+	}
+}
+
+// ffconcat 的 file 条目必须写绝对路径并统一正斜杠：ffmpeg 以列表文件所在目录
+// （.merge-work）解析相对条目，写相对路径时 Windows/Linux 都会把
+// .merge-work + video/... 拼成不存在的路径（Windows 实测 Impossible to open）。
+func TestWriteFFConcatAbsolutePaths(t *testing.T) {
+	dir := t.TempDir()
+	work := filepath.Join(dir, ".merge-work")
+	if err := os.MkdirAll(work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	list := filepath.Join(work, "inputs.ffconcat")
+	inputs := []string{
+		filepath.Join("video", "ENEMY", "第01集.mp4"), // 相对路径输入（DOWNLOAD_DIR 为相对路径）
+		filepath.Join(dir, "it's 02.mp4"),             // 绝对路径输入，且含单引号
+	}
+	if err := writeFFConcat(list, inputs); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if len(lines) != len(inputs)+1 || lines[0] != "ffconcat version 1.0" {
+		t.Fatalf("unexpected ffconcat content: %q", raw)
+	}
+	for _, line := range lines[1:] {
+		if !strings.HasPrefix(line, "file '") || !strings.HasSuffix(line, "'") {
+			t.Fatalf("bad file line: %q", line)
+		}
+		p := strings.TrimSuffix(strings.TrimPrefix(line, "file '"), "'")
+		p = strings.ReplaceAll(p, `'\''`, "'")
+		if !filepath.IsAbs(filepath.FromSlash(p)) {
+			t.Fatalf("ffconcat entry is not absolute: %q", p)
+		}
+		if strings.Contains(p, `\`) {
+			t.Fatalf("ffconcat entry should use forward slashes on every platform: %q", p)
+		}
+	}
+	if !strings.Contains(lines[2], `it'\''s 02.mp4`) {
+		t.Fatalf("single quote not escaped: %q", lines[2])
 	}
 }

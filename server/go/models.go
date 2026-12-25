@@ -35,6 +35,10 @@ type settingsData struct {
 	RegisterOpen     bool            `json:"registerOpen"`
 	BackendProxy     string          `json:"backendProxy"`
 	DownloadChannels map[string]bool `json:"downloadChannels"`
+	TranscodeEnabled bool            `json:"transcodeEnabled"`
+	TranscodeMode    string          `json:"transcodeMode"`   // hardware | cpu
+	TranscodeDevice  string          `json:"transcodeDevice"` // 指定显卡 ID（<vendor>:<type>:<序号>），留空/auto = 自动
+	HGFetchURL       string          `json:"hgFetchURL"`      // 远程取流服务地址，留空 = 本机默认
 }
 
 var downloadChannelNames = []string{"android", "desktop", "linux", "ios"} // 332 起 Linux 单包单渠道，不再分架构
@@ -63,6 +67,14 @@ func normalizeSettings(s *settingsData) {
 		if !valid[ch] {
 			delete(s.DownloadChannels, ch)
 		}
+	}
+	if !validTranscodeMode(s.TranscodeMode) {
+		s.TranscodeMode = transcodeModeHardware
+	}
+	if !validTranscodeDevice(s.TranscodeDevice) {
+		s.TranscodeDevice = ""
+	} else {
+		s.TranscodeDevice = normalizeTranscodeDevice(s.TranscodeDevice)
 	}
 }
 

@@ -25,7 +25,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -690,113 +689,20 @@ var h264Profiles = map[string]string{
 	"main": "main", "high": "high", "high 10": "high10",
 }
 
-var hevcEncoders []string
-var hevcEncodersMu sync.Mutex
-
-// hevcEncoderList 对照原版：VAAPI→QSV→NVENC→libx265→libkvazaar，真编探测后缓存。
-// allowHardware=false（少数集转码）直接锁 libx265，避免硬件产物与源片混编。
-func hevcEncoderList(allowHardware bool) []string {
-	if !allowHardware {
-		return []string{"libx265"}
-	}
-	hevcEncodersMu.Lock()
-	defer hevcEncodersMu.Unlock()
-	if hevcEncoders != nil {
-		return hevcEncoders
-	}
-	out, _, _ := runCaptureTimeout(20*time.Second, "ffmpeg", "-hide_banner", "-encoders")
-	probe := func(args []string, preArgs []string) bool {
-		full := []string{"-hide_banner", "-v", "error"}
-		full = append(full, preArgs...)
-		full = append(full, "-f", "lavfi", "-i", "testsrc2=s=320x180:d=0.5")
-		full = append(full, args...)
-		full = append(full, "-f", "null", "-")
-		_, _, err := runCaptureTimeout(30*time.Second, "ffmpeg", full...)
-		return err == nil
-	}
-	var list []string
-	_, driErr := os.Stat("/dev/dri/renderD128")
-	hasDri := driErr == nil
-	if hasDri && strings.Contains(out, "hevc_vaapi") {
-		if probe([]string{"-vf", "format=nv12,hwupload", "-c:v", "hevc_vaapi", "-qp", "24"},
-			[]string{"-init_hw_device", "vaapi=va:/dev/dri/renderD128"}) {
-			list = append(list, "hevc_vaapi")
-		}
-	}
-	if len(list) == 0 && hasDri && strings.Contains(out, "hevc_qsv") {
-		if probe([]string{"-c:v", "hevc_qsv", "-global_quality", "24"}, nil) {
-			list = append(list, "hevc_qsv")
-		}
-	}
-	if strings.Contains(out, "hevc_nvenc") {
-		if _, err := os.Stat("/dev/nvidia0"); err == nil &&
-			probe([]string{"-c:v", "hevc_nvenc", "-cq", "24"}, nil) {
-			list = append(list, "hevc_nvenc")
-		}
-	}
-	if strings.Contains(out, "libx265") {
-		list = append(list, "libx265")
-	}
-	if strings.Contains(out, "libkvazaar") {
-		list = append(list, "libkvazaar")
-	}
-	if len(list) == 0 {
-		list = append(list, "libx265")
-	}
-	if list[0] != "libx265" {
-		log.Printf("[hevc] 硬件编码可用：%s（回退顺序）", strings.Join(list, " → "))
-	} else {
-		log.Printf("[hevc] 仅软件编码可用：libx265")
-	}
-	hevcEncoders = list
-	return list
-}
-
-// hevcEncoderArgs 对照原版成片转码参数（vaapi 在原版也落到 libx265 分支，照抄）。
-func hevcEncoderArgs(enc string) []string {
-	crf := strconv.Itoa(transcodeCRF())
-	switch enc {
-	case "hevc_qsv":
-		return []string{"-c:v", "hevc_qsv", "-preset", "medium", "-global_quality", crf, "-pix_fmt", "nv12", "-tag:v", "hvc1"}
-	case "hevc_nvenc":
-		return []string{"-c:v", "hevc_nvenc", "-preset", "p4", "-cq", crf, "-pix_fmt", "yuv420p", "-tag:v", "hvc1"}
-	case "libkvazaar":
-		return []string{"-c:v", "libkvazaar", "-preset", "ultrafast", "-qp", crf, "-pix_fmt", "yuv420p", "-tag:v", "hvc1"}
-	}
-	return []string{"-c:v", "libx265", "-preset", transcodePreset(), "-crf", crf, "-pix_fmt", "yuv420p", "-x265-params", "log-level=error", "-tag:v", "hvc1"}
-}
-
-// mergeHevcEncoderArgs 分集合并参数：tag hvc1（hev1 苹果不认），pix 跟多数派，crf21。
-func mergeHevcEncoderArgs(enc, pix string) []string {
-	if pix == "" {
-		pix = "yuv420p"
-	}
-	switch enc {
-	case "hevc_vaapi":
-		return []string{"-c:v", "hevc_vaapi", "-qp", "24", "-profile:v", "main", "-tag:v", "hvc1"}
-	case "hevc_qsv":
-		return []string{"-c:v", "hevc_qsv", "-preset", "medium", "-global_quality", "21", "-look_ahead", "0", "-g", "60", "-bf", "3", "-pix_fmt", "nv12", "-tag:v", "hvc1"}
-	case "hevc_nvenc":
-		return []string{"-c:v", "hevc_nvenc", "-preset", "p4", "-cq", "21", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"}
-	case "libkvazaar":
-		return []string{"-c:v", "libkvazaar", "-preset", "ultrafast", "-qp", "21", "-pix_fmt", "yuv420p", "-tag:v", "hvc1"}
-	}
-	return []string{"-c:v", "libx265", "-preset", "ultrafast", "-crf", "21", "-pix_fmt", pix, "-tag:v", "hvc1"}
-}
-
 // transcodeToHevc 对照原版合并产物转 H.265：已是 HEVC 跳过，转完没变小保留原文件。
-func transcodeToHevc(file, label string) bool {
+// 编码器按管理台「转码硬件」设置选择，硬件不可用时回退 CPU；返回 (是否转码成功, 实际使用的设备标签)。
+func transcodeToHevc(file, label string) (bool, string) {
 	info, err := probeFile(file)
 	if err != nil {
 		log.Printf("[transcode] %s 探测失败，跳过: %s", label, err)
-		return false
+		return false, ""
 	}
 	if strings.EqualFold(info.videoCodec, "hevc") {
-		return false
+		return false, ""
 	}
 	st, err := os.Stat(file)
 	if err != nil {
-		return false
+		return false, ""
 	}
 	before := st.Size()
 	dur := info.duration
@@ -810,44 +716,66 @@ func transcodeToHevc(file, label string) bool {
 		tail = []string{"-c:a", "aac", "-b:a", "128k"}
 	}
 	tail = append(tail, "-movflags", "+faststart", "-f", "mp4", tmp)
-	for _, enc := range hevcEncoderList(true) {
+	for _, choice := range hevcEncoderList() {
 		_ = os.Remove(tmp)
-		args := append(append(append([]string{}, head...), hevcEncoderArgs(enc)...), tail...)
+		args := append(append(append([]string{}, head...), encoderVFArgs(choice, nil)...), choice.Args...)
+		args = append(args, tail...)
+		args = withEncoderPreArgs(choice, args)
 		if err := runFFmpeg(args...); err != nil {
-			log.Printf("[transcode] %s %s 失败: %s", label, enc, err)
+			log.Printf("[transcode] %s %s 失败: %s", label, choice.Name, err)
 			_ = os.Remove(tmp)
 			continue
 		}
 		after, err := probeFile(tmp)
 		if err != nil {
-			log.Printf("[transcode] %s %s 失败: %s", label, enc, err)
+			log.Printf("[transcode] %s %s 失败: %s", label, choice.Name, err)
 			_ = os.Remove(tmp)
 			continue
 		}
 		if dur != 0 && math.Abs(after.duration-dur) > 3 {
-			log.Printf("[transcode] %s %s 失败: 时长异常 %gs（源 %gs）", label, enc, after.duration, dur)
+			log.Printf("[transcode] %s %s 失败: 时长异常 %gs（源 %gs）", label, choice.Name, after.duration, dur)
 			_ = os.Remove(tmp)
 			continue
 		}
 		st2, err := os.Stat(tmp)
 		if err != nil || st2.Size() < 64*1024 {
-			log.Printf("[transcode] %s %s 失败: 产物过小", label, enc)
+			log.Printf("[transcode] %s %s 失败: 产物过小", label, choice.Name)
 			_ = os.Remove(tmp)
 			continue
 		}
 		if float64(st2.Size()) >= float64(before)*0.95 {
 			log.Printf("[transcode] %s 转码后没变小（%.1fMB → %.1fMB），保留原文件", label, float64(before)/1048576, float64(st2.Size())/1048576)
 			_ = os.Remove(tmp)
-			return false
+			return false, ""
 		}
 		_ = os.Remove(file)
 		if err := os.Rename(tmp, file); err != nil {
-			return false
+			return false, ""
 		}
-		log.Printf("[transcode] %s H.264→HEVC %s crf%d: %.1fMB → %.1fMB", label, enc, transcodeCRF(), float64(before)/1048576, float64(st2.Size())/1048576)
-		return true
+		used := encoderChoiceLabel(choice)
+		log.Printf("[transcode] %s H.264→HEVC %s crf%d: %.1fMB → %.1fMB", label, used, transcodeCRF(), float64(before)/1048576, float64(st2.Size())/1048576)
+		return true, used
 	}
-	return false
+	return false, ""
+}
+
+// writeFFConcat 生成 ffmpeg concat demuxer 的输入列表。
+// file 条目一律写绝对路径并统一正斜杠：ffmpeg 以列表文件所在目录（.merge-work）为基准
+// 解析相对条目，写相对路径时 Windows 会把 video\ENEMY\第01集.mp4 拼成
+// .merge-work\video\ENEMY\第01集.mp4（Linux 同理拼成 .merge-work/video/...）而打不开；
+// 绝对路径在 Windows 与 Linux（含 NAS 挂载卷）下行为一致，也不依赖进程工作目录。
+func writeFFConcat(listFile string, files []string) error {
+	var b strings.Builder
+	b.WriteString("ffconcat version 1.0\n")
+	for _, f := range files {
+		p := f
+		if abs, err := filepath.Abs(f); err == nil {
+			p = abs
+		}
+		p = filepath.ToSlash(p)
+		b.WriteString("file '" + strings.ReplaceAll(p, "'", `'\''`) + "'\n")
+	}
+	return os.WriteFile(listFile, []byte(b.String()), 0o644)
 }
 
 // mergeEpisodesGo 直接复刻原版 Node mergeEpisodes（downloader.js:770-1043）：
@@ -933,18 +861,11 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 			needVideo++
 		}
 	}
-	hwRatio := float64(needVideo) / math.Max(1, float64(len(plan.steps)))
-	hwFailedFlag := filepath.Join(workDir, ".hw-failed")
-	_, hwFlagErr := os.Stat(hwFailedFlag)
-	hwDisabled := hwFlagErr == nil
-	allowHardware := hwRatio >= 0.5 && !hwDisabled
-	hwWhy := "少数需转，锁定 libx265 避免与源片混编"
-	if hwDisabled {
-		hwWhy = "上次硬件编码失败过，本次锁定 libx265"
-	} else if allowHardware {
-		hwWhy = "过半需转，启用硬件优先"
+	if needVideo > 0 {
+		log.Printf("[merge] 需转视频 %d/%d 集 → 编码器 %s", needVideo, len(plan.steps), transcodeActiveLabel())
+	} else {
+		log.Printf("[merge] 无需转码视频（%d 集），仅处理音频/封装", len(plan.steps))
 	}
-	log.Printf("[merge] 需转视频 %d/%d (%.0f%%) → %s", needVideo, len(plan.steps), hwRatio*100, hwWhy)
 
 	prepared := make([]string, len(files))
 	for i, f := range files {
@@ -961,7 +882,7 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 		action := "无损换封装(统一时间基)"
 		switch {
 		case step.video:
-			action = "按多数派转码视频+音轨"
+			action = "按多数派转码视频+音轨（" + transcodeActiveLabel() + "）"
 		case step.silence:
 			action = "补静音音轨"
 		case step.dropAudio:
@@ -996,9 +917,13 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 			args = append(args, "-i", f)
 		}
 		args = append(args, "-map", "0:v:0", "-sn", "-dn", "-map_metadata", "-1", "-c:v", "copy")
+		headArgs := args
+		var videoArgs []string
+		var filters []string
+		var chosen encoderChoice
 		encUsed := ""
 		if step.video {
-			filters := []string{"setpts=PTS-STARTPTS"}
+			filters = []string{"setpts=PTS-STARTPTS"}
 			if plan.vWidth > 0 && plan.vHeight > 0 {
 				filters = append(filters,
 					fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease:flags=lanczos", plan.vWidth, plan.vHeight),
@@ -1013,17 +938,8 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 				filters = append(filters, "fps="+raw)
 			}
 			if plan.vCodec == "hevc" {
-				enc := hevcEncoderList(allowHardware)[0]
-				encUsed = enc
-				vf := filters
-				if enc == "hevc_vaapi" {
-					vf = append(append([]string{}, filters...), "format=nv12", "hwupload")
-					args = append([]string{"-init_hw_device", "vaapi=va:/dev/dri/renderD128"}, args...)
-				} else if enc == "hevc_qsv" {
-					vf = append(append([]string{}, filters...), "format=nv12")
-				}
-				args = append(args, "-vf", strings.Join(vf, ","))
-				args = append(args, mergeHevcEncoderArgs(enc, plan.vPixFmt)...)
+				chosen = hevcEncoderList()[0]
+				encUsed = chosen.Name
 			} else {
 				profile := h264Profiles[strings.ToLower(plan.vProfile)]
 				if profile == "" {
@@ -1032,46 +948,57 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 						profile = "high10"
 					}
 				}
-				args = append(args, "-vf", strings.Join(filters, ","),
+				videoArgs = append(videoArgs, "-vf", strings.Join(filters, ","),
 					"-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
 					"-profile:v", profile, "-pix_fmt", plan.vPixFmt)
 			}
 		}
+		var tailArgs []string
 		if step.silence {
-			args = append(args, "-map", "1:a:0", "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "128k",
+			tailArgs = append(tailArgs, "-map", "1:a:0", "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "128k",
 				"-ar", strconv.Itoa(plan.aSampleRate), "-ac", strconv.Itoa(plan.aChannels), "-shortest")
 		} else if step.dropAudio || info.audioCodec == "" {
-			args = append(args, "-an")
+			tailArgs = append(tailArgs, "-an")
 		} else {
-			args = append(args, "-map", fmt.Sprintf("%d:a:0", audioInput))
+			tailArgs = append(tailArgs, "-map", fmt.Sprintf("%d:a:0", audioInput))
 			if step.audio {
-				args = append(args, "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "128k",
+				tailArgs = append(tailArgs, "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "128k",
 					"-ar", strconv.Itoa(plan.aSampleRate), "-ac", strconv.Itoa(plan.aChannels),
 					"-af", fmt.Sprintf("aresample=%d:async=1:first_pts=0", plan.aSampleRate))
 			} else {
-				args = append(args, "-c:a", "copy")
+				tailArgs = append(tailArgs, "-c:a", "copy")
 			}
 		}
 		if (step.video || step.audio || step.silence || cut) && info.duration > 0 {
-			args = append(args, "-t", strconv.FormatFloat(info.duration, 'f', -1, 64))
+			tailArgs = append(tailArgs, "-t", strconv.FormatFloat(info.duration, 'f', -1, 64))
 		}
-		args = append(args, "-max_muxing_queue_size", "4096",
+		tailArgs = append(tailArgs, "-max_muxing_queue_size", "4096",
 			"-video_track_timescale", strconv.Itoa(plan.timescale),
 			"-avoid_negative_ts", "make_zero", "-f", "mp4", "-y", cooked)
-		if err := runFFmpeg(args...); err != nil {
-			if encUsed != "" && encUsed != "libx265" {
-				_ = os.Remove(cooked)
-				_ = os.WriteFile(hwFailedFlag, []byte(strconv.FormatInt(time.Now().UnixMilli(), 10)), 0o644)
-				if entries, e := os.ReadDir(workDir); e == nil {
-					for _, en := range entries {
-						if matched, _ := filepath.Match("ep*-fix6.mp4", en.Name()); matched {
-							_ = os.Remove(filepath.Join(workDir, en.Name()))
-						}
-					}
-				}
-				return fmt.Errorf("第 %d 集 %s 硬件编码失败（%s）；硬件产物与软件产物不能混编，已清理硬件缓存并标记降级，请重跑（本次将锁定 libx265）", i+1, encUsed, err)
+		buildArgs := func(c encoderChoice) []string {
+			a := append([]string{}, headArgs...)
+			if step.video && plan.vCodec == "hevc" {
+				a = append(a, encoderVFArgs(c, filters)...)
+				a = append(a, c.MergeArgs...)
+			} else {
+				a = append(a, videoArgs...)
 			}
-			return fmt.Errorf("FFmpeg 处理失败: %w", err)
+			a = append(a, tailArgs...)
+			return withEncoderPreArgs(c, a)
+		}
+		if err := runFFmpeg(buildArgs(chosen)...); err != nil {
+			if encUsed != "" && !chosen.IsCPU {
+				// 硬件编码失败不中断合并：清掉半成品，立刻改用 CPU 重跑本集。
+				log.Printf("[merge] 第 %d 集 %s 硬件编码失败，自动回退 CPU: %s", i+1, chosen.Label, err)
+				_ = os.Remove(cooked)
+				cpu := cpuEncoderChoice()
+				encUsed = cpu.Name
+				if err2 := runFFmpeg(buildArgs(cpu)...); err2 != nil {
+					return fmt.Errorf("第 %d 集 FFmpeg 处理失败（CPU 回退）: %w", i+1, err2)
+				}
+			} else {
+				return fmt.Errorf("FFmpeg 处理失败: %w", err)
+			}
 		}
 		prepared[i] = cooked
 	}
@@ -1080,12 +1007,7 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 		report(62, "合并分集")
 	}
 	listFile := filepath.Join(workDir, "inputs.ffconcat")
-	var b strings.Builder
-	b.WriteString("ffconcat version 1.0\n")
-	for _, f := range prepared {
-		b.WriteString("file '" + strings.ReplaceAll(f, "'", `'\''`) + "'\n")
-	}
-	if err := os.WriteFile(listFile, []byte(b.String()), 0o644); err != nil {
+	if err := writeFFConcat(listFile, prepared); err != nil {
 		return err
 	}
 	anyAudioWork := false
