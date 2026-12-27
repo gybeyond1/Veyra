@@ -466,7 +466,7 @@ type mergePlan struct {
 	aGroups     []tallyGroup
 }
 
-func buildMergePlan(infos []*probeInfo) *mergePlan {
+func buildMergePlan(infos []*probeInfo, reencode bool) *mergePlan {
 	vGroups := tally(infos, videoKey)
 	aGroups := tally(infos, audioKey)
 	vSample, aSample := vGroups[0].sample, aGroups[0].sample
@@ -534,8 +534,9 @@ func buildMergePlan(infos []*probeInfo) *mergePlan {
 		if step.trim {
 			step.reasons = append(step.reasons, fmt.Sprintf("音轨比画面长 %.0fms，裁到画面时长", info.avDrift*1000))
 		}
+		// 关重新编码时视频偏离不再连带音频转码：音频参数一致就 copy 保留原码率
 		step.audio = info.audioCodec != "" && !step.dropAudio &&
-			(plan.aDowngrade || step.video || len(aDiff) > 0 || step.sync)
+			(plan.aDowngrade || (reencode && step.video) || len(aDiff) > 0 || step.sync)
 		tbDiff := info.videoTB != fmt.Sprintf("1/%d", timescale)
 		step.remux = !step.video && (tbDiff || step.sync || step.trim || step.dropAudio)
 		if step.remux && tbDiff {
@@ -879,10 +880,17 @@ func transcodeToHevc(file, label string) bool {
 
 // mergeEpisodesGo 直接复刻原版 Node mergeEpisodes（downloader.js:770-1043）：
 // probe+逐集音频体检→多数派计划→硬件选择→逐集处理→concat→产物体检/重试。
-func mergeEpisodesGo(dir string, files []string, out string, report func(int, string)) error {
+// mergeOutcome 合并对齐转码统计，回给任务详情显形（关重新编码时尤其要让用户看见兜底）
+type mergeOutcome struct {
+	videoTranscoded int
+	audioTranscoded int
+	notes           []string
+}
+
+func mergeEpisodesGo(dir string, files []string, out string, reencode bool, report func(int, string)) (*mergeOutcome, error) {
 	workDir := filepath.Join(dir, ".merge-work")
 	if err := os.MkdirAll(workDir, 0o755); err != nil {
-		return err
+		return nil, err
 	}
 	infos := make([]*probeInfo, len(files))
 	var corrupt []string
@@ -892,7 +900,7 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 		}
 		info, err := probeFile(f)
 		if err != nil {
-			return fmt.Errorf("第 %d 集编码检测失败: %w", i+1, err)
+			return nil, fmt.Errorf("第 %d 集编码检测失败: %w", i+1, err)
 		}
 		infos[i] = info
 		if auditAudio && info.audioCodec != "" {
@@ -903,10 +911,19 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 			}
 		}
 	}
-	plan := buildMergePlan(infos)
+	plan := buildMergePlan(infos, reencode)
+	outcome := &mergeOutcome{notes: plan.notes}
 	for i := range infos {
 		if infos[i].audioErrors > 0 {
 			plan.steps[i].audio = true
+		}
+	}
+	for _, st := range plan.steps {
+		if st.video {
+			outcome.videoTranscoded++
+		}
+		if st.audio {
+			outcome.audioTranscoded++
 		}
 	}
 	targetText := fmt.Sprintf("%s %dx%d", strings.ToUpper(plan.vCodec), plan.vWidth, plan.vHeight)
@@ -980,7 +997,11 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 			prepared[i] = f
 			continue
 		}
-		cooked := filepath.Join(workDir, fmt.Sprintf("ep%03d-fix6.mp4", i+1))
+		modeTag := "on"
+		if !reencode {
+			modeTag = "off"
+		}
+		cooked := filepath.Join(workDir, fmt.Sprintf("ep%03d-fix7-%s.mp4", i+1, modeTag))
 		if st, err := os.Stat(cooked); err == nil && st.Size() > 1024 {
 			prepared[i] = cooked
 			continue
@@ -1091,14 +1112,14 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 				_ = os.WriteFile(hwFailedFlag, []byte(strconv.FormatInt(time.Now().UnixMilli(), 10)), 0o644)
 				if entries, e := os.ReadDir(workDir); e == nil {
 					for _, en := range entries {
-						if matched, _ := filepath.Match("ep*-fix6.mp4", en.Name()); matched {
+						if matched, _ := filepath.Match("ep*-fix*.mp4", en.Name()); matched {
 							_ = os.Remove(filepath.Join(workDir, en.Name()))
 						}
 					}
 				}
-				return fmt.Errorf("第 %d 集 %s 硬件编码失败（%s）；硬件产物与软件产物不能混编，已清理硬件缓存并标记降级，请重跑（本次将锁定 libx265）", i+1, encUsed, err)
+				return nil, fmt.Errorf("第 %d 集 %s 硬件编码失败（%s）；硬件产物与软件产物不能混编，已清理硬件缓存并标记降级，请重跑（本次将锁定 libx265）", i+1, encUsed, err)
 			}
-			return fmt.Errorf("FFmpeg 处理失败: %w", err)
+			return nil, fmt.Errorf("FFmpeg 处理失败: %w", err)
 		}
 		prepared[i] = cooked
 	}
@@ -1113,7 +1134,7 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 		b.WriteString("file '" + strings.ReplaceAll(f, "'", `'\''`) + "'\n")
 	}
 	if err := os.WriteFile(listFile, []byte(b.String()), 0o644); err != nil {
-		return err
+		return nil, err
 	}
 	anyAudioWork := false
 	totalDur := 0.0
@@ -1131,7 +1152,8 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 	if !allDur {
 		totalDur = 0
 	}
-	wholeAudio := plan.aPresent && anyAudioWork && totalDur > 0
+	// 关重新编码跳过整轨音频重编码（保原码率）；产物体检不过仍有整轨重试兜底
+	wholeAudio := reencode && plan.aPresent && anyAudioWork && totalDur > 0
 	concatArgs := []string{"-copyts", "-protocol_whitelist", "file,pipe", "-f", "concat", "-safe", "0", "-i", listFile,
 		"-map", "0:v:0", "-sn", "-dn"}
 	if wholeAudio {
@@ -1155,7 +1177,7 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 	}
 	concatArgs = append(concatArgs, "-y", out)
 	if err := runFFmpeg(concatArgs...); err != nil {
-		return fmt.Errorf("FFmpeg 处理失败: %w", err)
+		return nil, fmt.Errorf("FFmpeg 处理失败: %w", err)
 	}
 
 	expectAudio := plan.aPresent
@@ -1184,7 +1206,7 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 		}
 		retryArgs = append(retryArgs, "-y", out)
 		if err := runFFmpeg(retryArgs...); err != nil {
-			return fmt.Errorf("FFmpeg 处理失败: %w", err)
+			return nil, fmt.Errorf("FFmpeg 处理失败: %w", err)
 		}
 		audit = auditOutput(out, plan.aSampleRate, plan.aChannels, expectAudio)
 	}
@@ -1200,7 +1222,7 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 				msg += fmt.Sprintf(" 等 %d 集", len(corrupt))
 			}
 		}
-		return fmt.Errorf("%s，请删掉对应集重新下载后再合并", msg)
+		return nil, fmt.Errorf("%s，请删掉对应集重新下载后再合并", msg)
 	}
 	if len(audit.problems) > 0 {
 		log.Printf("[merge] 产物音频参数偏差（不影响播放）：%s", strings.Join(audit.problems, "，"))
@@ -1215,5 +1237,5 @@ func mergeEpisodesGo(dir string, files []string, out string, report func(int, st
 	if report != nil {
 		report(100, "合并完成")
 	}
-	return nil
+	return outcome, nil
 }

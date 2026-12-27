@@ -185,6 +185,10 @@ final class AppState: ObservableObject {
         } catch {
             throw APIError(message: "无法连接后端")
         }
+        // 响应上限：异常大包不进内存解析，防冷启动并发下 OOM（issue #36 防崩兜底）
+        guard data.count <= 16 * 1024 * 1024 else {
+            throw APIError(message: "后端响应过大")
+        }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? JSONDict ?? [:]
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if status < 200 || status >= 300 {
@@ -268,7 +272,21 @@ final class AppState: ObservableObject {
             } catch let e as APIError where e.status == 401 || e.status == 403 {
                 kick("登录已失效，已退出登录"); return
             } catch {
-                kick("无法连接后端，已退出登录"); return
+                // 连不上后端（蜂窝下局域网地址不可达/后端关机/5xx）不是登录失效：
+                // 不清 token、不踢回登录页（issue #36「5G 秒退」体感正是这一脚），
+                // 按未到期路径缓存账号进首页，后台重试；下次连上 /api/me 再续期。
+                user = cachedUser() ?? UserInfo(["username": "Veyra"])
+                bootState = .ready
+                showToast("暂时连不上后端，已用缓存账号进入；同步功能恢复联网后自动补上")
+                Task {
+                    if let d = try? await request("/api/me", timeout: 8) {
+                        user = UserInfo(d.dict("user"))
+                        cacheUser(d.dict("user"))
+                        Store.lastVerifiedAt = Date().timeIntervalSince1970
+                    }
+                    await afterLogin()
+                }
+                return
             }
         } else {
             // 未满七天不校验不打扰：缓存账号先行立刻进首页（安卓同口径），
@@ -986,14 +1004,76 @@ final class AppState: ObservableObject {
     }
 
     // MARK: 片单（历史/收藏，多端同步）
+    /// 与安卓 AccountService.merge 同规则逐条合并（issue #37）：
+    /// bookmarks 按 addedAt、history 按 updatedAt 取新，墓碑时间 >= 条目时间则删。
+    /// 以前 iOS 是远端整包覆盖本地、本地整包 PUT 冲远端：离线新记录被覆盖消失、
+    /// 删掉的收藏被安卓复活、旧包把别的设备新记录冲掉。
+    static func mergeLibrary(local: JSONDict, remote: JSONDict) -> JSONDict {
+        func mergeGroup(_ liveKey: String, _ deleteKey: String, _ ts: String,
+                        local: JSONDict, remote: JSONDict) -> (JSONDict, JSONDict) {
+            let localLive = local.dict(liveKey), remoteLive = remote.dict(liveKey)
+            let localDel = local.dict(deleteKey), remoteDel = remote.dict(deleteKey)
+            var live: JSONDict = [:], deleted: JSONDict = [:]
+            let ids = Set(localLive.keys).union(remoteLive.keys)
+            for id in ids {
+                let left = localLive[id] as? JSONDict
+                let right = remoteLive[id] as? JSONDict
+                let newest: JSONDict?
+                if let left, let right {
+                    newest = left.dbl(ts) > right.dbl(ts) ? left : right
+                } else {
+                    newest = left ?? right
+                }
+                guard let newest else { continue }
+                let liveAt = newest.dbl(ts)
+                let site = newest.str("site")
+                let stampKey = site.isEmpty ? id : "\(site)|\(id)"
+                let deletedAt = max(localDel.dbl(id), remoteDel.dbl(id),
+                                    localDel.dbl(stampKey), remoteDel.dbl(stampKey))
+                if deletedAt > 0 && deletedAt >= liveAt {
+                    deleted[stampKey] = deletedAt
+                } else {
+                    live[id] = newest
+                }
+            }
+            // 只剩墓碑、两边都没有条目的删除记录原样保留，防旧设备把删掉的带回来
+            for (k, v) in localDel where deleted[k] == nil && live[k] == nil {
+                deleted[k] = v
+            }
+            for (k, v) in remoteDel where deleted[k] == nil && live[k] == nil {
+                if (deleted[k] as? NSNumber)?.doubleValue ?? 0 < (v as? NSNumber)?.doubleValue ?? 0 {
+                    deleted[k] = v
+                }
+            }
+            return (live, deleted)
+        }
+        var out: JSONDict = [:]
+        let (bookmarks, bookmarkDeleted) = mergeGroup("bookmarks", "bookmarkDeleted", "addedAt", local: local, remote: remote)
+        // history 为空时兼容桌面旧 progress 字段并入合并，合并后不再写回 progress
+        var localH = local, remoteH = remote
+        if localH.dict("history").isEmpty { localH["history"] = local.dict("progress") }
+        if remoteH.dict("history").isEmpty { remoteH["history"] = remote.dict("progress") }
+        let (history, historyDeleted) = mergeGroup("history", "historyDeleted", "updatedAt", local: localH, remote: remoteH)
+        out["bookmarks"] = bookmarks
+        out["bookmarkDeleted"] = bookmarkDeleted
+        out["history"] = history
+        out["historyDeleted"] = historyDeleted
+        return out
+    }
     func refreshLibrary(_ src: String) async {
-        // 先用本机缓存兜底（关后端冷启动历史/收藏照常显示），后端拉到再覆盖
+        // 先用本机缓存兜底（关后端冷启动历史/收藏照常显示）
         if library[src] == nil, let cached = cachedLibrary(src) {
             library[src] = cached
         }
         if let d = try? await request("/api/library?source=\(src)", timeout: 8) {
-            library[src] = d.dict("payload")
+            let merged = Self.mergeLibrary(local: library[src] ?? [:],
+                                           remote: d.dict("payload"))
+            library[src] = merged
             cacheLibrary(src)
+            // 本地有远端没有的新记录（离线攒的）合并后推回去，别只拉不推
+            _ = try? await request("/api/library", method: "PUT",
+                                   body: ["source": src, "payload": merged],
+                                   timeout: 8)
         } else if library[src] == nil {
             library[src] = [:]
         }
@@ -1008,11 +1088,11 @@ final class AppState: ObservableObject {
     private func cacheLibrary(_ src: String) {
         if let data = try? JSONSerialization.data(
             withJSONObject: library[src] ?? [:]) {
-            UserDefaults.standard.set(data, forKey: "library-\(src)")
+            UserDefaults.standard.set(data, forKey: "library-\(user?.id ?? "")-\(src)")
         }
     }
     private func cachedLibrary(_ src: String) -> JSONDict? {
-        guard let data = UserDefaults.standard.data(forKey: "library-\(src)"),
+        guard let data = UserDefaults.standard.data(forKey: "library-\(user?.id ?? "")-\(src)"),
               let dict = (try? JSONSerialization.jsonObject(with: data)) as? JSONDict
         else { return nil }
         return dict
@@ -1048,12 +1128,19 @@ final class AppState: ObservableObject {
         // 只有本源条目才走取消；覆盖写入时 site 记当前源。
         if let existing = b[item.id] as? JSONDict, inCurrentSite(existing) {
             b.removeValue(forKey: item.id); on = false
+            // 写墓碑：不写的话安卓端本地还留着，下次合并又复活（issue #37）
+            var del = p.dict("bookmarkDeleted")
+            let site = existing.str("site")
+            del[site.isEmpty ? item.id : "\(site)|\(item.id)"] =
+                Date().timeIntervalSince1970 * 1000
+            p["bookmarkDeleted"] = del
         } else {
             let now = Date().timeIntervalSince1970 * 1000
             b[item.id] = ["id": item.id, "title": item.title,
                           "cover": Self.normalizeCover(item.cover),
                           "description": item.description,
                           "site": source == "hongguo" ? "" : privateSite(for: item),
+                          "ledger": 2,
                           "addedAt": now, "updatedAt": now] as JSONDict
             on = true
         }
@@ -1073,7 +1160,8 @@ final class AppState: ObservableObject {
     func recordProgress(item: Item, episode: Int, positionMs: Double,
                         durationMs: Double, episodeCount: Int) async {
         let src = libSource
-        if library[src] == nil { await refreshLibrary(src) }
+        // 写前先合并拉取：拿旧内存包整包 PUT 会冲掉别的设备新记录（issue #37）
+        await refreshLibrary(src)
         var p = library[src] ?? [:]
         var h = p.dict("history")
         if h.isEmpty { h = p.dict("progress") }
@@ -1087,6 +1175,7 @@ final class AppState: ObservableObject {
         prev["title"] = item.title
         if !item.cover.isEmpty { prev["cover"] = Self.normalizeCover(item.cover) }
         prev["site"] = source == "hongguo" ? "" : privateSite(for: item)
+        prev["ledger"] = 2
         prev["episode"] = episode
         prev["position"] = positionMs
         prev["duration"] = durationMs
@@ -1097,6 +1186,7 @@ final class AppState: ObservableObject {
         prev["ts"] = now
         h[item.id] = prev
         p["history"] = h
+        p.removeValue(forKey: "progress")
         library[src] = p
         await saveLibrary(src)
     }
@@ -1111,13 +1201,27 @@ final class AppState: ObservableObject {
                 return !inCurrentSite(entry)
             }
         }
+        // 清空写墓碑：只置空的话安卓合并会把清掉的整批复活（issue #37）
+        let now = Date().timeIntervalSince1970 * 1000
+        func stampCleared(_ dict: JSONDict, into del: inout JSONDict) {
+            for (id, v) in dict {
+                guard let entry = v as? JSONDict, inCurrentSite(entry) else { continue }
+                let site = entry.str("site")
+                del[site.isEmpty ? id : "\(site)|\(id)"] = now
+            }
+        }
         if favorites {
+            var del = p.dict("bookmarkDeleted")
+            stampCleared(p.dict("bookmarks"), into: &del)
+            p["bookmarkDeleted"] = del
             p["bookmarks"] = cleared(p.dict("bookmarks"))
         } else {
+            var del = p.dict("historyDeleted")
+            stampCleared(p.dict("history"), into: &del)
+            stampCleared(p.dict("progress"), into: &del)
+            p["historyDeleted"] = del
             p["history"] = cleared(p.dict("history"))
-            if p["progress"] != nil {
-                p["progress"] = cleared(p.dict("progress"))
-            }
+            p.removeValue(forKey: "progress")
         }
         library[src] = p
         await saveLibrary(src)

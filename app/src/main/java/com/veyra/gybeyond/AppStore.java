@@ -154,7 +154,13 @@ final class AppStore {
 
     private static JSONObject copy(JSONObject item, String owner) throws Exception {
         JSONObject copy = new JSONObject(item.toString());
-        if (owner != null && !owner.isEmpty()) copy.put("site", owner);
+        if (owner != null && !owner.isEmpty()) {
+            copy.put("site", owner);
+            // 入云记录 owner 已由 ownerOfRemote 校验为已知源：补 ledger 标记，
+            // 否则 iOS/WebUI 写的私密记录（无 ledger）落盘后被 belongs 过滤、
+            // 界面上看不见（issue #37 私密跨端「同步了但没有」）
+            copy.put(LEDGER, LEDGER_V2);
+        }
         return copy;
     }
 

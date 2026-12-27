@@ -32,7 +32,10 @@ func publicUser(u *userRecord) map[string]any {
 
 // ---------- 设置 ----------
 type settingsData struct {
-	RegisterOpen     bool            `json:"registerOpen"`
+	RegisterOpen bool `json:"registerOpen"`
+	// TranscodeEnabled 管理员面板「重新编码」开关（issue #35）：默认开=现行行为，
+	// 存量 settings.json 缺字段时靠 newStore 默认值打底保留 true，显式 false 才关。
+	TranscodeEnabled bool            `json:"transcodeEnabled"`
 	BackendProxy     string          `json:"backendProxy"`
 	DownloadChannels map[string]bool `json:"downloadChannels"`
 }

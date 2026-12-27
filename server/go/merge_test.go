@@ -40,7 +40,7 @@ func TestMergeMixedAacProfiles(t *testing.T) {
 		t.Logf("%s aot=%d profile=%s key=%s", filepath.Base(f), info.audioAot, info.aProfile, aacProfileKey(info))
 	}
 	out := filepath.Join(dir, "merged.mp4")
-	if err := mergeEpisodesGo(dir, []string{ep1, ep2, ep3}, out, nil); err != nil {
+	if _, err := mergeEpisodesGo(dir, []string{ep1, ep2, ep3}, out, true, nil); err != nil {
 		t.Fatal(err)
 	}
 	if st, err := os.Stat(out); err != nil || st.Size() == 0 {
@@ -69,7 +69,7 @@ func TestMergePlanMixedAac(t *testing.T) {
 			audioCodec: "aac", aProfile: profile, audioAot: aot, sampleRate: 44100, channels: 2,
 			layout: "stereo", sampleFmt: "fltp", duration: 120, audioDuration: 120}
 	}
-	plan := buildMergePlan([]*probeInfo{mk(2, "LC"), mk(5, "HE-AAC"), mk(2, "LC")})
+	plan := buildMergePlan([]*probeInfo{mk(2, "LC"), mk(5, "HE-AAC"), mk(2, "LC")}, true)
 	if plan.aDowngrade {
 		t.Fatal("LC majority should not downgrade all")
 	}
@@ -77,7 +77,7 @@ func TestMergePlanMixedAac(t *testing.T) {
 		t.Fatalf("steps audio = %v/%v/%v, want false/true/false",
 			plan.steps[0].audio, plan.steps[1].audio, plan.steps[2].audio)
 	}
-	plan2 := buildMergePlan([]*probeInfo{mk(29, "HE-AACv2"), mk(29, "HE-AACv2"), mk(2, "LC")})
+	plan2 := buildMergePlan([]*probeInfo{mk(29, "HE-AACv2"), mk(29, "HE-AACv2"), mk(2, "LC")}, true)
 	if !plan2.aDowngrade {
 		t.Fatal("HE majority must downgrade all to aac_low")
 	}
@@ -103,7 +103,7 @@ func TestMergeRealFiles(t *testing.T) {
 		out = filepath.Join(t.TempDir(), "merged.mp4")
 	}
 	dir := filepath.Dir(files[0])
-	if err := mergeEpisodesGo(dir, files, out, func(p int, d string) { t.Logf("%d%% %s", p, d) }); err != nil {
+	if _, err := mergeEpisodesGo(dir, files, out, true, func(p int, d string) { t.Logf("%d%% %s", p, d) }); err != nil {
 		t.Fatal(err)
 	}
 	info, err := probeFile(out)

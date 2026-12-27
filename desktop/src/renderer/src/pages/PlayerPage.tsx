@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { call, errorText } from '../api';
 import { pickCover } from '../titleCover';
@@ -239,6 +239,10 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   const [rate, setRate] = useState(() => { try { return Number(localStorage.getItem('veyraRate')) || 1; } catch { return 1; } });
   const [rateOpen, setRateOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  /** 控制栏显隐：鼠标动了显、静止 2.5 秒隐（全屏同理；以前纯 CSS :hover，
+   *  全屏鼠标停在画面上永远算悬停、控制栏永不消失，issue #34）。暂停/菜单开着时常显。 */
+  const [ctlVisible, setCtlVisible] = useState(true);
+  const ctlTimer = useRef(0);
   const [isPip, setIsPip] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
   /** 播放区矩形（留出底部控制条高度，mpv 子窗口贴合其余区域嵌入主窗口） */
@@ -353,7 +357,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   useEffect(() => {
     if (!id) return;
     let alive = true;
-    call<{ bookmarked: boolean }>('library.bookmarkState', { id })
+    call<{ bookmarked: boolean }>('library.bookmarkState', { id, source })
       .then((res) => { if (alive) setBookmarked(Boolean(res?.bookmarked)); })
       .catch(() => { if (alive) setBookmarked(false); });
     return () => { alive = false; };
@@ -607,7 +611,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
       lastRecordAt = now;
       lastRecordPos = posSec;
       void call('library.record', {
-        id, episode,
+        id, episode, source,
         position: Math.floor(video.currentTime * 1000),
         duration: Math.floor(video.duration * 1000),
         title, cover: cover || '',
@@ -708,7 +712,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
           if (canSocial && lastDur > 0 && lastPos > 2 && now - lastRecordAt >= 20000) {
             lastRecordAt = now;
             void call('library.record', {
-              id, episode,
+              id, episode, source,
               position: Math.floor(lastPos * 1000),
               duration: Math.floor(lastDur * 1000),
               title, cover: cover || '',
@@ -975,7 +979,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     setBookmarkBusy(true);
     try {
       const res = await call<{ bookmarked: boolean }>('library.bookmarkToggle', {
-        id, title: detailTitle, cover: detailCover, description: detailDesc,
+        id, title: detailTitle, cover: detailCover, description: detailDesc, source,
       });
       setBookmarked(Boolean(res?.bookmarked));
       doNotify(res?.bookmarked ? '已加入收藏（多端同步）' : '已取消收藏');
@@ -1173,6 +1177,22 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     return off;
   }, []);
 
+  const pokeControls = useCallback(() => {
+    setCtlVisible(true);
+    window.clearTimeout(ctlTimer.current);
+    ctlTimer.current = window.setTimeout(() => setCtlVisible(false), 2500);
+  }, []);
+  // 暂停或倍速/评论开着：控制栏常显不自动隐；恢复播放重新计时
+  useEffect(() => {
+    if (!playing || rateOpen || commentsOpen) {
+      window.clearTimeout(ctlTimer.current);
+      setCtlVisible(true);
+    } else {
+      pokeControls();
+    }
+  }, [playing, rateOpen, commentsOpen, pokeControls]);
+  useEffect(() => () => window.clearTimeout(ctlTimer.current), []);
+
   // 全屏状态同步（用户按 Esc 退出时也要更新按钮）
   useEffect(() => {
     const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
@@ -1291,9 +1311,11 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
       <div className="player-main">
         <div className="player-left">
       <div
-        className={`player-stage${videoRatio < 1 ? ' is-portrait' : ''}`}
+        className={`player-stage${videoRatio < 1 ? ' is-portrait' : ''}${ctlVisible ? ' controls-on' : ' controls-off'}`}
         ref={stageRef}
         onWheel={onWheel}
+        onMouseMove={pokeControls}
+        onMouseLeave={() => { if (playing && !rateOpen && !commentsOpen) setCtlVisible(false); }}
         // 播放器按视频真实比例、贴左上、长边约 560px（约占窗口 1/4）：
         // 竖屏→高度定、宽度随比例收窄；横屏→宽度定、高度随比例收扁。
         // 右栏按 --stage-h 与播放器等高对齐；全屏时交给 CSS :fullscreen 铺满窗口。

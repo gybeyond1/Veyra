@@ -262,7 +262,7 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
   useEffect(() => {
     if (!id) return;
     let alive = true;
-    call<{ bookmarked: boolean }>('library.bookmarkState', { id })
+    call<{ bookmarked: boolean }>('library.bookmarkState', { id, source })
       .then((res) => { if (alive) setBookmarked(Boolean(res?.bookmarked)); })
       .catch(() => { if (alive) setBookmarked(false); });
     return () => { alive = false; };
@@ -273,7 +273,7 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
     setBookmarkBusy(true);
     try {
       const res = await call<{ bookmarked: boolean }>('library.bookmarkToggle', {
-        id, title, cover, description: detail?.description || fallback?.description || '',
+        id, title, cover, description: detail?.description || fallback?.description || '', source,
       });
       setBookmarked(Boolean(res?.bookmarked));
       notify(res?.bookmarked ? '已加入收藏（多端同步）' : '已取消收藏');

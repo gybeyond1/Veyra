@@ -2640,7 +2640,7 @@ input::placeholder {
   transition: opacity 0.2s, transform 0.2s;
   pointer-events: none;
 }
-.player-stage:hover .player-controls,
+.player-stage.controls-on .player-controls,
 .player-controls:focus-within {
   opacity: 1;
   transform: translate(-50%, 0);
@@ -2774,6 +2774,8 @@ input::placeholder {
 }
 .pc-rate-menu button:hover { background: rgba(255, 255, 255, 0.12); }
 .pc-rate-menu button.on { color: var(--teal); background: rgba(18, 184, 166, 0.12); }
+/* 控制栏隐藏时全屏连鼠标一起藏，不挡画面 */
+.player-stage:fullscreen.controls-off { cursor: none; }
 .player-stage:fullscreen {
   width: 100vw;
   height: 100vh;

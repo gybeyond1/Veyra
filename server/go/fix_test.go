@@ -17,11 +17,14 @@ func TestSettingsDefaultsMerge(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "settings.json"),
 		[]byte(`{"backendProxy":"http://127.0.0.1:7890","downloadChannels":{"ios":false}}`), 0o644)
 	s := newStore[settingsData]("settings.json", settingsData{
-		RegisterOpen: true, DownloadChannels: defaultDownloadChannels(),
+		RegisterOpen: true, TranscodeEnabled: true, DownloadChannels: defaultDownloadChannels(),
 	})
 	got := s.get()
 	if !got.RegisterOpen {
 		t.Fatal("registerOpen 缺失被读成 false")
+	}
+	if !got.TranscodeEnabled {
+		t.Fatal("transcodeEnabled 缺失被读成 false（存量升级会静默关转码）")
 	}
 	normalizeSettings(&got)
 	if len(got.DownloadChannels) != 4 || got.DownloadChannels["ios"] || !got.DownloadChannels["android"] {

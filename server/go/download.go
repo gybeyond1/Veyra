@@ -68,6 +68,15 @@ func keepEpisodesDefault() bool {
 	return envNotZero("VEYRA_KEEP_EPISODES")
 }
 
+// reencodeEnabled 管理员面板开关（issue #35）：关=下载/合并保留源编码与码率，
+// 只剩合并混编对齐的少数集转码兜底。与环境变量与运算，存量 env 关的升级不变。
+func reencodeEnabled() bool {
+	if settingsStore == nil {
+		return true
+	}
+	return settingsStore.get().TranscodeEnabled
+}
+
 func transcodeHEVCEnabled() bool {
 	if cfg.loaded {
 		return cfg.TranscodeHEVC
@@ -1695,6 +1704,8 @@ func runDownload(id string) {
 		}
 	}()
 
+	// 任务开始快照开关：途中拨开关不影响本任务，避免半部转码人为制造混编
+	epTranscode := reencodeEnabled() && transcodeHEVCEnabled()
 	updateTask(id, func(t *downloadTask) {
 		t.Status = "downloading"
 		t.Error = ""
@@ -1920,7 +1931,7 @@ func runDownload(id string) {
 		// 转完没变小/失败保留原文件。串行队列，不与下载抢 CPU。
 		// _ok 在转码完成后才置位：文件先写 .h265.mp4 再替换，提前置位会让
 		// 手机拉到还没转完的旧文件。
-		if transcodeHEVCEnabled() {
+		if epTranscode {
 			updateTaskLazy(id, func(t *downloadTask) {
 				t.Progress.Detail = fmt.Sprintf("第 %d 集转码 H.265…", idx)
 			})
@@ -2349,7 +2360,8 @@ func mergeAsync(id string, keep bool) {
 	// 合并对照原版 Node mergeEpisodes：逐集 probe、多数派计划、AAC profile
 	// 混拼治理、整轨重编码、产物校验（见 merge.go）。旧版裸 concat -c copy
 	// 在 LC/HE-AAC 混拼时声音乱码，已弃用。
-	if err := mergeEpisodesGo(dir, files, out, func(pct int, detail string) {
+	reencode := reencodeEnabled()
+	mergeOutcome, mergeErr := mergeEpisodesGo(dir, files, out, reencode, func(pct int, detail string) {
 		if pct < 0 {
 			pct = 0
 		}
@@ -2363,8 +2375,9 @@ func mergeAsync(id string, keep bool) {
 			}
 			t.Progress.Detail = detail
 		})
-	}); err != nil {
-		failMerge(id, err.Error())
+	})
+	if mergeErr != nil {
+		failMerge(id, mergeErr.Error())
 		return
 	}
 	// 清理分集与中间文件：保留还是删除分集由点合并时的选择决定（默认
@@ -2395,7 +2408,17 @@ func mergeAsync(id string, keep bool) {
 	// 对照原版 mergeTask：合并产物统一转 H.265 省空间（VEYRA_MERGE_H265=0 关），
 	// 已是 HEVC 或转完没变小自动保留原文件，失败不影响已合并成片。
 	h265Note := ""
-	if mergeH265 {
+	if !reencode {
+		// 关重新编码：保留源编码；混编对齐转了几集在详情里明说，不静默
+		h265Note = "；已关闭重新编码，保留源编码"
+		if mergeOutcome != nil && (mergeOutcome.videoTranscoded > 0 || mergeOutcome.audioTranscoded > 0) {
+			h265Note += fmt.Sprintf("（%d 集视频、%d 集音频因参数不一致转码对齐）",
+				mergeOutcome.videoTranscoded, mergeOutcome.audioTranscoded)
+		}
+		if mergeOutcome != nil && len(mergeOutcome.notes) > 0 {
+			h265Note += "；" + strings.Join(mergeOutcome.notes, "；")
+		}
+	} else if mergeH265 {
 		updateTaskLazy(id, func(t *downloadTask) {
 			t.Progress.Phase = "merging"
 			t.Progress.Percent = 98

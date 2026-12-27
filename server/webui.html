@@ -1147,6 +1147,8 @@ html[data-binge-boot] #scroll{visibility:hidden}
 #admin-app .dl-btn.primary{background:#0f9d8f;color:#fff;border-color:transparent}
 #admin-app .switch{background:#d8dbd4}
 #admin-app .switch[aria-checked="true"]{background:#0f9d8f}
+#admin-app button[aria-checked="true"] .switch{background:#0f9d8f}
+#admin-app button[aria-checked="true"] .switch i{transform:translateX(22px)}
 #admin-app .task-card{background:#fff;border:1px solid #e2e4df}
 #admin-app .task-bar{background:rgba(31,31,30,.1)}
 @media (max-width:820px){
@@ -2696,11 +2698,48 @@ function renderSearch() {
 }
 /* ---------- 片单（历史/收藏，与手机同一份后端 library） ---------- */
 function libSource() { return source === 'hongguo' ? 'hongguo' : 'huangguo'; }
+/* 当前源过滤：公开只认空 site，私密只认当前源（与 iOS inCurrentSite 同口径，
+   以前 WebUI 私密五源混显）。 */
+function libInSite(entry) {
+  const site = (entry && entry.site) || '';
+  return source === 'hongguo' ? !site : site === source;
+}
+/* 与安卓 AccountService.merge 同规则逐条合并（issue #37）：整包覆盖会冲掉
+   别的设备新记录、删掉的被复活。bookmarks 按 addedAt、history 按 updatedAt。 */
+function mergeLibrary(local, remote) {
+  local = local || {}; remote = remote || {};
+  const group = (liveKey, delKey, ts, l, r) => {
+    const ll = l[liveKey] || {}, rl = r[liveKey] || {};
+    const ld = l[delKey] || {}, rd = r[delKey] || {};
+    const live = {}, deleted = {};
+    new Set([...Object.keys(ll), ...Object.keys(rl)]).forEach(id => {
+      const left = ll[id], right = rl[id];
+      const newest = left && right ? ((left[ts] || 0) > (right[ts] || 0) ? left : right) : (left || right);
+      if (!newest) return;
+      const stampKey = newest.site ? newest.site + '|' + id : id;
+      const deletedAt = Math.max(ld[id] || 0, rd[id] || 0, ld[stampKey] || 0, rd[stampKey] || 0);
+      if (deletedAt > 0 && deletedAt >= (newest[ts] || 0)) deleted[stampKey] = deletedAt;
+      else live[id] = newest;
+    });
+    [ld, rd].forEach(del => Object.keys(del).forEach(k => {
+      if (!(k in live) && (deleted[k] || 0) < del[k]) deleted[k] = del[k];
+    }));
+    return [live, deleted];
+  };
+  const lh = Object.assign({}, local), rh = Object.assign({}, remote);
+  if (!lh.history || !Object.keys(lh.history).length) lh.history = local.progress || {};
+  if (!rh.history || !Object.keys(rh.history).length) rh.history = remote.progress || {};
+  const [bookmarks, bookmarkDeleted] = group('bookmarks', 'bookmarkDeleted', 'addedAt', local, remote);
+  const [history, historyDeleted] = group('history', 'historyDeleted', 'updatedAt', lh, rh);
+  return { bookmarks, bookmarkDeleted, history, historyDeleted };
+}
 async function refreshLibrary(src) {
   src = src || libSource();
   try {
     const d = await api('/api/library?source=' + src);
-    libraryCache[src] = (d.payload && typeof d.payload === 'object') ? d.payload : {};
+    const remote = (d.payload && typeof d.payload === 'object') ? d.payload : {};
+    libraryCache[src] = mergeLibrary(libraryCache[src] || {}, remote);
+    await saveLibrary(src);
   } catch (e) { libraryCache[src] = libraryCache[src] || {}; }
   return libraryCache[src];
 }
@@ -2711,11 +2750,13 @@ function libItems(payload) {
   const b = (payload && payload.bookmarks) || {};
   const h = (payload && (payload.history || payload.progress)) || {};
   const byTime = (x, y) => (y.updatedAt || y.addedAt || y.ts || 0) - (x.updatedAt || x.addedAt || x.ts || 0);
-  return { fav: Object.values(b).sort(byTime), hist: Object.values(h).sort(byTime) };
+  return { fav: Object.values(b).filter(libInSite).sort(byTime),
+           hist: Object.values(h).filter(libInSite).sort(byTime) };
 }
 function isBookmarked(id) {
   const p = libraryCache[libSource()] || {};
-  return !!(p.bookmarks && p.bookmarks[String(id)]);
+  const entry = p.bookmarks && p.bookmarks[String(id)];
+  return !!entry && libInSite(entry);
 }
 async function toggleBookmark(item) {
   const src = libSource();
@@ -2724,9 +2765,13 @@ async function toggleBookmark(item) {
   p.bookmarks = p.bookmarks || {};
   const key = String(item.id);
   let on;
-  if (p.bookmarks[key]) { delete p.bookmarks[key]; on = false; }
-  else {
-    p.bookmarks[key] = { id: key, title: item.title || '', cover: item.cover || '', description: item.description || '', site: item._site || (source === 'hongguo' ? '' : source), addedAt: Date.now(), updatedAt: Date.now() };
+  if (p.bookmarks[key] && libInSite(p.bookmarks[key])) {
+    const site = p.bookmarks[key].site || '';
+    delete p.bookmarks[key]; on = false;
+    p.bookmarkDeleted = p.bookmarkDeleted || {};
+    p.bookmarkDeleted[site ? site + '|' + key : key] = Date.now();
+  } else {
+    p.bookmarks[key] = { id: key, title: item.title || '', cover: item.cover || '', description: item.description || '', site: item._site || (source === 'hongguo' ? '' : source), ledger: 2, addedAt: Date.now(), updatedAt: Date.now() };
     on = true;
   }
   await saveLibrary(src);
@@ -2736,19 +2781,21 @@ async function toggleBookmark(item) {
 function progressOf(id) {
   const p = libraryCache[libSource()] || {};
   const h = p.history || p.progress || {};
-  return h[String(id)] || null;
+  const entry = h[String(id)];
+  return entry && libInSite(entry) ? entry : null;
 }
 async function recordProgress(item, episode, positionMs, durationMs) {
   const src = libSource();
-  if (!libraryCache[src]) await refreshLibrary(src);
+  await refreshLibrary(src);
   const p = libraryCache[src];
   p.history = p.history || p.progress || {};
+  delete p.progress;
   const key = String(item.id);
   const prev = p.history[key] || {};
   const total = detail && detail.eps ? detail.eps.length : (prev.episodeCount || 0);
   p.history[key] = Object.assign({}, prev, {
     id: key, title: item.title || prev.title || '', cover: item.cover || prev.cover || '',
-    site: item._site || prev.site || (source === 'hongguo' ? '' : source),
+    site: item._site || prev.site || (source === 'hongguo' ? '' : source), ledger: 2,
     episode, position: Math.round(positionMs || 0), duration: Math.round(durationMs || 0),
     episodeCount: total,
     completed: !!(durationMs > 0 && positionMs / durationMs > 0.95 && total && episode >= total),
@@ -4185,8 +4232,19 @@ function renderLibrary() {
     if (!ok) return;
     const src = libSource();
     await refreshLibrary(src);
-    if (libTab === 'favorites') libraryCache[src].bookmarks = {};
-    else { libraryCache[src].history = {}; delete libraryCache[src].progress; }
+    const p = libraryCache[src];
+    const now = Date.now();
+    const clearGroup = (liveKey, delKey) => {
+      p[delKey] = p[delKey] || {};
+      Object.keys(p[liveKey] || {}).forEach(id => {
+        const entry = p[liveKey][id];
+        if (!libInSite(entry)) return;
+        p[delKey][entry.site ? entry.site + '|' + id : id] = now;
+        delete p[liveKey][id];
+      });
+    };
+    if (libTab === 'favorites') clearGroup('bookmarks', 'bookmarkDeleted');
+    else { clearGroup('history', 'historyDeleted'); delete p.progress; }
     await saveLibrary(src);
     renderLibrary();
   };
@@ -4851,6 +4909,13 @@ async function adminSettings(main) {
     main.innerHTML = adminCard('系统设置', '开放注册与后端代理（实时生效，持久化保存，无需重启）',
       '<div class="admin-row"><div><strong>开放注册</strong><small>关闭后新账号无法注册（仍需动态码）</small></div>'
       + '<button type="button" class="switch" id="admin-reg-open" role="switch" aria-checked="' + !!s.registerOpen + '"><i></i></button></div>'
+      + '<button type="button" class="admin-row" id="admin-transcode" role="switch" aria-checked="' + (s.transcodeEnabled !== false) + '" style="width:100%;text-align:left;background:none;border:none;cursor:pointer;font:inherit;color:inherit;padding:14px 0 0">'
+      + '<div><strong>重新编码（转 H.265 省空间）</strong><small id="admin-transcode-note">' + (s.transcodeEnabled !== false
+          ? '开启：下载与合并后转 H.265 省空间，码率会降低'
+          : '已关闭：保留源文件编码与码率；参数不一致的少数集仍会转码对齐，避免合并后无画面或声音异常')
+      + (s.transcodeEnvLocked ? '。注意：环境变量已关闭其中一处，面板开启不完全生效，需改 docker-compose 后重启' : '')
+      + '。对新开始的下载和合并生效，已下载文件不回溯</small></div>'
+      + '<span class="switch" aria-hidden="true"><i></i></span></button>'
       + '<div style="margin-top:18px"><label class="field-label" for="admin-backend-proxy">后端代理</label>'
       + '<p class="sub">视频走「后端转发」时用的代理（http://ip:port 或 socks5://ip:port），留空 = 后端直连。</p>'
       + '<input id="admin-backend-proxy" class="admin-input" placeholder="http://ip:port 或 socks5://ip:port" value="' + esc(s.backendProxy || '') + '">'
@@ -4865,6 +4930,23 @@ async function adminSettings(main) {
         btn.setAttribute('aria-checked', String(!!r.registerOpen));
         toast('开放注册已' + (r.registerOpen ? '开启' : '关闭'));
       } catch (err) { toast(err.message, true); }
+    };
+    $('#admin-transcode', main).onclick = async e => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      const next = btn.getAttribute('aria-checked') !== 'true';
+      btn.disabled = true;
+      try {
+        const r = await api('/api/admin/settings', { method: 'PUT', body: { transcodeEnabled: next }, admin: true });
+        btn.setAttribute('aria-checked', String(r.transcodeEnabled !== false));
+        $('#admin-transcode-note', main).textContent = (r.transcodeEnabled !== false
+          ? '开启：下载与合并后转 H.265 省空间，码率会降低'
+          : '已关闭：保留源文件编码与码率；参数不一致的少数集仍会转码对齐，避免合并后无画面或声音异常')
+          + (r.transcodeEnvLocked ? '。注意：环境变量已关闭其中一处，面板开启不完全生效，需改 docker-compose 后重启' : '')
+          + '。对新开始的下载和合并生效，已下载文件不回溯';
+        toast('重新编码已' + (r.transcodeEnabled !== false ? '开启' : '关闭') + '，对新开始的下载和合并生效');
+      } catch (err) { toast(err.message, true); }
+      btn.disabled = false;
     };
     $('#admin-proxy-save', main).onclick = async () => {
       try {

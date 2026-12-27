@@ -75,7 +75,7 @@ func initStores() {
 	sessionsStore = newStore[map[string]*sessionRecord]("sessions.json", map[string]*sessionRecord{})
 	pruneExpiredSessions()
 	settingsStore = newStore[settingsData]("settings.json", settingsData{
-		RegisterOpen: cfg.RegisterOpen, DownloadChannels: defaultDownloadChannels(),
+		RegisterOpen: cfg.RegisterOpen, TranscodeEnabled: true, DownloadChannels: defaultDownloadChannels(),
 	})
 	_ = settingsStore.update(func(s *settingsData) error { normalizeSettings(s); return nil })
 	otpStore = newStore[otpData]("otp.json", otpData{})

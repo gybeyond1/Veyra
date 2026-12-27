@@ -124,18 +124,23 @@ function originalCoverForSync(cover: unknown): string {
 /**
  * 读写观看历史 / 收藏：桌面端和手机端共用后端的片单快照。
  * 流程是「拉整包 → 本地改一条 → 推整包」，和手机端 LWW 逻辑一致。
- * 桌面端统一写 hongguo 这一份（sync.push 也是写死 hongguo），不碰私密源那张表。
+ * 公开写 hongguo、私密写 huangguo 并带 site+ledger（issue #37：以前私密
+ * 历史/收藏写进公开包且不带 site，私密页看不到、公开页多出私密剧）。
  */
-async function readLibraryPayload(): Promise<Record<string, any>> {
+function libSourceOf(source?: string): 'hongguo' | 'huangguo' {
+  return source && source !== 'hongguo' ? 'huangguo' : 'hongguo';
+}
+async function readLibraryPayload(source?: string): Promise<Record<string, any>> {
   const { server, token } = requireOnline();
-  const data = await requestJson<{ payload?: Record<string, any> }>(server, '/api/library?source=hongguo', { token });
+  const data = await requestJson<{ payload?: Record<string, any> }>(
+    server, `/api/library?source=${libSourceOf(source)}`, { token });
   return data?.payload && typeof data.payload === 'object' ? data.payload : {};
 }
-async function writeLibraryPayload(payload: Record<string, any>): Promise<void> {
+async function writeLibraryPayload(payload: Record<string, any>, source?: string): Promise<void> {
   const { server, token } = requireOnline();
   await requestJson(server, '/api/library', {
     method: 'PUT', token,
-    body: { source: 'hongguo', payload },
+    body: { source: libSourceOf(source), payload },
   });
 }
 
@@ -467,12 +472,13 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
   'library.record': async (payload: {
     id: string; episode: number; position: number; duration: number;
     title: string; cover?: string; episodeCount?: number; completed?: boolean;
+    source?: string;
   }) => {
     if (!payload?.id || !Number.isFinite(payload.episode) || payload.episode < 1) return { ok: false };
     if (!(Number(payload.duration) > 0)) return { ok: false };
     // 串行化：同一时刻只允许一次 pull→改→push，否则并发写会丢记录
     libraryWriteChain = libraryWriteChain.then(async () => {
-      const lib = await readLibraryPayload();
+      const lib = await readLibraryPayload(payload.source);
       const progress = (lib.progress && typeof lib.progress === 'object') ? lib.progress : {};
       const history = (lib.history && typeof lib.history === 'object') ? lib.history : {};
       const key = `${payload.id}:${payload.episode}`;
@@ -491,37 +497,50 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
       progress[key] = record;
       // history 是手机端同步读的：cover 必须是站外原始 URL，否则手机端 127.0.0.1 打不开、
       // 且 LedgerSplit 认不出来源。按裸剧 id 存，同剧只留 updatedAt 最大的那集。
-      const syncRecord = { ...record, cover: originalCoverForSync(payload.cover) };
+      const syncRecord = {
+        ...record, cover: originalCoverForSync(payload.cover),
+        site: libSourceOf(payload.source) === 'huangguo' ? privateSource.currentSite() : '',
+        ledger: 2,
+      };
       const prev = history[payload.id];
       if (!prev || Number(prev.updatedAt || 0) <= syncRecord.updatedAt) history[payload.id] = syncRecord;
       lib.progress = progress;
       lib.history = history;
-      await writeLibraryPayload(lib);
+      await writeLibraryPayload(lib, payload.source);
     }).catch(() => undefined);
     await libraryWriteChain;
     return { ok: true };
   },
 
-  'library.bookmarkState': async (payload: { id: string }) => {
+  'library.bookmarkState': async (payload: { id: string; source?: string }) => {
     if (!payload?.id) return { bookmarked: false };
     try {
-      const lib = await readLibraryPayload();
+      const lib = await readLibraryPayload(payload.source);
       const bookmarks = (lib.bookmarks && typeof lib.bookmarks === 'object') ? lib.bookmarks : {};
-      return { bookmarked: Object.prototype.hasOwnProperty.call(bookmarks, String(payload.id)) };
+      const entry = bookmarks[String(payload.id)];
+      const site = libSourceOf(payload.source) === 'huangguo' ? privateSource.currentSite() : '';
+      return { bookmarked: !!entry && String(entry.site || '') === site };
     } catch {
       return { bookmarked: false };
     }
   },
 
-  'library.bookmarkToggle': async (payload: { id: string; title: string; cover?: string; description?: string }) => {
+  'library.bookmarkToggle': async (payload: { id: string; title: string; cover?: string; description?: string; source?: string }) => {
     if (!payload?.id) return { bookmarked: false };
     let result = false;
     libraryWriteChain = libraryWriteChain.then(async () => {
-      const lib = await readLibraryPayload();
+      const lib = await readLibraryPayload(payload.source);
       const bookmarks = (lib.bookmarks && typeof lib.bookmarks === 'object') ? lib.bookmarks : {};
       const key = String(payload.id);
-      if (Object.prototype.hasOwnProperty.call(bookmarks, key)) {
+      const site = libSourceOf(payload.source) === 'huangguo' ? privateSource.currentSite() : '';
+      const existing = bookmarks[key];
+      if (existing && String(existing.site || '') === site) {
         delete bookmarks[key];
+        // 写墓碑：不写的话安卓合并会把取消的收藏复活（issue #37）
+        const del = (lib.bookmarkDeleted && typeof lib.bookmarkDeleted === 'object')
+          ? lib.bookmarkDeleted : {};
+        del[site ? `${site}|${key}` : key] = Date.now();
+        lib.bookmarkDeleted = del;
         result = false;
       } else {
         bookmarks[key] = {
@@ -529,12 +548,15 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
           title: String(payload.title || ''),
           cover: originalCoverForSync(payload.cover),
           description: String(payload.description || ''),
+          site,
+          ledger: 2,
           addedAt: Date.now(),
+          updatedAt: Date.now(),
         };
         result = true;
       }
       lib.bookmarks = bookmarks;
-      await writeLibraryPayload(lib);
+      await writeLibraryPayload(lib, payload.source);
     }).catch(() => undefined);
     await libraryWriteChain;
     return { bookmarked: result };

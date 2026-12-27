@@ -1703,7 +1703,7 @@ enum HongguoLocal {
                                   body: Data?,
                                   timeout: TimeInterval) async -> HTTPResult {
         guard let u = URL(string: url) else {
-            lastHTTP = "URL无效"
+            lock.lock(); lastHTTP = "URL无效"; lock.unlock()
             return HTTPResult(failed: true)
         }
         var req = URLRequest(url: u, timeoutInterval: timeout)
@@ -1717,14 +1717,18 @@ enum HongguoLocal {
         do {
             let (data, resp) = try await httpSession.data(for: req)
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
-            lastHTTP = "HTTP\(status) \(data.count)B"
+            lock.lock(); lastHTTP = "HTTP\(status) \(data.count)B"; lock.unlock()
+            // 响应上限：官网页/接口异常大包不全量进内存（冷启动 6 路并发防 OOM）
+            guard data.count <= 16 * 1024 * 1024 else {
+                return HTTPResult(failed: true)
+            }
             guard status >= 200, status < 300 else {
                 return HTTPResult(failed: true)
             }
             if data.isEmpty { return HTTPResult(emptyBody: true) }
             return HTTPResult(text: String(data: data, encoding: .utf8))
         } catch {
-            lastHTTP = "网络错误 \((error as NSError).code)"
+            lock.lock(); lastHTTP = "网络错误 \((error as NSError).code)"; lock.unlock()
             return HTTPResult(failed: true)
         }
     }
@@ -3960,6 +3964,7 @@ extension HongguoLocal {
             let rows = content.arr("rankList")
             if rows.isEmpty { continue }
             var items: [Item] = []
+            let domScores = Self.rankDomScores(html) // 整页只算一次，别每行重扫整页 HTML
             for row in rows {
                 let id = row.str("seriesId").isEmpty
                     ? row.str("id") : row.str("seriesId")
@@ -3974,7 +3979,7 @@ extension HongguoLocal {
                     ? String(format: "%.1f", rating)
                     : (row.str("score").hasSuffix("分")
                         ? String(row.str("score").dropLast())
-                        : Self.rankDomScores(html)[id] ?? "")
+                        : domScores[id] ?? "")
                 item.badge = row.str("heatText").isEmpty
                     ? row.str("primaryMetricText") : row.str("heatText")
                 item.type = board

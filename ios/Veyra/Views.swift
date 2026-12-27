@@ -3856,6 +3856,8 @@ final class CoverCache {
     private let session: URLSession
     private init() {
         memory.countLimit = 300
+        // 内存封面设总成本上限（原尺寸解码不设限是冷启动 OOM 嫌疑之一，issue #36）
+        memory.totalCostLimit = 64 * 1024 * 1024
         let config = URLSessionConfiguration.default
         config.urlCache = urlCache
         config.requestCachePolicy = .returnCacheDataElseLoad
@@ -3870,7 +3872,8 @@ final class CoverCache {
             // 私密封面直连/代理：本机取图+解密（配置编码在 URL 里，
             // 缓存键含模式/代理，切模式不串图、不撞后端）
             guard let image = await loadPrivateCover(url) else { return nil }
-            memory.setObject(image, forKey: url.absoluteString as NSString)
+            memory.setObject(image, forKey: url.absoluteString as NSString,
+                             cost: Int(image.size.width * image.size.height * 4))
             return image
         }
         for attempt in 0..<2 { // 首次失败重试一次
@@ -3887,7 +3890,8 @@ final class CoverCache {
                 guard let image = UIImage(data: data) else {
                     throw URLError(.cannotDecodeContentData)
                 }
-                memory.setObject(image, forKey: url.absoluteString as NSString)
+                memory.setObject(image, forKey: url.absoluteString as NSString,
+                             cost: Int(image.size.width * image.size.height * 4))
                 urlCache.storeCachedResponse(
                     CachedURLResponse(response: response, data: data), for: req)
                 return image

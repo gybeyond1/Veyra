@@ -80,6 +80,7 @@ public final class MainActivity extends Activity {
        6 个线程占满，纯本地的界面请求只能排队 —— 表现就是「后端卡连切底栏都卡」。
        分流到独立池后，后端再慢也只堵这里，前台交互专用 requests 池不受影响。 */
     private final ExecutorService backendRequests = Executors.newFixedThreadPool(3);
+    private volatile long lastLibrarySyncAt = 0;
     private final ExecutorService localRequests = Executors.newSingleThreadExecutor();
     /* 封面单独一条池：一屏 20 多张，2 个线程就是两路串行，每张境外 CDN 300ms~3s，
        24 张排下来要十几秒 —— 用户看到的就是「封面一张一张往外蹦」。8 路和 OkHttp
@@ -1121,9 +1122,8 @@ public final class MainActivity extends Activity {
                     if (isDestroyed() || webView == null) return;
                     webView.evaluateJavascript("window.hgTvLogin && window.hgTvLogin(true)", null);
                 });
-                deviceRegistered = false;
-                remotesRestored = false;
-                restoreAccountRemotes();
+                // 网页扫码登录与密码登录同口径：立刻同步片单（issue #37 TV 登录后看不到记录）
+                refreshAccountAfterAuth(account.userId());
                 return profile;
             });
             textRelay.start();
@@ -1175,9 +1175,8 @@ public final class MainActivity extends Activity {
                 webView.evaluateJavascript("window.hgTvLogin && window.hgTvLogin(" + result + ")", null);
             });
             if (result) {
-                deviceRegistered = false;
-                remotesRestored = false;
-                restoreAccountRemotes();
+                // 扫码登录与密码登录同口径：立刻同步片单（issue #37）
+                refreshAccountAfterAuth(account.userId());
             }
         });
     }
@@ -1483,6 +1482,9 @@ public final class MainActivity extends Activity {
         store = new AppStore(this, source);
         account = new AccountService(this, store);
         store.activateUser(account.userId());
+        // 切公开/私密/私密源后同步当前这份片单，别等回前台（issue #37）
+        lastLibrarySyncAt = 0;
+        syncLibraryThrottled();
     }
 
     private Object dispatch(String action, JSONObject args) throws Exception {
@@ -2107,7 +2109,11 @@ public final class MainActivity extends Activity {
                 int fitW = args.optInt("w", 0);
                 return fitW > 0 ? CoverShrink.fit(data, fitW) : data;
             }
-            case "library": return store.library();
+            case "library": {
+                // 进「我的」先给本地数据、后台拉取合并，完成后页面重画（issue #37）
+                syncLibraryThrottled();
+                return store.library();
+            }
             /* 剧集预约：跟账号走，读写与上线检测都在后端。未登录/无后端时给空结果，
                不让详情页因为这条支路报错。 */
             case "reservation-list": {
@@ -2567,6 +2573,25 @@ public final class MainActivity extends Activity {
             } catch (Exception error) {
                 Log.w(TAG, "远程服务器配置稍后恢复", error);
             }
+        });
+    }
+
+    /** 片单同步（节流版）：进「我的」/切源时后台拉取合并，30 秒内不重复。
+     *  同步完成回调页面重画（TV 以前没接 hgCloudSynced，同步了也不刷新）。 */
+    private void syncLibraryThrottled() {
+        if (account == null || !account.isLoggedIn()) return;
+        long now = System.currentTimeMillis();
+        if (now - lastLibrarySyncAt < 30_000) return;
+        lastLibrarySyncAt = now;
+        final AccountService svc = account;
+        backendRequests.execute(() -> {
+            try {
+                svc.sync();
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && webView != null)
+                        webView.evaluateJavascript("window.hgCloudSynced && window.hgCloudSynced()", null);
+                });
+            } catch (Exception error) { Log.w(TAG, "片单稍后同步", error); }
         });
     }
 

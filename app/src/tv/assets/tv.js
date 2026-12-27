@@ -5658,6 +5658,13 @@ window.veyraRelayFill = function (text) {
    等于什么都没做）。从播放器退回来、或切后台再回来时，必须重新取一遍：
    · 详情页的「继续播放」—— 否则看完三集回来，按钮还停在进来之前那一集
    · 「我的」—— 否则收藏/观看记录是上次进页面时的旧数据 */
+/* 云端片单同步完成（登录/回前台/进「我的」触发）：重读本地重画。
+   以前 TV 没实现这个回调，同步完成界面也不刷新（issue #37）。 */
+window.hgCloudSynced = function () {
+  if (state.route === 'home' || state.route === 'library') loadLibrary();
+  if (state.route === 'detail' && state.detail) window.hgResume();
+};
+
 window.hgResume = function () {
   if (state.route === 'detail' && state.detail) {
     var id = String(state.detail.id);

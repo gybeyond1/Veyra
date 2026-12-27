@@ -157,6 +157,8 @@ func handleAdminGetSettings(c *Ctx) {
 	s := settingsStore.get()
 	jsonOK(c, map[string]any{
 		"registerOpen": s.RegisterOpen, "backendProxy": s.BackendProxy, "downloadChannels": s.DownloadChannels,
+		"transcodeEnabled":   s.TranscodeEnabled,
+		"transcodeEnvLocked": !transcodeHEVCEnabled() || !mergeH265,
 	})
 }
 
@@ -166,6 +168,7 @@ func handleAdminSetSettings(c *Ctx) {
 	}
 	var body struct {
 		RegisterOpen     *bool           `json:"registerOpen"`
+		TranscodeEnabled *bool           `json:"transcodeEnabled"`
 		BackendProxy     *string         `json:"backendProxy"`
 		DownloadChannels map[string]bool `json:"downloadChannels"`
 	}
@@ -196,6 +199,9 @@ func handleAdminSetSettings(c *Ctx) {
 		if body.RegisterOpen != nil {
 			s.RegisterOpen = *body.RegisterOpen
 		}
+		if body.TranscodeEnabled != nil {
+			s.TranscodeEnabled = *body.TranscodeEnabled
+		}
 		if body.BackendProxy != nil {
 			s.BackendProxy = *body.BackendProxy
 		}
@@ -214,6 +220,8 @@ func handleAdminSetSettings(c *Ctx) {
 	s := settingsStore.get()
 	jsonOK(c, map[string]any{
 		"ok": true, "registerOpen": s.RegisterOpen, "backendProxy": s.BackendProxy, "downloadChannels": s.DownloadChannels,
+		"transcodeEnabled":   s.TranscodeEnabled,
+		"transcodeEnvLocked": !transcodeHEVCEnabled() || !mergeH265,
 	})
 }
 

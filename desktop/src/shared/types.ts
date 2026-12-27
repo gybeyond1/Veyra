@@ -385,12 +385,12 @@ export interface Api {
   /** 写一条观看进度（pull→改 progress→push），对齐手机端字段，跨端同步 */
   'library.record': (payload: {
     id: string; episode: number; position: number; duration: number;
-    title: string; cover?: string; episodeCount?: number; completed?: boolean;
+    title: string; cover?: string; episodeCount?: number; completed?: boolean; source?: string;
   }) => Promise<{ ok: boolean }>;
   /** 查收藏状态 */
-  'library.bookmarkState': (payload: { id: string }) => Promise<{ bookmarked: boolean }>;
+  'library.bookmarkState': (payload: { id: string; source?: string }) => Promise<{ bookmarked: boolean }>;
   /** 切换收藏（返回切换后的状态） */
-  'library.bookmarkToggle': (payload: { id: string; title: string; cover?: string; description?: string }) => Promise<{ bookmarked: boolean }>;
+  'library.bookmarkToggle': (payload: { id: string; title: string; cover?: string; description?: string; source?: string }) => Promise<{ bookmarked: boolean }>;
 
   /** 剧集预约：账号级，跟手机/电视/web 同一份后端数据 */
   'reservation.list': () => Promise<{ items: ReservationItem[] }>;

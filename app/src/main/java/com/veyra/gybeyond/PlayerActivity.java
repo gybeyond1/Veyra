@@ -4332,6 +4332,16 @@ public final class PlayerActivity extends Activity {
 
     @Override protected void onDestroy() {
         destroyed = true;
+        // 退出播放器即上传观看历史，别等回主界面 onResume（电视断电/杀进程会丢，issue #37）
+        try {
+            saveProgress(false);
+            final AccountService cloud = new AccountService(getApplicationContext(), store);
+            if (cloud.isLoggedIn()) {
+                new Thread(() -> {
+                    try { cloud.sync(); } catch (Exception ignored) { }
+                }, "veyra-history-sync").start();
+            }
+        } catch (Throwable ignored) { }
         if (padMode && fusionWeb != null) {
             fusionWeb.stopLoading();
             fusionWeb.removeJavascriptInterface("FusionHost");
