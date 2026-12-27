@@ -12,8 +12,10 @@ import { userDataDir } from './paths';
  *
  * 无边框纯视频浮窗：没有系统标题栏、没有标题文字、没有黑边，画面铺满整个小窗。
  * 浮窗加载后按视频真实宽高比调整窗口尺寸（object-fit:cover 铺满），像原生 PiP。
- * 平时只有画面；单击画面切换控件显隐（播放/暂停、返回 Veyra 图标、右上角关闭），3 秒无操作自动消失，单击不切换播放/暂停，
+ * 平时只有画面；单击画面切换控件显隐（播放/暂停、拖动窗口、返回 Veyra 图标、右上角关闭），3 秒无操作自动消失，单击不切换播放/暂停，
  * 切集不用按钮：鼠标在小窗上滚轮下滚下一集、上滚上一集（防抖防连跳）。
+ * 位置固定不能随便拖：只有按住控件里的拖动按钮才能移窗（移动时大小不变）；
+ * 缩放只认四角拉取且等比（锁定视频宽高比，横屏竖屏都是），系统边框缩放已关，横竖分开拖不乱比例。
  *
  * 播放进度双向继承：打开时主窗口把 currentTime 作为 position 传进来，浮窗 seek 后续播；
  * 点「返回 Veyra」时浮窗把自身 currentTime 回传主窗口，主窗口 seek 到同一位置继续播。
@@ -37,7 +39,8 @@ function pipHtml(): string {
   // 自包含页面：铺满的 video + hover 才显示的控件。图标全内联 SVG（与播放页同体系的纯白图标）。
   // 注意：video 绝不能设 -webkit-app-region:drag —— 拖拽区不向页面派发鼠标事件，
   // body:hover / click / wheel 全被吞，控件永远淡不出来（Gy 真机报「没有任何控件」根因）。
-  // 拖窗改手动：按住画面拖动经 IPC 挪窗，没拖动的单击切换控件显隐，不切换播放/暂停。
+  // 移窗只认控件里的拖动按钮（Gy 2026-12-27：画面拖动移窗时窗口会跟着变大，位置干脆固定）；
+  // 画面单击只切换控件显隐；四角拉取等比缩放经 IPC 由主进程按视频比例算尺寸。
   return `<!doctype html><html><head><meta charset="utf-8"><style>
     html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;font-family:system-ui,"Microsoft YaHei",sans-serif;}
     #v{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;cursor:pointer;}
@@ -60,14 +63,24 @@ function pipHtml(): string {
     .hint{position:absolute;left:50%;bottom:70px;transform:translateX(-50%);padding:5px 12px;border-radius:999px;
       background:rgba(10,12,16,.72);color:#fff;font-size:13px;white-space:nowrap;opacity:0;transition:opacity .18s ease;pointer-events:none;}
     .hint.on{opacity:1;}
+    #drag{cursor:grab;}
+    #drag:active{cursor:grabbing;}
+    .corner{position:absolute;width:22px;height:22px;z-index:5;}
+    .corner.tl{left:0;top:0;cursor:nwse-resize;}
+    .corner.tr{right:0;top:0;cursor:nesw-resize;}
+    .corner.bl{left:0;bottom:0;cursor:nesw-resize;}
+    .corner.br{right:0;bottom:0;cursor:nwse-resize;}
   </style></head><body>
     <video id="v" playsinline autoplay></video>
+    <div class="corner tl" data-corner="tl"></div><div class="corner tr" data-corner="tr"></div>
+    <div class="corner bl" data-corner="bl"></div><div class="corner br" data-corner="br"></div>
     <div class="topbar">
       <button id="close" class="close" title="关闭画中画"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
     </div>
     <div class="hint" id="hint"></div>
     <div class="bar">
       <button id="play" title="播放/暂停"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
+      <button id="drag" title="拖动窗口"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18M3 12h18M12 3L9.5 5.5M12 3l2.5 2.5M12 21l-2.5-2.5M12 21l2.5-2.5M3 12l2.5-2.5M3 12l2.5 2.5M21 12l-2.5-2.5M21 12l-2.5 2.5"/></svg></button>
       <button id="back" title="返回 Veyra 继续播放"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h6v2.4H6.4V12H4zM14 4h6v8h-2.4V6.4H14zM4 12h2.4v5.6H12V20H4zM17.6 12H20v8h-6v-2.4h3.6z"/></svg></button>
     </div>
     <script>
@@ -121,7 +134,16 @@ function pipHtml(): string {
       document.getElementById('play').onclick = togglePlay;
       const nav = (action, position) => window.veyra.call('app.pipNavigate', position === undefined ? { action } : { action, position }).catch(()=>{});
       document.getElementById('back').onclick = () => nav('back', v.currentTime);
-      document.getElementById('close').onclick = () => { v.pause(); nav('close'); };
+      document.getElementById('close').onclick = () => { const pos = v.currentTime; v.pause(); nav('close', pos); };
+      // 主窗口进 PiP 后已卸载播放器（单路播放防双声），播完自动下一集与进度上报都由浮窗驱动
+      v.addEventListener('ended', () => { if (hasNext) { showHint('下一集'); nav('next'); } });
+      let lastProgressAt = 0;
+      v.addEventListener('timeupdate', () => {
+        const now = Date.now();
+        if (now - lastProgressAt < 5000) return;
+        lastProgressAt = now;
+        nav('progress', v.currentTime);
+      });
       let wheelAcc = 0, wheelLockUntil = 0;
       window.addEventListener('wheel', (e) => {
         e.preventDefault();
@@ -137,24 +159,36 @@ function pipHtml(): string {
         showHint(dir === 'next' ? '下一集' : '上一集');
         nav(dir);
       }, { passive: false });
-      let dragStart = null, dragged = false;
-      v.addEventListener('mousedown', (e) => { dragStart = { x: e.screenX, y: e.screenY }; dragged = false; });
+      // 单击画面切换控件显隐，不切换播放/暂停、不移窗（Gy 2026-12-27）
+      v.addEventListener('click', toggleCtl);
+      // 移窗只认拖动按钮：按住拖，增量经 IPC 挪窗，主进程固定宽高只改位置
+      let moveStart = null;
+      const dragBtn = document.getElementById('drag');
+      dragBtn.addEventListener('mousedown', (e) => { e.preventDefault(); moveStart = { x: e.screenX, y: e.screenY }; });
+      // 四角等比缩放：按下报角与起点，移动报当前点，主进程按视频比例算新尺寸并锚定对角
+      let resizeCorner = null;
+      document.querySelectorAll('.corner').forEach((el) => {
+        el.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          resizeCorner = el.getAttribute('data-corner');
+          window.veyra.call('app.pipResize', { corner: resizeCorner, phase: 'start', x: e.screenX, y: e.screenY }).catch(()=>{});
+        });
+      });
       window.addEventListener('mousemove', (e) => {
-        if (!dragStart) return;
-        const dx = e.screenX - dragStart.x, dy = e.screenY - dragStart.y;
-        if (!dragged && Math.abs(dx) + Math.abs(dy) < 5) return;
-        dragged = true;
-        dragStart = { x: e.screenX, y: e.screenY };
-        if (dx || dy) window.veyra.call('app.pipDrag', { dx, dy }).catch(()=>{});
+        if (moveStart) {
+          const dx = e.screenX - moveStart.x, dy = e.screenY - moveStart.y;
+          if (dx || dy) {
+            moveStart = { x: e.screenX, y: e.screenY };
+            window.veyra.call('app.pipDrag', { dx, dy }).catch(()=>{});
+          }
+        } else if (resizeCorner) {
+          window.veyra.call('app.pipResize', { corner: resizeCorner, phase: 'move', x: e.screenX, y: e.screenY }).catch(()=>{});
+        }
       });
-      window.addEventListener('mouseup', () => {
-        // 单击画面切换控件显隐，不切换播放/暂停（Gy 2026-12-27）；播放/暂停只点控件按钮
-        if (dragStart && !dragged) toggleCtl();
-        dragStart = null;
-      });
+      window.addEventListener('mouseup', () => { moveStart = null; resizeCorner = null; });
       document.addEventListener('keydown', (e) => {
         if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
-        if (e.code === 'Escape') { v.pause(); nav('close'); }
+        if (e.code === 'Escape') { const pos = v.currentTime; v.pause(); nav('close', pos); }
       });
     </script>
   </body></html>`;
@@ -172,15 +206,54 @@ function pipHtmlPath(): string {
   return file;
 }
 
+const MIN_WIDTH = 240;
+const MAX_WIDTH = 1280;
+const MAX_HEIGHT = 1000;
+
 /** 按视频宽高比把窗口贴合成画面比例，让视频铺满、无黑边。
- *  以宽度 560 为基准，高度 = 宽/比例，限制在 [300, 720] 之间，避免极端比例撑太大/太小。 */
+ *  保持当前宽度只调高度（切集不再把用户拉好的大小重置回 560，更不会越拖越大）；
+ *  高度超限时反过来按高度上限收宽度，比例始终锁定。 */
 export function resize(ratio?: number): void {
   if (!pipWindow || pipWindow.isDestroyed()) return;
   if (typeof ratio === 'number' && ratio > 0 && Number.isFinite(ratio)) lastRatio = ratio;
   const r = lastRatio || 16 / 9;
-  const width = 560;
-  const height = Math.round(Math.min(720, Math.max(300, width / r)));
-  pipWindow.setContentSize(width, height);
+  const bounds = pipWindow.getBounds();
+  let width = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, bounds.width));
+  let height = Math.round(width / r);
+  if (height > MAX_HEIGHT) {
+    height = MAX_HEIGHT;
+    width = Math.round(height * r);
+  }
+  if (height < 160) {
+    height = 160;
+    width = Math.round(height * r);
+  }
+  pipWindow.setBounds({ x: bounds.x, y: bounds.y, width, height });
+}
+
+/** 四角等比缩放：按下时记起始 bounds 与鼠标点，移动时按横向位移算新宽度、
+ *  高度 = 宽/视频比例，对角锚定不动。横屏竖屏同一套，比例永不乱。 */
+let resizeStart: { corner: string; x: number; y: number; bounds: Electron.Rectangle } | null = null;
+export function cornerResize(corner: string, phase: string, x: number, y: number): void {
+  if (!pipWindow || pipWindow.isDestroyed()) return;
+  if (phase === 'start') {
+    resizeStart = { corner, x, y, bounds: pipWindow.getBounds() };
+    return;
+  }
+  if (!resizeStart || resizeStart.corner !== corner) return;
+  const r = lastRatio || 16 / 9;
+  const b = resizeStart.bounds;
+  const dx = x - resizeStart.x;
+  const grow = corner.endsWith('r') ? dx : -dx;
+  let width = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, Math.round(b.width + grow)));
+  let height = Math.round(width / r);
+  if (height > MAX_HEIGHT) {
+    height = MAX_HEIGHT;
+    width = Math.round(height * r);
+  }
+  const nx = corner.endsWith('l') ? b.x + b.width - width : b.x;
+  const ny = corner.startsWith('t') ? b.y + b.height - height : b.y;
+  pipWindow.setBounds({ x: nx, y: ny, width, height });
 }
 
 export async function open(payload: {
@@ -200,13 +273,16 @@ export async function open(payload: {
   const win = new BrowserWindow({
     width: 560,
     height: 340,
-    minWidth: 320,
-    minHeight: 200,
+    minWidth: MIN_WIDTH,
+    minHeight: 160,
+    maxWidth: MAX_WIDTH,
+    maxHeight: MAX_HEIGHT,
     backgroundColor: '#000000',
     // 无边框：不要系统标题栏/最小化最大化关闭，纯视频小窗
     frame: false,
     titleBarStyle: 'hidden',
-    resizable: true,
+    // 系统边框缩放关掉：横竖分开拖会把比例拖乱，缩放只认四角等比拉取（Gy 2026-12-27）
+    resizable: false,
     autoHideMenuBar: true,
     alwaysOnTop: true,
     skipTaskbar: true,
@@ -215,6 +291,7 @@ export async function open(payload: {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      spellcheck: false,
     },
   });
   win.setMenuBarVisibility(false);
@@ -259,11 +336,17 @@ export function setStream(payload: {
   ).catch(() => undefined);
 }
 
-/** 手动拖窗：浮窗页面按住画面拖动时按增量挪窗（不用 app-region:drag，它吞鼠标事件） */
+/** 手动移窗：只有按住控件里的拖动按钮才走这里（不用 app-region:drag，它吞鼠标事件） */
 export function drag(dx: number, dy: number): void {
   if (!pipWindow || pipWindow.isDestroyed()) return;
-  const [x, y] = pipWindow.getPosition();
-  pipWindow.setPosition(Math.round(x + (Number(dx) || 0)), Math.round(y + (Number(dy) || 0)));
+  // 只改位置、宽高原样带回：移窗过程窗口大小绝不变（Gy 报拖位置时窗口跟着变大）
+  const b = pipWindow.getBounds();
+  pipWindow.setBounds({
+    x: Math.round(b.x + (Number(dx) || 0)),
+    y: Math.round(b.y + (Number(dy) || 0)),
+    width: b.width,
+    height: b.height,
+  });
 }
 
 export function close(): void {

@@ -288,10 +288,10 @@ export interface Api {
   'app.pipClose': () => Promise<void>;
   'app.pipSetStream': (payload: { url: string; episode: number; position?: number; prev?: number; next?: number }) => Promise<void>;
   /** 浮窗按视频真实宽高比调整自身尺寸：视频铺满、无黑边 */
-  'app.pipResize': (payload: { ratio: number }) => Promise<void>;
+  'app.pipResize': (payload: { ratio?: number; corner?: string; phase?: string; x?: number; y?: number }) => Promise<void>;
   'app.pipDrag': (payload: { dx: number; dy: number }) => Promise<void>;
   /** 浮窗控件回调：prev/next=切集，back=带进度返回主窗口续播，close=只关浮窗主窗口不动 */
-  'app.pipNavigate': (payload: { action: 'prev' | 'next' | 'back' | 'close'; position?: number }) => Promise<void>;
+  'app.pipNavigate': (payload: { action: 'prev' | 'next' | 'back' | 'close' | 'progress'; position?: number }) => Promise<void>;
 
   'auth.session': () => Promise<SessionState>;
   /** 启动强校验：满七天才真打后端 /api/me，连不上/失效清会话，error 为踢出原因 */

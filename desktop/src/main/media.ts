@@ -43,6 +43,24 @@ const HLSTIMEOUT = 15000;
 const coverConvCache = new Map<string, { body: Buffer; at: number }>();
 const coverConvJobs = new Map<string, Promise<Buffer | null>>();
 const COVER_CONV_TTL = 24 * 60 * 60 * 1000;
+/** 封面缓存上限：以前无上限只进不出（TTL 只在命中时判，过期条目永不删），
+ *  逛几百部剧主进程就攥着几十 MB 封面字节。封 24MB / 160 张，超了按最久未用淘汰。 */
+const COVER_CACHE_MAX_BYTES = 24 * 1024 * 1024;
+const COVER_CACHE_MAX_ITEMS = 160;
+let coverCacheBytes = 0;
+function coverCacheSet(key: string, body: Buffer): void {
+  const old = coverConvCache.get(key);
+  if (old) coverCacheBytes -= old.body.length;
+  coverConvCache.delete(key);
+  coverConvCache.set(key, { body, at: Date.now() });
+  coverCacheBytes += body.length;
+  while (coverConvCache.size > COVER_CACHE_MAX_ITEMS || coverCacheBytes > COVER_CACHE_MAX_BYTES) {
+    const oldest = coverConvCache.keys().next().value as string | undefined;
+    if (!oldest) break;
+    coverCacheBytes -= coverConvCache.get(oldest)?.body.length || 0;
+    coverConvCache.delete(oldest);
+  }
+}
 
 function isHeic(buf: Buffer): boolean {
   // HEIF/HEIC 的 ftyp box：字节 4-7 是 'ftyp'，8-11 是 major brand（heic/heix/mif1/msf1...）
@@ -71,7 +89,12 @@ function heicToJpeg(input: Buffer, timeoutMs = 12000): Promise<Buffer> {
 /** 取红果封面并按需转 JPEG：带 Referer 本机直连 → HEIC 转码 → 内存缓存 + 单飞。 */
 async function hongguoCoverBytes(target: string): Promise<Buffer | null> {
   const hit = coverConvCache.get(target);
-  if (hit && Date.now() - hit.at < COVER_CONV_TTL) return hit.body;
+  if (hit && Date.now() - hit.at < COVER_CONV_TTL) {
+    coverConvCache.delete(target);
+    coverConvCache.set(target, hit);
+    return hit.body;
+  }
+  if (hit) { coverCacheBytes -= hit.body.length; coverConvCache.delete(target); }
   const running = coverConvJobs.get(target);
   if (running) return running;
   const job = (async () => {
@@ -92,7 +115,7 @@ async function hongguoCoverBytes(target: string): Promise<Buffer | null> {
     } else if (!jpeg && !png && !webp) {
       return null;
     }
-    if (out.length > 16) coverConvCache.set(target, { body: out, at: Date.now() });
+    if (out.length > 16) coverCacheSet(target, out);
     return out;
   })().finally(() => coverConvJobs.delete(target));
   coverConvJobs.set(target, job);

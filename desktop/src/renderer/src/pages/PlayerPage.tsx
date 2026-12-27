@@ -244,6 +244,8 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   const [ctlVisible, setCtlVisible] = useState(true);
   const ctlTimer = useRef(0);
   const [isPip, setIsPip] = useState(false);
+  /** 关掉画中画后的挂起态：主窗口播放器保持卸载、不自动出声不白占缓冲，用户点播放/切集才重新挂载 */
+  const [pipHold, setPipHold] = useState(false);
   const stageRef = useRef<HTMLDivElement>(null);
   /** 播放区矩形（留出底部控制条高度，mpv 子窗口贴合其余区域嵌入主窗口） */
   const stageRect = () => {
@@ -257,7 +259,9 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   /** 画中画状态：浮窗是独立 BrowserWindow，进/出时暂停、最小化或恢复主窗口 */
   const pipActiveRef = useRef(false);
   /** 浮窗事件回调要拿最新的 url/上下集/切集函数，避免闭包拿到旧值 */
-  const pipCtxRef = useRef<{ url: string; prev?: number; next?: number; go: (n: number) => void }>({ url: '', go: () => {} });
+  const pipCtxRef = useRef<{ url: string; source: string; id: string; episode: number; prev?: number; next?: number; go: (n: number) => void }>({ url: '', source: '', id: '', episode: 0, go: () => {} });
+  /** 从画中画返回时要续播的位置：主窗口 video 已卸载，重新挂载后在 loadedmetadata 里 seek */
+  const pipResumeRef = useRef(0);
 
   /**
    * 竖屏右卡高度固定（与播放器等高），选集区吃掉剩余高度且不滚动。
@@ -478,6 +482,17 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   useEffect(() => {
     const video = videoRef.current;
     if (!video || !url) return;
+    // 画中画开着（或刚关掉挂起中）：主窗口播放器彻底卸载（不挂 src、不建 hls），只剩浮窗一路解码一路声音。
+    // 以前这里照常挂载并在 loadedmetadata 自动 play，小窗切集主窗口跟着切并同步播放、双声重叠（Gy 2026-12-27 实测）。
+    // isPip/pipHold 进出都会重跑本 effect：进 PiP 时上一轮 cleanup 已 destroy hls/摘 src 释放解码与缓冲，
+    // 返回 Veyra 时重新挂载并按 pipResumeRef 续播；关浮窗挂起时不重挂、不自动出声。
+    if (isPip || pipHold) {
+      video.pause();
+      video.muted = true;
+      setPlaying(false);
+      return;
+    }
+    video.muted = false;
     let alive = true;
     let hls: Hls | null = null;
 
@@ -487,7 +502,8 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
       // 拦了以后 hls.js 没有任何提示地停住。多线程解码这点收益不值得冒这个风险。
       // 清单给 30 秒：后端转发时第一张清单要经服务器代理去源站取（帝果直连会先撞一次），
       // 默认 10 秒不够；解析阶段的错误已经在 catalog.play 里抛出来了，这里只会是取流慢
-      hls = new Hls({ enableWorker: false, lowLatencyMode: false, maxBufferLength: 30, manifestLoadingTimeOut: 30000, manifestLoadingMaxRetry: 2 });
+      // 缓冲封顶：maxBufferSize 默认 60MB、backBufferLength 默认不回收，都是内存大头；封到 30MB/回看 30 秒
+      hls = new Hls({ enableWorker: false, lowLatencyMode: false, maxBufferLength: 30, maxBufferSize: 30 * 1000 * 1000, backBufferLength: 30, manifestLoadingTimeOut: 30000, manifestLoadingMaxRetry: 2 });
       hls.on(Hls.Events.ERROR, (_event, data) => {
         if (!data.fatal) return;
         hls?.destroy();
@@ -501,11 +517,14 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     }
 
     const resume = Number(localStorage.getItem(`pos:${source}:${id}:${episode}`) || 0);
-    const startAt = episode === 1 && position ? position / 1000 : resume;
+    const startAt = pipResumeRef.current > 0
+      ? pipResumeRef.current
+      : episode === 1 && position ? position / 1000 : resume;
     const onLoaded = () => {
       if (startAt > 5 && Number.isFinite(video.duration) && startAt < video.duration - 10) {
         video.currentTime = startAt;
       }
+      pipResumeRef.current = 0;
       void video.play().catch(() => undefined);
     };
     video.addEventListener('loadedmetadata', onLoaded, { once: true });
@@ -667,7 +686,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     };
     // position 只在首次挂载时生效，换集不该再跳回手机的位置
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [url, kind, source, id, episode, remoteUrl, remoteFallback]);
+  }, [url, kind, source, id, episode, remoteUrl, remoteFallback, isPip, pipHold]);
 
   /* mpv 嵌入：播放区尺寸/位置变化时同步子窗口（窗口缩放、全屏、滚动） */
   useEffect(() => {
@@ -1038,6 +1057,8 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
 
   /* ---- 自定义控制条操作 ---- */
   const togglePlay = () => {
+    // 关画中画后挂起中点播放：解除挂起，播放 effect 重新挂载并按保存进度自动续播
+    if (pipHold) { setPipHold(false); return; }
     if (mpvModeRef.current) { void call('player.mpvControl', 'pause').catch(() => undefined); return; }
     const video = videoRef.current;
     if (!video) return;
@@ -1113,6 +1134,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
       return;
     }
     pipActiveRef.current = true;
+    setPipHold(false);
     setIsPip(true);
     // 主窗口暂停 + 最小化，声音交给浮窗；把当前进度带给浮窗，让它从同一位置续播
     const startAt = Number(videoRef.current?.currentTime) || 0;
@@ -1134,9 +1156,15 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     }
   };
 
+  // 挂起中在主窗口切集（浮窗已关，集数变化只可能来自主窗口操作）：解除挂起正常播放新集
+  useEffect(() => {
+    if (pipHold && !pipActiveRef.current) setPipHold(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [episode]);
+
   /** 浮窗回调上下文始终指向最新的集数/切集函数，避免事件闭包拿到旧值 */
   useEffect(() => {
-    pipCtxRef.current = { url, prev, next, go: onEpisode };
+    pipCtxRef.current = { url, source, id, episode, prev, next, go: onEpisode };
     // 浮窗开着时，把新地址同步过去（切集/换源后 url 变化）
     if (pipActiveRef.current && url) {
       void call('app.pipSetStream', { url, episode, prev, next }).catch(() => undefined);
@@ -1152,23 +1180,26 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
       if (action === 'prev' || action === 'next') {
         const target = action === 'prev' ? pipCtxRef.current.prev : pipCtxRef.current.next;
         if (target) pipCtxRef.current.go(target);
+      } else if (action === 'progress') {
+        // 浮窗每 5 秒报一次进度：只记位置数据，不触发主窗口播放
+        const pos = Number(data?.position) || 0;
+        if (pos > 5) localStorage.setItem(`pos:${pipCtxRef.current.source}:${pipCtxRef.current.id}:${pipCtxRef.current.episode}`, String(pos));
       } else if (action === 'back') {
-        // 返回 Veyra：关浮窗、恢复主窗口，并把浮窗进度继承过来继续播
+        // 返回 Veyra：关浮窗、恢复主窗口；setIsPip(false) 触发播放 effect 重新挂载，
+        // loadedmetadata 时按 pipResumeRef seek 到浮窗当前进度续播（小窗当前集，集数已同步）
+        const pos = Number(data?.position) || 0;
+        if (pos > 0 && Number.isFinite(pos)) pipResumeRef.current = pos;
         pipActiveRef.current = false;
+        setPipHold(false);
         setIsPip(false);
         void call('app.pipClose').catch(() => undefined);
         void call('app.restore').catch(() => undefined);
-        const pos = Number(data?.position) || 0;
-        window.setTimeout(() => {
-          const video = videoRef.current;
-          if (!video) return;
-          if (pos > 0 && Number.isFinite(pos)) {
-            try { video.currentTime = pos; } catch { /* 元数据未就绪时忽略 */ }
-          }
-          void video.play().catch(() => undefined);
-        }, 150);
       } else if (action === 'close') {
-        // 只关浮窗：主窗口保持最小化/暂停，不做任何反应
+        // 只关浮窗：记下进度，主窗口保持最小化、不自动出声，播放器保持卸载挂起（pipHold），
+        // 用户回来点播放或切集才重新挂载按保存进度续播。
+        const pos = Number(data?.position) || 0;
+        if (pos > 5) localStorage.setItem(`pos:${pipCtxRef.current.source}:${pipCtxRef.current.id}:${pipCtxRef.current.episode}`, String(pos));
+        setPipHold(true);
         pipActiveRef.current = false;
         setIsPip(false);
         void call('app.pipClose').catch(() => undefined);
