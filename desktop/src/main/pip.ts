@@ -12,7 +12,7 @@ import { userDataDir } from './paths';
  *
  * 无边框纯视频浮窗：没有系统标题栏、没有标题文字、没有黑边，画面铺满整个小窗。
  * 浮窗加载后按视频真实宽高比调整窗口尺寸（object-fit:cover 铺满），像原生 PiP。
- * 平时只有画面；鼠标移上去才淡入控件（播放/暂停、返回 Veyra、右上角关闭），
+ * 平时只有画面；单击画面切换控件显隐（播放/暂停、返回 Veyra 图标、右上角关闭），3 秒无操作自动消失，单击不切换播放/暂停，
  * 切集不用按钮：鼠标在小窗上滚轮下滚下一集、上滚上一集（防抖防连跳）。
  *
  * 播放进度双向继承：打开时主窗口把 currentTime 作为 position 传进来，浮窗 seek 后续播；
@@ -37,7 +37,7 @@ function pipHtml(): string {
   // 自包含页面：铺满的 video + hover 才显示的控件。图标全内联 SVG（与播放页同体系的纯白图标）。
   // 注意：video 绝不能设 -webkit-app-region:drag —— 拖拽区不向页面派发鼠标事件，
   // body:hover / click / wheel 全被吞，控件永远淡不出来（Gy 真机报「没有任何控件」根因）。
-  // 拖窗改手动：按住画面拖动经 IPC 挪窗，没拖动的单击切换播放/暂停。
+  // 拖窗改手动：按住画面拖动经 IPC 挪窗，没拖动的单击切换控件显隐，不切换播放/暂停。
   return `<!doctype html><html><head><meta charset="utf-8"><style>
     html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;font-family:system-ui,"Microsoft YaHei",sans-serif;}
     #v{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;cursor:pointer;}
@@ -47,14 +47,14 @@ function pipHtml(): string {
     .topbar{position:absolute;left:0;right:0;top:0;height:52px;display:flex;align-items:flex-start;justify-content:flex-end;
       padding:10px 10px 0;box-sizing:border-box;opacity:0;transition:opacity .18s ease;
       background:linear-gradient(to bottom,rgba(0,0,0,.65),rgba(0,0,0,0));pointer-events:none;}
-    body:hover .bar,body:hover .topbar,body.show-ctl .bar,body.show-ctl .topbar{opacity:1;}
+    body.show-ctl .bar,body.show-ctl .topbar{opacity:1;}
+    body:not(.show-ctl) .bar button,body:not(.show-ctl) .topbar button{pointer-events:none;}
     .bar button,.topbar button{pointer-events:auto;width:42px;height:42px;padding:0;display:inline-flex;align-items:center;justify-content:center;
       border:1px solid rgba(255,255,255,.22);border-radius:50%;background:rgba(10,12,16,.55);color:#fff;
       cursor:pointer;user-select:none;backdrop-filter:blur(8px);transition:background .15s ease,transform .15s ease;}
     .bar button:hover,.topbar button:hover{background:rgba(255,255,255,.24);transform:translateY(-2px);}
     .bar button:active,.topbar button:active{transform:translateY(0);}
     .bar button svg,.topbar button svg{width:20px;height:20px;display:block;}
-    .bar button.back{width:auto;border-radius:21px;padding:0 16px;gap:7px;color:#f3c669;border-color:rgba(243,198,105,.55);background:rgba(80,58,16,.55);font-size:14px;}
     .topbar button.close{width:34px;height:34px;color:#ff7b7b;border-color:rgba(255,123,123,.5);}
     .topbar button.close svg{width:16px;height:16px;}
     .hint{position:absolute;left:50%;bottom:70px;transform:translateX(-50%);padding:5px 12px;border-radius:999px;
@@ -68,11 +68,7 @@ function pipHtml(): string {
     <div class="hint" id="hint"></div>
     <div class="bar">
       <button id="play" title="播放/暂停"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
-      <button id="back" class="back" title="返回 Veyra 继续播放">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 9V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-6"/><path d="M9 15l-5-3 5-3"/>
-        </svg><span>返回 Veyra</span>
-      </button>
+      <button id="back" title="返回 Veyra 继续播放"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h6v2.4H6.4V12H4zM14 4h6v8h-2.4V6.4H14zM4 12h2.4v5.6H12V20H4zM17.6 12H20v8h-6v-2.4h3.6z"/></svg></button>
     </div>
     <script>
       const v = document.getElementById('v');
@@ -82,8 +78,22 @@ function pipHtml(): string {
         hint.textContent = text; hint.classList.add('on');
         clearTimeout(hintTimer); hintTimer = setTimeout(() => hint.classList.remove('on'), 1400);
       };
-      document.body.classList.add('show-ctl');
-      setTimeout(() => document.body.classList.remove('show-ctl'), 2500);
+      // 控件显隐（Gy 2026-12-27）：点一下画面出现、再点一下消失；出现后 3 秒无操作自动消失。
+      // 计时从出现/最后一次鼠标活动起；鼠标停在控件上时不计时，不在手底下消失。
+      let ctlTimer = 0, ctlVisible = false, overCtl = false;
+      const armCtlTimer = () => {
+        clearTimeout(ctlTimer);
+        if (ctlVisible && !overCtl) ctlTimer = setTimeout(hideCtl, 3000);
+      };
+      const showCtl = () => { ctlVisible = true; document.body.classList.add('show-ctl'); armCtlTimer(); };
+      const hideCtl = () => { ctlVisible = false; document.body.classList.remove('show-ctl'); clearTimeout(ctlTimer); };
+      const toggleCtl = () => { ctlVisible ? hideCtl() : showCtl(); };
+      showCtl();
+      window.addEventListener('mousemove', () => { if (ctlVisible) armCtlTimer(); });
+      document.querySelectorAll('.bar,.topbar,.bar button,.topbar button').forEach((el) => {
+        el.addEventListener('mouseenter', () => { overCtl = true; clearTimeout(ctlTimer); });
+        el.addEventListener('mouseleave', () => { overCtl = false; armCtlTimer(); });
+      });
       const playSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z"/></svg>';
       const pauseSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>';
       const setPlayIcon = () => { document.getElementById('play').innerHTML = v.paused ? playSvg : pauseSvg; };
@@ -138,7 +148,8 @@ function pipHtml(): string {
         if (dx || dy) window.veyra.call('app.pipDrag', { dx, dy }).catch(()=>{});
       });
       window.addEventListener('mouseup', () => {
-        if (dragStart && !dragged) togglePlay();
+        // 单击画面切换控件显隐，不切换播放/暂停（Gy 2026-12-27）；播放/暂停只点控件按钮
+        if (dragStart && !dragged) toggleCtl();
         dragStart = null;
       });
       document.addEventListener('keydown', (e) => {

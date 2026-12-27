@@ -1753,17 +1753,50 @@ input::placeholder {
 .cast-section {
   padding-top: 4px;
 }
+.cast-strip-wrap { position: relative; }
 .cast-strip {
   display: flex;
   gap: 16px;
   overflow-x: auto;
   overflow-y: hidden;
-  padding: 4px 2px 10px;
+  padding: 4px 2px 6px;
   scroll-snap-type: x proximity;
-  scrollbar-width: thin;
+  /* 不显示横向拉动条（Gy 2026-12-27）：溢出靠边缘虚化箭头点击滚动，滚轮/触控板横滚照旧 */
+  scrollbar-width: none;
 }
-.cast-strip::-webkit-scrollbar { height: 6px; }
-.cast-strip::-webkit-scrollbar-thumb { background: rgba(255,255,255,.18); border-radius: 3px; }
+.cast-strip::-webkit-scrollbar { display: none; }
+/* 溢出箭头：虚化半透明，鼠标移到演员行上才显现；整区可点，只滚动不进演员页 */
+.cast-arrow {
+  position: absolute;
+  top: 0;
+  height: 84px;
+  width: 48px;
+  display: flex;
+  align-items: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: rgba(255,255,255,.92);
+  font-size: 40px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity .18s ease;
+  text-shadow: 0 1px 10px rgba(0,0,0,.85), 0 0 22px rgba(0,0,0,.6);
+  z-index: 2;
+}
+.cast-arrow.right {
+  right: -6px;
+  justify-content: flex-end;
+  background: linear-gradient(to right, transparent, rgba(6,9,14,.55) 65%);
+}
+.cast-arrow.left {
+  left: -6px;
+  justify-content: flex-start;
+  background: linear-gradient(to left, transparent, rgba(6,9,14,.55) 65%);
+}
+.cast-strip-wrap:hover .cast-arrow { opacity: 1; }
+.cast-arrow:hover { color: #fff; }
 .cast-card {
   flex: 0 0 84px;
   width: 84px;

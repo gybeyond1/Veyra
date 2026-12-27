@@ -195,6 +195,62 @@ function ActorModal({ actor, contentType, onClose, onOpen }: {
 }
 
 /**
+ * 演员横行：不显示横向滚动条（Gy 2026-12-27 实机反馈拉动条碍眼）。
+ * 演员超出屏幕范围时，鼠标移到行上、右边缘出现虚化「›」，点击平滑往右滚大半屏；
+ * 已往右滚过时左边缘同样给虚化「‹」滚回（默认补齐）；滚到最右端右箭头消失，
+ * 没超出时不出现箭头。箭头是独立按钮，点它只滚动、不进演员页。
+ */
+function CastStrip({ actors, onPick }: { actors: CastActor[]; onPick: (a: CastActor) => void }) {
+  const stripRef = useRef<HTMLDivElement>(null);
+  const [canLeft, setCanLeft] = useState(false);
+  const [canRight, setCanRight] = useState(false);
+  const measure = () => {
+    const el = stripRef.current;
+    if (!el) return;
+    setCanLeft(el.scrollLeft > 4);
+    setCanRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  };
+  useEffect(() => {
+    measure();
+    const el = stripRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [actors.length]);
+  const page = (dir: 1 | -1) => {
+    const el = stripRef.current;
+    if (!el) return;
+    el.scrollBy({ left: dir * Math.max(240, el.clientWidth * 0.8), behavior: 'smooth' });
+  };
+  return (
+    <div className="cast-strip-wrap">
+      <div className="cast-strip" ref={stripRef} onScroll={measure}>
+        {actors.map((a, i) => (
+          <button key={i} type="button" className="cast-card" onClick={() => onPick(a)}>
+            <img className="cast-avatar" src={a.avatar} alt="" loading="lazy"
+              onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = 'hidden'; }} />
+            <span className="cast-name">{a.name}</span>
+            <span className={'cast-role' + (a.duty ? ' duty' : '')}>
+              {a.duty || a.role || ''}
+            </span>
+          </button>
+        ))}
+      </div>
+      {canLeft && (
+        <button type="button" className="cast-arrow left" aria-label="向左滚动演员" title="向左"
+          onClick={() => page(-1)}>‹</button>
+      )}
+      {canRight && (
+        <button type="button" className="cast-arrow right" aria-label="向右滚动演员" title="向右"
+          onClick={() => page(1)}>›</button>
+      )}
+    </div>
+  );
+}
+
+/**
  * 详情页：
  *  - 平时点集数就是「播这一集」，不做任何勾选；
  *  - 只有点了「下载」才进入选集模式，这时才有勾选框和全选；
@@ -479,18 +535,10 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
       {castInfo && castInfo.actors.some((a) => a.duty !== '出品方') && (
         <section className="detail-section cast-section">
           <header className="section-head"><h2>演员</h2></header>
-          <div className="cast-strip">
-            {castInfo.actors.filter((a) => a.duty !== '出品方').map((a, i) => (
-              <button key={i} type="button" className="cast-card" onClick={() => setActiveActor(a)}>
-                <img className="cast-avatar" src={a.avatar} alt="" loading="lazy"
-                  onError={(e) => { (e.currentTarget as HTMLImageElement).style.visibility = 'hidden'; }} />
-                <span className="cast-name">{a.name}</span>
-                <span className={'cast-role' + (a.duty ? ' duty' : '')}>
-                  {a.duty || a.role || ''}
-                </span>
-              </button>
-            ))}
-          </div>
+          <CastStrip
+            actors={castInfo.actors.filter((a) => a.duty !== '出品方')}
+            onPick={setActiveActor}
+          />
         </section>
       )}
 
