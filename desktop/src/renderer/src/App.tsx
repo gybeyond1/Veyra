@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AppSettings, DownloadTask, RemoteTask, ReservationItem, SessionState } from '@shared/types';
 import { call, errorText } from './api';
 import TopBar from './components/TopBar';
 import AvatarDock from './components/AvatarDock';
-import IntroOverlay from './components/IntroOverlay';
 import LoginPage from './pages/LoginPage';
 import HomePage from './pages/HomePage';
-import DetailPage from './pages/DetailPage';
-import LibraryPage from './pages/LibraryPage';
-import SettingsPage from './pages/SettingsPage';
-import PlayerPage from './pages/PlayerPage';
+/* 重页面懒加载：播放器（带 hls.js）、详情、我的、设置、私密动画启动时都不解析，
+ * 冷启动只载首页这一条链（以前单 bundle 854KB 全量解析，渲染进程白占几十 MB）。
+ * 本地文件分包，点开时加载是毫秒级，不影响体感。 */
+const IntroOverlay = lazy(() => import('./components/IntroOverlay'));
+const DetailPage = lazy(() => import('./pages/DetailPage'));
+const LibraryPage = lazy(() => import('./pages/LibraryPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const PlayerPage = lazy(() => import('./pages/PlayerPage'));
 import type { DetailFallback } from './pages/DetailPage';
 
 export type View = 'home' | 'library' | 'detail' | 'player';
@@ -63,6 +66,9 @@ export default function App() {
   const [introOpen, setIntroOpen] = useState(false);
   /** 头像在左下角，点开是设置弹窗 */
   const [settingsOpen, setSettingsOpen] = useState(false);
+  /** 「我的」首次点开才挂载：以前启动就与首页双页保活同挂，历史/收藏/预约全拉一遍、
+   *  封面在隐藏页里照样解码，冷启动白占内存。挂载后仍保活，返回不重拉。 */
+  const [libraryVisited, setLibraryVisited] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
   /** 预约上线气泡：后端检测到已上线剧后推送，7 秒不操作自动消失 */
   const [reserveNotice, setReserveNotice] = useState<ReservationItem | null>(null);
@@ -417,7 +423,7 @@ export default function App() {
           sites={sites}
           onPickSource={(id) => void pickSource(id)}
           activeDownloads={activeDownloads.length}
-          onOpenLibrary={() => setView('library')}
+          onOpenLibrary={() => { setLibraryVisited(true); setView('library'); }}
         />
       )}
 
@@ -446,6 +452,8 @@ export default function App() {
         <div className="view-keep" style={{ display: view === 'library' ? '' : 'none' }}>
           {/* key 跟首页同口径：切私密源/三态整页重挂。以前没 key 且 effect 只依赖
               source（恒为 huangguo），切源后历史/收藏/预约仍是上一个源的卡片。 */}
+          {libraryVisited && (
+          <Suspense fallback={null}>
           <LibraryPage
             key={sourceKey}
             source={source}
@@ -467,9 +475,12 @@ export default function App() {
             }}
             notify={notify}
           />
+          </Suspense>
+          )}
         </div>
         <div className="view-keep" style={{ display: view === 'detail' ? '' : 'none' }}>
           {detailId && (
+            <Suspense fallback={null}>
             <DetailPage
               id={detailId}
               source={source}
@@ -481,9 +492,11 @@ export default function App() {
               onOpenRelated={(rid, fb) => openDetail(rid, fb)}
               notify={notify}
             />
+            </Suspense>
           )}
         </div>
         {view === 'player' && player && (
+          <Suspense fallback={null}>
           <PlayerPage
             source={player.source}
             id={player.id}
@@ -502,6 +515,7 @@ export default function App() {
             onOpenRelated={(rid, fb) => openDetail(rid, fb)}
             notify={notify}
           />
+          </Suspense>
         )}
       </main>
 
@@ -555,6 +569,7 @@ export default function App() {
       {settingsOpen && (
         <div className="modal-mask" onClick={() => setSettingsOpen(false)}>
           <div className="modal settings-modal" onClick={(event) => event.stopPropagation()}>
+            <Suspense fallback={null}>
             <SettingsPage
               settings={settings}
               notify={notify}
@@ -570,11 +585,13 @@ export default function App() {
                 setTasks([]);
               }}
             />
+            </Suspense>
           </div>
         </div>
       )}
 
       {introOpen && (
+        <Suspense fallback={null}>
         <IntroOverlay
           onDone={() => {
             setIntroOpen(false);
@@ -586,6 +603,7 @@ export default function App() {
             });
           }}
         />
+        </Suspense>
       )}
 
       {reserveNotice && (

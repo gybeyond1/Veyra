@@ -69,12 +69,14 @@ function isHeic(buf: Buffer): boolean {
   return /^(heic|heix|hevc|mif1|msf1|heim|heis|avif)$/i.test(brand);
 }
 
-/** ffmpeg 把 HEIC 字节转成 JPEG 字节（走 stdin/stdout，不落临时文件）。 */
+/** ffmpeg 把 HEIC 字节转成 JPEG 字节（走 stdin/stdout，不落临时文件）。
+ *  顺手缩到 360 宽：卡片显示约 180px、详情封面约 300px，原图 640 宽解码位图一张 2MB+，
+ *  首页一墙几十张就是几十 MB 渲染内存，缩一半解码量降到四分之一，肉眼无差。 */
 function heicToJpeg(input: Buffer, timeoutMs = 12000): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const child = execFile(
       ffmpegAvailable(),
-      ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-frames:v', '1', '-f', 'image2', '-vcodec', 'mjpeg', '-q:v', '3', 'pipe:1'],
+      ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-frames:v', '1', '-vf', "scale='min(360,iw)':-2", '-f', 'image2', '-vcodec', 'mjpeg', '-q:v', '3', 'pipe:1'],
       { encoding: 'buffer', maxBuffer: 16 * 1024 * 1024, timeout: timeoutMs, windowsHide: true },
       (error, stdout) => {
         if (error) return reject(error);

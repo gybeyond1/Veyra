@@ -15,6 +15,17 @@ import { emitEvent } from './bus';
 
 installFileLogger();
 
+/* 启动内存（Gy 2026-12-27 实测打开啥都不点 600+MB）：Electron 默认起主/渲染/GPU/网络
+ * 四个进程，任务管理器把各进程共享页重复计，空壳应用合计就 500MB 上下（Linux 实测
+ * 空 Electron RSS 合计 529MB、Veyra 614MB，PSS 真实占用约 336MB）。
+ * 把 GPU 与网络服务并进主进程，少两个进程的底子（实测基线 529→436MB）；
+ * 硬件加速不关，视频解码/合成照常走 GPU，只是与主进程同进程。 */
+app.commandLine.appendSwitch('in-process-gpu');
+app.commandLine.appendSwitch('enable-features', 'NetworkServiceInProcess2');
+/* Chromium 磁盘缓存封顶，免得封面/页面缓存长期堆积 */
+app.commandLine.appendSwitch('disk-cache-size', String(64 * 1024 * 1024));
+app.commandLine.appendSwitch('media-cache-size', String(32 * 1024 * 1024));
+
 // 兜底：媒体流等异步回调里万一漏出异常（如客户端切集时的 write-after-end），
 // 只记日志不让单个流异常冒到 Electron 弹「主进程崩溃」框、拖垮整个应用。
 process.on('uncaughtException', (error) => {

@@ -2,6 +2,7 @@ import https from 'node:https';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { nativeImage } from 'electron';
 import { userDataDir } from './paths';
 
 /**
@@ -162,7 +163,18 @@ export function refresh(): Promise<string> {
   const fileName = `bing-${today}.jpg`;
   const tmp = path.join(DIR, `${fileName}.tmp`);
   inflight = (async () => {
-    const bytes = await download(SOURCE);
+    const raw = await download(SOURCE);
+    /* 壁纸只作首页模糊背景（blur 6px + 暗化），FHD 原图全尺寸解码 + 模糊合成层
+     * 白占几十 MB。落盘前缩到 1280 宽，模糊后与原图肉眼无差。 */
+    let bytes = raw;
+    if (raw) {
+      try {
+        const img = nativeImage.createFromBuffer(raw);
+        if (!img.isEmpty() && img.getSize().width > 1280) {
+          bytes = img.resize({ width: 1280, quality: 'good' }).toJPEG(72);
+        }
+      } catch { bytes = raw; }
+    }
     if (bytes) {
       try {
         // 先写临时文件再原子改名，避免写一半被读到

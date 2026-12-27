@@ -1,4 +1,4 @@
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, screen } from 'electron';
 import path from 'node:path';
 import fs from 'node:fs';
 import { userDataDir } from './paths';
@@ -209,6 +209,20 @@ function pipHtmlPath(): string {
 const MIN_WIDTH = 240;
 const MAX_WIDTH = 1280;
 const MAX_HEIGHT = 1000;
+/** 小窗与工作区边缘的留白 */
+const EDGE = 24;
+
+/** 把 bounds 钳进所在显示器工作区（避开任务栏）：尺寸不超工作区、整窗可见。
+ *  竖屏视频按 560 宽算高近 1000px，以前 y 不动直接溢出屏幕底、控件点不到
+ *  （Gy 2026-12-27 实机照片：小窗半截在屏幕最下面）。 */
+function clampToWorkArea(bounds: Electron.Rectangle): Electron.Rectangle {
+  const area = screen.getDisplayMatching(bounds).workArea;
+  const width = Math.min(bounds.width, area.width - EDGE * 2);
+  const height = Math.min(bounds.height, area.height - EDGE * 2);
+  const x = Math.min(Math.max(bounds.x, area.x + EDGE), area.x + area.width - EDGE - width);
+  const y = Math.min(Math.max(bounds.y, area.y + EDGE), area.y + area.height - EDGE - height);
+  return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+}
 
 /** 按视频宽高比把窗口贴合成画面比例，让视频铺满、无黑边。
  *  保持当前宽度只调高度（切集不再把用户拉好的大小重置回 560，更不会越拖越大）；
@@ -218,17 +232,22 @@ export function resize(ratio?: number): void {
   if (typeof ratio === 'number' && ratio > 0 && Number.isFinite(ratio)) lastRatio = ratio;
   const r = lastRatio || 16 / 9;
   const bounds = pipWindow.getBounds();
-  let width = Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, bounds.width));
+  const area = screen.getDisplayMatching(bounds).workArea;
+  /* 默认/切集贴合时高不超过工作区高 60%、宽不超过工作区宽 60%：
+   * 竖屏按高度上限反算宽度，整窗落在屏内、控件点得到。用户四角拉大另走 cornerResize。 */
+  const maxH = Math.min(MAX_HEIGHT, Math.floor(area.height * 0.6));
+  const maxW = Math.min(MAX_WIDTH, Math.floor(area.width * 0.6));
+  let width = Math.min(maxW, Math.max(MIN_WIDTH, bounds.width));
   let height = Math.round(width / r);
-  if (height > MAX_HEIGHT) {
-    height = MAX_HEIGHT;
+  if (height > maxH) {
+    height = maxH;
     width = Math.round(height * r);
   }
   if (height < 160) {
     height = 160;
     width = Math.round(height * r);
   }
-  pipWindow.setBounds({ x: bounds.x, y: bounds.y, width, height });
+  pipWindow.setBounds(clampToWorkArea({ x: bounds.x, y: bounds.y, width, height }));
 }
 
 /** 四角等比缩放：按下时记起始 bounds 与鼠标点，移动时按横向位移算新宽度、
@@ -253,7 +272,8 @@ export function cornerResize(corner: string, phase: string, x: number, y: number
   }
   const nx = corner.endsWith('l') ? b.x + b.width - width : b.x;
   const ny = corner.startsWith('t') ? b.y + b.height - height : b.y;
-  pipWindow.setBounds({ x: nx, y: ny, width, height });
+  /* 拉大也不许溢出工作区：钳回屏内，控件始终点得到 */
+  pipWindow.setBounds(clampToWorkArea({ x: nx, y: ny, width, height }));
 }
 
 export async function open(payload: {
@@ -270,9 +290,15 @@ export async function open(payload: {
     return;
   }
   lastRatio = 0;
+  /* 默认右下角、整窗在工作区内留边距；竖屏比例确认后 resize 再按高 60% 钳 */
+  const area = screen.getPrimaryDisplay().workArea;
+  const initW = Math.min(560, area.width - EDGE * 2);
+  const initH = Math.min(340, Math.floor(area.height * 0.6));
   const win = new BrowserWindow({
-    width: 560,
-    height: 340,
+    width: initW,
+    height: initH,
+    x: area.x + area.width - EDGE - initW,
+    y: area.y + area.height - EDGE - initH,
     minWidth: MIN_WIDTH,
     minHeight: 160,
     maxWidth: MAX_WIDTH,
@@ -341,12 +367,13 @@ export function drag(dx: number, dy: number): void {
   if (!pipWindow || pipWindow.isDestroyed()) return;
   // 只改位置、宽高原样带回：移窗过程窗口大小绝不变（Gy 报拖位置时窗口跟着变大）
   const b = pipWindow.getBounds();
-  pipWindow.setBounds({
+  /* 拖动钳在工作区内：不许拖出屏外到控件点不到、拖不回来 */
+  pipWindow.setBounds(clampToWorkArea({
     x: Math.round(b.x + (Number(dx) || 0)),
     y: Math.round(b.y + (Number(dy) || 0)),
     width: b.width,
     height: b.height,
-  });
+  }));
 }
 
 export function close(): void {
