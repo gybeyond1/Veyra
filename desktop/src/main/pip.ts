@@ -12,11 +12,12 @@ import { userDataDir } from './paths';
  *
  * 无边框纯视频浮窗：没有系统标题栏、没有标题文字、没有黑边，画面铺满整个小窗。
  * 浮窗加载后按视频真实宽高比调整窗口尺寸（object-fit:cover 铺满），像原生 PiP。
- * 平时只有画面；鼠标移上去才淡入一排纯图标控件（上一集/下一集/暂停播放/返回/关闭）。
+ * 平时只有画面；鼠标移上去才淡入控件（播放/暂停、返回 Veyra、右上角关闭），
+ * 切集不用按钮：鼠标在小窗上滚轮下滚下一集、上滚上一集（防抖防连跳）。
  *
  * 播放进度双向继承：打开时主窗口把 currentTime 作为 position 传进来，浮窗 seek 后续播；
  * 点「返回 Veyra」时浮窗把自身 currentTime 回传主窗口，主窗口 seek 到同一位置继续播。
- * 「关闭」只关浮窗，主窗口保持最小化/暂停，不恢复播放。
+ * 「关闭」（右上角 ✕）只关浮窗并停播，主窗口保持最小化/暂停，不恢复播放、不关应用。
  *
  * 声音从浮窗出，主窗口点击进入后由渲染层暂停并最小化。
  * 浮窗里点控件通过 window.veyra.call('app.pipNavigate' | 'app.pipResize') 回调主进程。
@@ -33,52 +34,63 @@ export function setNavigateHandler(handler: (action: 'prev' | 'next' | 'back' | 
 }
 
 function pipHtml(): string {
-  // 自包含页面：一个铺满的 video + hover 才显示的纯图标控件条。图标全内联 SVG。
+  // 自包含页面：铺满的 video + hover 才显示的控件。图标全内联 SVG（与播放页同体系的纯白图标）。
+  // 注意：video 绝不能设 -webkit-app-region:drag —— 拖拽区不向页面派发鼠标事件，
+  // body:hover / click / wheel 全被吞，控件永远淡不出来（Gy 真机报「没有任何控件」根因）。
+  // 拖窗改手动：按住画面拖动经 IPC 挪窗，没拖动的单击切换播放/暂停。
   return `<!doctype html><html><head><meta charset="utf-8"><style>
     html,body{margin:0;width:100%;height:100%;background:#000;overflow:hidden;font-family:system-ui,"Microsoft YaHei",sans-serif;}
-    /* 视频铺满整个小窗，不留黑边；窗口尺寸由主进程按视频比例贴合，所以 cover 不会裁掉内容 */
-    #v{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;}
-    /* 平时只有画面；鼠标进入窗口才淡入控件。拖拽区放最上层空白处，控件 no-drag 保证可点 */
-    .bar{position:absolute;left:0;right:0;bottom:0;height:64px;display:flex;align-items:center;justify-content:center;gap:8px;
+    #v{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;background:#000;cursor:pointer;}
+    .bar{position:absolute;left:0;right:0;bottom:0;height:64px;display:flex;align-items:center;justify-content:center;gap:10px;
       padding:0 12px;box-sizing:border-box;opacity:0;transition:opacity .18s ease;
       background:linear-gradient(to top,rgba(0,0,0,.82),rgba(0,0,0,0));pointer-events:none;}
-    body:hover .bar{opacity:1;}
-    .bar button{pointer-events:auto;width:40px;height:40px;padding:0;display:inline-flex;align-items:center;justify-content:center;
+    .topbar{position:absolute;left:0;right:0;top:0;height:52px;display:flex;align-items:flex-start;justify-content:flex-end;
+      padding:10px 10px 0;box-sizing:border-box;opacity:0;transition:opacity .18s ease;
+      background:linear-gradient(to bottom,rgba(0,0,0,.65),rgba(0,0,0,0));pointer-events:none;}
+    body:hover .bar,body:hover .topbar,body.show-ctl .bar,body.show-ctl .topbar{opacity:1;}
+    .bar button,.topbar button{pointer-events:auto;width:42px;height:42px;padding:0;display:inline-flex;align-items:center;justify-content:center;
       border:1px solid rgba(255,255,255,.22);border-radius:50%;background:rgba(10,12,16,.55);color:#fff;
-      cursor:pointer;user-select:none;backdrop-filter:blur(8px);transition:background .15s ease,transform .15s ease,opacity .15s ease;}
-    .bar button:hover:not(:disabled){background:rgba(255,255,255,.24);transform:translateY(-2px);}
-    .bar button:active:not(:disabled){transform:translateY(0);}
-    .bar button:disabled{opacity:.3;cursor:default;}
-    .bar button svg{width:20px;height:20px;display:block;}
-    .bar button.back{color:#f3c669;border-color:rgba(243,198,105,.55);background:rgba(80,58,16,.55);}
-    .bar button.close{color:#ff7b7b;border-color:rgba(255,123,123,.5);}
-    /* 视频区可拖动整窗（原生 PiP 那样能拖着走），控件覆盖在上面且 no-drag */
-    #v{-webkit-app-region:drag;app-region:drag;}
-    .bar{-webkit-app-region:no-drag;app-region:no-drag;}
+      cursor:pointer;user-select:none;backdrop-filter:blur(8px);transition:background .15s ease,transform .15s ease;}
+    .bar button:hover,.topbar button:hover{background:rgba(255,255,255,.24);transform:translateY(-2px);}
+    .bar button:active,.topbar button:active{transform:translateY(0);}
+    .bar button svg,.topbar button svg{width:20px;height:20px;display:block;}
+    .bar button.back{width:auto;border-radius:21px;padding:0 16px;gap:7px;color:#f3c669;border-color:rgba(243,198,105,.55);background:rgba(80,58,16,.55);font-size:14px;}
+    .topbar button.close{width:34px;height:34px;color:#ff7b7b;border-color:rgba(255,123,123,.5);}
+    .topbar button.close svg{width:16px;height:16px;}
+    .hint{position:absolute;left:50%;bottom:70px;transform:translateX(-50%);padding:5px 12px;border-radius:999px;
+      background:rgba(10,12,16,.72);color:#fff;font-size:13px;white-space:nowrap;opacity:0;transition:opacity .18s ease;pointer-events:none;}
+    .hint.on{opacity:1;}
   </style></head><body>
     <video id="v" playsinline autoplay></video>
+    <div class="topbar">
+      <button id="close" class="close" title="关闭画中画"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="hint" id="hint"></div>
     <div class="bar">
-      <button id="prev" title="上一集"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 5h2.2v14H6zM19 5v14l-11-7z"/></svg></button>
       <button id="play" title="播放/暂停"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg></button>
-      <button id="next" title="下一集"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M15.8 5H18v14h-2.2zM5 5v14l11-7z"/></svg></button>
       <button id="back" class="back" title="返回 Veyra 继续播放">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <path d="M4 9V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-6"/><path d="M9 15l-5-3 5-3"/>
-        </svg>
-      </button>
-      <button id="close" class="close" title="关闭画中画">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </svg><span>返回 Veyra</span>
       </button>
     </div>
     <script>
       const v = document.getElementById('v');
+      const hint = document.getElementById('hint');
+      let hintTimer = 0;
+      const showHint = (text) => {
+        hint.textContent = text; hint.classList.add('on');
+        clearTimeout(hintTimer); hintTimer = setTimeout(() => hint.classList.remove('on'), 1400);
+      };
+      document.body.classList.add('show-ctl');
+      setTimeout(() => document.body.classList.remove('show-ctl'), 2500);
       const playSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l12-7.5z"/></svg>';
       const pauseSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg>';
       const setPlayIcon = () => { document.getElementById('play').innerHTML = v.paused ? playSvg : pauseSvg; };
       v.addEventListener('play', setPlayIcon);
       v.addEventListener('pause', setPlayIcon);
-      // 拿到真实宽高比就通知主进程贴合窗口；切集换了不同比例的视频会再触发。
-      // 同时在这里做进度续播：src 设好、元数据就绪后才能 seek，否则 currentTime 设置无效。
+      let pendingPos = 0;
+      let hasPrev = false, hasNext = false;
       v.addEventListener('loadedmetadata', () => {
         if (v.videoWidth > 0 && v.videoHeight > 0) {
           window.veyra.call('app.pipResize', { ratio: v.videoWidth / v.videoHeight }).catch(()=>{});
@@ -87,26 +99,51 @@ function pipHtml(): string {
           try { v.currentTime = pendingPos; } catch (e) {}
         }
       });
-      let pendingPos = 0;
       window.applyStream = (s) => {
-        document.getElementById('prev').disabled = !s.prev;
-        document.getElementById('next').disabled = !s.next;
+        hasPrev = Boolean(s.prev); hasNext = Boolean(s.next);
         if (s.url && v.getAttribute('src') !== s.url) {
           pendingPos = Number(s.position) || 0;
           v.src = s.url;
           v.play().catch(()=>{});
         }
       };
-      document.getElementById('play').onclick = () => { v.paused ? v.play().catch(()=>{}) : v.pause(); };
-      // back=继承进度回主窗口继续播；close=只关浮窗、主窗口不动作
+      const togglePlay = () => { v.paused ? v.play().catch(()=>{}) : v.pause(); };
+      document.getElementById('play').onclick = togglePlay;
       const nav = (action, position) => window.veyra.call('app.pipNavigate', position === undefined ? { action } : { action, position }).catch(()=>{});
-      document.getElementById('prev').onclick = () => nav('prev');
-      document.getElementById('next').onclick = () => nav('next');
       document.getElementById('back').onclick = () => nav('back', v.currentTime);
-      document.getElementById('close').onclick = () => nav('close');
+      document.getElementById('close').onclick = () => { v.pause(); nav('close'); };
+      let wheelAcc = 0, wheelLockUntil = 0;
+      window.addEventListener('wheel', (e) => {
+        e.preventDefault();
+        const now = Date.now();
+        if (now < wheelLockUntil) return;
+        wheelAcc += e.deltaY;
+        if (Math.abs(wheelAcc) < 50) return;
+        const dir = wheelAcc > 0 ? 'next' : 'prev';
+        wheelAcc = 0;
+        if (dir === 'next' && !hasNext) { showHint('已经是最后一集'); return; }
+        if (dir === 'prev' && !hasPrev) { showHint('已经是第一集'); return; }
+        wheelLockUntil = now + 700;
+        showHint(dir === 'next' ? '下一集' : '上一集');
+        nav(dir);
+      }, { passive: false });
+      let dragStart = null, dragged = false;
+      v.addEventListener('mousedown', (e) => { dragStart = { x: e.screenX, y: e.screenY }; dragged = false; });
+      window.addEventListener('mousemove', (e) => {
+        if (!dragStart) return;
+        const dx = e.screenX - dragStart.x, dy = e.screenY - dragStart.y;
+        if (!dragged && Math.abs(dx) + Math.abs(dy) < 5) return;
+        dragged = true;
+        dragStart = { x: e.screenX, y: e.screenY };
+        if (dx || dy) window.veyra.call('app.pipDrag', { dx, dy }).catch(()=>{});
+      });
+      window.addEventListener('mouseup', () => {
+        if (dragStart && !dragged) togglePlay();
+        dragStart = null;
+      });
       document.addEventListener('keydown', (e) => {
-        if (e.code === 'Space') { e.preventDefault(); v.paused ? v.play().catch(()=>{}) : v.pause(); }
-        if (e.code === 'Escape') nav('close');
+        if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+        if (e.code === 'Escape') { v.pause(); nav('close'); }
       });
     </script>
   </body></html>`;
@@ -209,6 +246,13 @@ export function setStream(payload: {
   pipWindow.webContents.executeJavaScript(
     `window.applyStream && window.applyStream(${JSON.stringify(payload)})`,
   ).catch(() => undefined);
+}
+
+/** 手动拖窗：浮窗页面按住画面拖动时按增量挪窗（不用 app-region:drag，它吞鼠标事件） */
+export function drag(dx: number, dy: number): void {
+  if (!pipWindow || pipWindow.isDestroyed()) return;
+  const [x, y] = pipWindow.getPosition();
+  pipWindow.setPosition(Math.round(x + (Number(dx) || 0)), Math.round(y + (Number(dy) || 0)));
 }
 
 export function close(): void {

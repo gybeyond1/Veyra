@@ -120,7 +120,7 @@ async function getCast(seriesId) {
         name,
         duty: '',                                   // 真人剧前端显示「角色 + 本名」
         role: String(c.sub_title || c.role_name || '').replace(/^饰\s*/, ''),
-        avatar: String(c.avatar || '').replace(/^http:/, 'https:'),
+        avatar: normalizeAvatar(c.avatar),
         uid: uidFromSchema(c.schema),
         encId: String(c.encrypted_celebrity_id || ''),
         intro: String(c.intro || '').trim(),
@@ -152,7 +152,7 @@ async function getCast(seriesId) {
           name,
           duty,
           role: '',
-          avatar: String(b.user_avatar || '').replace(/^http:/, 'https:'),
+          avatar: normalizeAvatar(b.user_avatar),
           uid: String(u.user_id || b.user_id || ''),
           encId: '',
           intro: String(b.description || '').trim(),
@@ -172,6 +172,23 @@ async function getCast(seriesId) {
  * 的带签名 HEIC —— WebView/Chromium 都解不了，换域名 + 换模板即可拿到 200 image/jpeg。
  * 换不动就原样返回（后面的 cover 桥接还有 ffmpeg/ImageDecoder 兜底）。
  */
+/**
+ * 演员头像换成能直接出图的 JPEG 模板（2026-12-27 实测）。
+ * 真人剧 celebrities[].avatar 是 p*-novel-sign.byteimg.com/…~tplv-resize:200:0.heic
+ * 的带签名 HEIC：签名图床直连超时、Chromium 也解不了 HEIC，桌面端头像整排空白；
+ * 换成 p*-novel.byteimg.com 同路径 ~tplv-resize:200:0.image 立刻 200 image/jpeg。
+ * 出品方头像是 reading-sign 的 .jpeg 签名图、原样能出，换模板反而 403，不要动它；
+ * 只有带 .heic 的才换。换不动原样返回，后面本机封面代理还有 ffmpeg 转码兜底。
+ */
+function normalizeAvatar(url) {
+  const u = String(url || '').replace(/^http:/, 'https:');
+  if (!/\.heic(\?|$)/i.test(u)) return u;
+  const m = u.match(/^https:\/\/(p\d+)-(?:novel-sign\.byteimg|reading-sign\.fqnovelpic)\.com(\/.*)$/);
+  if (!m) return u;
+  const path = m[2].split('?')[0].replace(/~tplv-[^/]*$/, '~tplv-resize:200:0.image');
+  return 'https://' + m[1] + '-novel.byteimg.com' + path;
+}
+
 function normalizeCover(url) {
   const u = String(url || '').replace(/^http:/, 'https:');
   const m = u.match(/^https:\/\/(p\d+)-reading-sign\.fqnovelpic\.com(\/.*)$/);

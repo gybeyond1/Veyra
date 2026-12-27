@@ -205,6 +205,7 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
   'app.pipClose': () => pip.close(),
   'app.pipSetStream': (payload) => pip.setStream(payload),
   'app.pipResize': (payload) => pip.resize(payload?.ratio),
+  'app.pipDrag': (payload) => pip.drag(payload?.dx, payload?.dy),
   'app.pipNavigate': (payload) => {
     // 浮窗里点上一集/下一集/返回/关闭：广播给主渲染页执行真正的切集/恢复
     // back 带回浮窗当前进度，主窗口 seek 到同一位置续播；close 不带恢复意图

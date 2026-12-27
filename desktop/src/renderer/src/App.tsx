@@ -70,6 +70,9 @@ export default function App() {
   const mainRef = useRef<HTMLElement>(null);
   const scrollPos = useRef<Record<string, number>>({ home: 0, library: 0 });
   const prevView = useRef<View>('home');
+  /** 详情页滚动位置：播放页返回详情时恢复原位；新进一部剧则回顶部 */
+  const detailScroll = useRef(0);
+  const detailToTop = useRef(false);
 
   // 从详情/播放返回列表页时，恢复离开前的滚动位置（搜索/切源不恢复，保持顶部）
   useLayoutEffect(() => {
@@ -92,6 +95,18 @@ export default function App() {
     }
     prevView.current = view;
   }, [view]);
+
+  // 进详情页回顶部：列表/详情/播放共用同一个 <main> 滚动容器，不重置就会带着
+  // 首页滑到底的位置进详情（页面直接停在最下面）。新进一部剧（openDetail 置旗）
+  // 初始停顶部；播放页返回详情不置旗，恢复离开详情时的位置。
+  useLayoutEffect(() => {
+    if (view !== 'detail') return;
+    const target = detailToTop.current ? 0 : detailScroll.current;
+    detailToTop.current = false;
+    mainRef.current?.scrollTo({ top: target });
+    const raf = window.requestAnimationFrame(() => mainRef.current?.scrollTo({ top: target }));
+    return () => window.cancelAnimationFrame(raf);
+  }, [view, detailId]);
 
   const notify = useCallback((text: string, tone: 'info' | 'error' = 'info') => {
     setToast({ text, tone });
@@ -225,6 +240,8 @@ export default function App() {
     if (view === 'home' || view === 'library') {
       scrollPos.current[view] = mainRef.current?.scrollTop || 0;
     }
+    detailToTop.current = true;
+    detailScroll.current = 0;
     setDetailId(id);
     setDetailFallback(fallback || null);
     setBackView(view === 'library' ? 'library' : 'home');
@@ -408,8 +425,10 @@ export default function App() {
         ref={mainRef}
         className={`main${showBar ? ' with-bar' : ''}`}
         onScroll={(event) => {
-          const v = view === 'home' || view === 'library' ? view : prevView.current;
-          if (v === 'home' || v === 'library') scrollPos.current[v] = (event.currentTarget as HTMLElement).scrollTop;
+          // 只记当前页自己的位置：以前详情/播放页滚动也写进列表位置，返回列表会被带偏
+          const top = (event.currentTarget as HTMLElement).scrollTop;
+          if (view === 'home' || view === 'library') scrollPos.current[view] = top;
+          else if (view === 'detail') detailScroll.current = top;
         }}
       >
         {/* 列表/详情页保活：用 display 切换而非卸载，返回时数据、滚动位置都在，不再「重新加载半天、回到顶部」。
