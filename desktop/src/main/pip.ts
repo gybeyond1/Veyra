@@ -14,7 +14,9 @@ import { userDataDir } from './paths';
  * 浮窗加载后按视频真实宽高比调整窗口尺寸（object-fit:cover 铺满），像原生 PiP。
  * 平时只有画面；单击画面切换控件显隐（播放/暂停、拖动窗口、返回 Veyra 图标、右上角关闭），3 秒无操作自动消失，单击不切换播放/暂停，
  * 切集不用按钮：鼠标在小窗上滚轮下滚下一集、上滚上一集（防抖防连跳）。
- * 位置固定不能随便拖：只有按住控件里的拖动按钮才能移窗（移动时大小不变）；
+ * 位置固定不能随便拖：只有按住控件里的拖动按钮才能移窗——拖动按钮是系统原生拖拽区
+ * （-webkit-app-region:drag），由 Windows 自己挪窗，主进程拖动全程不调用任何
+ * setBounds/setPosition，窗口大小在拖动中像素级不变、松手无跳变（见下方根因注）；
  * 缩放只认四角拉取且等比（锁定视频宽高比，横屏竖屏都是），系统边框缩放已关，横竖分开拖不乱比例。
  *
  * 播放进度双向继承：打开时主窗口把 currentTime 作为 position 传进来，浮窗 seek 后续播；
@@ -30,8 +32,21 @@ let pipWindow: BrowserWindow | null = null;
 let onNavigate: ((action: 'prev' | 'next' | 'back' | 'close', position?: number) => void) | null = null;
 /** 最近一次视频宽高比，窗口缩放时用于重新贴合视频比例 */
 let lastRatio = 0;
-/** 拖动移窗状态：按下时记死的宽高，非空表示正在拖（resize 贴合须让路） */
-let dragState: { width: number; height: number } | null = null;
+/**
+ * 原生拖窗的移动跟踪（Gy 2026-12-27 22:51 录屏：359 横竖屏拖动中窗口持续变大、
+ * 松手才小回去）。根因：358 每帧 setBounds 回写宽高、359 改每帧 setPosition 只挪位置，
+ * 两版都没拦住——Electron 的 setPosition 内部同样走 SetBounds（拿当前尺寸原样再设一遍），
+ * Windows 无边框不可缩放窗 getBounds/setBounds 往返带 DPI 换算取整，每帧往返尺寸就
+ * 漂移放大一点，拖得越久越大；359 松手纠正只是把涨大的尺寸一次性缩回，所以先涨后缩。
+ * 唯一干净的修法是拖动全程主进程不碰窗口 bounds：拖动按钮设 -webkit-app-region:drag
+ * 交给操作系统原生挪窗（WM_NCLBUTTONDOWN），尺寸由系统保证不变。
+ * 这里只跟踪 move 事件做两件事：拖完停稳后若整窗被拖出工作区，一次性钳回屏内；
+ * 拖动中切集比例贴合 resize() 让路延后，避免 setBounds 插进拖动过程。
+ */
+let lastMoveAt = 0;
+let moveSettleTimer: ReturnType<typeof setTimeout> | null = null;
+let moveStartSize: { width: number; height: number } | null = null;
+let resizeRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function setNavigateHandler(handler: (action: 'prev' | 'next' | 'back' | 'close', position?: number) => void): void {
   onNavigate = handler;
@@ -65,7 +80,7 @@ function pipHtml(): string {
     .hint{position:absolute;left:50%;bottom:70px;transform:translateX(-50%);padding:5px 12px;border-radius:999px;
       background:rgba(10,12,16,.72);color:#fff;font-size:13px;white-space:nowrap;opacity:0;transition:opacity .18s ease;pointer-events:none;}
     .hint.on{opacity:1;}
-    #drag{cursor:grab;}
+    #drag{cursor:grab;-webkit-app-region:drag;}
     #drag:active{cursor:grabbing;}
     .corner{position:absolute;width:22px;height:22px;z-index:5;}
     .corner.tl{left:0;top:0;cursor:nwse-resize;}
@@ -163,10 +178,8 @@ function pipHtml(): string {
       }, { passive: false });
       // 单击画面切换控件显隐，不切换播放/暂停、不移窗（Gy 2026-12-27）
       v.addEventListener('click', toggleCtl);
-      // 移窗只认拖动按钮：按住拖，增量经 IPC 挪窗，主进程固定宽高只改位置
-      let moveStart = null;
-      const dragBtn = document.getElementById('drag');
-      dragBtn.addEventListener('mousedown', (e) => { e.preventDefault(); moveStart = { x: e.screenX, y: e.screenY }; window.veyra.call('app.pipDrag', { phase: 'start' }).catch(()=>{}); });
+      // 移窗只认拖动按钮：按钮是 -webkit-app-region:drag 原生拖拽区，操作系统直接挪窗，
+      // 页面不发任何移窗 IPC、主进程不调 setBounds/setPosition，拖动中大小纹丝不动。
       // 四角等比缩放：按下报角与起点，移动报当前点，主进程按视频比例算新尺寸并锚定对角
       let resizeCorner = null;
       document.querySelectorAll('.corner').forEach((el) => {
@@ -177,17 +190,11 @@ function pipHtml(): string {
         });
       });
       window.addEventListener('mousemove', (e) => {
-        if (moveStart) {
-          const dx = e.screenX - moveStart.x, dy = e.screenY - moveStart.y;
-          if (dx || dy) {
-            moveStart = { x: e.screenX, y: e.screenY };
-            window.veyra.call('app.pipDrag', { dx, dy }).catch(()=>{});
-          }
-        } else if (resizeCorner) {
+        if (resizeCorner) {
           window.veyra.call('app.pipResize', { corner: resizeCorner, phase: 'move', x: e.screenX, y: e.screenY }).catch(()=>{});
         }
       });
-      window.addEventListener('mouseup', () => { if (moveStart) window.veyra.call('app.pipDrag', { phase: 'end' }).catch(()=>{}); moveStart = null; resizeCorner = null; });
+      window.addEventListener('mouseup', () => { resizeCorner = null; });
       document.addEventListener('keydown', (e) => {
         if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
         if (e.code === 'Escape') { const pos = v.currentTime; v.pause(); nav('close', pos); }
@@ -231,8 +238,14 @@ function clampToWorkArea(bounds: Electron.Rectangle): Electron.Rectangle {
  *  高度超限时反过来按高度上限收宽度，比例始终锁定。 */
 export function resize(ratio?: number): void {
   if (!pipWindow || pipWindow.isDestroyed()) return;
-  /* 拖动移窗期间禁止比例贴合介入改尺寸（切集 loadedmetadata 也不行），松手后下次贴合再算 */
-  if (dragState) { if (typeof ratio === 'number' && ratio > 0 && Number.isFinite(ratio)) lastRatio = ratio; return; }
+  /* 原生拖窗进行中（move 事件 400ms 内）禁止比例贴合 setBounds 插进来改尺寸，
+   * 先记比例、停稳后重试贴合；拖动全程大小不变优先于切集贴合时机 */
+  if (Date.now() - lastMoveAt < 400) {
+    if (typeof ratio === 'number' && ratio > 0 && Number.isFinite(ratio)) lastRatio = ratio;
+    if (resizeRetryTimer) clearTimeout(resizeRetryTimer);
+    resizeRetryTimer = setTimeout(() => { resizeRetryTimer = null; resize(); }, 450);
+    return;
+  }
   if (typeof ratio === 'number' && ratio > 0 && Number.isFinite(ratio)) lastRatio = ratio;
   const r = lastRatio || 16 / 9;
   const bounds = pipWindow.getBounds();
@@ -261,6 +274,9 @@ export function cornerResize(corner: string, phase: string, x: number, y: number
   if (!pipWindow || pipWindow.isDestroyed()) return;
   if (phase === 'start') {
     resizeStart = { corner, x, y, bounds: pipWindow.getBounds() };
+    /* 四角缩放的 move 事件不算拖窗：清掉移动跟踪，停稳钳制别拿缩放前尺寸把窗口缩回去 */
+    moveStartSize = null;
+    if (moveSettleTimer) { clearTimeout(moveSettleTimer); moveSettleTimer = null; }
     return;
   }
   if (!resizeStart || resizeStart.corner !== corner) return;
@@ -313,6 +329,9 @@ export async function open(payload: {
     titleBarStyle: 'hidden',
     // 系统边框缩放关掉：横竖分开拖会把比例拖乱，缩放只认四角等比拉取（Gy 2026-12-27）
     resizable: false,
+    // 拖动按钮是原生拖拽区，双击别把小窗最大化
+    maximizable: false,
+    minimizable: false,
     autoHideMenuBar: true,
     alwaysOnTop: true,
     skipTaskbar: true,
@@ -327,6 +346,28 @@ export async function open(payload: {
   win.setMenuBarVisibility(false);
   win.removeMenu();
   pipWindow = win;
+  /* 原生拖窗停稳后钳回工作区：拖动中主进程不碰 bounds（大小不变），
+   * 松手停稳 250ms 后若整窗被拖出屏外到控件点不到，一次性按拖前原尺寸钳回；
+   * 在屏内则什么都不做，松手零跳变。四角缩放期间不走这里（resizeStart 守卫）。 */
+  win.on('move', () => {
+    lastMoveAt = Date.now();
+    if (!moveStartSize) {
+      const b = win.getBounds();
+      moveStartSize = { width: b.width, height: b.height };
+    }
+    if (moveSettleTimer) clearTimeout(moveSettleTimer);
+    moveSettleTimer = setTimeout(() => {
+      moveSettleTimer = null;
+      const size = moveStartSize;
+      moveStartSize = null;
+      if (win.isDestroyed() || resizeStart) return;
+      const b = win.getBounds();
+      const clamped = clampToWorkArea({ x: b.x, y: b.y, width: size?.width ?? b.width, height: size?.height ?? b.height });
+      if (clamped.x !== b.x || clamped.y !== b.y || clamped.width !== b.width || clamped.height !== b.height) {
+        win.setBounds(clamped);
+      }
+    }, 250);
+  });
   win.on('closed', () => {
     if (pipWindow === win) {
       pipWindow = null;
@@ -364,41 +405,6 @@ export function setStream(payload: {
   pipWindow.webContents.executeJavaScript(
     `window.applyStream && window.applyStream(${JSON.stringify(payload)})`,
   ).catch(() => undefined);
-}
-
-/** 手动移窗：只有按住控件里的拖动按钮才走这里（不用 app-region:drag，它吞鼠标事件）。
- *  拖动全程宽高像素级不变（Gy 2026-12-27 实机：横屏按住拖动按钮拖，窗口越来越大）：
- *  根因是旧实现每个 mousemove 都 setBounds({x,y,width:b.width,height:b.height}) 把宽高
- *  回写一遍——Windows 无边框窗 getBounds/setBounds 往返带 DPI/边框换算，每帧回写
- *  尺寸就漂移放大一点，拖得越久越大。改法：按下时记死起始宽高，移动只 setPosition
- *  挪位置、绝不回写尺寸；拖动期间禁止比例贴合 resize() 介入；松手时若尺寸仍漂移
- *  超过 1px，按记死的宽高纠正一次。 */
-export function drag(payload: { phase?: string; dx?: number; dy?: number }): void {
-  if (!pipWindow || pipWindow.isDestroyed()) return;
-  if (payload?.phase === 'start') {
-    const b = pipWindow.getBounds();
-    dragState = { width: b.width, height: b.height };
-    return;
-  }
-  if (payload?.phase === 'end') {
-    if (dragState) {
-      const b = pipWindow.getBounds();
-      if (Math.abs(b.width - dragState.width) > 1 || Math.abs(b.height - dragState.height) > 1) {
-        pipWindow.setBounds(clampToWorkArea({ x: b.x, y: b.y, width: dragState.width, height: dragState.height }));
-      }
-    }
-    dragState = null;
-    return;
-  }
-  const b = pipWindow.getBounds();
-  /* 拖动钳在工作区内：不许拖出屏外到控件点不到、拖不回来。只算位置，不碰尺寸。 */
-  const clamped = clampToWorkArea({
-    x: Math.round(b.x + (Number(payload?.dx) || 0)),
-    y: Math.round(b.y + (Number(payload?.dy) || 0)),
-    width: dragState?.width ?? b.width,
-    height: dragState?.height ?? b.height,
-  });
-  pipWindow.setPosition(clamped.x, clamped.y);
 }
 
 export function close(): void {
