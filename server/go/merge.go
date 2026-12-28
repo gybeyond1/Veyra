@@ -771,14 +771,25 @@ func hevcEncoderArgs(enc string) []string {
 	return []string{"-c:v", "libx265", "-preset", transcodePreset(), "-crf", crf, "-pix_fmt", "yuv420p", "-x265-params", "log-level=error", "-tag:v", "hvc1"}
 }
 
+// vaapiMergeQP 合并核显 QP 分档（2026-12-28 Gy 拍板）：源分辨率低于目标
+// 多数派（放大集，如 720→1080）用 QP30 保画质，源即目标分辨率用 QP34 控体积。
+// QP 只影响每集码率分配，不改变编码结构，全集同编码器拼接不花屏。
+func vaapiMergeQP(srcW, srcH, tgtW, tgtH int) int {
+	if (tgtW > 0 && srcW > 0 && srcW < tgtW) || (tgtH > 0 && srcH > 0 && srcH < tgtH) {
+		return 30
+	}
+	return 34
+}
+
 // mergeHevcEncoderArgs 分集合并参数：tag hvc1（hev1 苹果不认），pix 跟多数派，crf21。
-func mergeHevcEncoderArgs(enc, pix string) []string {
+// qp 仅 hevc_vaapi 用（按源分辨率分档，见 vaapiMergeQP）；libx265 回退 crf 不变。
+func mergeHevcEncoderArgs(enc, pix string, qp int) []string {
 	if pix == "" {
 		pix = "yuv420p"
 	}
 	switch enc {
 	case "hevc_vaapi":
-		return []string{"-c:v", "hevc_vaapi", "-qp", "24", "-profile:v", "main", "-tag:v", "hvc1"}
+		return []string{"-c:v", "hevc_vaapi", "-qp", strconv.Itoa(qp), "-profile:v", "main", "-tag:v", "hvc1"}
 	case "hevc_qsv":
 		return []string{"-c:v", "hevc_qsv", "-preset", "medium", "-global_quality", "21", "-look_ahead", "0", "-g", "60", "-bf", "3", "-pix_fmt", "nv12", "-tag:v", "hvc1"}
 	case "hevc_nvenc":
@@ -918,6 +929,37 @@ func mergeEpisodesGo(dir string, files []string, out string, reencode bool, repo
 			plan.steps[i].audio = true
 		}
 	}
+	// 全集统一重编（2026-12-28 Gy 批准）：重新编码开、目标 HEVC 且有集需转视频时，
+	// 不再少数集锁 libx265、多数集源片 copy 混拼；全集（含原本 copy 的多数派）
+	// 统一用同一编码器重编，VAAPI 可用走核显，不可用/上次硬件失败整批 libx265。
+	// 绝不 vaapi+x265 混编；单集硬件失败仍整批清理标记降级、重跑全 libx265。
+	// 关重新编码不进此路，保持原不重新编码语义（少数对齐集锁 libx265）。
+	hwFailedFlag := filepath.Join(workDir, ".hw-failed")
+	_, hwFlagErr := os.Stat(hwFailedFlag)
+	hwDisabled := hwFlagErr == nil
+	needVideo0 := 0
+	for _, st := range plan.steps {
+		if st.video {
+			needVideo0++
+		}
+	}
+	unifyEnc := ""
+	if reencode && plan.vCodec == "hevc" && needVideo0 > 0 {
+		if hwDisabled {
+			unifyEnc = "libx265"
+		} else {
+			unifyEnc = hevcEncoderList(true)[0]
+		}
+		for i := range plan.steps {
+			plan.steps[i].video = true
+			plan.steps[i].remux = false
+			if infos[i].audioCodec != "" && !plan.steps[i].dropAudio {
+				plan.steps[i].audio = true
+			}
+		}
+		log.Printf("[merge] 全集统一重编：原需转视频 %d/%d 集，现 %d 集全部 %s 重编（含源片 copy 集），不混编",
+			needVideo0, len(plan.steps), len(plan.steps), unifyEnc)
+	}
 	for _, st := range plan.steps {
 		if st.video {
 			outcome.videoTranscoded++
@@ -977,18 +1019,24 @@ func mergeEpisodesGo(dir string, files []string, out string, reencode bool, repo
 			needVideo++
 		}
 	}
-	hwRatio := float64(needVideo) / math.Max(1, float64(len(plan.steps)))
-	hwFailedFlag := filepath.Join(workDir, ".hw-failed")
-	_, hwFlagErr := os.Stat(hwFailedFlag)
-	hwDisabled := hwFlagErr == nil
-	allowHardware := hwRatio >= 0.5 && !hwDisabled
-	hwWhy := "少数需转，锁定 libx265 避免与源片混编"
-	if hwDisabled {
-		hwWhy = "上次硬件编码失败过，本次锁定 libx265"
-	} else if allowHardware {
-		hwWhy = "过半需转，启用硬件优先"
+	// 非统一重编路径（关重新编码的对齐转码）：保持原防混编口径，少数对齐集锁 libx265。
+	allowHardware := unifyEnc != "" && unifyEnc != "libx265"
+	if unifyEnc == "hevc_vaapi" {
+		qp30, qp34 := 0, 0
+		for _, info := range infos {
+			if vaapiMergeQP(info.width, info.height, plan.vWidth, plan.vHeight) == 30 {
+				qp30++
+			} else {
+				qp34++
+			}
+		}
+		log.Printf("[merge] VAAPI QP 分档：源低于目标 %dx%d 用 QP30 共 %d 集，源达目标用 QP34 共 %d 集", plan.vWidth, plan.vHeight, qp30, qp34)
 	}
-	log.Printf("[merge] 需转视频 %d/%d (%.0f%%) → %s", needVideo, len(plan.steps), hwRatio*100, hwWhy)
+	if unifyEnc != "" {
+		log.Printf("[merge] 需转视频 %d/%d 集 → 全集统一 %s", needVideo, len(plan.steps), unifyEnc)
+	} else if needVideo > 0 {
+		log.Printf("[merge] 需转视频 %d/%d 集 → 非统一重编路径，对齐集锁定 libx265 避免与源片混编", needVideo, len(plan.steps))
+	}
 
 	prepared := make([]string, len(files))
 	for i, f := range files {
@@ -1000,8 +1048,15 @@ func mergeEpisodesGo(dir string, files []string, out string, reencode bool, repo
 		modeTag := "on"
 		if !reencode {
 			modeTag = "off"
+		} else if unifyEnc != "" {
+			// 编码器进缓存名：换编码器不复用旧产物，防 vaapi/x265 缓存混编；
+			// vaapi 再带 QP 档，换档不复用旧 QP 产物
+			modeTag = "on-" + strings.ReplaceAll(unifyEnc, "hevc_", "")
+			if unifyEnc == "hevc_vaapi" {
+				modeTag += "-qp" + strconv.Itoa(vaapiMergeQP(info.width, info.height, plan.vWidth, plan.vHeight))
+			}
 		}
-		cooked := filepath.Join(workDir, fmt.Sprintf("ep%03d-fix7-%s.mp4", i+1, modeTag))
+		cooked := filepath.Join(workDir, fmt.Sprintf("ep%03d-fix8-%s.mp4", i+1, modeTag))
 		if st, err := os.Stat(cooked); err == nil && st.Size() > 1024 {
 			prepared[i] = cooked
 			continue
@@ -1061,7 +1116,10 @@ func mergeEpisodesGo(dir string, files []string, out string, reencode bool, repo
 				filters = append(filters, "fps="+raw)
 			}
 			if plan.vCodec == "hevc" {
-				enc := hevcEncoderList(allowHardware)[0]
+				enc := unifyEnc
+				if enc == "" {
+					enc = hevcEncoderList(allowHardware)[0]
+				}
 				encUsed = enc
 				vf := filters
 				if enc == "hevc_vaapi" {
@@ -1071,7 +1129,11 @@ func mergeEpisodesGo(dir string, files []string, out string, reencode bool, repo
 					vf = append(append([]string{}, filters...), "format=nv12")
 				}
 				args = append(args, "-vf", strings.Join(vf, ","))
-				args = append(args, mergeHevcEncoderArgs(enc, plan.vPixFmt)...)
+				qp := vaapiMergeQP(info.width, info.height, plan.vWidth, plan.vHeight)
+				if enc == "hevc_vaapi" {
+					log.Printf("[merge] 第 %d 集源 %dx%d → 目标 %dx%d，hevc_vaapi QP%d", i+1, info.width, info.height, plan.vWidth, plan.vHeight, qp)
+				}
+				args = append(args, mergeHevcEncoderArgs(enc, plan.vPixFmt, qp)...)
 			} else {
 				profile := h264Profiles[strings.ToLower(plan.vProfile)]
 				if profile == "" {
@@ -1117,7 +1179,7 @@ func mergeEpisodesGo(dir string, files []string, out string, reencode bool, repo
 						}
 					}
 				}
-				return nil, fmt.Errorf("第 %d 集 %s 硬件编码失败（%s）；硬件产物与软件产物不能混编，已清理硬件缓存并标记降级，请重跑（本次将锁定 libx265）", i+1, encUsed, err)
+				return nil, fmt.Errorf("第 %d 集 %s 硬件编码失败（%s）；硬件产物与软件产物不能混编，已清理硬件缓存并标记降级，请重跑（重跑整批全集统一 libx265）", i+1, encUsed, err)
 			}
 			return nil, fmt.Errorf("FFmpeg 处理失败: %w", err)
 		}

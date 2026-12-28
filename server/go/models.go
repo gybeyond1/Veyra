@@ -186,6 +186,11 @@ type downloadTask struct {
 	LocalImport    bool            `json:"localImport,omitempty"`
 	LocalDir       string          `json:"localDir,omitempty"`
 	LocalSeason    string          `json:"localSeason,omitempty"`
+	// KeepEpisodes 用户点合并时「合并后保留分集」的选择，持久化落盘：
+	// 合并被中断后重触发/重试未再传选择时沿用它，不回落全局默认
+	// （2026-12-28 Gy 报：未勾保留、重触发走了默认保留，分集没删）。
+	// nil=从未选过，用服务端默认。
+	KeepEpisodes *bool `json:"keepEpisodes,omitempty"`
 }
 
 type downloadsData struct {

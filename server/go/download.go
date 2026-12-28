@@ -2380,9 +2380,16 @@ func mergeAsync(id string, keep bool) {
 		failMerge(id, mergeErr.Error())
 		return
 	}
-	// 清理分集与中间文件：保留还是删除分集由点合并时的选择决定（默认
-	// VEYRA_KEEP_EPISODES，默认保留——分批下载靠它凑整季）。
+	// 清理分集与中间文件：保留还是删除分集由点合并时的选择决定（选择已
+	// 持久化到任务，中断重触发不丢；从未选过用 VEYRA_KEEP_EPISODES 默认）。
 	// 本地导入任务目录里全是用户原始片源，一个都不能删，只清中间目录。
+	if localImport {
+		log.Printf("[merge] 本地导入任务，合并后保留原始分集，只清中间文件")
+	} else if keep {
+		log.Printf("[merge] 合并完成，按选择保留分集")
+	} else {
+		log.Printf("[merge] 合并完成，按选择删除分集")
+	}
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, e := range entries {
 			name := e.Name()
@@ -3172,15 +3179,35 @@ func handleMergeDownload(c *Ctx) {
 		jsonErr(c, http.StatusBadRequest, "当前状态不可合并（需先完成下载）")
 		return
 	}
-	// keepEpisodes：客户端弹窗里选的「合并后是否删除分集」，不传用服务端默认
-	// （VEYRA_KEEP_EPISODES，默认保留——分批下载靠它凑整季）
+	// keepEpisodes：客户端弹窗里选的「合并后是否删除分集」。传了就存到任务上
+	// 持久化；不传先用任务上存的选择（中断重触发/重试不丢用户选择），
+	// 从未选过才用服务端默认（VEYRA_KEEP_EPISODES，默认保留）。
 	keep := keepEpisodesDefault()
+	keepSource := "服务端默认"
+	withTask(id, func(t *downloadTask) {
+		if t.KeepEpisodes != nil {
+			keep = *t.KeepEpisodes
+			keepSource = "任务上次选择"
+		}
+	})
+	keepChosen := false
 	if v, ok := body["keepEpisodes"]; ok {
 		if b, ok := v.(bool); ok {
 			keep = b
+			keepChosen = true
+			keepSource = "本次选择"
 		}
 	}
+	if keep {
+		log.Printf("[merge] 任务 %s 本次合并后保留分集（%s）", id, keepSource)
+	} else {
+		log.Printf("[merge] 任务 %s 本次合并后删除分集（%s）", id, keepSource)
+	}
 	updateTask(id, func(t *downloadTask) {
+		if keepChosen {
+			k := keep
+			t.KeepEpisodes = &k
+		}
 		t.Status = "merging"
 		t.Error = ""
 		t.Progress.Phase = "merging"
