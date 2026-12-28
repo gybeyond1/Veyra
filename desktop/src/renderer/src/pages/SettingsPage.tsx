@@ -380,6 +380,13 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
                 <strong>{info?.appVersion || '—'}</strong>
               </p>
               <p>
+                <span>后端版本</span>
+                <strong>{info?.backendVersion || '—'}</strong>
+              </p>
+              {info?.backendOutdated && (
+                <p className="hint">后端版本过低（{info.backendVersion}，客户端 {info.appVersion}）：预约、弹幕、评论等新接口可能不可用，建议更新后端镜像到最新版。</p>
+              )}
+              <p>
                 <span>设备名</span>
                 <strong>{info?.deviceName || '—'}</strong>
               </p>

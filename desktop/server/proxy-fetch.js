@@ -95,7 +95,7 @@ function requestThroughProxy(targetUrl, proxyUrl, opts, done) {
     try { parsed = new URL(current); } catch (e) { return finish(e); }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return finish(new Error('仅支持 http/https'));
 
-    const args = ['-sS', '--max-time', String(Math.max(1, Math.round(timeout / 1000)))];
+    const args = ['-q', '-sS', '--max-time', String(Math.max(1, Math.round(timeout / 1000)))];
     // 源站常用「共享 CDN 证书 + 多域名轮换」，主机名不在 SAN 里很常见（curl 60）。
     // 这类只跳过证书主体名校验以外的场景由调用方决定，默认仍然严格校验。
     if (insecure) args.push('-k');

@@ -235,7 +235,9 @@ export function runCurl(
           // 连接类失败且没走代理（代理模式下 -4 只影响连代理，没意义）：强制 IPv4 重试一次
           const proxied = current.some((a) => a === '-x' || a === '--proxy');
           if (!ipv4Retried && !proxied && CURL_CONN_ERRORS.has(code) && !current.includes('-4')) {
-            attempt(['-4', ...current], true).then(resolve, reject);
+            // -q 必须保持在第一个参数才生效，-4 插到它后面
+            const retry = current[0] === '-q' ? ['-q', '-4', ...current.slice(1)] : ['-4', ...current];
+            attempt(retry, true).then(resolve, reject);
             return;
           }
           const detail = errText.trim().split(/\r?\n/).filter(Boolean)[0] || error.message;
@@ -243,9 +245,11 @@ export function runCurl(
         },
       );
     });
+  // -q 必须是第一个参数：不读用户 ~/_curlrc、%APPDATA%\_curlrc，
+  // 用户配置文件里写了怪选项会让抓取莫名失败（issue #40 报告人亲历）
   const initial = happyEyeballsUnsupported
-    ? [...args]
-    : ['--happy-eyeballs-timeout-ms', '200', ...args];
+    ? ['-q', ...args]
+    : ['-q', '--happy-eyeballs-timeout-ms', '200', ...args];
   return attempt(sslRevokeUnsupported ? stripUnsupported(initial) : initial, false);
 }
 

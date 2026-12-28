@@ -150,12 +150,31 @@ function settings(): AppSettings {
   return { ...readSettings(), privateSite: privateSource.currentSite() };
 }
 
+/** 探测后端版本：落后客户端超过 10 个小版本时设置页提示更新后端镜像（issue #40）。
+ *  连不上/未登录静默返回空，不阻断、不弹窗。 */
+async function backendVersionInfo(): Promise<{ backendVersion?: string; backendOutdated?: boolean }> {
+  const base = session()?.server || '';
+  if (!base) return {};
+  try {
+    const health = await requestJson<{ version?: string }>(base, '/api/health', { timeoutMs: 3000 });
+    const backendVersion = String(health?.version || '');
+    const parse = (v: string) => v.replace(/^v/, '').split('.').map((n) => Number(n) || 0);
+    const [bMaj, bMin, bPatch] = parse(backendVersion);
+    const [aMaj, aMin, aPatch] = parse(__APP_VERSION__);
+    const lag = (aMaj - bMaj) * 10000 + (aMin - bMin) * 100 + (aPatch - bPatch);
+    return { backendVersion, backendOutdated: lag > 10 };
+  } catch {
+    return {};
+  }
+}
+
 const handlers: { [K in ApiName]: (...args: any[]) => any } = {
   'avatar.pool': () => avatars.all(),
   'avatar.cache': (payload: { url: string }) => avatars.cache(String(payload?.url || '')),
 
-  'app.info': () => ({
+  'app.info': async () => ({
     appVersion: __APP_VERSION__,
+    ...(await backendVersionInfo()),
     platform: process.platform,
     downloadDir: readSettings().downloadDir,
     ffmpeg: ffmpegAvailable(),

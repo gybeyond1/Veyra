@@ -255,6 +255,10 @@ export interface UpdateInfo {
 
 export interface ServerInfo {
   appVersion: string;
+  /** 后端 /api/health 返回的版本；连不上/未登录为空 */
+  backendVersion?: string;
+  /** 后端版本明显低于客户端（落后超过 10 个小版本）：设置页提示更新后端镜像 */
+  backendOutdated?: boolean;
   platform: string;
   downloadDir: string;
   ffmpeg: string;

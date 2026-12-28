@@ -614,6 +614,24 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     video.addEventListener('loadeddata', checkPicture);
     video.addEventListener('error', onPictureError);
 
+    // 首帧看门狗（issue #40）：Windows 装了 HEVC 扩展时 canPlayType 会自报能解、
+    // 实际解不出画面，且不一定派发 error / loadeddata，checkPicture 等不到触发。
+    // 播放已推进（有声音/进度）却始终 videoWidth=0，判定 HEVC 假阳性：
+    // 记住这台机器并降级（有 mpv 切 mpv 原流、没有转 H.264），避免每集都等。
+    let pictureWatchdog = 0;
+    if (hevcOk || remoteUrl) {
+      pictureWatchdog = window.setInterval(() => {
+        if (video.videoWidth > 0) { window.clearInterval(pictureWatchdog); return; }
+        const advancing = video.currentTime > 1.5 || video.readyState >= 3;
+        if (!advancing) return;
+        window.clearInterval(pictureWatchdog);
+        if (remoteUrl) { if (!remoteFallback) setRemoteFallback(true); }
+        else downgradeToH264();
+      }, 1000);
+      // 兜底上限：30 秒还没首帧也别无限转圈，交给上面的 advancing 条件自然收尾
+      window.setTimeout(() => window.clearInterval(pictureWatchdog), 30000);
+    }
+
     // library.record 是整包 pull→改→push（后端还要全量重写 JSON），不能跟着 5 秒定时器走：
     // 本地 localStorage 仍 5 秒即时记（断电/强杀不丢进度），上报节流到 20 秒，
     // 暂停/播完切集/退出播放页时强制 flush。位置没变（如暂停后又卸载）不重复上报。
@@ -681,6 +699,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
       video.removeEventListener('loadeddata', onReady);
       video.removeEventListener('loadeddata', checkPicture);
       video.removeEventListener('error', onPictureError);
+      window.clearInterval(pictureWatchdog);
       if (hls) hls.destroy();
       else video.removeAttribute('src');
     };
