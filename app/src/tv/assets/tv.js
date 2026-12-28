@@ -2963,7 +2963,7 @@ function nextWorkMarkup(item, index) {
     badge = item.deviceName ? (label + ' · ' + item.deviceName) : label;
   }
   return '<button type="button" class="card' + (ready ? '' : ' is-dim') + '" data-focusable data-key="' + esc(key) + '" data-nas="' + esc(item.id) + '" data-nas-ready="' + (ready ? '1' : '') + '">'
-    + '<span class="art"><img data-cover="' + esc(item.cover || '') + '" data-cover-w="300" alt="">'
+    + '<span class="art"><img data-cover="' + esc(normalizeCoverUrl(item.cover || '')) + '" data-cover-w="300" alt="">'
     + '<i class="badge">' + esc(badge) + '</i>'
     + '</span><span class="name">' + esc(item.title || '') + '</span></button>';
 }

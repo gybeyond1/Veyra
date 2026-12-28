@@ -748,7 +748,7 @@ func handleAdminAllDownloads(c *Ctx) {
 			}
 			pub := publicTask(t)
 			a.Items = append(a.Items, map[string]any{
-				"id": "srv-" + t.ID, "title": t.Title, "cover": t.Cover,
+				"id": "srv-" + t.ID, "title": t.Title, "cover": normalizeCover(t.Cover),
 				"source": source, "sourceLabel": label, "status": t.Status,
 				"percent": pub["percent"], "doneCount": pub["doneCount"],
 				"totalCount": pub["totalCount"], "episodeCount": pub["episodeCount"],
@@ -781,7 +781,7 @@ func handleAdminAllDownloads(c *Ctx) {
 			}
 			for _, task := range dev.Tasks {
 				a.Items = append(a.Items, map[string]any{
-					"id": "dev-" + dev.ID + "-" + task.ID, "title": task.Title, "cover": task.Cover,
+					"id": "dev-" + dev.ID + "-" + task.ID, "title": task.Title, "cover": normalizeCover(task.Cover),
 					"source": p[0], "sourceLabel": p[1], "status": task.Status, "percent": task.Percent,
 					"doneCount": task.DoneCount, "totalCount": task.TotalCount, "episodeCount": task.EpisodeCount,
 				})

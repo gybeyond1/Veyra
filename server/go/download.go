@@ -564,7 +564,7 @@ func publicTask(t *downloadTask) map[string]any {
 	}
 	return map[string]any{
 		"id": t.ID, "source": t.Source, "title": t.Title, "seriesId": t.SeriesID,
-		"status": t.Status, "cover": t.Cover, "output": t.Output, "progress": p,
+		"status": t.Status, "cover": normalizeCover(t.Cover), "output": t.Output, "progress": p,
 		"error": t.Error, "failedEpisodes": failed,
 		"createdAt": t.CreatedAt, "updatedAt": t.UpdatedAt,
 		"episodeCount": len(t.Episodes), "owner": t.Owner, "episodes": nums,
@@ -668,7 +668,7 @@ func createDownloadTask(actor *actorInfo, body map[string]any, upload *uploadSta
 	now := nowMs()
 	t := &downloadTask{
 		ID: randHex(8), Source: source, Site: site, Title: sanitizeName(asString(body["title"])),
-		SeriesID: asString(body["seriesId"]), Cover: asString(body["cover"]),
+		SeriesID: asString(body["seriesId"]), Cover: normalizeCover(asString(body["cover"])),
 		Episodes: eps, Status: "queued", Owner: owner, Output: "",
 		FailedEpisodes: []failedEpisode{},
 		Progress:       taskProgress{Phase: "queued", Total: len(eps), Detail: "排队中"},
