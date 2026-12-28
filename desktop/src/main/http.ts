@@ -1,10 +1,9 @@
 import http from 'node:http';
 import https from 'node:https';
-import { execFile } from 'node:child_process';
 import { URL } from 'node:url';
 import zlib from 'node:zlib';
 import { readSettings } from './store';
-import { activeTunnel, proxyForCurl } from './private/http';
+import { activeTunnel, proxyForCurl, runCurl } from './private/http';
 
 export interface JsonOptions {
   method?: string;
@@ -246,7 +245,7 @@ export function limitConcurrency<T>(items: T[], size: number, worker: (item: T, 
  * Windows 10 1803 起自带 curl.exe，打包时另外附带一份，不依赖用户环境。
  */
 function curlArgs(url: string, timeoutMs: number, headers?: Record<string, string>, noProxy = false): string[] {
-  const args = ['-s', '-L', '-m', String(Math.max(3, Math.round(timeoutMs / 1000)))];
+  const args = ['-sS', '-L', '-m', String(Math.max(3, Math.round(timeoutMs / 1000)))];
   // 「仅代理」模式：外网请求走用户填的代理；本地回环（自家后端）永远直连。
   // noProxy 给红果（公开源）的抓取用 —— 网络模式是「私密内容」的设置，
   // 以前代理一挂，红果首页/详情跟着全空，看着像公开内容也坏了。
@@ -266,20 +265,8 @@ function curlArgs(url: string, timeoutMs: number, headers?: Record<string, strin
 }
 
 export function fetchText(url: string, timeoutMs = 10000, headers?: Record<string, string>, noProxy = false): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      'curl',
-      curlArgs(url, timeoutMs, headers, noProxy),
-      { maxBuffer: 12 * 1024 * 1024, windowsHide: true },
-      (error, stdout) => {
-        if (error) {
-          reject(new Error(`抓取失败：${error.message}`));
-          return;
-        }
-        resolve(String(stdout || ''));
-      },
-    );
-  });
+  return runCurl(curlArgs(url, timeoutMs, headers, noProxy), { maxBuffer: 12 * 1024 * 1024 })
+    .then(({ stdout }) => stdout.toString('utf8'));
 }
 
 /** 抓二进制（封面、m3u8 分片）：同样走 curl，避开源站对 Node TLS 指纹的风控。 */
@@ -288,18 +275,6 @@ export function fetchBinary(
   timeoutMs = 10000,
   headers?: Record<string, string>,
 ): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      'curl',
-      curlArgs(url, timeoutMs, headers),
-      { maxBuffer: 64 * 1024 * 1024, encoding: 'buffer', windowsHide: true },
-      (error, stdout) => {
-        if (error) {
-          reject(new Error(`抓取失败：${error.message}`));
-          return;
-        }
-        resolve(Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout || ''));
-      },
-    );
-  });
+  return runCurl(curlArgs(url, timeoutMs, headers), { maxBuffer: 64 * 1024 * 1024, encoding: 'buffer' })
+    .then(({ stdout }) => stdout);
 }

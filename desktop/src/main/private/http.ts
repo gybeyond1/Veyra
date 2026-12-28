@@ -180,6 +180,75 @@ export function request(url: string, options: ReqOptions = {}): Promise<Res> {
 
 /* ---------------- curl 通道 ---------------- */
 
+/* 系统 curl 首选 IPv6，用户网络 IPv6 半通（有地址但 TCP 不通）时干等到超时
+ * 才失败，分类页直接抓取失败（issue #40）。两道防线：
+ * 1) --happy-eyeballs-timeout-ms 200：双栈竞速，IPv6 200ms 没连上就并行试 IPv4；
+ * 2) 连接类错误（7 连不上 / 28 超时 / 56 收发中断）自动带 -4 只走 IPv4 重试一次。
+ * 老 curl（Win10 早期自带 7.55 等）不认新参数会以退出码 2 直接报错，
+ * 认出这种情况就去掉该参数重试并记住，本进程内不再带。 */
+const CURL_CONN_ERRORS = new Set([7, 28, 56]);
+let happyEyeballsUnsupported = false;
+let sslRevokeUnsupported = false;
+
+function stripUnsupported(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === '--happy-eyeballs-timeout-ms') { i += 1; continue; }
+    if (args[i] === '--ssl-revoke-best-effort') continue;
+    out.push(args[i]);
+  }
+  return out;
+}
+
+/**
+ * 统一跑 curl：自动加 happy-eyeballs、连接失败回落 IPv4、stderr 拼进错误。
+ * args 不要带 happy-eyeballs（这里统一加）；--ssl-revoke-best-effort 由调用方按平台加，
+ * 不支持时同样会被剥掉重试。
+ */
+export function runCurl(
+  args: string[],
+  options: { maxBuffer: number; encoding?: 'buffer' },
+): Promise<{ stdout: Buffer; stderr: string }> {
+  const attempt = (current: string[], ipv4Retried: boolean): Promise<{ stdout: Buffer; stderr: string }> =>
+    new Promise((resolve, reject) => {
+      execFile(
+        'curl',
+        current,
+        { maxBuffer: options.maxBuffer, encoding: 'buffer', windowsHide: true },
+        (error, stdout, stderr) => {
+          const out = Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout || ''));
+          const errText = Buffer.isBuffer(stderr) ? stderr.toString('utf8') : String(stderr || '');
+          if (!error) {
+            resolve({ stdout: out, stderr: errText });
+            return;
+          }
+          const code = typeof (error as NodeJS.ErrnoException).code === 'number'
+            ? Number((error as NodeJS.ErrnoException).code)
+            : NaN;
+          // 退出码 2 = 参数不认识（老 curl 没 happy-eyeballs / 非 schannel 没吊销参数）
+          if (code === 2 && current.some((a) => a === '--happy-eyeballs-timeout-ms' || a === '--ssl-revoke-best-effort')) {
+            if (current.includes('--happy-eyeballs-timeout-ms')) happyEyeballsUnsupported = true;
+            if (current.includes('--ssl-revoke-best-effort')) sslRevokeUnsupported = true;
+            attempt(stripUnsupported(current), ipv4Retried).then(resolve, reject);
+            return;
+          }
+          // 连接类失败且没走代理（代理模式下 -4 只影响连代理，没意义）：强制 IPv4 重试一次
+          const proxied = current.some((a) => a === '-x' || a === '--proxy');
+          if (!ipv4Retried && !proxied && CURL_CONN_ERRORS.has(code) && !current.includes('-4')) {
+            attempt(['-4', ...current], true).then(resolve, reject);
+            return;
+          }
+          const detail = errText.trim().split(/\r?\n/).filter(Boolean)[0] || error.message;
+          reject(new Error(`抓取失败（curl 退出码 ${Number.isNaN(code) ? '?' : code}）：${detail}`));
+        },
+      );
+    });
+  const initial = happyEyeballsUnsupported
+    ? [...args]
+    : ['--happy-eyeballs-timeout-ms', '200', ...args];
+  return attempt(sslRevokeUnsupported ? stripUnsupported(initial) : initial, false);
+}
+
 function parseCurlHeaders(raw: string): { status: number; headers: Record<string, string | string[]> } {
   // -L 会把每一跳的响应头都写出来，只认最后一段
   const segments = raw.split(/(?=HTTP\/)/).filter((item) => /^HTTP\//.test(item));
@@ -238,40 +307,30 @@ export function requestCurl(url: string, options: ReqOptions = {}): Promise<Res>
   }
   args.push(url);
 
-  return new Promise((resolve, reject) => {
-    execFile(
-      'curl',
-      args,
-      { maxBuffer: 64 * 1024 * 1024, encoding: 'buffer', windowsHide: true },
-      (error, stdout, stderr) => {
-        let rawHeaders = '';
-        try {
-          rawHeaders = fs.readFileSync(headerFile, 'utf8');
-        } catch {
-          rawHeaders = '';
-        }
-        try {
-          fs.unlinkSync(headerFile);
-        } catch {
-          /* 临时文件清不掉不影响结果 */
-        }
-        if (error) {
-          const detail = String(stderr ? stderr.toString('utf8') : '').trim().split(/\r?\n/)[0];
-          reject(new Error(detail || '抓取失败：' + error.message));
-          return;
-        }
-        const parsed = parseCurlHeaders(rawHeaders);
-        const buffer = Buffer.isBuffer(stdout) ? stdout : Buffer.from(String(stdout || ''));
-        resolve({
-          status: parsed.status || 200,
-          headers: parsed.headers,
-          body: buffer,
-          url,
-          text: () => buffer.toString('utf8'),
-        });
-      },
-    );
-  });
+  return runCurl(args, { maxBuffer: 64 * 1024 * 1024, encoding: 'buffer' })
+    .then(({ stdout }) => {
+      let rawHeaders = '';
+      try {
+        rawHeaders = fs.readFileSync(headerFile, 'utf8');
+      } catch {
+        rawHeaders = '';
+      }
+      const parsed = parseCurlHeaders(rawHeaders);
+      return {
+        status: parsed.status || 200,
+        headers: parsed.headers,
+        body: stdout,
+        url,
+        text: () => stdout.toString('utf8'),
+      };
+    })
+    .finally(() => {
+      try {
+        fs.unlinkSync(headerFile);
+      } catch {
+        /* 临时文件清不掉不影响结果 */
+      }
+    });
 }
 
 /** Node 侧失败里哪些值得再用 curl 试一次：TLS 指纹被拒、连接被重置、干等超时 */

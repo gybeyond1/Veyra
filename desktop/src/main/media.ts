@@ -153,7 +153,7 @@ function cacheDir(): string {
  * 只写在 userData/media-cache/play 里，和「下载」目录（settings.downloadDir）完全隔离：
  * 这边超限只淘汰这边的文件，用户下载的成品一个字节都不会动。
  */
-const PLAY_CACHE_LIMIT = 200 * 1024 * 1024;
+const PLAY_CACHE_LIMIT = 1024 * 1024 * 1024;
 const playCacheJobs = new Map<string, Promise<string>>();
 /** 正在写 / 正在发的文件：淘汰时必须跳过，删了播放器当场断流 */
 const playCacheActive = new Set<string>();

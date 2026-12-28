@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
 import http from 'node:http';
-import { spawn, execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { app } from 'electron';
 import type { UpdateInfo } from '../shared/types';
 import { fetchText, requestJson } from './http';
+import { runCurl } from './private/http';
 import { readSettings } from './store';
 import { session } from './session';
 import { emitEvent } from './bus';
@@ -146,6 +147,10 @@ export function install(url: string, latest: string): Promise<{ file: string }> 
       try { fs.rmSync(partial, { force: true }); } catch { /* 残文件 */ }
       const settings = readSettings();
       const args = ['-sSL', '-m', '900', '--retry', '2', '-o', partial];
+      // Windows schannel 吊销检查连不上吊销服务器时会直接 curl 35 失败，
+      // best-effort 让它离线时放行；非 schannel 的 curl 不认这参数，
+      // runCurl 会在退出码 2 时剥掉重试，所以只在 win32 加。
+      if (process.platform === 'win32') args.push('--ssl-revoke-best-effort');
       if (settings.proxyMode === 2 && settings.proxy) args.push('-x', settings.proxy.trim());
       args.push(url);
       let lastPercent = 0;
@@ -158,13 +163,8 @@ export function install(url: string, latest: string): Promise<{ file: string }> 
           }
         } catch { /* 文件还没建 */ }
       }, 400);
-      execFile('curl', args, { maxBuffer: 1024 * 1024, windowsHide: true }, (error) => {
+      runCurl(args, { maxBuffer: 1024 * 1024 }).then(() => {
         clearInterval(timer);
-        if (error) {
-          try { fs.rmSync(partial, { force: true }); } catch { /* 残文件 */ }
-          reject(new Error(`从 GitHub 下载失败：${error.message}`));
-          return;
-        }
         try {
           if (fs.statSync(partial).size < 1024 * 1024) throw new Error('下载文件过小');
           fs.renameSync(partial, file);
@@ -183,6 +183,10 @@ export function install(url: string, latest: string): Promise<{ file: string }> 
           return;
         }
         resolve({ file });
+      }).catch((error: Error) => {
+        clearInterval(timer);
+        try { fs.rmSync(partial, { force: true }); } catch { /* 残文件 */ }
+        reject(new Error(`从 GitHub 下载失败：${error.message}`));
       });
     });
   }
