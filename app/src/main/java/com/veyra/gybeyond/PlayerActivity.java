@@ -2178,6 +2178,14 @@ public final class PlayerActivity extends Activity {
             engineListener = standbyListener;
             standbyListener = null;
             standbyLoadControl.promote();
+            if (tvMode) {
+                /* standby 预载时禁了视频轨（不占第二路硬解），提升后启用：
+                   分片已预下载进缓存，解码器初始化完直接出帧。 */
+                player.setTrackSelectionParameters(
+                        player.getTrackSelectionParameters().buildUpon()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false).build());
+                player.seekTo(0);
+            }
             standbyPlayer = null;
             standbyKey = null;
             standbySource = null;
@@ -2414,7 +2422,8 @@ public final class PlayerActivity extends Activity {
         if (standbyPlayer != null || prefetchTask != null) return;
         /* 失败只退避 5 秒。以前是永久屏蔽：某一集取流失败一次，之后再也不预取，
            每次切到它都要现拉地址，看起来就是「这一集永远卡」。 */
-        if (key.equals(failedStandbyKey) && SystemClock.elapsedRealtime() - failedStandbyAt < 5_000) return;
+        if (key.equals(failedStandbyKey)
+                && SystemClock.elapsedRealtime() - failedStandbyAt < (tvMode ? 30_000 : 5_000)) return;
         prefetchKey = key;
         final long prefetchStartedAt = SystemClock.elapsedRealtime();
         Log.d("HuangGuoPlayback", "prefetch-start " + key + " tv=" + tvMode
@@ -2448,6 +2457,17 @@ public final class PlayerActivity extends Activity {
                         standbyFirstFrame = false;
                         standbyPreparedAt = SystemClock.elapsedRealtime();
                         standbyPlayer = createEpisodePlayer(true);
+                        if (tvMode) {
+                            /* 安卓 9 投影仪（快乐星球 O3 这类 SoC）双路 HEVC 硬解
+                               实例大概率建不起来：standby 再占一路视频解码器，
+                               prepare 不是报错就是卡住，预载等于没开。TV standby
+                               禁用视频轨、只留音频轨把分片预下载进 SimpleCache，
+                               不占第二路硬解；提升时再启用视频轨，分片已在本地
+                               缓存，首帧只剩解码器初始化。 */
+                            standbyPlayer.setTrackSelectionParameters(
+                                    standbyPlayer.getTrackSelectionParameters().buildUpon()
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true).build());
+                        }
                         standbyView.setPlayer(standbyPlayer);
                         MediaItem item = new MediaItem.Builder().setUri(standbySource)
                                 .setMediaId(key).setMimeType(standbyMime).build();
