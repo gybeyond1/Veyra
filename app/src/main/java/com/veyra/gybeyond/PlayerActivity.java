@@ -127,6 +127,19 @@ public final class PlayerActivity extends Activity {
             reuseGuardPlayer = null;
             if (guarded == null || destroyed || isFinishing()) return;
             if (guarded != player || activeFirstFrame) return;
+            /* 已在播/进度在走/READY 且有视频尺寸 = 画面其实出来了，只是
+               onRenderedFirstFrame 没再回调（standby 暂停时已渲染过首帧，
+               提升后老电视不再回调）。这种不能误杀重建，那等于把无缝切集
+               亲手拆掉、从头等一遍。 */
+            if (guarded.isPlaying() || guarded.getCurrentPosition() > 300
+                    || (guarded.getPlaybackState() == Player.STATE_READY
+                        && guarded.getVideoSize().width > 0)) {
+                activeFirstFrame = true;
+                showActiveFrame();
+                Log.d("HuangGuoPlayback", "reuse-guard-ok " + cacheKey(currentId, currentEpisode)
+                        + " state=" + guarded.getPlaybackState() + " pos=" + guarded.getCurrentPosition());
+                return;
+            }
             Log.w("HuangGuoPlayback", "reuse-timeout " + cacheKey(currentId, currentEpisode)
                     + " state=" + guarded.getPlaybackState());
             rebuildCurrentEpisode();
@@ -563,7 +576,13 @@ public final class PlayerActivity extends Activity {
                     if (!isAiQueue()) {
                         Selection next = adjacent(1);
                         /* 下一集已经预取好了，直接接上：不弹加载、不显示海报 */
-                        if (next != null) { seamlessNext = true; switchTo(next); }
+                        if (next != null) {
+                            seamlessNext = true;
+                            Log.d("HuangGuoPlayback", "auto-next ep=" + next.episode
+                                    + " standby=" + (standbyPlayer != null)
+                                    + " standbyKey=" + standbyKey);
+                            switchTo(next);
+                        }
                         else if (isHongguoFinalEpisode()) { seasonEnded = true; showSequelEnd(false); }
                     }
                 }
@@ -606,7 +625,8 @@ public final class PlayerActivity extends Activity {
                     failedStandbyKey = standbyKey;
                     failedStandbyAt = SystemClock.elapsedRealtime();
                     releaseStandby();
-                    Log.w("HuangGuoPlayback", "Next episode preparation failed", error);
+                    Log.w("HuangGuoPlayback", "standby-error " + failedStandbyKey
+                            + " code=" + error.errorCode, error);
                     return;
                 }
                 if (engine != player || currentSource == null || destroyed) return;
@@ -2100,7 +2120,10 @@ public final class PlayerActivity extends Activity {
                 && standbyPlayer.getPlayerError() == null
                 && (standbyPlayer.getPlaybackState() == Player.STATE_READY
                     || standbyPlayer.getPlaybackState() == Player.STATE_BUFFERING);
-        Log.d("HuangGuoPlayback", "open " + key + " standby=" + key.equals(standbyKey) + " reuse=" + reuse);
+        Log.d("HuangGuoPlayback", "open " + key + " standby=" + key.equals(standbyKey) + " reuse=" + reuse
+                + " standbyState=" + (standbyPlayer == null ? -1 : standbyPlayer.getPlaybackState())
+                + " standbyFrame=" + standbyFirstFrame + " prefetch=" + key.equals(prefetchKey)
+                + " seamless=" + seamlessNext + " tv=" + tvMode);
         float volume = player.getVolume();
         /* 自动连播：上一集播完直接切下一集，且预取的那份已经 READY ——
            这种时候一个加载圈、一行海报都不该出现，画面直接接上。
@@ -2257,7 +2280,9 @@ public final class PlayerActivity extends Activity {
         final int token = ++warmToken;
         handler.postDelayed(() -> {
             if (token != warmToken || destroyed || isFinishing()) return;
-            warmEpisode(id, episode + 1);
+            /* TV 下一集归预取链独占：warm 再并发取同一集会和预取抢本地链/签名，
+               老电视上互相拖慢，预取反而备不好。 */
+            if (!tvMode) warmEpisode(id, episode + 1);
             warmEpisode(id, episode + 2);
             warmEpisode(id, episode - 1);
         }, 1_500);
@@ -2295,7 +2320,7 @@ public final class PlayerActivity extends Activity {
     private void armReuseGuard(ExoPlayer engine) {
         reuseGuardPlayer = engine;
         handler.removeCallbacks(reuseGuard);
-        handler.postDelayed(reuseGuard, 2_500);
+        handler.postDelayed(reuseGuard, tvMode ? 4_000 : 2_500);
     }
 
     private void disarmReuseGuard() {
@@ -2346,8 +2371,12 @@ public final class PlayerActivity extends Activity {
     }
 
     private void maybePrepareNext() {
+        /* TV 主播放缓冲水位低、常在 BUFFERING/READY 间抖：只认 READY 会让预取
+           整集都等不到启动窗口。TV 缓冲中也允许启动预取（standby 有上限不抢垮）。 */
         if (!foreground || destroyed || seeking || previewPlayer != null || switching || player == null
-                || currentSource == null || !activeFirstFrame || player.getPlaybackState() != Player.STATE_READY) return;
+                || currentSource == null || !activeFirstFrame
+                || (player.getPlaybackState() != Player.STATE_READY
+                    && !(tvMode && player.getPlaybackState() == Player.STATE_BUFFERING))) return;
         long ahead = player.getBufferedPosition() - player.getCurrentPosition();
         long duration = player.getDuration();
         boolean fullyBuffered = duration > 0 && player.getBufferedPosition() >= duration;
@@ -2375,7 +2404,9 @@ public final class PlayerActivity extends Activity {
         if (standbyPlayer != null && key.equals(standbyKey) && standbyPreparedAt > 0
                 && SystemClock.elapsedRealtime() - standbyPreparedAt > 100_000
                 && duration > 0 && duration - player.getCurrentPosition() < 75_000
-                && duration - player.getCurrentPosition() > 20_000) {
+                && duration - player.getCurrentPosition() > (tvMode ? 60_000 : 20_000)) {
+            /* TV 刷新窗口收窄到剩 60s 以上：老电视重新取流+prepare 慢，
+               剩 20s 才刷新等于把已备好的 standby 扔掉、播完时新的一份还没好。 */
             synchronized (episodeCache) { episodeCache.remove(key); }
             cancelPrefetch();
             Log.d("HuangGuoPlayback", "standby refresh " + key);
@@ -2385,6 +2416,9 @@ public final class PlayerActivity extends Activity {
            每次切到它都要现拉地址，看起来就是「这一集永远卡」。 */
         if (key.equals(failedStandbyKey) && SystemClock.elapsedRealtime() - failedStandbyAt < 5_000) return;
         prefetchKey = key;
+        final long prefetchStartedAt = SystemClock.elapsedRealtime();
+        Log.d("HuangGuoPlayback", "prefetch-start " + key + " tv=" + tvMode
+                + " remain=" + (duration > 0 ? duration - player.getCurrentPosition() : -1));
         int token = ++prefetchToken;
         int selectionToken = loadToken;
         prefetchTask = prefetchWorker.submit(() -> {
@@ -2404,7 +2438,10 @@ public final class PlayerActivity extends Activity {
                        切集直接提升（reuse 路径+2.5s 首帧守卫兜底重建）。
                        TV 默认也开（设置「无缝切集预载」可关）：老盒子提升后不出首帧时
                        守卫丢弃重建、不会卡死，关掉则只预热地址。 */
+                    Log.d("HuangGuoPlayback", "prefetch-ok " + key + " in "
+                            + (SystemClock.elapsedRealtime() - prefetchStartedAt) + "ms");
                     if ((!tvMode || PlaybackDecoders.tvStandbyEnabled(this)) && standbyPlayer == null) {
+                      try {
                         standbyKey = key;
                         standbySource = ready.optString("source");
                         standbyMime = ready.optString("mimeType", MimeTypes.APPLICATION_M3U8);
@@ -2418,6 +2455,14 @@ public final class PlayerActivity extends Activity {
                                 VideoPlaybackCache.sources(this).createMediaSource(item));
                         standbyPlayer.setPlayWhenReady(false);
                         standbyPlayer.prepare();
+                      } catch (Throwable error) {
+                        /* 老电视第二路解码器建不出来不能崩、也不能静默：记失败退避，
+                           地址已在 episodeCache，切集走地址兜底。 */
+                        Log.w("HuangGuoPlayback", "standby-create-failed " + key, error);
+                        failedStandbyKey = key;
+                        failedStandbyAt = SystemClock.elapsedRealtime();
+                        releaseStandby();
+                      }
                     }
                     Log.d("HuangGuoPlayback", "prefetch-standby " + key + " tv=" + tvMode);
                 });
@@ -2427,6 +2472,11 @@ public final class PlayerActivity extends Activity {
                     prefetchTask = null;
                     prefetchKey = null;
                     failedStandbyKey = key;
+                    /* 原来没写时间戳：5 秒退避永远不成立，取流失败时每 500ms
+                       tick 都重发一次取流，老电视上越失败越堵。 */
+                    failedStandbyAt = SystemClock.elapsedRealtime();
+                    Log.w("HuangGuoPlayback", "prefetch-failed " + key + " in "
+                            + (SystemClock.elapsedRealtime() - prefetchStartedAt) + "ms: " + error);
                 });
             }
         });
