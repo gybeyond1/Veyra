@@ -339,10 +339,16 @@ export default function App() {
       }
       if (source === 'huangguo' && id === privateSite) return;
       if (!unlocked) {
-        setPendingSite(id);
-        setPrivateCode('');
-        setPrivateOpen(true);
-        return;
+        // 后端开关开了且账号免码时直接进，不弹窗；后端拒绝（开关关/普通账号）再弹窗输码
+        try {
+          await call('source.enter', { code: '' });
+          setUnlocked(true);
+        } catch {
+          setPendingSite(id);
+          setPrivateCode('');
+          setPrivateOpen(true);
+          return;
+        }
       }
       await applySite(id);
       notify(`已切到 ${sites.find((row) => row.id === id)?.name || '私密源'}`);

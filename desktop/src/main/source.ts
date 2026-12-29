@@ -28,12 +28,13 @@ export async function enterPrivate(code: string): Promise<SourceState> {
   const current = session();
   if (!current) throw new Error('请先登录账号');
   const digits = String(code || '').replace(/\D/g, '');
-  if (digits.length !== 6) throw new Error('请输入 6 位动态码');
-  // 管理员/特权组由服务端直接放行；普通用户验证通过后账号永久解锁
+  if (digits.length !== 0 && digits.length !== 6) throw new Error('请输入 6 位动态码');
+  // 空码 = 免码探针：后端按「桌面/电视管理员免动态码」开关+角色判定（issue #39），
+  // 开关关/普通账号后端拒绝，渲染层再弹窗输码；不能只靠前端免码绕过。
   await requestJson(current.server, '/api/otp/verify', {
     method: 'POST',
     token: current.token,
-    body: { code: digits },
+    body: { code: digits, client: 'desktop' },
     timeoutMs: 12000,
   });
   unlocked = true;

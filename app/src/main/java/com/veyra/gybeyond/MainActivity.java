@@ -1513,7 +1513,14 @@ public final class MainActivity extends Activity {
             account.refreshProfileNow();
             String role = account.role();
             if (args.optBoolean("forceOtp", false)) {
-                account.verifyOtp(args.optString("password"));
+                String password = args.optString("password");
+                if (password == null || password.isEmpty()) {
+                    // 空码探针：后端开关开了且管理员/特权组/已解锁才免码，否则抛错让 TV 弹窗
+                    if (!account.verifyOtpExemptShared())
+                        throw new IllegalArgumentException("请输入动态码");
+                } else {
+                    account.verifyOtp(password);
+                }
             } else if (!account.isPrivateUnlocked() && !"admin".equals(role) && !"vip".equals(role)) {
                 account.verifyOtp(args.optString("password"));
             }

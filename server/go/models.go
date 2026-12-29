@@ -24,9 +24,15 @@ type sessionRecord struct {
 }
 
 func publicUser(u *userRecord) map[string]any {
+	exempt := false
+	if settingsStore != nil && settingsStore.get().PrivateOtpExemptShared {
+		exempt = u.Role == "admin" || u.Role == "vip" || u.HuangguoUnlocked
+	}
 	return map[string]any{
 		"id": u.ID, "username": u.Username, "avatar": u.Avatar,
 		"createdAt": u.CreatedAt, "role": u.Role, "huangguoUnlocked": u.HuangguoUnlocked,
+		// 桌面/电视端据此决定进私密源弹不弹窗；最终判定仍在 /api/otp/verify 按开关+角色做
+		"privateOtpExempt": exempt,
 	}
 }
 
@@ -35,9 +41,13 @@ type settingsData struct {
 	RegisterOpen bool `json:"registerOpen"`
 	// TranscodeEnabled 管理员面板「重新编码」开关（issue #35）：默认开=现行行为，
 	// 存量 settings.json 缺字段时靠 newStore 默认值打底保留 true，显式 false 才关。
-	TranscodeEnabled bool            `json:"transcodeEnabled"`
-	BackendProxy     string          `json:"backendProxy"`
-	DownloadChannels map[string]bool `json:"downloadChannels"`
+	TranscodeEnabled bool `json:"transcodeEnabled"`
+	// PrivateOtpExemptShared 管理员面板「桌面/电视管理员免动态码」开关（issue #39）：
+	// 默认关=现行规矩（电脑/电视非纯私人设备，管理员每次启动也要验码）；
+	// 开了之后桌面/电视端管理员/特权组/已解锁账号进私密源免码，普通账号照旧验。
+	PrivateOtpExemptShared bool            `json:"privateOtpExemptShared"`
+	BackendProxy           string          `json:"backendProxy"`
+	DownloadChannels       map[string]bool `json:"downloadChannels"`
 }
 
 var downloadChannelNames = []string{"android", "desktop", "linux", "ios"} // 332 起 Linux 单包单渠道，不再分架构

@@ -157,8 +157,9 @@ func handleAdminGetSettings(c *Ctx) {
 	s := settingsStore.get()
 	jsonOK(c, map[string]any{
 		"registerOpen": s.RegisterOpen, "backendProxy": s.BackendProxy, "downloadChannels": s.DownloadChannels,
-		"transcodeEnabled":   s.TranscodeEnabled,
-		"transcodeEnvLocked": !transcodeHEVCEnabled() || !mergeH265,
+		"transcodeEnabled":       s.TranscodeEnabled,
+		"transcodeEnvLocked":     !transcodeHEVCEnabled() || !mergeH265,
+		"privateOtpExemptShared": s.PrivateOtpExemptShared,
 	})
 }
 
@@ -167,10 +168,11 @@ func handleAdminSetSettings(c *Ctx) {
 		return
 	}
 	var body struct {
-		RegisterOpen     *bool           `json:"registerOpen"`
-		TranscodeEnabled *bool           `json:"transcodeEnabled"`
-		BackendProxy     *string         `json:"backendProxy"`
-		DownloadChannels map[string]bool `json:"downloadChannels"`
+		RegisterOpen           *bool           `json:"registerOpen"`
+		TranscodeEnabled       *bool           `json:"transcodeEnabled"`
+		PrivateOtpExemptShared *bool           `json:"privateOtpExemptShared"`
+		BackendProxy           *string         `json:"backendProxy"`
+		DownloadChannels       map[string]bool `json:"downloadChannels"`
 	}
 	if c.bodyJSON(&body) != nil {
 		jsonErr(c, 400, "参数错误")
@@ -202,6 +204,9 @@ func handleAdminSetSettings(c *Ctx) {
 		if body.TranscodeEnabled != nil {
 			s.TranscodeEnabled = *body.TranscodeEnabled
 		}
+		if body.PrivateOtpExemptShared != nil {
+			s.PrivateOtpExemptShared = *body.PrivateOtpExemptShared
+		}
 		if body.BackendProxy != nil {
 			s.BackendProxy = *body.BackendProxy
 		}
@@ -220,8 +225,9 @@ func handleAdminSetSettings(c *Ctx) {
 	s := settingsStore.get()
 	jsonOK(c, map[string]any{
 		"ok": true, "registerOpen": s.RegisterOpen, "backendProxy": s.BackendProxy, "downloadChannels": s.DownloadChannels,
-		"transcodeEnabled":   s.TranscodeEnabled,
-		"transcodeEnvLocked": !transcodeHEVCEnabled() || !mergeH265,
+		"transcodeEnabled":       s.TranscodeEnabled,
+		"transcodeEnvLocked":     !transcodeHEVCEnabled() || !mergeH265,
+		"privateOtpExemptShared": s.PrivateOtpExemptShared,
 	})
 }
 

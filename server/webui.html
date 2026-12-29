@@ -4916,6 +4916,12 @@ async function adminSettings(main) {
       + (s.transcodeEnvLocked ? '。注意：环境变量已关闭其中一处，面板开启不完全生效，需改 docker-compose 后重启' : '')
       + '。对新开始的下载和合并生效，已下载文件不回溯</small></div>'
       + '<span class="switch" aria-hidden="true"><i></i></span></button>'
+      + '<button type="button" class="admin-row" id="admin-otp-exempt" role="switch" aria-checked="' + !!s.privateOtpExemptShared + '" style="width:100%;text-align:left;background:none;border:none;cursor:pointer;font:inherit;color:inherit;padding:14px 0 0">'
+      + '<div><strong>桌面/电视管理员免动态码</strong><small id="admin-otp-exempt-note">' + (s.privateOtpExemptShared
+          ? '已开启：桌面和电视端管理员/特权组/已解锁账号进私密源不再输动态码，普通账号照旧验'
+          : '已关闭（默认）：电脑/电视非纯私人设备，管理员每次启动进私密源也要验动态码')
+      + '</small></div>'
+      + '<span class="switch" aria-hidden="true"><i></i></span></button>'
       + '<div style="margin-top:18px"><label class="field-label" for="admin-backend-proxy">后端代理</label>'
       + '<p class="sub">视频走「后端转发」时用的代理（http://ip:port 或 socks5://ip:port），留空 = 后端直连。</p>'
       + '<input id="admin-backend-proxy" class="admin-input" placeholder="http://ip:port 或 socks5://ip:port" value="' + esc(s.backendProxy || '') + '">'
@@ -4945,6 +4951,21 @@ async function adminSettings(main) {
           + (r.transcodeEnvLocked ? '。注意：环境变量已关闭其中一处，面板开启不完全生效，需改 docker-compose 后重启' : '')
           + '。对新开始的下载和合并生效，已下载文件不回溯';
         toast('重新编码已' + (r.transcodeEnabled !== false ? '开启' : '关闭') + '，对新开始的下载和合并生效');
+      } catch (err) { toast(err.message, true); }
+      btn.disabled = false;
+    };
+    $('#admin-otp-exempt', main).onclick = async e => {
+      const btn = e.currentTarget;
+      if (btn.disabled) return;
+      const next = btn.getAttribute('aria-checked') !== 'true';
+      btn.disabled = true;
+      try {
+        const r = await api('/api/admin/settings', { method: 'PUT', body: { privateOtpExemptShared: next }, admin: true });
+        btn.setAttribute('aria-checked', String(!!r.privateOtpExemptShared));
+        $('#admin-otp-exempt-note', main).textContent = r.privateOtpExemptShared
+          ? '已开启：桌面和电视端管理员/特权组/已解锁账号进私密源不再输动态码，普通账号照旧验'
+          : '已关闭（默认）：电脑/电视非纯私人设备，管理员每次启动进私密源也要验动态码';
+        toast('桌面/电视管理员免动态码已' + (r.privateOtpExemptShared ? '开启' : '关闭'));
       } catch (err) { toast(err.message, true); }
       btn.disabled = false;
     };

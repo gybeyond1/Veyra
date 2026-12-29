@@ -188,13 +188,18 @@ func handleOTPUnbind(c *Ctx) {
 
 func handleOTPVerify(c *Ctx) {
 	var body struct {
-		Code string `json:"code"`
+		Code   string `json:"code"`
+		Client string `json:"client"` // desktop/tv = 非纯私人设备；其余（手机/WebUI）不传
 	}
 	_ = c.bodyJSON(&body)
 	t := extractBearer(c.R)
 	u := validUserToken(t)
-	// admin/vip 免码解锁
-	if u != nil && (u.Role == "admin" || u.Role == "vip") {
+	// 免码判定（后端按开关+角色，不只靠前端）：手机/WebUI 管理员/特权组/已解锁照旧免码；
+	// 桌面/电视默认仍要验码（issue #39 现行规矩），管理员面板开关打开后才免。
+	shared := body.Client == "desktop" || body.Client == "tv" || body.Client == "tvlegacy"
+	exempt := u != nil && (u.Role == "admin" || u.Role == "vip" || u.HuangguoUnlocked) &&
+		(!shared || settingsStore.get().PrivateOtpExemptShared)
+	if exempt {
 		u.HuangguoUnlocked = true
 		_ = usersStore.update(func(m *map[string]*userRecord) error { (*m)[u.ID] = u; return nil })
 		jsonOK(c, map[string]any{"ok": true, "unlocked": true})

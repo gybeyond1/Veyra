@@ -5603,7 +5603,20 @@ function submitOtp() {
 
 function switchMode() {
   var leaving = state.source === 'huangguo';
-  if (!leaving) { openOtp(); return; }
+  if (!leaving) {
+    /* 先空码问后端：管理员面板「桌面/电视管理员免动态码」开了且账号免码就直接进，
+       后端拒绝（开关关/普通账号）再弹动态码窗。判定在后端，不只靠前端。 */
+    api('enter-private', { password: '', forceOtp: true }).then(function (result) {
+      if (result && result.needsAgeConfirmation) return api('confirm-private-age');
+      return result;
+    }).then(function (status) {
+      var intro = window.veyraIntro ? window.veyraIntro.play() : null;
+      return intro ? intro.then(function () { return status; }) : status;
+    }).then(function (status) {
+      applyMode(status, 'huangguo');
+    }).catch(function () { openOtp(); });
+    return;
+  }
   var job = api('leave-private');
   job.then(function (status) {
     applyMode(status, leaving ? 'hongguo' : 'huangguo');

@@ -296,8 +296,23 @@ final class AccountService {
     synchronized void verifyOtp(String code) throws Exception {
         if (code == null || !code.matches("\\d{6}"))
             throw new IllegalArgumentException("动态码为 6 位数字");
-        call("POST", "api/otp/verify", new JSONObject().put("code", code), true);
+        JSONObject body = new JSONObject().put("code", code);
+        // 电视/老TV 是非纯私人设备：后端按「桌面/电视管理员免动态码」开关判定（issue #39）
+        if (Form.isTv()) body.put("client", "tv");
+        call("POST", "api/otp/verify", body, true);
         prefs.edit().putBoolean("huangguoUnlocked", true).apply();
+    }
+
+    /** 免码探针：空码问后端开关+角色，免码放行返回 true，要验码返回 false（不抛错给 UI 弹窗）。 */
+    synchronized boolean verifyOtpExemptShared() {
+        try {
+            call("POST", "api/otp/verify",
+                    new JSONObject().put("code", "").put("client", "tv"), true);
+            prefs.edit().putBoolean("huangguoUnlocked", true).apply();
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     /** 注册前置动态码校验（无需登录）：验证通过即可，不解锁私密模式。 */

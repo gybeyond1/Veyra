@@ -101,6 +101,7 @@ public final class PlayerActivity extends Activity {
     private boolean seasonEnded;
     private boolean openingSequel;
     private Future<?> prefetchTask;
+    private String prefetchKey;
     private int prefetchToken;
     private boolean foreground;
     private boolean destroyed;
@@ -2089,19 +2090,16 @@ public final class PlayerActivity extends Activity {
         switchStartedAt = SystemClock.elapsedRealtime();
         if (sourceTask != null) sourceTask.cancel(true);
         stopSeekPreview();
+        /* READY 或还在 BUFFERING 的 standby 都复用：老电视解码/缓冲慢，播完时它可能
+           还没 READY，丢掉重建等于把已缓冲的数据和已建好的解码器全扔了、从零等，
+           正是电视端「预载开了却等好长时间」。提升后继续缓冲，2.5s 首帧守卫兜底。
+           地址时效不再在切集这一刻丢弃（旧逻辑 standby 建得早、一集超过 2 分半
+           就在播完瞬间被判 stale 连缓存一起删，整集从头取流）；改由
+           maybePrepareNext 在临近播完时提前刷新 standby，见下方。 */
         boolean reuse = key.equals(standbyKey) && standbyPlayer != null
                 && standbyPlayer.getPlayerError() == null
-                /* 还没 READY 的预取播放器不要复用：它的缓冲只到一半，提升过来
-                   还得接着等，等于把「预取完成」和「从零开始」的坏处各吃一遍 */
-                && standbyPlayer.getPlaybackState() == Player.STATE_READY;
-        /* 预取到的播放地址是有时效的。停了很久再切过去，standby 里的地址可能已经过期，
-           prepare 直接失败 —— 表现就是「这一集一直转圈」。超过 2 分半就丢掉重取。 */
-        if (reuse && standbyPreparedAt > 0 && SystemClock.elapsedRealtime() - standbyPreparedAt > 150_000) {
-            synchronized (episodeCache) { episodeCache.remove(key); }
-            releaseStandby();
-            reuse = false;
-            Log.d("HuangGuoPlayback", "standby stale, refetch " + key);
-        }
+                && (standbyPlayer.getPlaybackState() == Player.STATE_READY
+                    || standbyPlayer.getPlaybackState() == Player.STATE_BUFFERING);
         Log.d("HuangGuoPlayback", "open " + key + " standby=" + key.equals(standbyKey) + " reuse=" + reuse);
         float volume = player.getVolume();
         /* 自动连播：上一集播完直接切下一集，且预取的那份已经 READY ——
@@ -2181,7 +2179,8 @@ public final class PlayerActivity extends Activity {
             maybePrepareNext();
             return;
         }
-        cancelPrefetch();
+        boolean joinPrefetch = prefetchTask != null && key.equals(prefetchKey);
+        if (!joinPrefetch) cancelPrefetch();
         loadPoster(currentItem, poster);
         player.stop();
         player.clearMediaItems();
@@ -2189,6 +2188,12 @@ public final class PlayerActivity extends Activity {
             try {
                 JSONObject data;
                 synchronized (episodeCache) { data = episodeCache.get(key); }
+                /* 预取正在为同一集取流时等它把地址放进缓存，别取消了再从头取一遍 */
+                for (int waited = 0; data == null && joinPrefetch && waited < 100; waited++) {
+                    Thread.sleep(100);
+                    synchronized (episodeCache) { data = episodeCache.get(key); }
+                    if (prefetchTask == null) break;
+                }
                 if (data == null) data = repository.episode(id, episode);
                 if (Thread.currentThread().isInterrupted()) return;
                 JSONObject ready = data;
@@ -2349,21 +2354,37 @@ public final class PlayerActivity extends Activity {
         // 缓冲真的见底才把预取撤掉（原来是 2 秒，稍微抖一下就撤，撤了又建，来回拉锯）
         /* 150ms 见底才撤。800ms 太敏感：短剧在网络稍抖时会被来回撤/建，
            预取永远建不完，切集只能从头拉。 */
-        if (!fullyBuffered && ahead < 150 && standbyPlayer != null) cancelPrefetch();
+        /* 电视端缓冲水位普遍低：ahead 见底就撤预取会让 standby 反复建/撤、永远备不好。
+           standby 自带 5s/4MB 上限不会抢垮主播放，TV 不撤。 */
+        if (!tvMode && !fullyBuffered && ahead < 150 && standbyPlayer != null) cancelPrefetch();
         // 快播完了就别再等 10 秒缓冲：短剧一集才一两分钟，等 10 秒等于等掉半集
         boolean nearEnd = duration > 0 && duration - player.getCurrentPosition() < 25_000;
         // 短剧（4 分钟以内）1.2 秒就开始预取下一集：等 5 秒的话一集才 60 秒，
         // 预取还没起来就已经播完了，切下一集只能从头拉，就是「切集要转圈好几秒」。
         long warmAhead = duration > 0 && duration < 240_000 ? 1_200 : 5_000;
-        if (ahead < warmAhead && !fullyBuffered && !nearEnd) return;
+        /* TV 同理不设缓冲水位门槛：首帧出来就开始预取下一集，给慢取流/慢解码留足整集时间；
+           等 nearEnd（最后 25s）才开始，老电视取流+prepare 根本来不及。 */
+        if (!tvMode && ahead < warmAhead && !fullyBuffered && !nearEnd) return;
         Selection next = adjacent(1);
         if (next == null) return;
         String id = next.item.optString("id");
         String key = cacheKey(id, next.episode);
+        /* standby 建得太早（地址时效）：临近播完且已备了 100s 以上就提前刷新一遍，
+           用新地址重备，避免切集瞬间才发现过期。刷新只在还剩 75s 内触发，
+           给重新取流+prepare 留时间；刷失败也有 episodeCache 地址兜底。 */
+        if (standbyPlayer != null && key.equals(standbyKey) && standbyPreparedAt > 0
+                && SystemClock.elapsedRealtime() - standbyPreparedAt > 100_000
+                && duration > 0 && duration - player.getCurrentPosition() < 75_000
+                && duration - player.getCurrentPosition() > 20_000) {
+            synchronized (episodeCache) { episodeCache.remove(key); }
+            cancelPrefetch();
+            Log.d("HuangGuoPlayback", "standby refresh " + key);
+        }
         if (standbyPlayer != null || prefetchTask != null) return;
         /* 失败只退避 5 秒。以前是永久屏蔽：某一集取流失败一次，之后再也不预取，
            每次切到它都要现拉地址，看起来就是「这一集永远卡」。 */
         if (key.equals(failedStandbyKey) && SystemClock.elapsedRealtime() - failedStandbyAt < 5_000) return;
+        prefetchKey = key;
         int token = ++prefetchToken;
         int selectionToken = loadToken;
         prefetchTask = prefetchWorker.submit(() -> {
@@ -2375,8 +2396,10 @@ public final class PlayerActivity extends Activity {
                 JSONObject ready = data;
                 synchronized (episodeCache) { episodeCache.put(key, ready); }
                 runOnUiThread(() -> {
+                    /* 切集 join 了这次预取时 selectionToken 已变，但任务本身完成了，
+                       必须清掉 prefetchTask，否则之后再也不预取下一集 */
+                    if (token == prefetchToken) { prefetchTask = null; prefetchKey = null; }
                     if (token != prefetchToken || selectionToken != loadToken || destroyed) return;
-                    prefetchTask = null;
                     /* 预备播放器无缝切集：提前建 standby 并 prepare 到 READY，
                        切集直接提升（reuse 路径+2.5s 首帧守卫兜底重建）。
                        TV 默认也开（设置「无缝切集预载」可关）：老盒子提升后不出首帧时
@@ -2402,6 +2425,7 @@ public final class PlayerActivity extends Activity {
                 runOnUiThread(() -> {
                     if (token != prefetchToken || destroyed) return;
                     prefetchTask = null;
+                    prefetchKey = null;
                     failedStandbyKey = key;
                 });
             }
@@ -2426,6 +2450,7 @@ public final class PlayerActivity extends Activity {
         ++prefetchToken;
         if (prefetchTask != null) prefetchTask.cancel(true);
         prefetchTask = null;
+        prefetchKey = null;
         releaseStandby();
     }
 
