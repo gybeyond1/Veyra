@@ -1418,6 +1418,12 @@ function handleDownloadClick(event) {
       .catch(function (e) { toast(e.message, true); });
     return true;
   }
+  if ((el = closestData(event, '[data-dl-reserve-cancel]'))) {
+    api('reservation-download-cancel', { id: el.dataset.dlReserveCancel, source: el.dataset.dlReserveSource || 'hongguo' })
+      .then(function () { toast('已取消预约下载'); refreshCurrentDownloads(); })
+      .catch(function (e) { toast(e.message, true); });
+    return true;
+  }
   if ((el = closestData(event, '[data-dl-cancel]'))) {
     var kind = el.dataset.dlCancel;
     var id = el.dataset.dlId;

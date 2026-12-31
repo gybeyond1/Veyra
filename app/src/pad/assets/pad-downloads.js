@@ -101,7 +101,8 @@ function commitDownloadList(list, phone, nas, opts) {
       && (!t.source || t.source === contentSource) && inCurrentSiteRemote(t);
   }).map(function (t) {
     return Object.assign({}, t, {
-      kind: ['desktop', 'tv', 'android'].indexOf(t.kind) >= 0 ? t.kind : 'nas'
+      kind: t.reservationPending ? 'reservation'
+        : ['desktop', 'tv', 'android'].indexOf(t.kind) >= 0 ? t.kind : 'nas'
     });
   });
   state.deviceTasks = nasTasks.filter(function (t) {
@@ -181,6 +182,8 @@ function remoteJobText(job) {
   return '';
 }
 function downloadStatusText(task, kind) {
+  if (task.status === 'reservation_pending') return '预约下载 · 等待上线';
+  if (task.status === 'reservation_failed') return '预约下载失败';
   var failedCount = asArray(task.failedEpisodes).length;
   if (task.status === 'pulling') {
     var d = task.detail || '';
@@ -221,6 +224,14 @@ function downloadOpsHtml(task, kind) {
   var playAttr = kind === 'nas' ? 'data-dl-play-nas' : remoteKind ? 'data-dl-play-device' : 'data-dl-play';
   var playHint = kind === 'nas' ? '播放 NAS 成品' : remoteKind ? '播放' + deviceLabel + '成品' : '播放成品';
   var btns = [];
+  if (kind === 'reservation') {
+    if (task.status === 'reservation_pending') {
+      btns.push('<button type="button" class="dl-op danger" data-dl-reserve-cancel="'
+        + esc(task.seriesId || '') + '" data-dl-reserve-source="'
+        + esc(task.source || 'hongguo') + '">取消预约下载</button>');
+    }
+    return '<div class="dl-ops">' + btns.join('') + '</div>';
+  }
   btns.push('<button type="button" class="dl-op primary" ' + playAttr + '="' + esc(task.id) + '">' + playHint + '</button>');
   if (canTransfer) btns.push('<button type="button" class="dl-op" data-dl-transfer="' + esc(task.id)
     + '">'
@@ -282,7 +293,7 @@ function downloadTaskRow(task, kind) {
   var running = downloadTaskActive(task);
   var remoteKind = ['desktop', 'tv', 'android'].indexOf(kind) >= 0;
   var deviceLabel = kind === 'desktop' ? '电脑' : kind === 'tv' ? '电视' : '手机';
-  var badge = kind === 'nas' ? 'NAS'
+  var badge = kind === 'reservation' ? (task.downloadTargetName || '预约下载') : kind === 'nas' ? 'NAS'
     : remoteKind ? deviceLabel + ' · ' + (task.deviceName || '在线') : '本机';
   var remoteJob = kind === 'phone' ? remoteJobs.get(String(task.id)) : null;
   var remoteText = remoteJobText(remoteJob);
@@ -290,7 +301,8 @@ function downloadTaskRow(task, kind) {
   var srcNote = task.detail && task.detail.indexOf('（') >= 0
     ? ((task.detail.match(/（([^）]*)）/) || [])[1] || '') : '';
   var speed = task.speed || task.speedText || '';
-  var info = [downloadStatusText(task, kind),
+  var info = kind === 'reservation' ? (task.detail || downloadStatusText(task, kind))
+    : [downloadStatusText(task, kind),
     (task.doneCount || 0) + '/' + (task.totalCount || 0) + ' 集',
     failedList.length ? failedList.length + ' 集失败' : '',
     srcNote, speed ? String(speed) : '', remoteText,

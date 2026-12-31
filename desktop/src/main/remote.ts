@@ -67,7 +67,7 @@ async function nasTasks(server: string, token: string): Promise<RemoteTask[]> {
     return {
       key: `nas:${id}`,
       kind: 'nas',
-      deviceName: '服务器',
+      deviceName: String(task.downloadTargetName || '服务器'),
       deviceId: '',
       remoteId: id,
       title: String(task.title || '未命名'),
@@ -83,7 +83,8 @@ async function nasTasks(server: string, token: string): Promise<RemoteTask[]> {
         ? epNumbers.map((index) => ({ index, url: nasUrl(id, index) })) : [],
       playUrl: id && (done || ready)
         ? nasUrl(id, done ? 0 : (epNumbers[0] || 1)) : '',
-      hint: done || ready ? '' : '还没下载完',
+      hint: status === 'reservation_pending' ? '等待上线' : done || ready ? '' : '还没下载完',
+      detail: String(task.detail || ''),
     } satisfies RemoteTask;
   });
 }

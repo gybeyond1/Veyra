@@ -507,7 +507,8 @@ struct DownloadsList: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                Text(locals.contains(where: { $0.id == task.id })
+                Text(task.reservationPending ? "等待上线"
+                     : locals.contains(where: { $0.id == task.id })
                      ? "本地播放" : "播放 NAS 成品")
                     .font(.system(size: 10)).foregroundColor(T.muted(dark))
             }
@@ -516,7 +517,9 @@ struct DownloadsList: View {
                     .font(.system(size: 14, weight: .bold))
                     .foregroundColor(T.text(dark)).lineLimit(2)
                 HStack(spacing: 6) {
-                    Text("NAS")
+                    Text(task.reservationPending
+                         ? (task.downloadTargetName.isEmpty ? "预约下载" : task.downloadTargetName)
+                         : "NAS")
                         .font(.system(size: 10, weight: .bold))
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(T.accent.opacity(0.22))
@@ -568,6 +571,7 @@ struct DownloadsList: View {
     }
 
     private func metaText(_ task: DownloadTaskInfo) -> String {
+        if task.reservationPending { return task.detail }
         var parts = ["\(task.doneCount)/\(task.totalCount) 集"]
         if task.status == "merging" {
             parts.append(task.detail.isEmpty ? "合并中" : task.detail)
@@ -586,6 +590,22 @@ struct DownloadsList: View {
     @ViewBuilder
     private func taskActions(_ task: DownloadTaskInfo) -> some View {
         HStack(spacing: 10) {
+            if task.reservationPending {
+                if task.status == "reservation_pending" {
+                    actionButton("取消预约下载") {
+                        Task {
+                            do {
+                                try await app.cancelReservationDownload(
+                                    seriesId: task.seriesId,
+                                    source: task.source.isEmpty ? "hongguo" : task.source)
+                                app.showToast("已取消预约下载")
+                                await reload()
+                            } catch { app.showToast(error.localizedDescription) }
+                        }
+                    }
+                }
+                Spacer()
+            } else {
             // 重试失败集：ready/downloading/failed（合并失败除外）且有失败集
             if !task.failedEpisodes.isEmpty,
                ["ready", "downloading"].contains(task.status)
@@ -656,6 +676,7 @@ struct DownloadsList: View {
                         } catch { app.showToast(error.localizedDescription) }
                     }
                 }
+            }
             }
         }
     }

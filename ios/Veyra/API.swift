@@ -1495,6 +1495,11 @@ final class AppState: ObservableObject {
         _ = try await request("/api/download/retry-failed", method: "POST",
                               body: ["id": id])
     }
+    func cancelReservationDownload(seriesId: String, source: String) async throws {
+        _ = try await request(
+            "/api/reservations/download?id=\(seriesId)&source=\(source)",
+            method: "DELETE")
+    }
     func deleteTask(_ id: String) async throws {
         _ = try await request("/api/download/tasks/\(id)", method: "DELETE")
     }

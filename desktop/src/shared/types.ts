@@ -231,6 +231,8 @@ export interface RemoteTask {
   playUrl: string;
   /** 不可播的原因 */
   hint: string;
+  /** 375 预约下载等待上线合成卡片详情（预计时间/目标设备） */
+  detail?: string;
 }
 
 /** 详情页「下载到」下拉里的一项：本机 / NAS / 某台在线设备 / 远程存储。 */

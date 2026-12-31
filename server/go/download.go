@@ -2904,6 +2904,8 @@ func handleListDownloadTasks(c *Ctx) {
 	for _, p := range pairs {
 		items = append(items, publicTask(p.task))
 	}
+	// 375 预约下载等待上线也进我的下载（合成卡片，上线后真实任务接替）
+	items = append(reservationPendingDownloadTasks(actor.Owner), items...)
 	jsonOK(c, map[string]any{"tasks": items})
 }
 

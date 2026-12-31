@@ -2024,7 +2024,7 @@ async function refreshDownloads(token, keepTimer) {
   const phoneTasks = phone.map(t => Object.assign({}, t, { kind: 'phone' }));
   // 手机转发任务关联的 NAS 任务不在下载页单独显示（由"下载到手机"触发，属内部步骤；主动下载到 NAS 的任务正常显示）
   const forwardNas = new Set(phone.filter(t => t.nasTaskId).map(t => String(t.nasTaskId)));
-  const nasTasks = nas.filter(t => !forwardNas.has(String(t.id)) && (!t.source || t.source === contentSource)).map(t => Object.assign({}, t, { kind: (t.kind === 'desktop' || t.kind === 'tv' || t.kind === 'android') ? t.kind : 'nas' }));
+  const nasTasks = nas.filter(t => !forwardNas.has(String(t.id)) && (!t.source || t.source === contentSource)).map(t => Object.assign({}, t, { kind: t.reservationPending ? 'reservation' : (t.kind === 'desktop' || t.kind === 'tv' || t.kind === 'android') ? t.kind : 'nas' }));
   state.deviceTasks = nasTasks.filter(t => t.kind === 'desktop' || t.kind === 'tv' || t.kind === 'android');
   list.innerHTML = renderDownloadList([...phoneTasks, ...nasTasks]);
 }
@@ -2155,7 +2155,9 @@ function downloadTaskRow(task, kind) {
   // 下载行来源：本机 / NAS / 同一账号下在线设备（电脑、电视、另一台手机）
   const remoteKind = kind === 'desktop' || kind === 'tv' || kind === 'android';
   const deviceLabel = kind === 'desktop' ? '电脑' : kind === 'tv' ? '电视' : '手机';
-  const sourceBadge = kind === 'nas'
+  const sourceBadge = kind === 'reservation'
+    ? `<span class="dl-source-badge nas">${esc(task.downloadTargetName || '预约下载')}</span>`
+    : kind === 'nas'
     ? '<span class="dl-source-badge nas">NAS</span>'
     : remoteKind
       ? `<span class="dl-source-badge ${kind}">${deviceLabel} · ${esc(task.deviceName || '在线')}</span>`
@@ -2173,7 +2175,7 @@ function downloadTaskRow(task, kind) {
   // 直写导出后 output 是 file:// 路径（不再走 MediaStore 的 content://），两者都按「已保存」展示
   const output = task.output && (task.output.startsWith('content://') || task.output.startsWith('file://')) ? '已保存到系统下载目录' : task.output || '';
   // 合并中不给取消：后端删任务会把分集目录整个 rm，正在被 ffmpeg 读的文件会中途消失
-  const cancelBtn = running && !merging ? `<button type="button" class="dl-cancel" data-dl-cancel="${kind}" data-dl-id="${esc(task.id)}" data-dl-nas="${esc(task.nasTaskId || '')}">取消</button>` : '';
+  const cancelBtn = kind === 'reservation' && task.status === 'reservation_pending' ? `<button type="button" class="dl-cancel" data-dl-reserve-cancel="${esc(task.seriesId || '')}" data-dl-reserve-source="${esc(task.source || 'hongguo')}">取消预约下载</button>` : running && !merging ? `<button type="button" class="dl-cancel" data-dl-cancel="${kind}" data-dl-id="${esc(task.id)}" data-dl-nas="${esc(task.nasTaskId || '')}">取消</button>` : '';
   const retryBtn = !running && kind === 'phone' && (task.status === 'failed' || task.status === 'canceled') && !(task.error || '').includes('合并失败')
     ? `<button type="button" class="dl-cancel dl-retry" data-dl-retry="phone" data-dl-id="${esc(task.id)}">重试</button>` : '';
   const failedList = task.failedEpisodes || [];
@@ -2188,7 +2190,7 @@ function downloadTaskRow(task, kind) {
   // 手动合并：下载完成（ready，含部分失败）或合并失败（分集保留）时显示合并按钮，等用户点合并才合并
   const mergeBtn = !running && !remoteKind && (task.status === 'ready' || ((task.status === 'failed' || task.status === 'done') && (task.error || '').includes('合并失败')))
     ? `<button type="button" class="dl-cancel dl-retry" data-dl-merge="${kind}" data-dl-id="${esc(task.id)}">合并</button>` : '';
-  const deleteBtn = !running && !remoteKind ? `<button type="button" class="dl-cancel" data-dl-delete="${kind}" data-dl-id="${esc(task.id)}"${task.children && task.children.length > 1 ? ` data-dl-siblings="${esc(task.children.map(c => c.id).join(','))}"` : ''}>删除</button>` : '';
+  const deleteBtn = kind !== 'reservation' && !running && !remoteKind ? `<button type="button" class="dl-cancel" data-dl-delete="${kind}" data-dl-id="${esc(task.id)}"${task.children && task.children.length > 1 ? ` data-dl-siblings="${esc(task.children.map(c => c.id).join(','))}"` : ''}>删除</button>` : '';
   const failedInfo = failedList.length > 0
     ? `<span class="dl-error" data-dl-copy="${esc(task.id)}" data-dl-log="${esc('失败集: ' + failedList.map(f => '第' + f.index + '集(' + (f.error || '') + ')').join('；'))}" title="点击复制失败明细">失败 ${failedList.length} 集：${esc(failedList.slice(0, 3).map(f => '第' + f.index + '集').join('、'))}${failedList.length > 3 ? ' 等' : ''}</span>` : '';
   const errLog = task.error || task.debug || '';
@@ -2205,12 +2207,14 @@ function downloadTaskRow(task, kind) {
     : (task.doneCount === task.totalCount && !running ? '已下载全部集' : (failedList.length ? `失败 ${failedList.length} 集` : ''));
   const playAttr = kind === 'nas' ? 'data-dl-play-nas' : remoteKind ? 'data-dl-play-device' : 'data-dl-play';
   const playHint = kind === 'nas' ? '播放 NAS 成品' : remoteKind ? `播放${deviceLabel}上的成品` : '本地播放';
-  const playTile = `<button type="button" class="download-cover" ${playAttr}="${esc(task.id)}" aria-label="${playHint}《${esc(task.title || '未知剧集')}》">
+  const playTile = kind === 'reservation'
+    ? `<span class="download-cover"><span class="poster loading"><span class="poster-letter">${esc(String(task.title || '影').slice(0, 1))}</span><img data-cover="${esc(coverForTask(task))}" alt=""></span><span class="download-cover-hint">等待上线</span></span>`
+    : `<button type="button" class="download-cover" ${playAttr}="${esc(task.id)}" aria-label="${playHint}《${esc(task.title || '未知剧集')}》">
     <span class="poster loading"><span class="poster-letter">${esc(String(task.title || '影').slice(0, 1))}</span><img data-cover="${esc(coverForTask(task))}" alt=""></span>
     <span class="download-cover-hint">${playHint}</span></button>`;
   return `<div class="download-card">${playTile}<div class="download-task">
     <div class="download-task-head"><strong>${esc(task.title || '未知剧集')}</strong></div>
-    <div class="download-task-meta">${sourceBadge}<span class="dl-status ${running ? 'is-running' : ''}">${statusText}</span><span class="dl-meta-rest">${task.doneCount}/${task.totalCount} 集${metaMid ? ` · ${esc(metaMid)}` : ''}${srcNote ? ` · <b class="dl-src-note">${esc(srcNote)}</b>` : ''}${detailHint}${remoteText ? ` · <span class="dl-remote-note ${remoteJob.status}">${esc(remoteText)}</span>` : ''}</span></div>
+    <div class="download-task-meta">${sourceBadge}<span class="dl-status ${running ? 'is-running' : ''}">${statusText}</span><span class="dl-meta-rest">${kind === 'reservation' ? esc(task.detail || '') : `${task.doneCount}/${task.totalCount} 集`}${metaMid ? ` · ${esc(metaMid)}` : ''}${srcNote ? ` · <b class="dl-src-note">${esc(srcNote)}</b>` : ''}${detailHint}${remoteText ? ` · <span class="dl-remote-note ${remoteJob.status}">${esc(remoteText)}</span>` : ''}</span></div>
     <div class="download-track"><i style="width:${Math.max(0, Math.min(100, Number(task.percent) || 0))}%"></i></div>
     <div class="download-task-foot">${output ? `<span class="dl-output">${esc(output)}</span>` : ''}${failedInfo}${errBlock}${transferBtn}${transferCancel}${mergeBtn}${retryFailedBtn}${retryBtn}${cancelBtn}${deleteBtn}</div>
   </div></div>`;
@@ -2228,6 +2232,8 @@ function remoteJobText(job) {
 }
 
 function downloadStatusText(task, kind) {
+  if (task.status === 'reservation_pending') return '预约下载 · 等待上线';
+  if (task.status === 'reservation_failed') return '预约下载失败';
   const failedCount = (task.failedEpisodes || []).length;
   if (task.status === 'pulling') {
     const d = task.detail || '';
@@ -7044,6 +7050,13 @@ document.addEventListener('click', async event => {
     // 之前误走 open-local-player，手机本地根本没有这个任务 → 永远报「任务不存在」。
     const id = event.target.closest('[data-dl-play-nas]').dataset.dlPlayNas;
     api('open-nas-player', { id }).then(() => toast('正在播放 NAS 成品')).catch(error => toast(error.message || 'NAS 成品不可播放', true));
+    return;
+  }
+  if (event.target.closest('[data-dl-reserve-cancel]')) {
+    const button = event.target.closest('[data-dl-reserve-cancel]');
+    api('reservation-download-cancel', { id: button.dataset.dlReserveCancel, source: button.dataset.dlReserveSource || 'hongguo' })
+      .then(() => { toast('已取消预约下载'); refreshCurrentDownloads(); })
+      .catch(error => toast(error.message, true));
     return;
   }
   if (event.target.closest('[data-dl-cancel]')) {

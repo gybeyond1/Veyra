@@ -436,6 +436,8 @@ struct DownloadTaskInfo: Identifiable, Hashable {
     var output: String
     var createdAt: Double
     var episodeNumbers: [Int] // 后端 episodes 真实集号（分集播放用）
+    var reservationPending: Bool = false // 375 预约下载等待上线合成卡片
+    var downloadTargetName: String = ""
     var isActive: Bool {
         ["queued", "downloading", "merging", "running", "pulling"].contains(status)
     }
@@ -452,6 +454,8 @@ struct DownloadTaskInfo: Identifiable, Hashable {
             return failedEpisodes.isEmpty ? "失败"
                 : "失败 · 可重试\(failedEpisodes.count)集"
         case "canceled": return "已取消"
+        case "reservation_pending": return "预约下载 · 等待上线"
+        case "reservation_failed": return "预约下载失败"
         case "downloading", "running", "pulling":
             if let r = detail.range(of: "第\\s*(\\d+)\\s*/\\s*(\\d+)",
                                     options: .regularExpression) {
@@ -474,6 +478,8 @@ struct DownloadTaskInfo: Identifiable, Hashable {
         createdAt = d.dbl("createdAt")
         episodeNumbers = ((d["episodes"] as? [Any]) ?? [])
             .compactMap { ($0 as? NSNumber)?.intValue }.filter { $0 > 0 }
+        reservationPending = d.bool("reservationPending")
+        downloadTargetName = d.str("downloadTargetName")
     }
 }
 

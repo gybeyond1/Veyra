@@ -2963,6 +2963,7 @@ function nextWorkMarkup(item, index) {
      合并过的再写「全 N 集」会让人以为还能选集，直接标「已合并」 */
   var badge;
   if (item.status === 'done') badge = '已合并';
+  else if (item.reservationPending) badge = item.detail || '预约下载 · 等待上线';
   else if (!ready) badge = '下载中';
   else badge = item.episodeCount ? ('全 ' + item.episodeCount + ' 集') : '已下载';
   if (item.kind === 'desktop' || item.kind === 'tv' || item.kind === 'android') {

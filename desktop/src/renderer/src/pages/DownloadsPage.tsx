@@ -24,6 +24,8 @@ const STATUS_TEXT: Record<string, string> = {
   error: '有失败集',
   canceled: '已取消',
   paused: '已暂停',
+  reservation_pending: '预约下载 · 等待上线',
+  reservation_failed: '预约下载失败',
 };
 
 const KIND_TEXT: Record<RemoteTask['kind'], string> = {
@@ -172,7 +174,9 @@ export default function DownloadsPage({ tasks, remote, onRefresh, onPlay, onPlay
             const playable = Boolean(task.playUrl);
             const where = KIND_TEXT[task.kind] + (task.kind !== 'nas' && task.deviceName ? ` · ${task.deviceName}` : '');
             // 设备名已经在封面右上角，副标题只留状态和集数，别顶成省略号
-            const subtitle = [
+            const subtitle = task.status.startsWith('reservation_')
+              ? (task.detail || STATUS_TEXT[task.status] || task.status)
+              : [
               STATUS_TEXT[task.status] || task.status || '',
               task.totalCount ? `${task.doneCount}/${task.totalCount} 集` : task.episodeCount ? `全 ${task.episodeCount} 集` : '',
             ].filter(Boolean).join(' · ');

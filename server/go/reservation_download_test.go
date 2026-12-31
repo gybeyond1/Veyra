@@ -65,3 +65,29 @@ func TestReservationMergeIntoKeepsDownload(t *testing.T) {
 		t.Fatalf("合并后预约下载丢失: %v", dst)
 	}
 }
+
+// 375 我的下载合成卡片：pending 进列表显等待上线+预计+目标，
+// dispatched 不进（真实任务接替不重复）。
+func TestReservationPendingDownloadTasks(t *testing.T) {
+	dir := t.TempDir()
+	oldDir, oldStore := cfg.DataDir, reservStore
+	cfg.DataDir = dir
+	reservStore = newStore[map[string]any]("reservations.json", map[string]any{})
+	t.Cleanup(func() { cfg.DataDir, reservStore = oldDir, oldStore })
+	_ = reservStore.update(func(all *map[string]any) error {
+		(*all)["u1"] = map[string]any{
+			"hongguo|1": map[string]any{"id": "1", "source": "hongguo", "title": "待上线剧",
+				"addedAt": int64(100), "subInfo": "预计1月9日上线",
+				"downloadStatus": "pending", "downloadRequestedAt": int64(200),
+				"downloadTarget": map[string]any{"kind": "nas", "name": "NAS 后端"}},
+			"hongguo|2": map[string]any{"id": "2", "source": "hongguo", "title": "已下发剧",
+				"addedAt": int64(100), "downloadStatus": "dispatched"},
+		}
+		return nil
+	})
+	tasks := reservationPendingDownloadTasks("u1")
+	if len(tasks) != 1 || asString(tasks[0]["status"]) != "reservation_pending" ||
+		asString(tasks[0]["detail"]) != "预约下载 · 等待上线 · 预计1月9日上线 · 下载到 NAS 后端" {
+		t.Fatalf("合成卡片异常: %v", tasks)
+	}
+}

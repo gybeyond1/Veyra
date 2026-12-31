@@ -752,6 +752,55 @@ func normalizeReservationDownloadTarget(uid string, target map[string]any,
 	}
 }
 
+// reservationPendingDownloadTasks 375 我的下载合成卡片：待上线（pending）
+// 与下发失败（failed）的预约下载也进下载任务列表，显「预约下载 ·
+// 等待上线」+预计时间+目标设备；上线下发后 downloadStatus 变 dispatched，
+// 合成卡片消失、真实下载任务卡片接替，不重复。
+func reservationPendingDownloadTasks(uid string) []map[string]any {
+	if uid == "" {
+		return nil
+	}
+	out := []map[string]any{}
+	for _, raw := range reservationItems(uid) {
+		item := asMap(raw)
+		st := asString(item["downloadStatus"])
+		if st != "pending" && st != "failed" {
+			continue
+		}
+		target := asMap(item["downloadTarget"])
+		targetName := asString(target["name"])
+		if targetName == "" {
+			targetName = "目标设备"
+		}
+		sched := asString(item["subInfo"])
+		if sched == "" {
+			if ts := toInt64(item["schedulePublishTime"]); ts > 0 {
+				sched = "预计" + time.UnixMilli(ts).Format("1月2日 15:04") + "上线"
+			} else {
+				sched = "预计上线时间待公布"
+			}
+		}
+		detail := "预约下载 · 等待上线 · " + sched + " · 下载到 " + targetName
+		status := "reservation_pending"
+		if st == "failed" {
+			status = "reservation_failed"
+			detail = "预约下载失败 · " + sched + " · 下载到 " + targetName
+		}
+		out = append(out, map[string]any{
+			"id":       "reservation:" + asString(item["source"]) + ":" + asString(item["id"]),
+			"seriesId": asString(item["id"]), "title": asString(item["title"]),
+			"cover": asString(item["cover"]), "source": asString(item["source"]),
+			"status": status, "percent": 0, "doneCount": 0, "totalCount": 0,
+			"detail": detail, "error": asString(item["downloadError"]),
+			"createdAt":          toInt64(item["downloadRequestedAt"]),
+			"reservationPending": true, "schedulePublishTime": toInt64(item["schedulePublishTime"]),
+			"subInfo": asString(item["subInfo"]), "downloadTargetName": targetName,
+			"downloadTarget": target,
+		})
+	}
+	return out
+}
+
 // handleReservationDownload 预约下载全集：写入/更新预约条目的下载任务，
 // 同时确保该剧在预约列表里（没预约过也一并预约）。已上线则立即尝试
 // 下发，不等下一轮小时扫描。

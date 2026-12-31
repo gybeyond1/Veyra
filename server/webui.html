@@ -4324,7 +4324,7 @@ function renderLibrary() {
     renderLibrary();
   };
 }
-const DL_STATUS = { queued: '排队中', downloading: '下载中', merging: '合并中', ready: '待合并', done: '已完成', failed: '失败' };
+const DL_STATUS = { queued: '排队中', downloading: '下载中', merging: '合并中', ready: '待合并', done: '已完成', failed: '失败', reservation_pending: '预约下载 · 等待上线', reservation_failed: '预约下载失败' };
 /* 预计上线文案：优先 subInfo 原文（上游/客户端同步来的预计文案），没有
    再把 schedulePublishTime（秒）格式化成日期；都没有回空，调用方兜底
    「待上线」。只是展示同步来的预计信息，WebUI 不做本地检测。 */
@@ -4467,7 +4467,7 @@ async function renderDownloadTasks(body) {
       return '<div class="task-card"><div class="task-top"><span class="task-title">' + esc(t.title || '未命名') + '</span>'
         + '<span class="task-badge">' + esc(DL_STATUS[t.status] || t.status || '') + '</span></div>'
         + '<div class="task-bar"><i style="width:' + pct + '%"></i></div>'
-        + '<div class="task-detail">' + esc(t.detail || '') + '<br>' + (t.doneCount || 0) + '/' + (t.totalCount || 0) + ' 集 · '
+        + '<div class="task-detail">' + esc(t.detail || '') + (t.reservationPending ? '' : '<br>' + (t.doneCount || 0) + '/' + (t.totalCount || 0) + ' 集') + ' · '
         + (t.source === 'hongguo' ? '红果' : '私密源') + ' · ' + new Date(t.createdAt || Date.now()).toLocaleString()
         + (failed ? '<br>失败集：' + esc(failed) : '')
         + (t.upload ? '<br>远程存储：' + esc(t.upload.storageName || '') + '（' + esc(t.upload.status || '') + '）' : '')
@@ -4476,7 +4476,8 @@ async function renderDownloadTasks(body) {
         + (canRetry ? '<button type="button" class="dl-btn" data-task-retry="' + esc(t.id) + '">重试失败集</button>' : '')
         + ((t.status === 'done' || t.status === 'ready') ? '<button type="button" class="dl-btn primary" data-task-play="' + esc(t.id) + '" data-task-title="' + esc(t.title || '') + '">在线播放</button>' : '')
         + (t.status === 'done' ? '<button type="button" class="dl-btn" data-task-file="' + esc(t.id) + '">下载合并文件</button>' : '')
-        + '<button type="button" class="dl-btn" data-task-del="' + esc(t.id) + '">删除</button>'
+        + (t.reservationPending && t.status === 'reservation_pending' ? '<button type="button" class="dl-btn" data-task-reserve-cancel="' + esc(t.seriesId || '') + '" data-task-reserve-source="' + esc(t.source || 'hongguo') + '">取消预约下载</button>' : '')
+        + (t.reservationPending ? '' : '<button type="button" class="dl-btn" data-task-del="' + esc(t.id) + '">删除</button>')
         + '</div></div>';
     }).join('');
     $$('[data-task-merge]', body).forEach(b => b.onclick = async () => {
@@ -4485,6 +4486,10 @@ async function renderDownloadTasks(body) {
     });
     $$('[data-task-retry]', body).forEach(b => b.onclick = async () => {
       try { await api('/api/download/retry-failed', { body: { id: b.dataset.taskRetry } }); toast('开始重试失败集'); renderDownloadTasks(body); }
+      catch (e) { toast(e.message, true); }
+    });
+    $$('[data-task-reserve-cancel]', body).forEach(b => b.onclick = async () => {
+      try { await api('/api/reservations/download?id=' + encodeURIComponent(b.dataset.taskReserveCancel) + '&source=' + encodeURIComponent(b.dataset.taskReserveSource || 'hongguo'), { method: 'DELETE' }); toast('已取消预约下载'); renderDownloadTasks(body); }
       catch (e) { toast(e.message, true); }
     });
     $$('[data-task-del]', body).forEach(b => b.onclick = async () => {
