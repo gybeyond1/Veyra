@@ -1601,3 +1601,8 @@ html[data-mode=private] .detail-cast-section{display:none}
    --scroll-pad-top（60px+上抬量），初始版式回图二原位，
    硬切线不动；预览/转场层同补防交接跳。详情负 margin
    已跟随新线、初始顶边仍为 0，不动。 */
+
+/* 371 预约按钮两行：主文案上移，下行小字预计上线时间 */
+.detail-v2 .detail-play.reserve-btn{flex-direction:column;gap:1px;line-height:1.15;padding:4px 8px}
+.detail-play .reserve-main{font-size:13px;font-weight:700;white-space:nowrap}
+.detail-play .reserve-sub{font-size:10px;font-weight:500;opacity:.72;white-space:nowrap}

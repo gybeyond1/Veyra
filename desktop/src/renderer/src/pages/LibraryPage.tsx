@@ -233,7 +233,10 @@ export default function LibraryPage({ source, onOpen, onBack, tasks, remote, onR
               const cover = pickCover(item.cover || '', title, item.id);
               const key = `${item.source || 'hongguo'}|${item.id}`;
               const busy = cancelling.has(key);
-              const open = () => onOpen(item.id, { title, cover });
+              const open = () => {
+                if (reservationAvailable(item)) void cancelReservation(item);
+                onOpen(item.id, { title, cover });
+              };
               return (
                 <div key={key} className="tile tile-task tile-reservation">
                   <div

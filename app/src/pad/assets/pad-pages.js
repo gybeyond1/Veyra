@@ -827,7 +827,7 @@ function currentReservations() {
 }
 function reservationCard(item) {
   var online = Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
-  return '<div class="lib-card">' + itemCard(item, { subText: online ? '已上线' : (item.subInfo || (Number(item.schedulePublishTime)>0 ? '预计'+new Date(Number(item.schedulePublishTime)<1e11?Number(item.schedulePublishTime)*1000:Number(item.schedulePublishTime)).toLocaleDateString('zh-CN',{month:'long',day:'numeric'})+'上线' : '待上线')) })
+  return '<div class="lib-card">' + itemCard(item, { subText: online ? '已上线' : (scheduleTextOf(item) || '待上线') })
     + '<button type="button" class="lib-reserve-cancel" data-reserve-cancel="' + esc(item.id)
     + '" data-reserve-source="' + esc(item.source || 'hongguo')
     + '" aria-label="取消预约《' + esc(item.title || '剧集') + '》">取消预约</button></div>';
@@ -1008,6 +1008,11 @@ function loadReservations() {
 }
 function checkReservations() {
   api('reservation-check').then(function (data) {
+    if (data && Array.isArray(data.items)) {
+      state.reservationItems = data.items;
+      if (state.route === 'library' && state.libraryTab === 'reservations') renderLibraryReservations();
+      else if (state.route === 'detail') renderDetail();
+    }
     if (data && asArray(data.available).length) window.hgReservationReady(data.available);
   }).catch(function () { });
 }
@@ -1021,6 +1026,23 @@ function ackReservation(item) {
 }
 /* 预约多传季号/album/集数标签供后端对季检测：详情数据常丢 albumId/seasonIndex，
    回看点进来那张卡片（sourceItem，同 id 才认）；都取不到传 0/空不报错。 */
+function scheduleTextOf(data) {
+  var src = state.sourceItem && String(state.sourceItem.id) === String(data && data.id) ? state.sourceItem : {};
+  var listed = asArray(state.reservationItems).filter(function (it) { return String(it.id) === String(data && data.id); })[0] || {};
+  var sub = (data && data.subInfo) || src.subInfo || listed.subInfo || '';
+  if (sub) return sub;
+  var when = Number((data && data.schedulePublishTime) || src.schedulePublishTime || listed.schedulePublishTime) || 0;
+  if (!when) return '';
+  if (when < 1e11) when *= 1000;
+  var d = new Date(when);
+  return '预计' + (d.getMonth() + 1) + '月' + d.getDate() + '日 '
+    + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + '上线';
+}
+function reserveButtonInner(data) {
+  var main = isReserved(data.id, data.source) ? '★ 已预约 · 点此取消' : '⏰ 立即预约';
+  return '<span class="reserve-main">' + esc(main) + '</span><span class="reserve-sub">'
+    + esc(scheduleTextOf(data) || '预计上线时间待公布') + '</span>';
+}
 function reservationMeta(data) {
   var src = state.sourceItem && String(state.sourceItem.id) === String(data.id) ? state.sourceItem : {};
   return {
@@ -1212,7 +1234,7 @@ function renderDetail() {
     + '<button class="detail-play" type="button" data-play="1" data-reserve="' + (emptyEp ? '1' : '') + '"'
     + (loading ? ' disabled' : '') + '>'
     + (emptyEp
-      ? esc(isReserved(data.id, data.source) ? '★ 已预约 · 点此取消' : '⏰ 立即预约')
+      ? reserveButtonInner(data)
       : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z" fill="currentColor"/></svg><span>'
         + esc(loading ? '加载中…' : resumeLabel()) + '</span>')
     + '</button>'

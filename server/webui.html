@@ -1408,6 +1408,7 @@ html[data-binge-boot] #scroll{visibility:hidden}
 .cli-dl-group{width:100%;text-align:left;cursor:pointer;font:inherit}
 .cli-dl-back{background:transparent;border:none;color:#0f9d8f;font-size:14px;cursor:pointer;padding:0 0 10px}
 
+.reserve-btn{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;line-height:1.15}.reserve-sub{font-size:11px;font-weight:500;opacity:.72}
 </style>
 </head>
 <body>
@@ -2959,7 +2960,14 @@ function playLabel() {
 }
 function renderDetailActions() {
   const play = $('#detail-play-btn'), fav = $('#detail-fav-btn');
-  if (play) play.innerHTML = '▶ ' + esc(playLabel());
+  if (play) {
+    if (detail && detail.unavailable) {
+      const it = Object.assign({}, detail.item);
+      const sub = reservationScheduleText(it) || '预计上线时间待公布';
+      play.innerHTML = '<span class="reserve-main">' + esc(playLabel()) + '</span><span class="reserve-sub">' + esc(sub) + '</span>';
+      play.classList.add('reserve-btn');
+    } else { play.classList.remove('reserve-btn'); play.innerHTML = '▶ ' + esc(playLabel()); }
+  }
   if (fav) { fav.classList.toggle('is-on', !!(detail && detail.bookmarked)); fav.innerHTML = (detail && detail.bookmarked ? '★ 已收藏' : '☆ 收藏'); }
 }
 function renderDetail() {
@@ -4338,6 +4346,18 @@ async function renderReservations(body) {
           + '" aria-label="取消预约《' + esc(it.title || '剧集') + '》">取消预约</button></div>';
       }).join('') + '</div>';
     bindCards(body, items);
+    /* 371 已上线预约点进详情即从预约去除 */
+    $$('[data-open-id]', body).forEach(btn => {
+      const it = items.find(x => String(x.id) === String(btn.dataset.openId));
+      if (it && (Number(it.availableAt) > 0 || Number(it.notifiedAt) > 0)) {
+        const prev = btn.onclick;
+        btn.onclick = () => {
+          api('/api/reservations?id=' + encodeURIComponent(it.id) + '&source=' + encodeURIComponent(it.source || 'hongguo'), { method: 'DELETE' }).catch(() => {});
+          delete reservedMap[(it.source || 'hongguo') + '|' + it.id];
+          if (prev) prev();
+        };
+      }
+    });
     $$('[data-reserve-cancel]', body).forEach(b => b.onclick = async () => {
       try {
         await api('/api/reservations?id=' + encodeURIComponent(b.dataset.reserveCancel)

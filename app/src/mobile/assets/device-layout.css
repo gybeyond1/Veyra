@@ -16,7 +16,7 @@
  * 详情页压成「上半截有内容、下半截空着」，从刷剧页进来尤其明显（那一屏背后是原生视频）。
  * .detail-page 的 min-height:100% 又因为 #content 高度是 auto 而解析失败，所以这里直接用视口高度。
  */
-#app.route-detail > #scroll > #content { padding-bottom: 0; }
+#app.route-detail > #scroll > #content { padding-bottom: calc(36px + var(--safe-bottom, 0px)); } /* 371 相关作品拉到底标题完整露出 */
 #app.route-detail .detail-page { min-height: 100vh; }
 
 /* ---------------- 平板 / 宽屏：竖屏与中等宽度 ---------------- */

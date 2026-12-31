@@ -902,7 +902,7 @@ function itemCard(item) {
   const id = esc(item.id);
   const title = esc(item.title || '影片');
   /* 榜单条目带的是热度（9009万热度），比「打开详情」有用；普通列表还是集数/标签 */
-  const info = esc(item.upcoming ? '待上线' : (item.heat || item.episodeLabel || asArray(item.tags).slice(0, 2).join(' · ') || '打开详情'));
+  const info = esc(item.upcoming ? (item.episodeLabel || item.subInfo || '待上线') : (item.heat || item.episodeLabel || asArray(item.tags).slice(0, 2).join(' · ') || '打开详情'));
   /* 角标只要评分不要排名（Gy 定版）：有评分显评分，没评分也不拿名次冒充 */
   const scoreText = item.score || '';
   const scoreClass = 'poster-score';
@@ -1523,7 +1523,7 @@ function currentReservations() {
 }
 function reservationCard(item) {
   const online = Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
-  const card = itemCard({ ...item, upcoming: !online, episodeLabel: online ? '已上线' : (item.subInfo || (Number(item.schedulePublishTime)>0 ? '预计'+new Date(Number(item.schedulePublishTime)<1e11?Number(item.schedulePublishTime)*1000:Number(item.schedulePublishTime)).toLocaleDateString('zh-CN',{month:'long',day:'numeric'})+'上线' : '待上线')) });
+  const card = itemCard({ ...item, upcoming: !online, episodeLabel: online ? '已上线' : (scheduleTextOf(item) || '待上线') });
   return `<div class="lib-reserve-wrap">${card}<button type="button" class="lib-reserve-cancel" data-reserve-cancel="${esc(item.id)}" data-reserve-source="${esc(item.source || 'hongguo')}" aria-label="取消预约《${esc(item.title || '剧集')}》">取消预约</button></div>`;
 }
 function reservationsBodyHtml() {
@@ -1557,6 +1557,7 @@ async function renderLibraryReservations() {
   if (!host) return;
   host.innerHTML = reservationsBodyHtml();
   hydrateImages();
+  checkReservations();
 }
 function cancelReservation(id, source) {
   api('reservation-remove', { id: String(id), source: source || contentSource })
@@ -3547,6 +3548,11 @@ function loadReservations() {
 }
 function checkReservations() {
   api('reservation-check').then(data => {
+    if (Array.isArray(data?.items)) {
+      state.reservationItems = data.items;
+      if (state.route === 'library' && state.libraryTab === 'reservations') paintLibraryBody();
+      if (state.route === 'detail') updateDetailInPlace();
+    }
     if (data?.available?.length && typeof window.hgReservationReady === 'function') {
       window.hgReservationReady(data.available);
     }
@@ -3562,6 +3568,25 @@ function ackReservation(item) {
 }
 /* 预约多传季号/album/集数标签供后端对季检测：详情数据常丢 albumId/seasonIndex，
    回看点进来那张卡片（sourceItem，同 id 才认）；都取不到传 0/空不报错。 */
+/* 预计上线文案（371）：subInfo 原文优先，否则排期时间戳格式化到时分；
+   详情数据没有就回看来源卡/预约列表同 id 条目。 */
+function scheduleTextOf(data) {
+  const src = state.sourceItem && String(state.sourceItem.id) === String(data?.id) ? state.sourceItem : {};
+  const listed = asArray(state.reservationItems).find(it => String(it.id) === String(data?.id)) || {};
+  const sub = data?.subInfo || src.subInfo || listed.subInfo || '';
+  if (sub) return sub;
+  let when = Number(data?.schedulePublishTime || src.schedulePublishTime || listed.schedulePublishTime) || 0;
+  if (!when) return '';
+  if (when < 1e11) when *= 1000;
+  const d = new Date(when);
+  const hh = String(d.getHours()).padStart(2, '0'), mm = String(d.getMinutes()).padStart(2, '0');
+  return `预计${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}上线`;
+}
+function reserveButtonInner(data) {
+  const main = isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约';
+  const sub = scheduleTextOf(data) || '预计上线时间待公布';
+  return `<span class="reserve-main">${main}</span><span class="reserve-sub">${esc(sub)}</span>`;
+}
 function reservationMeta(data) {
   const src = state.sourceItem && String(state.sourceItem.id) === String(data.id) ? state.sourceItem : {};
   return {
@@ -3704,7 +3729,7 @@ function renderDetail() {
     <div class="detail-ep-head detail-desc-head"><h2>简介</h2></div>
     <div class="detail-desc-wrap"><p class="detail-description">${esc(indentDescription(data.description || ''))}</p></div>
     ${privateMode() ? '' : '<section class="detail-cast-section" id="detail-cast" hidden><h2>演员</h2><div class="detail-cast-strip"></div></section>'}
-    <div class="detail-buttons"><button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
+    <div class="detail-buttons"><button class="detail-play${emptyEp ? ' reserve-btn' : ''}" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? reserveButtonInner(data) : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
     ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes" ${emptyEp ? 'hidden' : ''}>${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
   hydrateImages();
   ensureDetailFilled();
@@ -3734,7 +3759,7 @@ function updateDetailInPlace() {
   if (descEl && data.description) descEl.textContent = indentDescription(data.description);
   const buttons = page.querySelector('.detail-buttons');
   if (buttons) {
-    buttons.innerHTML = `<button class="detail-play" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? (isReserved(data.id, data.source) ? '已预约 · 点此取消' : '立即预约') : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button>`;
+    buttons.innerHTML = `<button class="detail-play${emptyEp ? ' reserve-btn' : ''}" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? reserveButtonInner(data) : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button>`;
   }
   const loadingEl = page.querySelector('.detail-loading');
   let epHost = page.querySelector('#detail-episodes');
@@ -7147,6 +7172,15 @@ function showMergeInProgress(id) {
   const card = event.target.closest('[data-open-id]');
   if (card?.dataset.openId) {
     if (heroTapGuard(card)) return;
+    /* 371：我的预约里已上线的点进可播详情，点过一次即从预约去除。 */
+    if (state.route === 'library' && state.libraryTab === 'reservations') {
+      const item = asArray(state.reservationItems).find(it => String(it.id) === String(card.dataset.openId));
+      if (item && (Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0)) {
+        api('reservation-remove', { id: String(item.id), source: item.source || contentSource }).catch(() => {});
+        setReserved(item.id, item.source, false);
+        state.reservationItems = asArray(state.reservationItems).filter(it => String(it.id) !== String(item.id));
+      }
+    }
     goDetail(card.dataset.openId, card); return;
   }
   const filter = event.target.closest('[data-filter]');

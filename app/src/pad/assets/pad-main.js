@@ -1286,6 +1286,15 @@ function handlePageClick(event) {
   }
   if (handleDownloadClick(event)) return;
   if ((el = closestData(event, '[data-open-id]'))) {
+    /* 371 已上线预约点进详情即从预约去除 */
+    if (state.route === 'library' && state.libraryTab === 'reservations') {
+      var rit = asArray(state.reservationItems).filter(function (it) { return String(it.id) === String(el.dataset.openId); })[0];
+      if (rit && (Number(rit.availableAt) > 0 || Number(rit.notifiedAt) > 0)) {
+        api('reservation-remove', { id: String(rit.id), source: rit.source || contentSource }).catch(function () {});
+        setReserved(rit.id, rit.source, false);
+        state.reservationItems = asArray(state.reservationItems).filter(function (it) { return String(it.id) !== String(rit.id); });
+      }
+    }
     closeGroupPanel();
     var cast = document.getElementById('cast-overlay');
     if (cast && !cast.hidden && state.route !== 'detail') cast.hidden = true;

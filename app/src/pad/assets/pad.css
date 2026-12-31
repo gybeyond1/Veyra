@@ -856,3 +856,8 @@ html[data-binge-boot] #scroll{visibility:hidden}
 .settings-row>.quality-chips{display:flex;flex-direction:row;flex-wrap:nowrap;gap:8px;justify-content:flex-end;flex:none}
 .quality-chip{min-height:40px;padding:0 16px;border-radius:999px;border:1px solid var(--line,rgba(127,127,127,.35));background:transparent;color:var(--text);font-size:13.5px;cursor:pointer}
 .quality-chip.active{background:rgba(18,184,166,.14);color:var(--teal);border-color:var(--teal);font-weight:600}
+
+/* 371 预约按钮两行 + 详情底部留白 */
+.detail-play{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;line-height:1.15}
+.detail-play .reserve-sub{font-size:11px;font-weight:500;opacity:.72}
+.detail-wrap{padding-bottom:40px}

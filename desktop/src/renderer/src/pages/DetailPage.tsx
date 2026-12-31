@@ -530,7 +530,7 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
             >
               {loading ? '加载中…'
                 : episodes.length ? '立即播放'
-                : (reserved ? '★ 已预约 · 点此取消' : '⏰ 立即预约')}
+                : (<span className="reserve-two-line"><span>{reserved ? '★ 已预约 · 点此取消' : '⏰ 立即预约'}</span><span className="reserve-sub">{detail?.subInfo || fallback?.subInfo || ((Number(detail?.schedulePublishTime) || Number(fallback?.schedulePublishTime)) > 0 ? `预计${new Date(Number(detail?.schedulePublishTime) || Number(fallback?.schedulePublishTime)).getMonth() + 1}月${new Date(Number(detail?.schedulePublishTime) || Number(fallback?.schedulePublishTime)).getDate()}日上线` : '预计上线时间待公布')}</span></span>)}
             </button>
             <button
               type="button"

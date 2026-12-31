@@ -278,6 +278,12 @@ struct LibraryLeaf: View {
                                ? "待上线" : entry.scheduleText))
             }
             .buttonStyle(.plain)
+            .simultaneousGesture(TapGesture().onEnded {
+                // 371 已上线预约点进详情即从预约去除
+                if entry.isAvailable {
+                    Task { try? await app.cancelReservation(entry) }
+                }
+            })
             Button {
                 cancelling.insert(entry.id)
                 Task {

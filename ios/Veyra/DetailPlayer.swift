@@ -704,13 +704,20 @@ struct DetailView: View {
     }
 
     private func padPrimaryLabel(_ text: String,
-                                 showPlayIcon: Bool) -> some View {
+                                 showPlayIcon: Bool,
+                                 sub: String = "") -> some View {
         HStack(spacing: 8) {
             if showPlayIcon {
                 Image(systemName: "play.fill")
                     .font(.system(size: 18))
             }
-            Text(text).lineLimit(1)
+            VStack(spacing: 1) {
+                Text(text).lineLimit(1)
+                if !sub.isEmpty {
+                    Text(sub).font(.system(size: 11, weight: .medium))
+                        .opacity(0.72).lineLimit(1)
+                }
+            }
         }
         .font(.system(size: 15.5, weight: .semibold))
         .foregroundColor(PadUI.tealInk)
@@ -789,7 +796,11 @@ struct DetailView: View {
                     }
                 } label: {
                     padPrimaryLabel(padPlayLabel,
-                                    showPlayIcon: detail?.unavailable != true)
+                                    showPlayIcon: detail?.unavailable != true,
+                                    sub: detail?.unavailable == true
+                                        ? (current.scheduleText.isEmpty
+                                           ? "预计上线时间待公布" : current.scheduleText)
+                                        : "")
                 }
                 .buttonStyle(.plain)
                 .disabled(loading)
@@ -1183,7 +1194,11 @@ struct DetailView: View {
         // 预约态安卓不带播放三角，只有文字
         Group {
             if detail?.unavailable == true {
-                Text(playLabel)
+                VStack(spacing: 1) {
+                    Text(playLabel)
+                    Text(current.scheduleText.isEmpty ? "预计上线时间待公布" : current.scheduleText)
+                        .font(.system(size: 10, weight: .medium)).opacity(0.72)
+                }
             } else {
                 Label(playLabel, systemImage: "play.fill")
             }

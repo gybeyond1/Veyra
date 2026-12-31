@@ -3062,7 +3062,7 @@ function reservationMarkup(item, index) {
   var online = Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
   var source = item.source || 'hongguo';
   return '<div class="reserve-cell">'
-    + cardMarkup({ id: item.id, title: item.title, cover: item.cover, badgeText: online ? '已上线' : (item.subInfo || (Number(item.schedulePublishTime)>0 ? '预计'+new Date(Number(item.schedulePublishTime)<1e11?Number(item.schedulePublishTime)*1000:Number(item.schedulePublishTime)).toLocaleDateString('zh-CN',{month:'long',day:'numeric'})+'上线' : '待上线')) }, index)
+    + cardMarkup({ id: item.id, title: item.title, cover: item.cover, badgeText: online ? '已上线' : (scheduleTextOf(item) || '待上线') }, index)
     + '<button type="button" class="chip reserve-cancel" data-focusable data-key="reserve-cancel:'
     + esc(source) + '|' + esc(item.id) + '" data-reserve-cancel="' + esc(item.id)
     + '" data-reserve-source="' + esc(source) + '">取消预约</button></div>';
@@ -3138,6 +3138,24 @@ function playButtonText() {
   return resume ? ('继续播放 · 第' + resume.episode + '集') : '立即播放';
 }
 
+function scheduleTextOf(data) {
+  var listed = list(state.reservations).filter(function (it) { return String(it.id) === String(data && data.id); })[0] || {};
+  var sub = (data && data.subInfo) || listed.subInfo || '';
+  if (sub) return sub;
+  var when = Number((data && data.schedulePublishTime) || listed.schedulePublishTime) || 0;
+  if (!when) return '';
+  if (when < 1e11) when *= 1000;
+  var d = new Date(when);
+  return '预计' + (d.getMonth() + 1) + '月' + d.getDate() + '日 '
+    + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + '上线';
+}
+function playButtonHtml() {
+  if (state.detail && !list(state.detail.episodes).length && !state.detailLoading) {
+    return '<span class="reserve-main">' + esc(playButtonText()) + '</span><span class="reserve-sub">'
+      + esc(scheduleTextOf(state.detail) || '预计上线时间待公布') + '</span>';
+  }
+  return esc(playButtonText());
+}
 function resumeLineText() {
   var resume = resumePlan();
   if (!resume) return '';
@@ -3157,8 +3175,8 @@ function paintDetailStatus() {
   if (state.route !== 'detail' || !state.detail) return;
   var btn = view.querySelector('[data-play]');
   if (btn) {
-    var text = playButtonText();
-    if (btn.textContent !== text) btn.textContent = text;
+    var html = playButtonHtml();
+    if (btn.innerHTML !== html) btn.innerHTML = html;
     var noEps = !list(state.detail && state.detail.episodes).length;
     /* 待播剧的播放位其实是「立即预约」按钮，不能禁用；只让加载中禁用 */
     if (state.detailLoading) btn.setAttribute('disabled', 'disabled');
@@ -3216,7 +3234,7 @@ function renderDetail() {
   var relatedHtml = relatedBlockHtml();
 
   var resume = resumePlan();
-  var playText = playButtonText();
+  var playText = playButtonHtml();
   var resumeLine = resumeLineText();
 
   /* 结构：上半区 = 海报 + 信息（两列，等高），下半区 = 相关作品通栏。
@@ -4167,6 +4185,15 @@ function popReturningDetail() {
 
 function openDetail(id, seedHint) {
   if (id == null) return;
+  /* 371 已上线预约点进详情即从预约去除 */
+  if (state.route === 'library' && state.libraryTab === 'reservations') {
+    var rit = list(state.reservations).filter(function (it) { return String(it.id) === String(id); })[0];
+    if (rit && (Number(rit.availableAt) > 0 || Number(rit.notifiedAt) > 0)) {
+      api('reservation-remove', { id: String(rit.id), source: rit.source || 'hongguo' }).catch(function () {});
+      setReserved(rit.id, rit.source, false);
+      state.reservations = list(state.reservations).filter(function (it) { return String(it.id) !== String(rit.id); });
+    }
+  }
   var ticket = ++detailTicket;
   var wanted = String(id);
   if (state.route !== 'detail') { state.detailFrom = state.route; rememberRoute(); dropDetailBack(); }
