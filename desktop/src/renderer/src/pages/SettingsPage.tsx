@@ -272,6 +272,20 @@ export default function SettingsPage({ settings, notify, onSaved, onClose, onLog
             </div>
             <div className="row">
               <div>
+                <strong>独立 mpv 窗口播放</strong>
+                <p>开启后 mpv 用自己的窗口播放、不嵌入主窗口。旧核显内嵌黑屏时开这个；内嵌黑屏或控制管道失败时也会自动切换并记住。</p>
+              </div>
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.mpvStandalone)}
+                  onChange={(event) => save({ mpvStandalone: event.target.checked })}
+                />
+                <span />
+              </label>
+            </div>
+            <div className="row">
+              <div>
                 <strong>画质</strong>
                 <p>只针对红果，选了全局该画质；没有该档时就近取低一档。私密模式不受限制。</p>
               </div>

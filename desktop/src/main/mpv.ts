@@ -1,10 +1,11 @@
-import { BrowserWindow } from 'electron';
+import { app, BrowserWindow } from 'electron';
 import { spawn, type ChildProcess } from 'node:child_process';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { mpvAvailable, userDataDir } from './paths';
+import { readSettings, writeSettings } from './store';
 
 /**
  * 原生播放内核（mpv）。
@@ -142,6 +143,8 @@ export interface PlayOptions {
    * 解复用器认 `decryption_key`，所以不用先把整集下载解密成文件。
    */
   decryptionKey?: string;
+  /** 独立窗口播放：不传 --wid、不建宿主窗，mpv 用自己的窗口（旧核显内嵌黑屏兜底） */
+  standalone?: boolean;
 }
 
 export interface PlayResult {
@@ -201,8 +204,52 @@ export function close(): void {
   }
 }
 
-/** 播一个已经能直连的地址（本机媒体服务的 /file、/nas、/remote）。 */
+/**
+ * 播一个已经能直连的地址（本机媒体服务的 /file、/nas、/remote）。
+ * 独立窗口开关开着就直接独立播；内嵌播时管道连不上、或 mpv 日志出现
+ * 设备创建失败（旧核显 vo=gpu 内嵌黑屏的典型日志，issue #41），
+ * 自动切独立窗口重播并把开关记住，下次直接独立，不再每次黑屏。
+ */
 export async function play(options: PlayOptions): Promise<PlayResult> {
+  const standalone = options.standalone ?? readSettings().mpvStandalone === true;
+  if (standalone || !options.bounds || !options.parent) {
+    return playOnce({ ...options, standalone: true });
+  }
+  try {
+    const result = await playOnce({ ...options, standalone: false });
+    // 黑屏看门狗：mpv 内部报首帧已显示、声音在走，但旧核显上内嵌画面纯黑，
+    // 日志里会留 "Could not create device"。起播后短查日志，命中就切独立重播。
+    const logFile = path.join(userDataDir, 'logs', 'mpv.log');
+    const black = await new Promise<boolean>((resolve) => {
+      let tries = 0;
+      const tick = () => {
+        tries += 1;
+        try {
+          const tail = fs.readFileSync(logFile, 'utf8').slice(-8192);
+          if (/Could not create device/i.test(tail)) return resolve(true);
+        } catch { /* 日志还没写出来 */ }
+        if (tries >= 6) return resolve(false);
+        setTimeout(tick, 600);
+      };
+      setTimeout(tick, 600);
+    });
+    if (!black) return result;
+    const pos = await status().then((s) => s.position).catch(() => 0);
+    writeSettings({ mpvStandalone: true });
+    return playOnce({ ...options, standalone: true, start: pos > 5 ? Math.floor(pos) : options.start });
+  } catch (error) {
+    // 管道连不上等内嵌启动失败：切独立窗口再试一次，并记住本机选择
+    writeSettings({ mpvStandalone: true });
+    try {
+      return await playOnce({ ...options, standalone: true });
+    } catch {
+      throw error;
+    }
+  }
+}
+
+/** 播一个已经能直连的地址（本机媒体服务的 /file、/nas、/remote）。 */
+async function playOnce(options: PlayOptions): Promise<PlayResult> {
   const binary = available();
   if (!binary) throw new Error('没有找到 mpv，先用内置播放器');
   const url = String(options.url || '');
@@ -223,10 +270,11 @@ export async function play(options: PlayOptions): Promise<PlayResult> {
     /* 日志写不进去不影响播放 */
   }
 
-  const embedded = Boolean(options.bounds && options.parent);
+  const standalone = Boolean(options.standalone);
+  const embedded = !standalone && Boolean(options.bounds && options.parent);
   parentWin = embedded ? options.parent! : null;
   stageRect = embedded ? options.bounds! : null;
-  host = new BrowserWindow({
+  host = standalone ? null : new BrowserWindow({
     width: embedded ? Math.round(options.bounds!.width) : 1280,
     height: embedded ? Math.round(options.bounds!.height) : 720,
     minWidth: embedded ? 160 : 640,
@@ -249,10 +297,12 @@ export async function play(options: PlayOptions): Promise<PlayResult> {
       backgroundThrottling: false,
     },
   });
-  host.setMenuBarVisibility(false);
-  // 菜单栏会占掉顶部一条，把画面往下挤；这个窗口里不需要它
-  host.removeMenu();
-  void host.loadURL('data:text/html,<!doctype html><meta charset="utf-8"><body style="margin:0;background:%23000"></body>');
+  if (host) {
+    host.setMenuBarVisibility(false);
+    // 菜单栏会占掉顶部一条，把画面往下挤；这个窗口里不需要它
+    host.removeMenu();
+    void host.loadURL('data:text/html,<!doctype html><meta charset="utf-8"><body style="margin:0;background:%23000"></body>');
+  }
 
   const win = host;
   if (embedded && parentWin) {
@@ -261,8 +311,8 @@ export async function play(options: PlayOptions): Promise<PlayResult> {
     parentWin.on('resize', followParent);
     placeHost();
   }
-  win.once('ready-to-show', () => { placeHost(); if (embedded) win.showInactive(); else win.show(); });
-  win.on('closed', () => {
+  win?.once('ready-to-show', () => { placeHost(); if (embedded) win.showInactive(); else win.show(); });
+  win?.on('closed', () => {
     if (host === win) {
       host = null;
       closeSocket();
@@ -278,7 +328,7 @@ export async function play(options: PlayOptions): Promise<PlayResult> {
   });
 
   await new Promise<void>((resolve) => {
-    if (win.isVisible()) return resolve();
+    if (!win || win.isVisible()) return resolve();
     win.once('show', () => resolve());
     // 兜底：某些环境不触发 ready-to-show
     setTimeout(resolve, 1500);
@@ -290,7 +340,7 @@ export async function play(options: PlayOptions): Promise<PlayResult> {
   const vo = process.env.VEYRA_MPV_VO || (process.platform === 'linux' && process.env.WAYLAND_DISPLAY ? 'x11' : 'gpu');
   const hwdec = process.env.VEYRA_MPV_HWDEC || 'auto-safe';
   const args = [
-    `--wid=${handleOf(win)}`,
+    ...(win ? [`--wid=${handleOf(win)}`] : []),
     '--no-config',
     '--no-terminal',
     `--input-ipc-server=${socketPath}`,
@@ -314,7 +364,10 @@ export async function play(options: PlayOptions): Promise<PlayResult> {
     args.splice(args.length - 2, 0, `--demuxer-lavf-o=decryption_key=${options.decryptionKey}`);
   }
 
-  proc = spawn(binary, args, { stdio: 'ignore', windowsHide: true });
+  // 工作目录设安装根目录：vulkan-1.dll 等随包 DLL 在根目录，
+  // 从 resources/mpv 目录启动会找不到（issue #41 报告人实测）
+  const installRoot = app.isPackaged ? path.dirname(process.execPath) : process.cwd();
+  proc = spawn(binary, args, { stdio: 'ignore', windowsHide: true, cwd: installRoot });
   const child = proc;
   child.on('exit', () => {
     // 只收自己的摊子：上一个实例的 exit 可能在新实例起来之后才到

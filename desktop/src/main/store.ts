@@ -23,6 +23,8 @@ export const defaultSettings: AppSettings = {
   playbackLocal: true,
   // 红果画质：默认自动最高档
   playbackQuality: 'auto',
+  // mpv 默认内嵌播放；旧核显内嵌黑屏/管道失败自动切独立窗口并记住
+  mpvStandalone: false,
 };
 
 let cachedSettings: AppSettings | null = null;

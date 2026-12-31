@@ -44,6 +44,8 @@ export interface AppSettings {
   playbackLocal: boolean;
   /** 红果画质：auto 最高档（默认），其余为目标档位。只针对红果，私密源不受限制。 */
   playbackQuality: 'auto' | '360' | '480' | '720' | '1080';
+  /** mpv 独立窗口播放：true 不用 --wid 内嵌（旧核显内嵌黑屏时用）；自动兜底触发后也会记住为 true */
+  mpvStandalone: boolean;
 }
 
 export interface SeriesCard {
