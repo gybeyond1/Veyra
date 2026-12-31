@@ -61,6 +61,12 @@ function normalize(raw: any): ReservationItem | null {
     subInfo: raw.subInfo ? String(raw.subInfo) : '',
     subscribeNum: Number(raw.subscribeNum) || 0,
     scheduleCheckedAt: Number(raw.scheduleCheckedAt) || 0,
+    downloadStatus: raw.downloadStatus ? String(raw.downloadStatus) : '',
+    downloadTarget: raw.downloadTarget && typeof raw.downloadTarget === 'object'
+      ? raw.downloadTarget : null,
+    downloadMergeAfter: !!raw.downloadMergeAfter,
+    downloadDeleteAfterMerge: !!raw.downloadDeleteAfterMerge,
+    downloadError: raw.downloadError ? String(raw.downloadError) : '',
   };
 }
 

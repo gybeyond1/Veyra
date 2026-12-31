@@ -23,6 +23,9 @@ interface LibraryItem {
   id: string;
   title: string;
   cover: string;
+  upcoming?: boolean;
+  schedulePublishTime?: number;
+  episodeLabel?: string;
   episode?: number;
   position?: number;
   completed?: boolean;
@@ -65,7 +68,10 @@ function reservationStatus(item: ReservationItem): string {
 }
 
 function reservationSub(item: ReservationItem): string {
-  if (reservationAvailable(item)) return '已上线，点开即可观看';
+  const dlNote = item.downloadStatus === 'pending' ? ' · 已预约下载全集'
+    : item.downloadStatus === 'dispatched' ? ' · 预约下载已开始'
+    : item.downloadStatus === 'failed' ? ' · 预约下载失败' : '';
+  if (reservationAvailable(item)) return '已上线，点开即可观看' + dlNote;
   const sched = Number(item.schedulePublishTime) || 0;
   if (sched > 0) {
     const date = new Date(sched);
@@ -75,13 +81,13 @@ function reservationSub(item: ReservationItem): string {
     const numText = num >= 10000 ? `${(num / 10000).toFixed(1).replace(/\.0$/, '')}万人已预约`
       : num > 0 ? `${num}人已预约` : '';
     return [`预计 ${when}上线`, sub && !sub.includes(when) ? sub : '', numText]
-      .filter(Boolean).join(' · ');
+      .filter(Boolean).join(' · ') + dlNote;
   }
-  if (String(item.subInfo || '').trim()) return String(item.subInfo).trim();
+  if (String(item.subInfo || '').trim()) return String(item.subInfo).trim() + dlNote;
   const addedAt = Number(item.addedAt) || 0;
-  if (!addedAt) return '已预约，上线后自动提醒';
+  if (!addedAt) return '已预约，上线后自动提醒' + dlNote;
   const date = new Date(addedAt);
-  return `${date.getMonth() + 1}月${date.getDate()}日预约 · 上线后自动提醒`;
+  return `${date.getMonth() + 1}月${date.getDate()}日预约 · 上线后自动提醒` + dlNote;
 }
 
 export default function LibraryPage({ source, onOpen, onBack, tasks, remote, onRefresh, onPlayLocal, onPlayRemote, notify }: Props) {
@@ -309,6 +315,13 @@ export default function LibraryPage({ source, onOpen, onBack, tasks, remote, onR
         <div className="grid">
           {items.map((item) => {
             const hint = progressText(item);
+            /* 374 预约收藏：收藏合并预约状态，未上线显预计上线、已上线显已上线 */
+            const reserve = tab === 'bookmarks'
+              ? reservations.find((r) => String(r.id) === String(item.id)) : undefined;
+            const bookmarkSub = tab !== 'bookmarks' ? ''
+              : reserve && reservationAvailable(reserve) ? '已上线'
+              : reserve ? reservationStatus(reserve)
+              : item.upcoming ? '预计上线时间待公布' : '已收藏';
             // 观看历史/收藏的 cover 是播放器写记录时存的，本地 v5 链下常是坏 URL；
             // 优先用列表卡片时记住的那张好封面（和手机端同一套兜底）。
             const card: SeriesCard = {
@@ -341,7 +354,7 @@ export default function LibraryPage({ source, onOpen, onBack, tasks, remote, onR
                 <p className="tile-title">{card.title}</p>
                 <p className="tile-sub">
                   {tab === 'bookmarks'
-                    ? '已收藏'
+                    ? bookmarkSub
                     : item.completed
                       ? '已看完'
                       : hint

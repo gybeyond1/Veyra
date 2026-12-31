@@ -229,6 +229,8 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [targets, setTargets] = useState<DownloadTarget[]>([]);
   const [target, setTarget] = useState('local');
+  const [mergeAfter, setMergeAfter] = useState(false);
+  const [deleteAfterMerge, setDeleteAfterMerge] = useState(false);
   const [downloading, setDownloading] = useState(false);
 
   /* ---- 自定义播放控制条状态（弃用原生 controls，去掉三点菜单、倍速/画中画提到控件条）---- */
@@ -1044,8 +1046,12 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     if (!nums.length || downloading) return;
     setDownloading(true);
     try {
+      const kind = targets.find((t) => t.key === target)?.kind
+        || (target === 'local' ? 'local' : target.split(':')[0]);
       const result = await call<DownloadDispatchResult>('downloads.create', {
         id, title: detailTitle, cover: detailCover, source, episodes: nums, target,
+        mergeAfterDownload: kind === 'storage' ? false : mergeAfter,
+        deleteEpisodesAfterMerge: kind === 'storage' ? false : mergeAfter && deleteAfterMerge,
       });
       doNotify(result?.message || `已提交：${detailTitle}（${nums.length} 集）`);
       onDownloaded?.();
@@ -1532,6 +1538,24 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
                   ))}
                 </select>
               </label>
+              <div className="dl-merge-choice">
+                {(targets.find((t) => t.key === target)?.kind === 'storage') ? (
+                  <span className="dl-merge-note">远程服务器不支持合并勾选（内部合并后上传）</span>
+                ) : (
+                  <>
+                    <label className="dl-merge-row">
+                      <input type="checkbox" checked={mergeAfter}
+                        onChange={(e) => { setMergeAfter(e.target.checked); if (!e.target.checked) setDeleteAfterMerge(false); }} />
+                      <span>下载完合并</span>
+                    </label>
+                    <label className={`dl-merge-row${mergeAfter ? '' : ' disabled'}`}>
+                      <input type="checkbox" checked={deleteAfterMerge} disabled={!mergeAfter}
+                        onChange={(e) => setDeleteAfterMerge(mergeAfter && e.target.checked)} />
+                      <span>合并完删除分集</span>
+                    </label>
+                  </>
+                )}
+              </div>
               <div className="watch-download-actions">
                 <button type="button" className="ghost" onClick={() => { setSelecting(false); setSelected(new Set()); }} disabled={downloading}>取消</button>
                 <button

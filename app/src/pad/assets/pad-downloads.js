@@ -395,7 +395,9 @@ function processForwardTasks(phoneTasks, nasTasks) {
   if (!eps.length) return Promise.resolve(0);
   function seqAt(i) { return Number(eps[i] && eps[i].index) || (i + 1); }
   var pulled = new Set(asArray(fwd.pulled).map(Number));
+  var wantMerge = fwd.mergeAfterDownload !== false;
   if (pulled.size >= eps.length) {
+    if (!wantMerge) return Promise.resolve(0);
     return forwardMerge(fwd, null).then(function () { return 0; });
   }
   forwardProcessing = true;
@@ -429,6 +431,10 @@ function processForwardTasks(phoneTasks, nasTasks) {
     if (nasSettled && remaining.length
       && !remaining.some(function (seq) { return ready.has(seq); })) {
       if (pulled.size > 0) {
+        if (!wantMerge) {
+          return api('download-forward-partial', { id: fwd.id, missing: remaining })
+            .catch(function () { }).then(function () { refreshCurrentDownloads(); return fetched; });
+        }
         toast('NAS 有 ' + remaining.length + ' 集未完成，先合并已拉取的 ' + pulled.size + ' 集');
         return forwardMerge(fwd, remaining).then(function () { return fetched; });
       }
@@ -437,6 +443,7 @@ function processForwardTasks(phoneTasks, nasTasks) {
     }
     if (!fetched) return 0;
     if (pulled.size >= eps.length) {
+      if (!wantMerge) { refreshCurrentDownloads(); return fetched; }
       toast('已从 NAS 拉取全部 ' + eps.length + ' 集，开始合并');
       return forwardMerge(fwd, null).then(function () { return fetched; });
     }
@@ -463,7 +470,25 @@ function ensureForwardTicker() {
 setTimeout(ensureForwardTicker, 5000);
 
 /* ---------- 下载发起浮层 ---------- */
-var downloadMode = null; /* device | device-manage | remote | parsing（二选浮层） */
+var downloadMode = null; /* device | device-manage | remote | parsing | reserve（二选浮层） */
+/* 374 预约下载全集 + 两勾选（下载完合并 / 合并完删除分集，后者依赖前者） */
+var downloadReservation = false;
+var dlMergeAfter = false;
+var dlDeleteAfterMerge = false;
+function dlMergeFlags() {
+  return { mergeAfterDownload: !!dlMergeAfter,
+    deleteEpisodesAfterMerge: !!(dlMergeAfter && dlDeleteAfterMerge) };
+}
+function dlMergeChoiceHtml(note) {
+  return '<div class="dl-merge-choice">'
+    + (note ? '<p class="dl-merge-note">' + esc(note) + '</p>' : '')
+    + '<label class="dl-merge-row"><input type="checkbox" data-dl-merge-after="1"'
+    + (dlMergeAfter ? ' checked' : '') + '><span>下载完合并</span></label>'
+    + '<label class="dl-merge-row' + (dlMergeAfter ? '' : ' disabled')
+    + '"><input type="checkbox" data-dl-delete-after="1"'
+    + (dlDeleteAfterMerge ? ' checked' : '') + (dlMergeAfter ? '' : ' disabled')
+    + '><span>合并完删除分集</span></label></div>';
+}
 var downloadTargetChoice = 'phone';
 var downloadSelection = new Set();
 var downloadParsing = false;
@@ -474,7 +499,21 @@ var manageDeviceId = '';
 function toggleDetailDownload() {
   if (!state.detail) return;
   var episodes = asArray(state.detail.episodes);
-  if (!episodes.length) { toast('该内容暂无可选集', true); return; }
+  /* 374 未上线下载按钮可点：预约下载全集不选集，直接选目标 */
+  if (!episodes.length) {
+    if (privateMode()) { toast('该内容暂无可选集', true); return; }
+    downloadReservation = true;
+    if (remoteServers === null) loadRemoteServers(true).catch(function () { });
+    if (state.account.loggedIn) {
+      api('refresh-account').then(function (fresh) {
+        if (fresh && fresh.role) setAccount(fresh);
+        if (downloadMode === 'reserve') renderDownloadSheet();
+      }).catch(function () { });
+    }
+    showDownloadSheet('reserve');
+    return;
+  }
+  downloadReservation = false;
   detailDownloadMode = !detailDownloadMode;
   if (detailDownloadMode) {
     if (remoteServers === null) loadRemoteServers(true).catch(function () { });
@@ -516,11 +555,12 @@ function downloadTargetOptions() {
 }
 function showDownloadSheet(mode) {
   if (!state.detail) return;
-  if (!downloadSelection.size) { toast('请先选择集数', true); return; }
+  if (!downloadReservation && !downloadSelection.size) { toast('请先选择集数', true); return; }
   downloadMode = mode || 'parsing';
   downloadParsing = false;
-  document.getElementById('download-title').textContent =
-    '下载《' + (state.detail.title || '') + '》· 已选 ' + downloadSelection.size + ' 集';
+  document.getElementById('download-title').textContent = downloadReservation
+    ? '预约下载《' + (state.detail.title || '') + '》· 全集'
+    : '下载《' + (state.detail.title || '') + '》· 已选 ' + downloadSelection.size + ' 集';
   document.getElementById('download-overlay').hidden = false;
   updateBackEnabled();
   renderDownloadSheet();
@@ -563,16 +603,39 @@ function renderDownloadSheet() {
     sheet.innerHTML = '<p class="dl-parsing">正在解析播放地址…<br><small>需要逐集解析，请稍候</small></p>';
     return;
   }
+  if (downloadMode === 'reserve') {
+    var isAdmin = state.account.role === 'admin';
+    var opts = [
+      ['phone', '下载到本机', ''], ['nas', '下载到 NAS', isAdmin ? '' : '仅管理员可用'],
+      ['desktop', '下载到电脑', ''], ['device', '下载到其他设备', ''],
+      ['remote', '下载到远程服务器', '']
+    ];
+    sheet.innerHTML = '<p class="dl-reserve-note">预约下载全集 · 上线后自动下载'
+      + '（后端每小时监控，需保持后端在线）</p>'
+      + '<div class="dl-targets" style="grid-template-columns:1fr">'
+      + opts.map(function (o) {
+        return '<button type="button" class="dl-target" data-dl-reserve-pick="' + o[0] + '"'
+          + (o[0] === 'nas' && !isAdmin ? ' disabled' : '') + '><strong>' + o[1] + '</strong>'
+          + (o[2] ? '<small>' + o[2] + '</small>' : '') + '</button>';
+      }).join('') + '</div>'
+      + dlMergeChoiceHtml('远程服务器不支持合并勾选（内部合并后上传）')
+      + '<div class="pop-buttons"><button type="button" class="btn-secondary" data-dl-back="1">取消</button></div>';
+    return;
+  }
   if (downloadMode === 'device') {
+    /* 374 电视剔除：TV/老 TV 不出现下载目标 */
     var list = asArray(targetDevices).filter(function (d) {
       return targetDeviceKind === 'desktop'
-        ? String(d.platform) === 'desktop' : String(d.platform) !== 'desktop';
+        ? String(d.platform) === 'desktop'
+        : (String(d.platform) !== 'desktop' && String(d.platform) !== 'tv');
     });
     sheet.innerHTML = (list.length
       ? '<div class="dl-targets" style="grid-template-columns:1fr">' + list.map(function (d) {
         return '<div class="dl-device-row">'
           + '<button type="button" class="dl-target" data-dl-device="' + esc(d.id) + '"><strong>'
-          + esc(d.name || '未命名设备') + '</strong><small>'
+          + esc(d.name || '未命名设备')
+          + (d.platform === 'desktop' ? (d.os === 'linux' ? ' · Linux' : d.os === 'win32' ? ' · Windows' : ' · 电脑') : '')
+          + '</strong><small>'
           + (d.online ? '在线' : '离线 · 上线后自动开始') + '</small></button>'
           + '<button type="button" class="dl-device-menu" data-dl-device-menu="' + esc(d.id)
           + '" aria-label="管理这台设备">⋯</button></div>';
@@ -602,7 +665,8 @@ function renderDownloadSheet() {
   }
   if (downloadMode === 'remote') {
     var servers = asArray(remoteServers);
-    sheet.innerHTML = '<div class="dl-targets">' + servers.map(function (s) {
+    sheet.innerHTML = '<p class="dl-merge-note">远程服务器不支持合并勾选（内部合并后上传）</p>'
+      + '<div class="dl-targets">' + servers.map(function (s) {
       return '<button type="button" class="dl-target" data-dl-remote="' + esc(s.id) + '"><strong>'
         + esc(s.name) + '</strong><small>' + esc(s.typeName || remoteTypeName(s.type))
         + ' · ' + esc(s.address || '') + '</small></button>';
@@ -676,15 +740,43 @@ function startNasForwardDownload(episodes) {
   }).then(function (created) {
     var nasTaskId = String((created && created.task && created.task.id) || (created && created.id) || '');
     if (!nasTaskId) throw new Error('NAS 未返回任务 id，请确认后端已更新');
-    return api('download-forward-prepare', {
+    return api('download-forward-prepare', Object.assign({
       title: detail.title,
       episodes: asArray(episodes).map(Number).filter(function (n) { return n > 0; }),
       nasTaskId: nasTaskId
-    }).then(function () { return nasTaskId; });
+    }, dlMergeFlags())).then(function () { return nasTaskId; });
+  });
+}
+/* 374 预约下载提交：全集不选集，目标交给后端每小时监控上线后下发 */
+function submitReservationDownload(target, remoteId) {
+  if (!state.account.loggedIn) {
+    toast('预约下载需要登录并连接后端（后端每小时监控上线）', true); return;
+  }
+  var detail = state.detail || {};
+  var dlTarget = null;
+  if (target === 'phone') dlTarget = { kind: 'self' };
+  else if (target === 'nas') dlTarget = { kind: 'nas' };
+  else if (target === 'device') dlTarget = { kind: 'device', deviceId: String(remoteId || '') };
+  else if (target === 'remote') dlTarget = { kind: 'storage', storageLocalId: String(remoteId || '') };
+  if (!dlTarget) return;
+  var flags = target === 'remote'
+    ? { mergeAfterDownload: false, deleteEpisodesAfterMerge: false } : dlMergeFlags();
+  var meta = typeof reservationMeta === 'function' ? reservationMeta(detail) : {};
+  api('reservation-download', Object.assign({
+    id: String(detail.seriesId || detail.id || ''), source: contentSource,
+    title: detail.title || '', cover: detail.cover || '', target: dlTarget
+  }, meta, flags)).then(function (result) {
+    if (result && result.items) state.reservationItems = mergeReservationItems(result.items);
+    if (typeof setReserved === 'function') setReserved(String(detail.id), contentSource, true);
+    hideDownloadSheet();
+    nativeToast((result && result.message) || '已预约下载全集，上线后自动下载');
+  }).catch(function (error) {
+    toast('预约下载失败：' + error.message, true);
   });
 }
 function submitDownloadTo(target, remoteId) {
   if (downloadParsing) return;
+  if (downloadReservation) { submitReservationDownload(target, remoteId); return; }
   var precheck = Promise.resolve();
   if (target === 'nas') {
     if (!state.account.loggedIn) { toast('请先登录账号', true); return; }
@@ -708,21 +800,21 @@ function submitDownloadTo(target, remoteId) {
     var work;
     if (target === 'device') {
       var sourceNow = String(state.detail.source || contentSource) === 'huangguo' ? 'huangguo' : 'hongguo';
-      work = api('download-dispatch', {
+      work = api('download-dispatch', Object.assign({
         source: sourceNow, title: state.detail.title,
         seriesId: String(state.detail.seriesId || state.detail.id),
         cover: state.detail.cover || '', episodes: episodes,
         kind: 'device', deviceId: String(remoteId || '')
-      }).then(function () {
+      }, dlMergeFlags())).then(function () {
         hideDownloadSheet(); exitDetailDownloadMode();
         nativeToast('已推送到设备，马上开始下载');
       });
     } else if (target === 'nas') {
-      work = api('nas-download-start', {
+      work = api('nas-download-start', Object.assign({
         source: contentSource, site: privateMode() ? currentSiteId() : '', title: state.detail.title,
         seriesId: String(state.detail.seriesId || state.detail.id),
         episodes: episodes, cover: state.detail.cover || ''
-      }).then(function () {
+      }, dlMergeFlags())).then(function () {
         nativeToast('已提交 NAS 下载任务（' + episodes.length + ' 集）');
         hideDownloadSheet(); exitDetailDownloadMode();
       });
@@ -750,10 +842,12 @@ function submitDownloadTo(target, remoteId) {
               });
             }
             return resolveEpisodesForDownload(episodes).then(function (resolved) {
-              return api('download-start', {
+              return api('download-start', Object.assign({
                 source: sourceNow2, title: state.detail.title, episodes: resolved,
                 debug: debug, cover: state.detail.cover || '', remoteId: targetRemote
-              }).then(function () {
+              }, (debug || targetRemote)
+                ? { mergeAfterDownload: false, deleteEpisodesAfterMerge: false }
+                : dlMergeFlags())).then(function () {
                 if (debug) {
                   toast('调试模式已开始（' + resolved.length + ' 集）：分片下完后会导出调试包到 Download/Veyra/' + state.detail.title);
                 } else if (targetRemote) {

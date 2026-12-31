@@ -1606,3 +1606,9 @@ html[data-mode=private] .detail-cast-section{display:none}
 .detail-v2 .detail-play.reserve-btn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;line-height:1.15;padding:0 8px}
 .detail-play .reserve-main{font-size:13px;font-weight:700;white-space:nowrap}
 .detail-play .reserve-sub{margin:0;font-size:10px;font-weight:500;opacity:.72;white-space:nowrap}
+.dl-merge-choice{margin-top:14px;padding:12px 14px;border:1px solid var(--line);border-radius:calc(14px * var(--corner-scale,1));background:var(--panel);display:flex;flex-direction:column;gap:10px}
+.dl-merge-row{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--text)}
+.dl-merge-row.disabled{opacity:.45}
+.dl-merge-row input{width:18px;height:18px;accent-color:var(--accent,#f5c518)}
+.dl-merge-note{margin:0;font-size:11px;color:var(--muted);line-height:1.5}
+.dl-reserve-note{margin:0 0 12px;font-size:13px;color:var(--text);line-height:1.6}

@@ -1239,7 +1239,8 @@ function handlePageClick(event) {
   if (closestData(event, '[data-restart]')) { openPlayer(1, true); return; }
   if (closestData(event, '[data-bookmark]')) {
     if (!state.detail) return;
-    api('bookmark', Object.assign({}, state.detail, { cover: reliableDetailCover(state.detail) })).then(function (saved) {
+    api('bookmark', Object.assign({}, state.detail, { cover: reliableDetailCover(state.detail),
+      upcoming: !asArray(state.detail.episodes).length }, reservationMeta(state.detail))).then(function (saved) {
       state.bookmarked = Boolean(saved);
       renderDetail();
       toast(state.bookmarked ? '已收藏' : '已取消收藏');
@@ -1323,6 +1324,22 @@ function handleDownloadClick(event) {
     downloadSelection.clear();
     if (!all) episodes.forEach(function (n) { downloadSelection.add(n); });
     syncDownloadSheetSelection();
+    return true;
+  }
+  if ((el = closestData(event, '[data-dl-reserve-pick]'))) {
+    var pick = el.dataset.dlReservePick;
+    if (pick === 'desktop' || pick === 'device') {
+      targetDeviceKind = pick;
+      downloadMode = 'parsing';
+      renderDownloadSheet();
+      openDevicePicker();
+    } else if (pick === 'remote') {
+      loadRemoteServers(false).then(function (list) {
+        if (!list.length) { toast('还没有远程服务器，先去设置里添加', true); return; }
+        downloadMode = 'remote';
+        renderDownloadSheet();
+      });
+    } else submitDownloadTo(pick);
     return true;
   }
   if (closestData(event, '[data-dl-back]')) { hideDownloadSheet(); return true; }
@@ -1534,6 +1551,18 @@ document.addEventListener('change', function (event) {
   }
   if (el && el.dataset && el.dataset.dlTargetSelect != null) {
     downloadTargetChoice = el.value || 'phone';
+    if (detailDownloadMode && state.route === 'detail') paintEpisodeSection();
+  }
+  if (el && el.dataset && el.dataset.dlMergeAfter != null) {
+    dlMergeAfter = el.checked;
+    if (!dlMergeAfter) dlDeleteAfterMerge = false;
+    if (downloadMode === 'reserve') renderDownloadSheet();
+    else if (detailDownloadMode && state.route === 'detail') paintEpisodeSection();
+  }
+  if (el && el.dataset && el.dataset.dlDeleteAfter != null) {
+    dlDeleteAfterMerge = dlMergeAfter && el.checked;
+    if (downloadMode === 'reserve') renderDownloadSheet();
+    else if (detailDownloadMode && state.route === 'detail') paintEpisodeSection();
   }
 });
 searchInput.addEventListener('focus', function () {

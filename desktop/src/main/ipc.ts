@@ -546,7 +546,7 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
     }
   },
 
-  'library.bookmarkToggle': async (payload: { id: string; title: string; cover?: string; description?: string; source?: string }) => {
+  'library.bookmarkToggle': async (payload: { id: string; title: string; cover?: string; description?: string; source?: string; upcoming?: boolean; schedulePublishTime?: number; episodeLabel?: string }) => {
     if (!payload?.id) return { bookmarked: false };
     let result = false;
     libraryWriteChain = libraryWriteChain.then(async () => {
@@ -570,6 +570,11 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
           cover: originalCoverForSync(payload.cover),
           description: String(payload.description || ''),
           site,
+          // 374 预约收藏：未上线带排期，收藏页显预计上线
+          ...(payload.upcoming ? { upcoming: true } : {}),
+          ...(Number(payload.schedulePublishTime) > 0
+            ? { schedulePublishTime: Number(payload.schedulePublishTime) } : {}),
+          ...(payload.episodeLabel ? { episodeLabel: String(payload.episodeLabel) } : {}),
           ledger: 2,
           addedAt: Date.now(),
           updatedAt: Date.now(),
@@ -598,6 +603,13 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
   /* 确认制：气泡真正展示后 renderer 才调这里，后端写 notifiedAt、角标才清 */
   'reservation.ack': async (payload: { items?: { id: string; source?: string }[] }) =>
     reservations.ackReservations(payload),
+  /* 374 预约下载全集：后端每小时监控上线后自动下载 */
+  'reservation.download': async (payload: {
+    id: string; source?: string; title?: string; cover?: string; target?: string;
+    seasonIndex?: number; albumId?: string; episodeLabel?: string;
+    schedulePublishTime?: number; subInfo?: string; subscribeNum?: number;
+    mergeAfterDownload?: boolean; deleteEpisodesAfterMerge?: boolean;
+  }) => downloads.createReservationDownload(payload),
 };
 
 export function registerIpc(): void {

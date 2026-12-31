@@ -569,7 +569,9 @@ func publicTask(t *downloadTask) map[string]any {
 		"createdAt": t.CreatedAt, "updatedAt": t.UpdatedAt,
 		"episodeCount": len(t.Episodes), "owner": t.Owner, "episodes": nums,
 		"upload": upload, "percent": percent, "detail": detail,
-		"doneCount": doneCount(t), "totalCount": total,
+		"mergeAfterDownload":       t.MergeAfterDownload,
+		"deleteEpisodesAfterMerge": t.DeleteEpisodesAfterMerge,
+		"doneCount":                doneCount(t), "totalCount": total,
 	}
 }
 
@@ -665,6 +667,29 @@ func createDownloadTask(actor *actorInfo, body map[string]any, upload *uploadSta
 	for _, e := range uniq {
 		eps = append(eps, &episodeItem{Index: e.index, URL: e.url, Key: e.key})
 	}
+	// 374 下载弹窗两勾选：下载完合并 / 合并完删除分集（后者依赖前者）。
+	// 选择落任务持久化（keepEpisodes 同步），重试/重触发沿用不回落默认。
+	mergeAfter, _ := body["mergeAfterDownload"].(bool)
+	deleteAfterMerge, _ := body["deleteEpisodesAfterMerge"].(bool)
+	if !mergeAfter {
+		deleteAfterMerge = false
+	}
+	var keepEpisodes *bool
+	if v, ok := body["keepEpisodes"].(bool); ok {
+		keepEpisodes = &v
+	}
+	if mergeAfter {
+		keep := !deleteAfterMerge
+		keepEpisodes = &keep
+	}
+	if upload != nil {
+		// 远程服务器不给用户合并勾选：内部下完自动合并再上传。
+		mergeAfter = true
+		if keepEpisodes == nil {
+			keep := true
+			keepEpisodes = &keep
+		}
+	}
 	now := nowMs()
 	t := &downloadTask{
 		ID: randHex(8), Source: source, Site: site, Title: sanitizeName(asString(body["title"])),
@@ -673,6 +698,8 @@ func createDownloadTask(actor *actorInfo, body map[string]any, upload *uploadSta
 		FailedEpisodes: []failedEpisode{},
 		Progress:       taskProgress{Phase: "queued", Total: len(eps), Detail: "排队中"},
 		CreatedAt:      now, UpdatedAt: now, Error: "", Upload: upload,
+		KeepEpisodes: keepEpisodes, MergeAfterDownload: mergeAfter,
+		DeleteEpisodesAfterMerge: deleteAfterMerge,
 	}
 	_ = downloadsStore.update(func(d *downloadsData) error {
 		if d.Tasks == nil {
@@ -2122,6 +2149,7 @@ func runDownload(id string) {
 	} else if appVids {
 		sourceNote = fmt.Sprintf("（红果 App 源 %d/%d 集）", appCount, total)
 	}
+	autoMerge, autoMergeKeep := false, true
 	signerHint := ""
 	if source == "hongguo" && !appVids {
 		signerHint = "；没有拿到分集列表，请确认 docker-compose.yml 里配了 HG_SIGNER 并启动了 hongguo-signer"
@@ -2182,8 +2210,22 @@ func runDownload(id string) {
 			t.Error = ""
 			t.Progress = taskProgress{Phase: "ready", Episode: okCount, Total: total, Percent: 100,
 				Detail: fmt.Sprintf("已下载 %d/%d 集%s，待合并", okCount, total, sourceNote)}
+			if t.MergeAfterDownload {
+				// 374 勾了「下载完合并」：全集成功才自动合并，
+				// 有失败集停在 ready 等重试，不合半成品。
+				autoMerge = true
+				if t.KeepEpisodes != nil {
+					autoMergeKeep = *t.KeepEpisodes
+				} else {
+					autoMergeKeep = !t.DeleteEpisodesAfterMerge
+				}
+				t.Progress.Detail = fmt.Sprintf("已下载 %d/%d 集%s，自动合并中", okCount, total, sourceNote)
+			}
 		}
 	})
+	if autoMerge {
+		go mergeAsync(id, autoMergeKeep)
+	}
 }
 
 // ---------- 合并 ----------
@@ -2742,7 +2784,18 @@ func dispatchDownload(actor *actorInfo, body map[string]any) (map[string]any, er
 	for i, n := range eps {
 		epsAny[i] = n
 	}
-	payload := map[string]any{"source": source, "site": asString(body["site"]), "title": title, "seriesId": seriesID, "cover": cover, "episodes": epsAny}
+	mergeAfter, _ := body["mergeAfterDownload"].(bool)
+	deleteAfterMerge, _ := body["deleteEpisodesAfterMerge"].(bool)
+	if !mergeAfter {
+		deleteAfterMerge = false
+	}
+	if kind == "storage" {
+		// 远程服务器不给合并勾选（内部合并后上传，不带用户选择）
+		mergeAfter, deleteAfterMerge = false, false
+	}
+	payload := map[string]any{"source": source, "site": asString(body["site"]), "title": title, "seriesId": seriesID, "cover": cover, "episodes": epsAny,
+		"mergeAfterDownload": mergeAfter, "deleteEpisodesAfterMerge": deleteAfterMerge,
+		"keepEpisodes": !deleteAfterMerge}
 
 	switch kind {
 	case "device":
@@ -2750,6 +2803,11 @@ func dispatchDownload(actor *actorInfo, body map[string]any) (map[string]any, er
 		dev, err := pickDownloadDevice(userID, deviceID)
 		if err != nil {
 			return nil, err
+		}
+		if dev.Platform == "ios" {
+			// iOS 没有合并功能，不给合并勾选：指令不带自动合并
+			payload["mergeAfterDownload"] = false
+			payload["deleteEpisodesAfterMerge"] = false
 		}
 		cmd, err := createCommandInDevices(userID, deviceID, dev.Username, payload, "download")
 		if err != nil {
@@ -2785,6 +2843,7 @@ func dispatchDownload(actor *actorInfo, body map[string]any) (map[string]any, er
 		relay := map[string]any{
 			"source": source, "site": asString(body["site"]), "title": title, "seriesId": seriesID, "cover": cover,
 			"episodes": epsAny, "remote": remotePayload(rec, aux), "remoteName": rec.Name,
+			"mergeAfterDownload": false, "deleteEpisodesAfterMerge": false,
 		}
 		cmd, err := createCommandInDevices(userID, aux.DeviceID, dev.Username, relay, "download")
 		if err != nil {

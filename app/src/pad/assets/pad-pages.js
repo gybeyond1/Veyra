@@ -813,7 +813,7 @@ function libraryBodyHtml() {
       ? (progress.length ? '<div class="wall">' + progress.map(historyCard).join('') + '</div>'
         : '<div class="empty-state"><h2>还没有观看记录</h2><p>播放作品后会出现在这里</p>'
           + '<button type="button" class="btn-primary" data-nav-go="home">去首页看看</button></div>')
-      : (bookmarks.length ? '<div class="wall">' + bookmarks.map(function (it) { return itemCard(it, { subText: '已收藏' }); }).join('') + '</div>'
+      : (bookmarks.length ? '<div class="wall">' + bookmarks.map(function (it) { return bookmarkCard(it); }).join('') + '</div>'
         : '<div class="empty-state"><h2>还没有收藏作品</h2><p>在详情页点星标收藏</p>'
           + '<button type="button" class="btn-primary" data-nav-go="home">去首页看看</button></div>'));
 }
@@ -825,9 +825,23 @@ function currentReservations() {
     return (item.source || 'hongguo') === contentSource;
   });
 }
+/* 374 预约收藏：收藏卡合并预约状态，点进详情按分集判定预约/可播 */
+function bookmarkCard(item) {
+  var r = asArray(state.reservationItems).filter(function (it) {
+    return String(it.id) === String(item.id);
+  })[0];
+  if (!r && !item.upcoming) return itemCard(item, { subText: '已收藏' });
+  var online = r && (Number(r.availableAt) > 0 || Number(r.notifiedAt) > 0);
+  if (online) return itemCard(item, { subText: '已上线' });
+  var merged = Object.assign({}, item, r || {});
+  return itemCard(merged, { subText: scheduleTextOf(merged) || merged.episodeLabel || '预计上线时间待公布' });
+}
 function reservationCard(item) {
   var online = Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
-  return '<div class="lib-card">' + itemCard(item, { subText: online ? '已上线' : (scheduleTextOf(item) || '预计上线时间待公布') })
+  var dlNote = item.downloadStatus === 'pending' ? ' · 已预约下载全集'
+    : item.downloadStatus === 'dispatched' ? ' · 预约下载已开始'
+    : item.downloadStatus === 'failed' ? ' · 预约下载失败' : '';
+  return '<div class="lib-card">' + itemCard(item, { subText: (online ? '已上线' : (scheduleTextOf(item) || '预计上线时间待公布')) + dlNote })
     + '<button type="button" class="lib-reserve-cancel" data-reserve-cancel="' + esc(item.id)
     + '" data-reserve-source="' + esc(item.source || 'hongguo')
     + '" aria-label="取消预约《' + esc(item.title || '剧集') + '》">取消预约</button></div>';
@@ -979,6 +993,9 @@ function detailEpisodeSection(data) {
       + '<button type="button" class="dl-btn" data-dl-all="1"'
       + ' aria-pressed="' + allSelected + '">' + (allSelected ? '☑' : '☐') + ' 全选全部集</button>'
       + '<span class="download-bar-count" data-dl-count>已选 ' + selectedCount + ' 集</span>'
+      + (typeof dlMergeChoiceHtml === 'function'
+        ? dlMergeChoiceHtml(downloadTargetChoice === 'remote'
+          ? '远程服务器不支持合并勾选（内部合并后上传）' : '') : '')
       + '<button type="button" class="btn-secondary" data-download="1">取消下载</button>'
       + '<button type="button" class="btn-primary" data-dl-target="1"'
       + (selectedCount ? '' : ' disabled') + '>开始下载（' + selectedCount + ' 集）</button></div>'
@@ -1259,7 +1276,7 @@ function renderDetail() {
     + '<button class="detail-action-btn" type="button" data-restart="1"'
     + (resumeReady() && !emptyEp ? '' : ' hidden') + '>' + icon('restart') + '<span>从头播放</span></button>'
     + '<button class="detail-action-btn' + (selecting ? ' is-on' : '') + '" type="button" data-download="1"'
-    + (loading || emptyEp ? ' disabled' : '') + '><span>' + (selecting ? '取消下载' : '下载') + '</span></button>'
+    + (loading ? ' disabled' : '') + '><span>' + (selecting ? '取消下载' : '下载') + '</span></button>'
     + '<button class="detail-action-btn' + (state.bookmarked ? ' is-on' : '') + '" type="button" data-bookmark="1"'
     + (loading ? ' disabled' : '') + '><span>' + (state.bookmarked ? '★ 已收藏' : '☆ 收藏') + '</span></button>'
     + '</div>'

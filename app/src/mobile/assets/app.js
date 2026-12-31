@@ -1480,6 +1480,16 @@ function updateCategoryFooter() {
   observeCategoryEnd();
 }
 
+/* 374 预约收藏：收藏卡合并预约状态——未上线显预计上线、已上线显已上线；
+   点进详情由分集可播判定预约详情/真详情（详情页 emptyEp 口径）。 */
+function bookmarkCard(item) {
+  const r = asArray(state.reservationItems).find(it => String(it.id) === String(item.id));
+  if (!r && !item.upcoming) return itemCard(item);
+  const online = r && (Number(r.availableAt) > 0 || Number(r.notifiedAt) > 0);
+  if (online) return itemCard({ ...item, upcoming: false, episodeLabel: '已上线' });
+  const merged = { ...item, ...(r || {}), upcoming: true };
+  return itemCard({ ...merged, episodeLabel: scheduleTextOf(merged) || merged.episodeLabel || '预计上线时间待公布' });
+}
 function libraryBodyHtml(tab) {
   tab = tab || state.libraryTab;
   const data = state.library || { progress: [], bookmarks: [] };
@@ -1491,7 +1501,7 @@ function libraryBodyHtml(tab) {
   if (query) {
     return `<div class="library-results"><p class="library-count">在观看历史中找到 ${progress.length} 部，在我的收藏中找到 ${bookmarks.length} 部</p>
       <h2>观看历史</h2>${progress.length ? `<div class="history-list">${progress.map(historyCard).join('')}</div>` : '<p class="library-no-match">没有匹配的观看记录</p>'}
-      <h2>我的收藏</h2>${bookmarks.length ? `<div class="search-grid library-bookmark-grid">${bookmarks.map(itemCard).join('')}</div>` : '<p class="library-no-match">没有匹配的收藏</p>'}</div>`;
+      <h2>我的收藏</h2>${bookmarks.length ? `<div class="search-grid library-bookmark-grid">${bookmarks.map(bookmarkCard).join('')}</div>` : '<p class="library-no-match">没有匹配的收藏</p>'}</div>`;
   }
   if (tab === 'downloads') {
     return '<div id="library-downloads"><p class="page-loading">正在加载…</p></div>';
@@ -1503,7 +1513,7 @@ function libraryBodyHtml(tab) {
   return `<p class="library-count">${history ? `最近观看的 ${progress.length} 部作品` : `已收藏 ${bookmarks.length} 部作品`}</p>
     ${history
       ? (progress.length ? `<div class="history-list">${progress.map(historyCard).join('')}</div>` : '<div class="empty-state">还没有观看记录，播放作品后会出现在这里</div>')
-      : (bookmarks.length ? `<div class="search-grid library-bookmark-grid">${bookmarks.map(itemCard).join('')}</div>` : '<div class="empty-state">还没有收藏作品</div>')}`;
+      : (bookmarks.length ? `<div class="search-grid library-bookmark-grid">${bookmarks.map(bookmarkCard).join('')}</div>` : '<div class="empty-state">还没有收藏作品</div>')}`;
 }
 
 function historyCard(item) {
@@ -1541,7 +1551,10 @@ function currentReservations() {
 }
 function reservationCard(item) {
   const online = Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
-  const card = itemCard({ ...item, upcoming: !online, episodeLabel: online ? '已上线' : (scheduleTextOf(item) || '预计上线时间待公布') });
+  const dlNote = item.downloadStatus === 'pending' ? ' · 已预约下载全集'
+    : item.downloadStatus === 'dispatched' ? ' · 预约下载已开始'
+    : item.downloadStatus === 'failed' ? ' · 预约下载失败' : '';
+  const card = itemCard({ ...item, upcoming: !online, episodeLabel: (online ? '已上线' : (scheduleTextOf(item) || '预计上线时间待公布')) + dlNote });
   return `<div class="lib-reserve-wrap">${card}<button type="button" class="lib-reserve-cancel" data-reserve-cancel="${esc(item.id)}" data-reserve-source="${esc(item.source || 'hongguo')}" aria-label="取消预约《${esc(item.title || '剧集')}》">取消预约</button></div>`;
 }
 function reservationsBodyHtml() {
@@ -1870,8 +1883,10 @@ async function processForwardTasks(phoneTasks, nasTasks) {
   if (!eps.length) return 0;
   const seqAt = i => Number(eps[i] && eps[i].index) || (i + 1);
   const pulled = new Set(asArray(fwd.pulled).map(Number));
+  /* 374 没勾「下载完合并」：拉满停在 ready 等手动合并，不自动合 */
+  const wantMerge = fwd.mergeAfterDownload !== false;
   // 全部已在手机上（上次合并请求没发出去/失败了）：补触发一次合并即可
-  if (pulled.size >= eps.length) { await forwardMerge(fwd, null); return 0; }
+  if (pulled.size >= eps.length) { if (wantMerge) await forwardMerge(fwd, null); return 0; }
 
   forwardProcessing = true;
   let fetched = 0;
@@ -1899,8 +1914,13 @@ async function processForwardTasks(phoneTasks, nasTasks) {
   const nasSettled = nas.status === 'ready' || nas.status === 'done';
   if (nasSettled && remaining.length && !remaining.some(seq => ready.has(seq))) {
     if (pulled.size > 0) {
-      toast(`NAS 有 ${remaining.length} 集未完成，先合并已拉取的 ${pulled.size} 集`);
-      await forwardMerge(fwd, remaining);
+      if (wantMerge) {
+        toast(`NAS 有 ${remaining.length} 集未完成，先合并已拉取的 ${pulled.size} 集`);
+        await forwardMerge(fwd, remaining);
+      } else {
+        try { await api('download-forward-partial', { id: fwd.id, missing: remaining }); } catch (ignore) {}
+        refreshCurrentDownloads();
+      }
     } else {
       await forwardFail(fwd, `NAS 端 ${eps.length} 集全部未完成，无一集可拉取`);
     }
@@ -1908,8 +1928,10 @@ async function processForwardTasks(phoneTasks, nasTasks) {
   }
   if (!fetched) return 0;
   if (pulled.size >= eps.length) {
-    toast(`已从 NAS 拉取全部 ${eps.length} 集，开始合并`);
-    await forwardMerge(fwd, null);
+    if (wantMerge) {
+      toast(`已从 NAS 拉取全部 ${eps.length} 集，开始合并`);
+      await forwardMerge(fwd, null);
+    } else refreshCurrentDownloads();
   } else {
     refreshCurrentDownloads();
   }
@@ -2238,12 +2260,31 @@ function downloadStatusText(task, kind) {
 let downloadMode = null;          // 'episodes' | 'target' | 'parsing'
 const downloadSelection = new Set();
 let downloadParsing = false;
+/* 374 预约下载：未上线详情点下载=预约下载全集不选集，后端每小时监控
+   上线后自动下载。两勾选：下载完合并 / 合并完删除分集（后者依赖前者）。 */
+let downloadReservation = false;
+let dlMergeAfter = false;
+let dlDeleteAfterMerge = false;
+function dlMergeChoiceHtml(note) {
+  return `<div class="dl-merge-choice">
+    ${note ? `<p class="dl-merge-note">${esc(note)}</p>` : ''}
+    <label class="dl-merge-row"><input type="checkbox" data-dl-merge-after="1" ${dlMergeAfter ? 'checked' : ''}><span>下载完合并</span></label>
+    <label class="dl-merge-row${dlMergeAfter ? '' : ' disabled'}"><input type="checkbox" data-dl-delete-after="1" ${dlDeleteAfterMerge ? 'checked' : ''} ${dlMergeAfter ? '' : 'disabled'}><span>合并完删除分集</span></label>
+  </div>`;
+}
+function dlMergeFlags() {
+  return { mergeAfterDownload: !!dlMergeAfter,
+    deleteEpisodesAfterMerge: !!(dlMergeAfter && dlDeleteAfterMerge) };
+}
 
 function showDownloadSheet() {
   if (!state.detail) return;
   const episodes = asArray(state.detail.episodes);
-  if (!episodes.length) { toast('该内容暂无可选集', true); return; }
-  downloadMode = 'episodes';
+  /* 374 未上线（无可播分集）下载按钮可点：预约下载全集，不选集，
+     直接选目标；私密源没有预约链路，保持原提示。 */
+  downloadReservation = !episodes.length && !privateMode();
+  if (!episodes.length && !downloadReservation) { toast('该内容暂无可选集', true); return; }
+  downloadMode = downloadReservation ? 'target' : 'episodes';
   downloadSelection.clear();
   downloadParsing = false;
   downloadOverlay.hidden = false;
@@ -2292,23 +2333,24 @@ function renderDownloadSheet() {
     if (remoteServers === null) {
       loadRemoteServers(true).then(() => { if (downloadMode === 'target') renderDownloadSheet(); }).catch(() => {});
     }
-    sheet.innerHTML = `<div class="download-pick">
+    sheet.innerHTML = `${downloadReservation ? '<p class="dl-reserve-note">预约下载全集 · 上线后自动下载（后端每小时监控，需保持后端在线）</p>' : ''}<div class="download-pick">
       <button type="button" class="download-pick-option" data-dl-pick="phone"><strong>下载到手机</strong></button>
       <button type="button" class="download-pick-option" data-dl-pick="nas" ${isAdmin ? '' : 'disabled'}><strong>下载到 NAS</strong>${isAdmin ? '' : '<small>仅管理员可用</small>'}</button>
       <button type="button" class="download-pick-option" data-dl-pick="desktop"><strong>下载到电脑</strong></button>
       <button type="button" class="download-pick-option" data-dl-pick="device"><strong>下载到其他设备</strong></button>
       <button type="button" class="download-pick-option" data-dl-pick="remote"><strong>下载到远程服务器</strong></button>
-      ${canDebug ? '<button type="button" class="download-pick-option" data-dl-pick="phone-debug"><strong>下载到手机（调试）</strong><small>保留 TS 与 Key，不自动合并，导出调试包</small></button>' : ''}
-    </div>`;
+      ${canDebug && !downloadReservation ? '<button type="button" class="download-pick-option" data-dl-pick="phone-debug"><strong>下载到手机（调试）</strong><small>保留 TS 与 Key，不自动合并，导出调试包</small></button>' : ''}
+    </div>${dlMergeChoiceHtml('远程服务器不支持合并勾选（内部合并后上传）')}`;
     return;
   }
   if (downloadMode === 'device') {
+    /* 374 电视剔除：TV/老 TV 不出现下载目标 */
     const list = asArray(targetDevices).filter(d => (targetDeviceKind === 'desktop'
       ? String(d.platform) === 'desktop'
-      : String(d.platform) !== 'desktop'));
+      : (String(d.platform) !== 'desktop' && String(d.platform) !== 'tv')));
     sheet.innerHTML = (list.length
       ? `<div class="download-pick">${list.map(d => `<div class="dl-device-row">
-          <button type="button" class="download-pick-option" data-dl-device="${esc(d.id)}"><strong>${esc(d.name || '未命名设备')}</strong><small>${d.online ? '在线' : '离线 · 上线后自动开始'}</small></button>
+          <button type="button" class="download-pick-option" data-dl-device="${esc(d.id)}"><strong>${esc(d.name || '未命名设备')}${d.platform === 'desktop' ? (d.os === 'linux' ? ' · Linux' : d.os === 'win32' ? ' · Windows' : ' · 电脑') : ''}</strong><small>${d.online ? '在线' : '离线 · 上线后自动开始'}</small></button>
           <button type="button" class="dl-device-menu" data-dl-device-menu="${esc(d.id)}" aria-label="管理这台设备">⋯</button>
         </div>`).join('')}</div>`
       : `<p class="download-parsing">没有在线的${targetDeviceKind === 'desktop' ? '电脑' : '其他设备'}<br><small>在另一端登录同一账号并保持在线</small></p>`)
@@ -2333,7 +2375,7 @@ function renderDownloadSheet() {
   }
   if (downloadMode === 'remote') {
     const servers = asArray(remoteServers);
-    sheet.innerHTML = `<div class="download-pick">${servers.map(s => `<button type="button" class="download-pick-option" data-dl-remote="${esc(s.id)}"><strong>${esc(s.name)}</strong><small>${esc(s.typeName)} · ${esc(s.address)}</small></button>`).join('')}</div>
+    sheet.innerHTML = `<p class="dl-merge-note">远程服务器不支持合并勾选（内部合并后上传）</p><div class="download-pick">${servers.map(s => `<button type="button" class="download-pick-option" data-dl-remote="${esc(s.id)}"><strong>${esc(s.name)}</strong><small>${esc(s.typeName)} · ${esc(s.address)}</small></button>`).join('')}</div>
       <div class="download-sheet-buttons"><button type="button" class="dl-secondary" data-dl-back-target="1">返回</button></div>`;
     return;
   }
@@ -2426,12 +2468,44 @@ async function startNasForwardDownload(episodes) {
     title: detail.title,
     episodes: asArray(episodes).map(Number).filter(n => n > 0),
     nasTaskId,
+    ...dlMergeFlags(),
   });
   return nasTaskId;
 }
 
+/* 374 预约下载提交：全集不选集，目标交给后端每小时监控上线后下发 */
+async function submitReservationDownload(target, remoteId) {
+  if (!state.account.loggedIn) { toast('预约下载需要登录并连接后端（后端每小时监控上线）', true); return; }
+  const detail = state.detail || {};
+  let dlTarget = null;
+  if (target === 'phone') dlTarget = { kind: 'self' };
+  else if (target === 'nas') {
+    try { const fresh = await api('refresh-account'); if (fresh && fresh.role) setAccount(fresh); } catch (ignore) {}
+    if (state.account.role !== 'admin') { toast('仅管理员可下载到 NAS', true); return; }
+    dlTarget = { kind: 'nas' };
+  } else if (target === 'device') dlTarget = { kind: 'device', deviceId: String(remoteId || '') };
+  else if (target === 'remote') dlTarget = { kind: 'storage', storageLocalId: String(remoteId || '') };
+  if (!dlTarget) return;
+  const flags = target === 'remote'
+    ? { mergeAfterDownload: false, deleteEpisodesAfterMerge: false } : dlMergeFlags();
+  try {
+    const result = await api('reservation-download', {
+      id: String(detail.seriesId || detail.id || ''), source: contentSource,
+      title: detail.title || '', cover: detail.cover || '',
+      ...reservationMeta(detail), target: dlTarget, ...flags,
+    });
+    if (result && result.items) state.reservationItems = mergeReservationItems(result.items);
+    setReserved(String(detail.id), contentSource, true);
+    hideDownloadSheet();
+    nativeToast((result && result.message) || '已预约下载全集，上线后自动下载');
+  } catch (error) {
+    toast(`预约下载失败：${error.message}`, true);
+  }
+}
+
 async function submitDownloadTo(target, remoteId) {
   if (downloadParsing) return;
+  if (downloadReservation) { await submitReservationDownload(target, remoteId); return; }
   if (target === 'nas') {
     if (!state.account.loggedIn) { toast('请先登录账号', true); return; }
     // 提交前再强制拉一次最新角色，避免本地缓存陈旧误判非管理员
@@ -2454,7 +2528,8 @@ async function submitDownloadTo(target, remoteId) {
         cover: state.detail.cover || '',
         episodes,
         kind: 'device',
-        deviceId: String(remoteId || '')
+        deviceId: String(remoteId || ''),
+        ...dlMergeFlags(),
       });
       hideDownloadSheet();
       nativeToast('已推送到设备，马上开始下载');
@@ -2462,7 +2537,7 @@ async function submitDownloadTo(target, remoteId) {
     }
     if (target === 'nas') {
       // NAS 自主解析：只推 seriesId/title/集数，由后端调红果 App 接口取流（最高画质档）
-      await api('nas-download-start', { source: contentSource, site: privateMode() ? currentSiteId() : '', title: state.detail.title, seriesId: String(state.detail.seriesId || state.detail.id), episodes, cover: state.detail.cover || '' });
+      await api('nas-download-start', { source: contentSource, site: privateMode() ? currentSiteId() : '', title: state.detail.title, seriesId: String(state.detail.seriesId || state.detail.id), episodes, cover: state.detail.cover || '', ...dlMergeFlags() });
       nativeToast(`已提交 NAS 下载任务（${episodes.length} 集）`);
     } else {
       // 下载到手机 / 下载到远程服务器。
@@ -2495,7 +2570,7 @@ async function submitDownloadTo(target, remoteId) {
         }
         const resolved = await resolveEpisodesForDownload(episodes);
         if (!resolved.length) throw new Error('没有可下载的分集');
-        await api('download-start', { source: sourceNow, title: state.detail.title, episodes: resolved, debug, cover: state.detail.cover || '', remoteId: targetRemote });
+        await api('download-start', { source: sourceNow, title: state.detail.title, episodes: resolved, debug, cover: state.detail.cover || '', remoteId: targetRemote, ...(debug || targetRemote ? { mergeAfterDownload: false, deleteEpisodesAfterMerge: false } : dlMergeFlags()) });
         /* 成功提示走系统 Toast（屏幕底部小条）。原来这条塞了「判定[源=… 通道=…]」，
          * 在顶部浮层里又长又难读；技术细节留 console，用户只需要知道已经开始下了。 */
         console.log(`[dl-start] 源=${sourceNow} 通道=${proxyModeNow} 集数=${resolved.length} 远程=${targetRemote || '-'}`);
@@ -3747,7 +3822,7 @@ function renderDetail() {
     <div class="detail-ep-head detail-desc-head"><h2>简介</h2></div>
     <div class="detail-desc-wrap"><p class="detail-description">${esc(indentDescription(data.description || ''))}</p></div>
     ${privateMode() ? '' : '<section class="detail-cast-section" id="detail-cast" hidden><h2>演员</h2><div class="detail-cast-strip"></div></section>'}
-    <div class="detail-buttons"><button class="detail-play${emptyEp ? ' reserve-btn' : ''}" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? reserveButtonInner(data) : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button></div>
+    <div class="detail-buttons"><button class="detail-play${emptyEp ? ' reserve-btn' : ''}" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? reserveButtonInner(data) : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading ? 'disabled' : ''}>下载</button></div>
     ${loading ? '<div class="detail-loading" role="status">正在获取选集…</div>' : `<div class="detail-episodes" id="detail-episodes" ${emptyEp ? 'hidden' : ''}>${detailEpisodeSection(data)}</div>`}<div class="detail-extras" id="detail-extras"></div></div></div>`;
   hydrateImages();
   ensureDetailFilled();
@@ -3777,7 +3852,7 @@ function updateDetailInPlace() {
   if (descEl && data.description) descEl.textContent = indentDescription(data.description);
   const buttons = page.querySelector('.detail-buttons');
   if (buttons) {
-    buttons.innerHTML = `<button class="detail-play${emptyEp ? ' reserve-btn' : ''}" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? reserveButtonInner(data) : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading || emptyEp ? 'disabled' : ''}>下载</button>`;
+    buttons.innerHTML = `<button class="detail-play${emptyEp ? ' reserve-btn' : ''}" type="button" data-play="1" data-reserve="${emptyEp ? '1' : ''}" ${loading ? 'disabled' : ''}>${emptyEp ? reserveButtonInner(data) : `<svg class="play-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l13-7.5z"/></svg><span>${resumeLabel()}</span>`}</button><button class="detail-restart" type="button" data-restart="1" aria-label="从头播放" title="从头播放" ${resumeReady() && !emptyEp ? '' : 'hidden'}>${icon('restart')}</button><button class="bookmark-button" type="button" data-bookmark="1" aria-label="${state.bookmarked ? '取消收藏' : '收藏'}" ${loading ? 'disabled' : ''}>${state.bookmarked ? '★' : '☆'}</button><button class="detail-download" type="button" data-download="1" ${loading ? 'disabled' : ''}>下载</button>`;
   }
   const loadingEl = page.querySelector('.detail-loading');
   let epHost = page.querySelector('#detail-episodes');
@@ -6854,6 +6929,17 @@ document.addEventListener('click', async event => {
   if (event.target.closest('[data-downloads]')) { goDownloads(); return; }
   if (event.target.closest('[data-download]')) { showDownloadSheet(); return; }
   if (event.target === downloadOverlay) { hideDownloadSheet(); return; }
+  if (event.target.closest('[data-dl-merge-after]')) {
+    dlMergeAfter = event.target.checked;
+    if (!dlMergeAfter) dlDeleteAfterMerge = false;
+    renderDownloadSheet();
+    return;
+  }
+  if (event.target.closest('[data-dl-delete-after]')) {
+    dlDeleteAfterMerge = dlMergeAfter && event.target.checked;
+    renderDownloadSheet();
+    return;
+  }
   if (event.target.closest('[data-dl-pick]')) {
     const pick = event.target.closest('[data-dl-pick]').dataset.dlPick;
     if (pick === 'desktop' || pick === 'device') {
@@ -7229,7 +7315,7 @@ function showMergeInProgress(id) {
   if (event.target.closest('[data-restart]')) { openPlayer(1, true); return; }
   if (event.target.closest('[data-bookmark]')) {
     if (!state.detail) return;
-    try { state.bookmarked = await api('bookmark', { ...state.detail, cover: reliableDetailCover(state.detail) }); updateDetailInPlace(); toast(state.bookmarked ? '已加入我的片单' : '已取消收藏'); }
+    try { state.bookmarked = await api('bookmark', { ...state.detail, cover: reliableDetailCover(state.detail), upcoming: !asArray(state.detail.episodes).length, ...reservationMeta(state.detail) }); updateDetailInPlace(); toast(state.bookmarked ? '已加入我的收藏' : '已取消收藏'); }
     catch (error) { toast(error.message, true); }
     return;
   }

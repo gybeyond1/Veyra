@@ -275,6 +275,11 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
   /** 下载到哪儿：本机 / NAS / 某台设备 / 远程存储 */
   const [targets, setTargets] = useState<DownloadTarget[]>([]);
   const [target, setTarget] = useState('local');
+  /* 374 两勾选：下载完合并 / 合并完删除分集（后者依赖前者）；
+     预约下载模式：未上线点下载=预约下载全集不选集 */
+  const [mergeAfter, setMergeAfter] = useState(false);
+  const [deleteAfterMerge, setDeleteAfterMerge] = useState(false);
+  const [reserveSelecting, setReserveSelecting] = useState(false);
   /** 相关作品：主详情出完后异步填，失败就隐藏，不阻塞播放/选集。
    *  出品方走 cast 里 duty==='出品方'（旧 producer 接口已废弃），点胶囊复用演员弹窗。 */
   const [related, setRelated] = useState<RelatedItem[]>([]);
@@ -338,6 +343,9 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
     try {
       const res = await call<{ bookmarked: boolean }>('library.bookmarkToggle', {
         id, title, cover, description: detail?.description || fallback?.description || '', source,
+        upcoming: !episodes.length,
+        schedulePublishTime: Number(detail?.schedulePublishTime) || Number(fallback?.schedulePublishTime) || 0,
+        episodeLabel: detail?.episodeLabel || fallback?.episodeLabel || '',
       });
       setBookmarked(Boolean(res?.bookmarked));
       notify(res?.bookmarked ? '已加入收藏（多端同步）' : '已取消收藏');
@@ -423,6 +431,8 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
   }
 
   function beginSelect() {
+    /* 374 未上线：预约下载全集不选集，直接选目标 */
+    setReserveSelecting(!episodes.length && source === 'hongguo');
     setSelecting(true);
     setSelected(new Set());
     // 每次进选集都刷一次：设备上下线、远端存储增删都能立刻反映
@@ -436,7 +446,38 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
 
   function cancelSelect() {
     setSelecting(false);
+    setReserveSelecting(false);
     setSelected(new Set());
+  }
+
+  const targetKind = targets.find((t) => t.key === target)?.kind
+    || (target === 'local' ? 'local' : target.split(':')[0]);
+  const mergeFlags = targetKind === 'storage'
+    ? { mergeAfterDownload: false, deleteEpisodesAfterMerge: false }
+    : { mergeAfterDownload: mergeAfter, deleteEpisodesAfterMerge: mergeAfter && deleteAfterMerge };
+
+  async function reserveDownload() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const result = await call<{ ok: boolean; message?: string }>('reservation.download', {
+        id, source, title, cover, target,
+        seasonIndex: Number(detail?.seasonIndex) || Number(fallback?.seasonIndex) || wgSeasonTitle(title),
+        albumId: detail?.albumId || fallback?.albumId || '',
+        episodeLabel: detail?.episodeLabel || fallback?.episodeLabel || '',
+        schedulePublishTime: Number(detail?.schedulePublishTime) || Number(fallback?.schedulePublishTime) || 0,
+        subInfo: detail?.subInfo || fallback?.subInfo || '',
+        subscribeNum: Number(detail?.subscribeNum) || Number(fallback?.subscribeNum) || 0,
+        ...mergeFlags,
+      });
+      notify(result?.message || '已预约下载全集，上线后自动下载');
+      setReserved(true);
+      cancelSelect();
+    } catch (issue) {
+      notify(errorText(issue), 'error');
+    } finally {
+      setBusy(false);
+    }
   }
 
   async function download(numbers: number[]) {
@@ -450,6 +491,7 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
         source,
         episodes: numbers,
         target,
+        ...mergeFlags,
       });
       notify(result?.message || `已提交：${title}（${numbers.length} 集）`);
       onDownloaded();
@@ -535,7 +577,7 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
             <button
               type="button"
               className="ghost big"
-              disabled={!episodes.length}
+              disabled={loading || (!episodes.length && source !== 'hongguo')}
               onClick={() => (selecting ? cancelSelect() : beginSelect())}
             >
               {selecting ? '取消下载' : '下载'}
@@ -610,18 +652,46 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
                 ))}
               </select>
             </label>
+            <div className="dl-merge-choice">
+              {reserveSelecting && (
+                <span className="dl-merge-note">预约下载全集 · 上线后自动下载（后端每小时监控，需保持后端在线）</span>
+              )}
+              {targetKind === 'storage' ? (
+                <span className="dl-merge-note">远程服务器不支持合并勾选（内部合并后上传）</span>
+              ) : (
+                <>
+                  <label className="dl-merge-row">
+                    <input type="checkbox" checked={mergeAfter}
+                      onChange={(e) => { setMergeAfter(e.target.checked); if (!e.target.checked) setDeleteAfterMerge(false); }} />
+                    <span>下载完合并</span>
+                  </label>
+                  <label className={`dl-merge-row${mergeAfter ? '' : ' disabled'}`}>
+                    <input type="checkbox" checked={deleteAfterMerge} disabled={!mergeAfter}
+                      onChange={(e) => setDeleteAfterMerge(mergeAfter && e.target.checked)} />
+                    <span>合并完删除分集</span>
+                  </label>
+                </>
+              )}
+            </div>
             <div className="download-bar-actions">
               <button type="button" className="ghost" onClick={cancelSelect} disabled={busy}>
                 取消
               </button>
-              <button
-                type="button"
-                className="primary"
-                disabled={busy || !selected.size}
-                onClick={() => download([...selected].sort((a, b) => a - b))}
-              >
-                {busy ? '正在加入…' : `开始下载（${selected.size} 集）`}
-              </button>
+              {reserveSelecting ? (
+                <button type="button" className="primary" disabled={busy}
+                  onClick={() => void reserveDownload()}>
+                  {busy ? '正在预约…' : '预约下载全集'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busy || !selected.size}
+                  onClick={() => download([...selected].sort((a, b) => a - b))}
+                >
+                  {busy ? '正在加入…' : `开始下载（${selected.size} 集）`}
+                </button>
+              )}
             </div>
           </div>
         )}

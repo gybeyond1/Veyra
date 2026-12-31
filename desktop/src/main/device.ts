@@ -79,6 +79,7 @@ async function registerOnce(): Promise<void> {
     model: deviceName(),
     brand: 'PC',
     platform: 'desktop',
+    os: process.platform,
     appVersion: __APP_VERSION__,
     lan: media.lan ? { url: media.lan, token: media.token } : null,
   };
@@ -124,15 +125,29 @@ async function poll(): Promise<void> {
   );
   const commands = Array.isArray(result?.commands) ? result.commands : [];
   for (const command of commands) {
+    let ok = true;
+    let error = '';
     if (command.type === 'cast') {
       // 手机投屏：直接把 payload 交给渲染层，走同一个播放器
       emitEvent('cast', command.payload || {});
+    } else if (command.type === 'download') {
+      /* 374 下载指令落地（含预约下载上线后后端下发）：本机建任务下载全集 */
+      try {
+        // 动态加载避开 device<->downloads 循环引用
+        const { startPushedDownload } = require('./downloads') as typeof import('./downloads');
+        startPushedDownload(command.payload || {});
+      } catch (issue) {
+        ok = false;
+        error = (issue as Error).message || '下载指令执行失败';
+      }
+    } else {
+      ok = false;
+      error = '桌面端不支持这类指令';
     }
-    // 回执：桌面端只接受 cast 指令，下载指令由手机/TV 自己处理
     void requestJson(current.server, '/api/devices/ack', {
       method: 'POST',
       token: current.token,
-      body: { deviceId: deviceId(), id: command.id, ok: command.type === 'cast', error: command.type === 'cast' ? '' : '桌面端暂不支持远程下载指令' },
+      body: { deviceId: deviceId(), id: command.id, ok, error },
       timeoutMs: 8000,
     }).catch(() => undefined);
   }

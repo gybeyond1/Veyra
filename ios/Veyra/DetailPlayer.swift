@@ -425,7 +425,12 @@ struct DetailView: View {
                    padDownloadSelected = []
                }) {
             if let detail {
-                if PadLayout.isPad {
+                if detail.episodes.isEmpty {
+                    // 374 未上线：预约下载全集不选集，直接选目标
+                    DownloadTargetPickerView(
+                        item: detail.item, episodes: [],
+                        album: detail.album, reserveMode: true)
+                } else if PadLayout.isPad {
                     // 已在详情选集网格里选好集，直接选下载目标
                     // （安卓 Pad 下载条的「下载到」+开始下载合一）
                     DownloadTargetPickerView(
@@ -807,21 +812,29 @@ struct DetailView: View {
                 .opacity(loading ? 0.45 : 1)
             }
             Button {
-                padDownloadSelecting.toggle()
-                if !padDownloadSelecting { padDownloadSelected = [] }
+                // 374 未上线点下载=预约下载全集，直接选目标不选集
+                if detail?.episodes.isEmpty == true {
+                    showDownload = true
+                } else {
+                    padDownloadSelecting.toggle()
+                    if !padDownloadSelecting { padDownloadSelected = [] }
+                }
             } label: {
                 padActionLabel(padDownloadSelecting ? "取消下载" : "下载",
                                isOn: padDownloadSelecting)
             }
             .buttonStyle(.plain)
-            .disabled(loading || (detail?.episodes.isEmpty ?? true))
-            .opacity(loading || (detail?.episodes.isEmpty ?? true)
-                     ? 0.45 : 1)
+            .disabled(loading || detail == nil
+                      || ((detail?.episodes.isEmpty ?? true)
+                          && app.source != "hongguo"))
+            .opacity(loading || detail == nil
+                     || ((detail?.episodes.isEmpty ?? true)
+                         && app.source != "hongguo") ? 0.45 : 1)
             Button {
                 Task {
                     bookmarked = await app.toggleBookmark(current)
                     app.showToast(bookmarked
-                        ? "已加入我的片单" : "已取消收藏")
+                        ? "已加入我的收藏" : "已取消收藏")
                 }
             } label: {
                 padActionLabel(bookmarked ? "★ 已收藏" : "☆ 收藏",
@@ -1286,7 +1299,7 @@ struct DetailView: View {
                 Button {
                     Task {
                         bookmarked = await app.toggleBookmark(current)
-                        app.showToast(bookmarked ? "已加入我的片单" : "已取消收藏")
+                        app.showToast(bookmarked ? "已加入我的收藏" : "已取消收藏")
                     }
                 } label: {
                     Text(bookmarked ? "★" : "☆")
@@ -1315,8 +1328,13 @@ struct DetailView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .disabled(loading || (detail?.episodes.isEmpty ?? true))
-                .opacity(loading || (detail?.episodes.isEmpty ?? true) ? 0.55 : 1)
+                // 374 未上线下载可点=预约下载全集（私密空详情除外）
+                .disabled(loading || detail == nil
+                          || ((detail?.episodes.isEmpty ?? true)
+                              && app.source != "hongguo"))
+                .opacity(loading || detail == nil
+                         || ((detail?.episodes.isEmpty ?? true)
+                             && app.source != "hongguo") ? 0.55 : 1)
             }
             .frame(maxWidth: PadLayout.isPad ? 760 : .infinity,
                    alignment: .leading)

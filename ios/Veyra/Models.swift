@@ -362,6 +362,17 @@ struct ReservationInfo: Identifiable, Hashable {
     var subInfo: String = ""
     var subscribeNum: Int = 0
     var scheduleCheckedAt: Double = 0
+    // 374 预约下载状态：pending 待上线 / dispatched 已下发 / failed
+    var downloadStatus: String = ""
+    var downloadError: String = ""
+    var downloadNote: String {
+        switch downloadStatus {
+        case "pending": return "已预约下载全集"
+        case "dispatched": return "预约下载已开始"
+        case "failed": return "预约下载失败"
+        default: return ""
+        }
+    }
     var id: String { source + "|" + item.id }
     var isAvailable: Bool { availableAt > 0 || notifiedAt > 0 }
     var statusText: String { isAvailable ? "已上线" : "待上线" }
@@ -384,6 +395,8 @@ struct ReservationInfo: Identifiable, Hashable {
         subInfo = d.str("subInfo")
         subscribeNum = d.int("subscribeNum")
         scheduleCheckedAt = d.dbl("scheduleCheckedAt")
+        downloadStatus = d.str("downloadStatus")
+        downloadError = d.str("downloadError")
         item.seasonIndex = seasonIndex
         item.albumId = albumId
         item.episodeLabel = episodeLabel

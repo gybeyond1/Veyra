@@ -447,6 +447,7 @@ var name: String
 var model: String
 var brand: String
 var platform: String // android | tv | ios | desktop …
+var os: String = "" // 374 desktop 区分 win32/linux
 var appVersion: String
 var online: Bool
 var lastSeen: Double // 毫秒
@@ -456,7 +457,7 @@ var lanToken: String
 var tasks: [DeviceTaskInfo]
 init(_ d: JSONDict) {
 id = d.str("id"); name = d.str("name"); model = d.str("model")
-brand = d.str("brand"); platform = d.str("platform")
+brand = d.str("brand"); platform = d.str("platform"); os = d.str("os")
 appVersion = d.str("appVersion"); online = d.bool("online")
 lastSeen = d.dbl("lastSeen"); taskCount = d.arr("tasks").count
 lanURL = d.dict("lan").str("url"); lanToken = d.dict("lan").str("token")
@@ -467,7 +468,8 @@ switch platform {
 case "ios": return "iPhone/iPad"
 case "android": return "手机"
 case "tv": return "电视"
-case "desktop", "windows", "mac", "pc": return "电脑"
+case "desktop", "windows", "mac", "pc":
+return os == "linux" ? "Linux" : os == "win32" ? "电脑（Windows）" : "电脑"
 case "pad": return "Pad"
 default: return platform
 }
@@ -526,6 +528,38 @@ let d = try await request("/api/download/dispatch", method: "POST", body: [
 "cover": item.cover, "episodes": episodes, "target": targetJSON,
 ], timeout: 45)
 return d.str("message").isEmpty ? "下载任务已创建" : d.str("message")
+}
+/// 374 预约下载全集：后端每小时监控上线后自动下载到所选目标。
+/// 本机目标转自己的 deviceId 指令目标；本机远程服务器传
+/// storageLocalId 由后端反查登记存储。iOS 不给合并勾选，
+/// 合并字段恒 false（后端也会对 iOS 目标清掉）。
+func reserveDownload(item: Item, target: DownloadTarget,
+                     storageLocalId: String = "") async throws -> String {
+var targetJSON: JSONDict
+switch target {
+case .local:
+targetJSON = ["kind": "device", "deviceId": DeviceLinkCenter.shared.deviceId]
+case .nas:
+targetJSON = ["kind": "nas"]
+case .device(let id, _):
+targetJSON = ["kind": "device", "deviceId": id]
+case .storage(let id, _):
+targetJSON = storageLocalId.isEmpty
+    ? ["kind": "storage", "storageId": id]
+    : ["kind": "storage", "storageLocalId": storageLocalId]
+}
+let d = try await request("/api/reservations/download", method: "POST", body: [
+"id": item.id, "source": libSource, "title": item.title,
+"cover": item.cover, "seasonIndex": item.seasonIndex,
+"albumId": item.albumId, "episodeLabel": item.episodeLabel,
+"schedulePublishTime": item.schedulePublishTime,
+"subInfo": item.subInfo, "subscribeNum": item.subscribeNum,
+"target": targetJSON,
+"mergeAfterDownload": false, "deleteEpisodesAfterMerge": false,
+], timeout: 30)
+await loadReservations()
+return d.str("message").isEmpty
+    ? "已预约下载全集，上线后自动下载" : d.str("message")
 }
 /// 账号下后端登记的远程存储（WebDAV/SMB/FTP，含其它设备添加的）
 func backendStorages() async throws -> [BackendStorage] {
@@ -2921,6 +2955,8 @@ struct DownloadTargetPickerView: View {
     let item: Item
     let episodes: [Episode]
     let album: Bool
+    /// 374 预约下载全集（未上线）：不选集，后端每小时监控上线后下发
+    var reserveMode: Bool = false
     @ObservedObject private var servers = RemoteServerStore.shared
     @State private var devices: [DeviceInfo] = []
     @State private var storages: [BackendStorage] = []
@@ -2929,16 +2965,37 @@ struct DownloadTargetPickerView: View {
     var body: some View {
         NavigationView {
             List {
+                Section {
+                    Text(reserveMode
+                         ? "预约下载全集 · 上线后自动下载（后端每小时监控，需保持后端在线）。iOS 不支持合并。"
+                         : "iOS 不支持合并。")
+                        .font(.caption)
+                        .foregroundColor(T.text(dark).opacity(0.55))
+                }
                 Section("本机") {
                     targetRow(title: "本机直下（单集 MP4）",
-                              note: "逐集下载单集 MP4 到这台设备，断网可连播，下完默认存相册；\(episodes.count) 集") {
-                        try await startLocal(autoTransferServerId: nil)
+                              note: reserveMode
+                              ? "上线后后端下发指令，这台设备自动下载全集"
+                              : "逐集下载单集 MP4 到这台设备，断网可连播，下完默认存相册；\(episodes.count) 集") {
+                        if reserveMode {
+                            app.showToast(try await app.reserveDownload(
+                                item: item, target: .local))
+                        } else {
+                            try await startLocal(autoTransferServerId: nil)
+                        }
                     }
                     ForEach(servers.servers.filter { $0.kind != .smb }) { server in
                         targetRow(title: "本机下载后传到 \(server.name)",
                                   note: "\(server.kind.label) · \(server.addressDescription)"
                                   + (server.cleanup ? " · 传完删本地" : "")) {
-                            try await startLocal(autoTransferServerId: server.id)
+                            if reserveMode {
+                                app.showToast(try await app.reserveDownload(
+                                    item: item,
+                                    target: .storage(id: server.id, name: server.name),
+                                    storageLocalId: server.id))
+                            } else {
+                                try await startLocal(autoTransferServerId: server.id)
+                            }
                         }
                     }
                     if servers.servers.contains(where: { $0.kind == .smb }) {
@@ -2949,9 +3006,14 @@ struct DownloadTargetPickerView: View {
                 Section("后端服务器") {
                     targetRow(title: "下载到后端 / NAS",
                               note: "后端下载合并成整剧文件，完成后在「我的 → 下载」拉回本机") {
-                        let message = try await app.dispatchDownload(
-                            item: item, episodes: episodes.map { $0.number }, target: .nas)
-                        app.showToast(message)
+                        if reserveMode {
+                            app.showToast(try await app.reserveDownload(
+                                item: item, target: .nas))
+                        } else {
+                            let message = try await app.dispatchDownload(
+                                item: item, episodes: episodes.map { $0.number }, target: .nas)
+                            app.showToast(message)
+                        }
                     }
                 }
                 Section("在线设备") {
@@ -2959,18 +3021,23 @@ struct DownloadTargetPickerView: View {
                         Text("暂无其它设备（设备登录同一账号并打开 App 后会出现）")
                             .font(.caption).foregroundColor(T.text(dark).opacity(0.55))
                     }
-                    ForEach(devices.filter { $0.id != DeviceLinkCenter.shared.deviceId }) { device in
+                    // 374 电视剔除：TV/老 TV 不出现在下载目标里
+                    ForEach(devices.filter {
+                        $0.id != DeviceLinkCenter.shared.deviceId && $0.canDownload
+                    }) { device in
                         targetRow(title: "\(device.name)（\(device.platformLabel)）",
-                                  note: device.canDownload
-                                  ? (device.online ? "在线，马上开始下载" : "离线，上线后自动开始")
-                                  : "电视端不承担下载") {
-                            guard device.canDownload else {
-                                throw APIError(message: "电视端不承担下载，请选择手机、电脑或服务器")
+                                  note: device.online
+                                  ? "在线，马上开始下载" : "离线，上线后自动开始") {
+                            if reserveMode {
+                                app.showToast(try await app.reserveDownload(
+                                    item: item,
+                                    target: .device(id: device.id, name: device.name)))
+                            } else {
+                                let message = try await app.dispatchDownload(
+                                    item: item, episodes: episodes.map { $0.number },
+                                    target: .device(id: device.id, name: device.name))
+                                app.showToast(message)
                             }
-                            let message = try await app.dispatchDownload(
-                                item: item, episodes: episodes.map { $0.number },
-                                target: .device(id: device.id, name: device.name))
-                            app.showToast(message)
                         }
                     }
                 }
@@ -2982,10 +3049,16 @@ struct DownloadTargetPickerView: View {
                     ForEach(storages) { storage in
                         targetRow(title: "\(storage.name)（\(storage.typeName)）",
                                   note: "\(storage.address) · \(storage.relayNote)") {
-                            let message = try await app.dispatchDownload(
-                                item: item, episodes: episodes.map { $0.number },
-                                target: .storage(id: storage.id, name: storage.name))
-                            app.showToast(message)
+                            if reserveMode {
+                                app.showToast(try await app.reserveDownload(
+                                    item: item,
+                                    target: .storage(id: storage.id, name: storage.name)))
+                            } else {
+                                let message = try await app.dispatchDownload(
+                                    item: item, episodes: episodes.map { $0.number },
+                                    target: .storage(id: storage.id, name: storage.name))
+                                app.showToast(message)
+                            }
                         }
                     }
                 }
@@ -2995,7 +3068,7 @@ struct DownloadTargetPickerView: View {
             .edgeSwipeBack(source: "下载目标sheet根") {
                 presentationMode.wrappedValue.dismiss()
             }
-            .navigationTitle("下载《\(item.title)》")
+            .navigationTitle(reserveMode ? "预约下载《\(item.title)》" : "下载《\(item.title)》")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {

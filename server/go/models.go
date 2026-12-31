@@ -95,6 +95,7 @@ type deviceRecord struct {
 	Model      string       `json:"model"`
 	Brand      string       `json:"brand"`
 	Platform   string       `json:"platform"`
+	OS         string       `json:"os,omitempty"` // 374 desktop 区分 win32/linux
 	AppVersion string       `json:"appVersion"`
 	CreatedAt  int64        `json:"createdAt"`
 	LastSeen   int64        `json:"lastSeen"`
@@ -201,6 +202,11 @@ type downloadTask struct {
 	// （2026-12-28 Gy 报：未勾保留、重触发走了默认保留，分集没删）。
 	// nil=从未选过，用服务端默认。
 	KeepEpisodes *bool `json:"keepEpisodes,omitempty"`
+	// MergeAfterDownload 下载弹窗「下载完合并」：全集下完自动合并，
+	// DeleteEpisodesAfterMerge「合并完删除分集」（依赖前者）。
+	// 选择落任务持久化，重试/重触发沿用，不回落默认（374）。
+	MergeAfterDownload       bool `json:"mergeAfterDownload,omitempty"`
+	DeleteEpisodesAfterMerge bool `json:"deleteEpisodesAfterMerge,omitempty"`
 }
 
 type downloadsData struct {

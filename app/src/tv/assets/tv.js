@@ -181,6 +181,11 @@ var state = {
 var EP_PAGE = 20;
 /* 集数分组选择器（下拉）：引用一下放在这儿，方便和详情页其它状态一起看 */
 var epMenu = null;
+/* 374 预约下载浮层（TV 只发起、不下载：目标 NAS/电脑/其他设备/远程服务器，
+   无本机、无合并勾选，电视下载合并都不行） */
+var reserveDlPanel = null;
+var reserveDlDevices = null;
+var reserveDlStorages = null;
 
 var view = document.getElementById('view');
 var stage = document.getElementById('stage');
@@ -1336,6 +1341,7 @@ function activeOverlay() {
   };
   /* 顺手把指着空壳的变量清掉：不清的话别的分支（点遮罩关闭、返回键）还会拿它做判断 */
   if (epMenu && !alive(epMenu)) epMenu = null;
+  if (reserveDlPanel && !alive(reserveDlPanel)) reserveDlPanel = null;
   if (producerPanel && !alive(producerPanel)) producerPanel = null;
   if (relatedGroup && !alive(relatedGroup)) relatedGroup = null;
   /* 动态码浮窗优先级最高：它开着的时候背后就是整页海报，
@@ -1343,6 +1349,7 @@ function activeOverlay() {
   /* 预约上线气泡：焦点必须锁在气泡的「立即播放 / 知道了」上，不能穿透到背后页面 */
   var notice = activeReserveNotice();
   if (notice) return notice;
+  if (alive(reserveDlPanel)) return reserveDlPanel;
   if (alive(epMenu)) return epMenu;
   /* 系列组层叠在制作方面板上面，得先认它：漏了这一层，方向键会穿透到
      背后的详情页（上下滚的是整页，而不是这一层里的卡片）。 */
@@ -3007,7 +3014,21 @@ function renderLibrary() {
     }
     html += '</div>';
   } else {
-    html += gridMarkup(tab === 'history' ? history : bookmarks, tab === 'history' ? '还没有观看历史' : '还没有收藏');
+    /* 374 预约收藏：收藏卡合并预约状态，未上线显预计上线、已上线显已上线；
+       点进详情按分集判定预约详情/可播真详情 */
+    var bookmarkItems = bookmarks.map(function (item) {
+      var r = list(state.reservations).filter(function (it) {
+        return String(it.id) === String(item.id);
+      })[0];
+      if (!r && !item.upcoming) return item;
+      var online = r && (Number(r.availableAt) > 0 || Number(r.notifiedAt) > 0);
+      var merged = Object.assign({}, item, r || {});
+      merged.badgeText = online ? '已上线'
+        : (scheduleTextOf(merged) || merged.episodeLabel || '预计上线时间待公布');
+      merged.upcoming = !online;
+      return merged;
+    });
+    html += gridMarkup(tab === 'history' ? history : bookmarkItems, tab === 'history' ? '还没有观看历史' : '还没有收藏');
   }
   view.innerHTML = html;
   paintCovers(view);
@@ -3062,7 +3083,7 @@ function reservationMarkup(item, index) {
   var online = Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
   var source = item.source || 'hongguo';
   return '<div class="reserve-cell">'
-    + cardMarkup({ id: item.id, title: item.title, cover: item.cover, badgeText: online ? '已上线' : (scheduleTextOf(item) || '预计上线时间待公布') }, index)
+    + cardMarkup({ id: item.id, title: item.title, cover: item.cover, badgeText: (online ? '已上线' : (scheduleTextOf(item) || '预计上线时间待公布')) + (item.downloadStatus === 'pending' ? ' · 已预约下载全集' : item.downloadStatus === 'dispatched' ? ' · 预约下载已开始' : item.downloadStatus === 'failed' ? ' · 预约下载失败' : '') }, index)
     + '<button type="button" class="chip reserve-cancel" data-focusable data-key="reserve-cancel:'
     + esc(source) + '|' + esc(item.id) + '" data-reserve-cancel="' + esc(item.id)
     + '" data-reserve-source="' + esc(source) + '">取消预约</button></div>';
@@ -3271,6 +3292,8 @@ function renderDetail() {
     + '<button type="button" class="btn primary' + (!list(data.episodes).length && !state.detailLoading ? ' reserve-btn' : '') + '" data-focusable data-key="play" data-play="1" data-reserve="' + (!list(data.episodes).length ? '1' : '') + '"' + (state.detailLoading ? ' disabled' : '') + '>' + playText + '</button>'
     + (resume ? restartBtnHtml() : '')
     + '<button type="button" class="btn" data-focusable data-key="bookmark" data-bookmark="1">' + (data.bookmarked ? '已收藏' : '收藏') + '</button>'
+    + (!list(data.episodes).length && !state.detailLoading
+      ? '<button type="button" class="btn" data-focusable data-key="reserve-download" data-reserve-download="1">预约下载</button>' : '')
     + epTriggerHtml()
     + '</div>'
     + '<div class="detail-eps" data-eps-block>' + epsBlockHtml() + '</div>'
@@ -4352,7 +4375,10 @@ function toggleBookmark() {
   var data = state.detail;
   if (!data || !data.id) return;
   var next = !data.bookmarked;
-  api('bookmark', { id: String(data.id), saved: next, title: data.title || '', cover: normalizeCoverUrl(data.cover || '') }).then(function () {
+  api('bookmark', { id: String(data.id), saved: next, title: data.title || '', cover: normalizeCoverUrl(data.cover || ''),
+    upcoming: !list(data.episodes).length,
+    schedulePublishTime: Number(data.schedulePublishTime) || 0,
+    episodeLabel: data.episodeLabel || data.badge || '' }).then(function () {
     data.bookmarked = next;
     paintDetailStatus();
     toast(next ? '已收藏' : '已取消收藏');
@@ -4381,6 +4407,128 @@ function loadReservations() {
     if (state.route === 'detail') paintDetailStatus();
     return items;
   }).catch(function () { return []; });
+}
+/* 374 TV 预约下载：只发起，目标不含本机/电视，无合并勾选 */
+function closeReserveDownload() {
+  if (reserveDlPanel && reserveDlPanel.parentNode) {
+    reserveDlPanel.parentNode.removeChild(reserveDlPanel);
+  }
+  reserveDlPanel = null;
+  state.focusKey = 'reserve-download';
+  restoreFocus();
+}
+function reserveDlLayer(title, inner) {
+  if (reserveDlPanel && reserveDlPanel.parentNode) {
+    reserveDlPanel.parentNode.removeChild(reserveDlPanel);
+  }
+  var layer = document.createElement('div');
+  layer.id = 'reserve-download-layer';
+  layer.className = 'season-layer';
+  layer.innerHTML = '<section class="season-pop ep-card" role="dialog" aria-modal="true">'
+    + '<h2>' + esc(title) + '</h2>' + inner + '</section>';
+  document.body.appendChild(layer);
+  reserveDlPanel = layer;
+  var first = layer.querySelector('[data-focusable]');
+  if (first) { state.focusKey = first.dataset.key; focusElement(first, false); }
+}
+function openReserveDownload() {
+  var data = state.detail;
+  if (!data || !data.id) return;
+  if (!state.account || !state.account.loggedIn) {
+    toast('预约下载需要登录并连接后端（后端每小时监控上线）', true);
+    return;
+  }
+  var isAdmin = state.account.role === 'admin';
+  var opts = [
+    ['nas', '下载到 NAS', isAdmin ? '' : '仅管理员可用'],
+    ['desktop', '下载到电脑', ''],
+    ['device', '下载到其他设备', ''],
+    ['remote', '下载到远程服务器', '']
+  ];
+  reserveDlLayer('预约下载全集 · 上线后自动下载',
+    '<p class="reserve-dl-note">后端每小时监控上线，需保持后端在线；电视本身不下载</p>'
+    + '<div class="season-grid ep-card-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">'
+    + opts.map(function (o) {
+      return '<button type="button" class="season-item ep-option" data-focusable'
+        + ' data-key="rdl:' + o[0] + '" data-rdl-pick="' + o[0] + '"'
+        + (o[0] === 'nas' && !isAdmin ? ' disabled' : '') + '><strong>' + o[1] + '</strong>'
+        + (o[2] ? '<small>' + o[2] + '</small>' : '') + '</button>';
+    }).join('') + '</div>');
+}
+function openReserveDlDevices(kind) {
+  reserveDlLayer('选择设备', '<p class="reserve-dl-note">正在读取设备列表…</p>');
+  api('download-targets').then(function (data) {
+    reserveDlDevices = list(data && data.devices);
+    reserveDlStorages = list(data && data.storages);
+    /* 电视剔除：TV/老 TV 不出现下载目标 */
+    var devices = reserveDlDevices.filter(function (d) {
+      return kind === 'desktop' ? String(d.platform) === 'desktop'
+        : (String(d.platform) !== 'desktop' && String(d.platform) !== 'tv');
+    });
+    if (!devices.length) {
+      reserveDlLayer('选择设备', '<p class="reserve-dl-note">没有可用的'
+        + (kind === 'desktop' ? '电脑' : '其他设备')
+        + '，在另一端登录同一账号后重试</p>');
+      return;
+    }
+    reserveDlLayer('选择设备',
+      '<div class="season-grid ep-card-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">'
+      + devices.map(function (d) {
+        return '<button type="button" class="season-item ep-option" data-focusable'
+          + ' data-key="rdl-dev:' + esc(d.id) + '" data-rdl-device="' + esc(d.id)
+          + '"><strong>' + esc(d.name || '未命名设备')
+          + (d.platform === 'desktop' ? (d.os === 'linux' ? ' · Linux' : d.os === 'win32' ? ' · Windows' : ' · 电脑') : '')
+          + '</strong><small>'
+          + (d.online ? '在线' : '离线 · 上线后自动开始') + '</small></button>';
+      }).join('') + '</div>');
+  }).catch(function (error) {
+    toast(error.message || '读取设备列表失败', true);
+    closeReserveDownload();
+  });
+}
+function openReserveDlStorages() {
+  reserveDlLayer('选择远程服务器', '<p class="reserve-dl-note">正在读取…</p>');
+  api('download-targets').then(function (data) {
+    reserveDlStorages = list(data && data.storages);
+    if (!reserveDlStorages.length) {
+      reserveDlLayer('选择远程服务器',
+        '<p class="reserve-dl-note">还没有远程服务器，请先在手机/电脑端添加</p>');
+      return;
+    }
+    reserveDlLayer('选择远程服务器',
+      '<p class="reserve-dl-note">远程服务器不支持合并勾选（内部合并后上传）</p>'
+      + '<div class="season-grid ep-card-grid" style="grid-template-columns:repeat(2,minmax(0,1fr))">'
+      + reserveDlStorages.map(function (s) {
+        return '<button type="button" class="season-item ep-option" data-focusable'
+          + ' data-key="rdl-st:' + esc(s.id) + '" data-rdl-storage="' + esc(s.id)
+          + '"><strong>' + esc(s.name || '远程服务器') + '</strong></button>';
+      }).join('') + '</div>');
+  }).catch(function (error) {
+    toast(error.message || '读取远程服务器失败', true);
+    closeReserveDownload();
+  });
+}
+function submitReserveDownload(target) {
+  var data = state.detail;
+  if (!data || !data.id) return;
+  api('reservation-download', {
+    id: String(data.id), source: state.source || data.source || 'hongguo',
+    title: data.title || '', cover: data.cover || '',
+    seasonIndex: seasonNumberOf(data) || 0,
+    albumId: String(data.albumId || ''),
+    episodeLabel: data.episodeLabel || data.badge || '',
+    schedulePublishTime: Number(data.schedulePublishTime) || 0,
+    subInfo: data.subInfo || '', subscribeNum: Number(data.subscribeNum) || 0,
+    target: target,
+    mergeAfterDownload: false, deleteEpisodesAfterMerge: false
+  }).then(function (result) {
+    setReserved(data.id, state.source || data.source, true);
+    closeReserveDownload();
+    paintDetailStatus();
+    toast((result && result.message) || '已预约下载全集，上线后自动下载');
+  }).catch(function (error) {
+    toast('预约下载失败：' + (error.message || '操作失败'), true);
+  });
 }
 function toggleReservation() {
   var data = state.detail;
@@ -4663,6 +4811,7 @@ window.veyraTvKey = function (code) {
 window.hgBack = function () {
   if (t9HandleBack()) return true;   /* 九宫格输入中：收起扇形 */
   if (activeReserveNotice()) { closeReserveNotice(); return true; }
+  if (reserveDlPanel) { closeReserveDownload(); return true; }
   if (epMenu) { closeEpMenu(); return true; }
   /* 系列组是叠在制作方面板上面的一层：必须先收它。
      原来先判制作方面板，按一次返回就把底下那层拆了、上面这层还挂在屏幕上，
@@ -4868,6 +5017,29 @@ document.addEventListener('click', function (event) {
 
   var bookmark = target.closest('[data-bookmark]');
   if (bookmark) { toggleBookmark(); return; }
+
+  if (target.closest('[data-reserve-download]')) { openReserveDownload(); return; }
+  var rdlPick = target.closest('[data-rdl-pick]');
+  if (rdlPick) {
+    var pick = rdlPick.dataset.rdlPick;
+    if (pick === 'nas') submitReserveDownload({ kind: 'nas' });
+    else if (pick === 'remote') openReserveDlStorages();
+    else openReserveDlDevices(pick);
+    return;
+  }
+  var rdlDevice = target.closest('[data-rdl-device]');
+  if (rdlDevice) {
+    submitReserveDownload({ kind: 'device', deviceId: String(rdlDevice.dataset.rdlDevice) });
+    return;
+  }
+  var rdlStorage = target.closest('[data-rdl-storage]');
+  if (rdlStorage) {
+    submitReserveDownload({ kind: 'storage', storageId: String(rdlStorage.dataset.rdlStorage) });
+    return;
+  }
+  if (reserveDlPanel && target.id === 'reserve-download-layer') {
+    closeReserveDownload(); return;
+  }
 
   var episode = target.closest('[data-episode]');
   if (episode) {

@@ -460,6 +460,13 @@ final class AppStore {
         saved.put("cover", HongguoApi.normalizeCover(item.optString("cover")));
         String current = site();
         if (!current.isEmpty()) saved.put("site", current);
+        // 374 预约收藏：未上线剧收藏时带上排期信息，收藏页能显预计上线、
+        // 点进详情按分集判定预约态/可播态。
+        if (item.optBoolean("upcoming", false)) saved.put("upcoming", true);
+        if (item.optLong("schedulePublishTime", 0) > 0)
+            saved.put("schedulePublishTime", item.optLong("schedulePublishTime", 0));
+        if (!item.optString("episodeLabel", "").isEmpty())
+            saved.put("episodeLabel", item.optString("episodeLabel", ""));
         saved.put(LEDGER, LEDGER_V2);
         saved.put("addedAt", System.currentTimeMillis());
         all.put(id, saved);

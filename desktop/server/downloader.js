@@ -1891,7 +1891,7 @@ async function runTask(task) {
     task.failedEpisodes.push({ index: ep.index, error: ep.error || (old && old.error) || '未下载完成' });
   });
 
-  // 手动合并：下载完成后保留分集，等待用户在下载管理里点「合并」再合并（不再自动合并）
+  // 下载完成后保留分集待合并；374 勾了「下载完合并」且全集成功才自动合并
   task.status = 'ready';
   const appCount = task.episodes.filter(ep => ep._appSource).length;
   const failedCount = (task.failedEpisodes || []).length;
@@ -1921,6 +1921,9 @@ async function runTask(task) {
   delete task._signal;   // 这一轮结束了，别把这个对象写进 downloads.json
   touch(task);
   flushStore(true);
+  if (failedCount === 0 && task.mergeAfterDownload) {
+    try { mergeTask(task.id, task.owner, true); } catch { /* 合并失败任务里有记录 */ }
+  }
 }
 
 /** 扫描目录里已下载的全部分集（第NN集.mp4），按真实集号升序返回。
@@ -1993,7 +1996,8 @@ async function mergeStage(task, dir, workDir) {
 
   // 清理分集与中间文件（保留合并产物 outputPath 与同剧目录其它产物）
   // 这一次合并保留还是删除分集，由用户点合并时在对话框里的选择决定
-  const keepEpisodes = typeof task._keepEpisodes === 'boolean' ? task._keepEpisodes : KEEP_EPISODES;
+  const keepEpisodes = typeof task._keepEpisodes === 'boolean' ? task._keepEpisodes
+    : typeof task.keepEpisodes === 'boolean' ? task.keepEpisodes : KEEP_EPISODES;
   try {
     if (fs.existsSync(dir)) {
       for (const k of fs.readdirSync(dir)) {
@@ -2057,8 +2061,13 @@ function mergeTask(id, owner, isAdmin, opts) {
   if (!t) return null;
   if (!isAdmin && t.owner && t.owner !== owner) return null;
   if (t.status !== 'ready' && t.status !== 'failed') throw new Error('当前状态不可合并（需先完成下载）');
-  // 每次合并都重新决定：对话框里的选择优先，没选才退回全局默认（桌面设置 / VEYRA_KEEP_EPISODES）
-  t._keepEpisodes = opts && typeof opts.keepEpisodes === 'boolean' ? opts.keepEpisodes : KEEP_EPISODES;
+  /* 374 keepEpisodes 选择落任务持久化：对话框传了就存任务，
+     重触发/重试没再传沿用任务选择，不回落全局默认 */
+  if (opts && typeof opts.keepEpisodes === 'boolean') {
+    t.keepEpisodes = opts.keepEpisodes;
+    t.deleteEpisodesAfterMerge = !opts.keepEpisodes;
+  }
+  t._keepEpisodes = typeof t.keepEpisodes === 'boolean' ? t.keepEpisodes : KEEP_EPISODES;
   const dir = taskDir(t);
   const workDir = safeJoin(dir, '.merge-work');
   fs.mkdirSync(workDir, { recursive: true });
@@ -2111,7 +2120,8 @@ function retryFailedEpisodes(id, owner, isAdmin) {
 }
 
 // ---- 对外 API ----
-function createTask({ source, title, seriesId, episodes, owner, cover, upload }) {
+function createTask({ source, title, seriesId, episodes, owner, cover, upload,
+  mergeAfterDownload, deleteEpisodesAfterMerge, keepEpisodes }) {
   if (!Array.isArray(episodes) || episodes.length === 0) throw new Error('没有可下载的分集');
   const norm = [];
   for (let i = 0; i < episodes.length; i++) {
@@ -2144,6 +2154,13 @@ function createTask({ source, title, seriesId, episodes, owner, cover, upload })
     createdAt: Date.now(), updatedAt: Date.now(), error: '',
     // 下载完成后要传到哪个远程存储（由服务端上传监视器消费）
     upload: upload || null,
+    /* 374 两勾选落任务持久化：下载完合并 / 合并完删除分集（后者依赖前者）；
+       远程上传内部强制合并，不带用户选择 */
+    mergeAfterDownload: upload ? true : !!mergeAfterDownload,
+    deleteEpisodesAfterMerge: upload ? false
+      : !!(mergeAfterDownload && deleteEpisodesAfterMerge),
+    keepEpisodes: typeof keepEpisodes === 'boolean' ? keepEpisodes
+      : mergeAfterDownload ? !deleteEpisodesAfterMerge : undefined,
   };
   tasks[id] = task;
   touch(task);
@@ -2168,6 +2185,9 @@ function publicTask(t) {
      * 客户端拼 NAS 文件地址必须用它，别拿 episodeCount 从 1 数到 N。 */
     episodes: t.episodes.map(e => Number(e && e.index) || 0).filter(n => n > 0),
     upload: t.upload || null,
+    mergeAfterDownload: !!t.mergeAfterDownload,
+    deleteEpisodesAfterMerge: !!t.deleteEpisodesAfterMerge,
+    keepEpisodes: typeof t.keepEpisodes === 'boolean' ? t.keepEpisodes : undefined,
     percent: p.percent || (t.status === 'done' ? 100 : 0),
     detail: p.detail || (t.status === 'done' ? '完成' : ''),
     // 已完成集数只认真正落盘的分集：以前用「总集数 - 失败集数」，

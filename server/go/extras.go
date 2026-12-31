@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 // 片单同步 / 剧集预约：账号级，四端共用。对齐 Node index.js 的 /api/library 与 /api/reservations。
@@ -83,6 +85,8 @@ func registerExtrasRoutes(r *router) {
 	r.DELETE("/api/reservations", handleReservationsDelete)
 	r.POST("/api/reservations/check", handleReservationsCheck)
 	r.POST("/api/reservations/ack", handleReservationsAck)
+	r.POST("/api/reservations/download", handleReservationDownload)
+	r.DELETE("/api/reservations/download", handleReservationDownloadCancel)
 	r.GET("/login-poster-:n.jpg", handleLoginPoster)
 }
 
@@ -250,7 +254,7 @@ func reservationBuildItem(prev map[string]any, in reservationAddInput) map[strin
 	if v := toInt64(in.ScheduleCheckedAt); v > scheduleCheckedAt {
 		scheduleCheckedAt = v
 	}
-	return map[string]any{
+	item := map[string]any{
 		"id": in.ID, "source": in.Source, "title": title, "cover": cover,
 		"seasonIndex": seasonIndex, "albumId": albumID, "episodeLabel": episodeLabel,
 		"addedAt": addedAt, "availableAt": availableAt,
@@ -258,6 +262,21 @@ func reservationBuildItem(prev map[string]any, in reservationAddInput) map[strin
 		"schedulePublishTime": schedulePublishTime, "subInfo": subInfo,
 		"subscribeNum": subscribeNum, "scheduleCheckedAt": scheduleCheckedAt,
 	}
+	// 374 预约下载字段恒保留存量：客户端本地核对经 Add 回写时不许把
+	// 后端监控的下载任务冲掉，增删只能走 /api/reservations/download。
+	for _, k := range reservationDownloadKeys {
+		if v, ok := prev[k]; ok {
+			item[k] = v
+		}
+	}
+	return item
+}
+
+var reservationDownloadKeys = []string{
+	"downloadStatus", "downloadTarget", "downloadMergeAfter",
+	"downloadDeleteAfterMerge", "downloadRequestedAt",
+	"downloadDispatchedAt", "downloadTaskId", "downloadCommandId",
+	"downloadError", "downloadEpisodeCount",
 }
 
 func handleReservationsAdd(c *Ctx) {
@@ -323,6 +342,9 @@ func handleReservationsDelete(c *Ctx) {
 		source = "hongguo"
 	}
 	uid := c.User.ID
+	// 374 已上线点进详情会从预约去除：若还挂着待执行的预约下载，
+	// 删除前先尝试下发，别把用户约好的下载一起删掉。
+	tryDispatchReservationDownload(uid, reservationKey(source, id), true)
 	_ = reservStore.update(func(all *map[string]any) error {
 		if bucket := asMap((*all)[uid]); bucket != nil {
 			delete(bucket, reservationKey(source, id))
@@ -474,6 +496,14 @@ func reservationMergeInto(dst, src map[string]any) {
 	if toInt64(src["scheduleCheckedAt"]) > toInt64(dst["scheduleCheckedAt"]) {
 		dst["scheduleCheckedAt"] = src["scheduleCheckedAt"]
 	}
+	// 374 预约下载：dst 没有就整组带过来，都有则保留先约的（pending 优先）
+	if asString(dst["downloadStatus"]) == "" && asString(src["downloadStatus"]) != "" {
+		for _, k := range reservationDownloadKeys {
+			if v, ok := src[k]; ok {
+				dst[k] = v
+			}
+		}
+	}
 }
 
 // reservationApplyHit 在 bucket 内把检测命中写回：availableAt 只写一次、
@@ -521,10 +551,15 @@ func reservationPublicItem(m map[string]any) map[string]any {
 		"seasonIndex": toInt64(m["seasonIndex"]), "albumId": asString(m["albumId"]),
 		"episodeLabel": asString(m["episodeLabel"]),
 		"addedAt":      toInt64(m["addedAt"]), "availableAt": toInt64(m["availableAt"]),
-		"schedulePublishTime": toInt64(m["schedulePublishTime"]),
-		"subInfo":             asString(m["subInfo"]),
-		"subscribeNum":        toInt64(m["subscribeNum"]),
-		"scheduleCheckedAt":   toInt64(m["scheduleCheckedAt"]),
+		"schedulePublishTime":      toInt64(m["schedulePublishTime"]),
+		"subInfo":                  asString(m["subInfo"]),
+		"subscribeNum":             toInt64(m["subscribeNum"]),
+		"scheduleCheckedAt":        toInt64(m["scheduleCheckedAt"]),
+		"downloadStatus":           asString(m["downloadStatus"]),
+		"downloadTarget":           m["downloadTarget"],
+		"downloadMergeAfter":       m["downloadMergeAfter"],
+		"downloadDeleteAfterMerge": m["downloadDeleteAfterMerge"],
+		"downloadError":            asString(m["downloadError"]),
 	}
 }
 
@@ -643,4 +678,380 @@ func handleLoginPoster(c *Ctx) {
 	}
 	c.W.Header().Set("Cache-Control", "public, max-age=604800")
 	http.ServeFile(c.W, c.R, p)
+}
+
+// ---------- 374 预约下载：后端每小时监控上线后自动下载全集 ----------
+//
+// Gy 明确要求：预约详情点下载=预约下载全集（不选集），后端每小时扫
+// 一次待执行的预约下载任务，查预计上线时间/可播分集，上线后自动下：
+// 目标 NAS 走现有后端下载任务，目标设备下发 download 指令进指令队列
+// （设备离线也先入队，上线/打开/轮询时拉取执行），远程服务器走现有
+// storage dispatch。提醒仍是客户端本地检测+确认制，本监控只管下载，
+// 不恢复 369 的后端提醒巡检。
+// 目标口径：NAS/电脑(Windows桌面)/手机/Linux/其他设备/远程服务器；
+// 电视剔除（TV/老 TV 不作下载目标，pickDownloadDevice 已挡）；
+// 合并勾选远程服务器与 iOS 不给（服务端强制清掉），安卓手机/Pad、
+// Windows、Linux、NAS 有合并。
+
+var reservationDownloadMu sync.Mutex
+
+// normalizeReservationDownloadTarget 校验并规范化预约下载目标，
+// 返回落盘的目标 map 与合并选择（按目标能力强制修正）。
+func normalizeReservationDownloadTarget(uid string, target map[string]any,
+	mergeAfter, deleteAfterMerge bool) (map[string]any, bool, bool, error) {
+	kind := asString(target["kind"])
+	if kind == "" {
+		kind = "nas"
+	}
+	if !mergeAfter {
+		deleteAfterMerge = false
+	}
+	switch kind {
+	case "nas":
+		return map[string]any{"kind": "nas", "name": "NAS 后端"}, mergeAfter, deleteAfterMerge, nil
+	case "device":
+		deviceID := strings.TrimSpace(asString(target["deviceId"]))
+		if deviceID == "" {
+			return nil, false, false, fmt.Errorf("缺少目标设备")
+		}
+		dev, err := pickDownloadDevice(uid, deviceID)
+		if err != nil {
+			return nil, false, false, err
+		}
+		if dev.Platform == "ios" {
+			mergeAfter, deleteAfterMerge = false, false
+		}
+		return map[string]any{"kind": "device", "deviceId": deviceID,
+			"name": dev.Name, "platform": dev.Platform}, mergeAfter, deleteAfterMerge, nil
+	case "storage":
+		storageID := strings.TrimSpace(asString(target["storageId"]))
+		localID := strings.TrimSpace(asString(target["storageLocalId"]))
+		rec, _ := findStorage(storageID, uid)
+		if rec == nil && localID != "" {
+			// 手机/iOS 本地远程服务器 id 与后端 storage id 不同
+			// （心跳同步时生成 d_<device>_<local>），按 aux.localId 反查。
+			ensureStorageAux()
+			storageAuxStore.view(func(m *map[string]*storageAux) {
+				for id, a := range *m {
+					if a != nil && a.LocalID == localID {
+						if r, _ := findStorage(id, uid); r != nil {
+							rec = r
+						}
+					}
+				}
+			})
+		}
+		if rec == nil {
+			return nil, false, false, fmt.Errorf("远程服务器不存在或还没同步到后端，请保持 App 在线稍后再试")
+		}
+		// 远程服务器不给合并勾选（内部合并后上传）
+		return map[string]any{"kind": "storage", "storageId": rec.ID,
+			"name": rec.Name}, false, false, nil
+	default:
+		return nil, false, false, fmt.Errorf("不支持的下载目标")
+	}
+}
+
+// handleReservationDownload 预约下载全集：写入/更新预约条目的下载任务，
+// 同时确保该剧在预约列表里（没预约过也一并预约）。已上线则立即尝试
+// 下发，不等下一轮小时扫描。
+func handleReservationDownload(c *Ctx) {
+	if !auth(c) {
+		return
+	}
+	var body map[string]any
+	if c.bodyJSON(&body) != nil {
+		jsonErr(c, 400, "参数错误")
+		return
+	}
+	id := strings.TrimSpace(asString(body["id"]))
+	if id == "" {
+		id = strings.TrimSpace(asString(body["seriesId"]))
+	}
+	if id == "" {
+		jsonErr(c, 400, "缺少剧集 id")
+		return
+	}
+	source := asString(body["source"])
+	if source == "" {
+		source = "hongguo"
+	}
+	uid := c.User.ID
+	mergeAfter, _ := body["mergeAfterDownload"].(bool)
+	deleteAfterMerge, _ := body["deleteEpisodesAfterMerge"].(bool)
+	target, mergeAfter, deleteAfterMerge, err := normalizeReservationDownloadTarget(
+		uid, asMap(body["target"]), mergeAfter, deleteAfterMerge)
+	if err != nil {
+		jsonErr(c, 400, err.Error())
+		return
+	}
+	key := reservationKey(source, id)
+	var item map[string]any
+	_ = reservStore.update(func(all *map[string]any) error {
+		bucket := asMap((*all)[uid])
+		if bucket == nil {
+			bucket = map[string]any{}
+			(*all)[uid] = bucket
+		}
+		item = reservationBuildItem(asMap(bucket[key]), reservationAddInput{
+			ID: id, Source: source,
+			Title: asString(body["title"]), Cover: asString(body["cover"]),
+			SeasonIndex: body["seasonIndex"], AlbumID: body["albumId"],
+			EpisodeLabel:        body["episodeLabel"],
+			SchedulePublishTime: body["schedulePublishTime"],
+			SubInfo:             body["subInfo"], SubscribeNum: body["subscribeNum"],
+		})
+		item["downloadStatus"] = "pending"
+		item["downloadTarget"] = target
+		item["downloadMergeAfter"] = mergeAfter
+		item["downloadDeleteAfterMerge"] = deleteAfterMerge
+		item["downloadRequestedAt"] = nowMs()
+		item["downloadDispatchedAt"] = int64(0)
+		item["downloadTaskId"] = ""
+		item["downloadCommandId"] = ""
+		item["downloadError"] = ""
+		bucket[key] = item
+		return nil
+	})
+	targetName := asString(target["name"])
+	if targetName == "" {
+		targetName = "目标设备"
+	}
+	// 若其实已经上线（竞态/旧详情），立即下发不等整点扫描
+	go tryDispatchReservationDownload(uid, key, false)
+	jsonOK(c, map[string]any{"ok": true, "item": item,
+		"items":   reservationItems(uid),
+		"message": "已预约下载全集，上线后自动下载到 " + targetName})
+}
+
+// handleReservationDownloadCancel 取消待执行的预约下载（已下发的不能撤）。
+func handleReservationDownloadCancel(c *Ctx) {
+	if !auth(c) {
+		return
+	}
+	id := strings.TrimSpace(c.query("id"))
+	source := c.query("source")
+	if source == "" {
+		source = "hongguo"
+	}
+	uid := c.User.ID
+	cancelled := false
+	_ = reservStore.update(func(all *map[string]any) error {
+		if m := asMap(asMap((*all)[uid])[reservationKey(source, id)]); m != nil &&
+			asString(m["downloadStatus"]) == "pending" {
+			for _, k := range reservationDownloadKeys {
+				delete(m, k)
+			}
+			cancelled = true
+		}
+		return nil
+	})
+	jsonOK(c, map[string]any{"ok": true, "cancelled": cancelled,
+		"items": reservationItems(uid)})
+}
+
+var reEpisodeCountLabel = regexp.MustCompile(`(\d+)\s*集`)
+
+// reservationEpisodeCount 上线后取全集集数：分集列表优先，合集其次，
+// 都拿不到时解析 episodeLabel（如「全80集」）兜底。
+func reservationEpisodeCount(id, label string) int {
+	if eps, _, err := episodeVids(id); err == nil && len(eps) > 0 {
+		return len(eps)
+	}
+	if alb, err := albumInfo(id); err == nil && len(alb.Vids) > 0 {
+		return len(alb.Vids)
+	}
+	if m := reEpisodeCountLabel.FindStringSubmatch(label); m != nil {
+		n := 0
+		fmt.Sscanf(m[1], "%d", &n)
+		if n > 0 && n <= 500 {
+			return n
+		}
+	}
+	return 0
+}
+
+// migrateBookmarkID 上线换新 id 时同步迁移收藏里的旧 id，
+// 否则我的收藏点进去永远是未上线旧详情（374 预约收藏）。
+func migrateBookmarkID(uid, source, oldID, newID, cover string) {
+	if oldID == "" || newID == "" || oldID == newID || libraryStore == nil {
+		return
+	}
+	_ = libraryStore.update(func(all *map[string]any) error {
+		row := asMap(asMap((*all)[uid])[source])
+		payload := asMap(row["payload"])
+		bookmarks := asMap(payload["bookmarks"])
+		entry := asMap(bookmarks[oldID])
+		if entry == nil {
+			return nil
+		}
+		if asMap(bookmarks[newID]) == nil {
+			entry["id"] = newID
+			if cover != "" && asString(entry["cover"]) == "" {
+				entry["cover"] = cover
+			}
+			bookmarks[newID] = entry
+		}
+		delete(bookmarks, oldID)
+		row["updatedAt"] = nowMs()
+		return nil
+	})
+}
+
+// tryDispatchReservationDownload 尝试下发一条待执行的预约下载。
+// force=true 时不看预计上线时间（删除预约前/已确认上线时用）。
+// 返回是否已下发。未上线/未到预计时间返回 false 保持 pending，
+// 下一轮小时扫描再试；目标失效置 failed 不再重试。
+func tryDispatchReservationDownload(uid, key string, force bool) bool {
+	reservationDownloadMu.Lock()
+	defer reservationDownloadMu.Unlock()
+	var item map[string]any
+	reservStore.view(func(all *map[string]any) {
+		if m := asMap(asMap((*all)[uid])[key]); m != nil {
+			item = map[string]any{}
+			for k, v := range m {
+				item[k] = v
+			}
+		}
+	})
+	if item == nil || asString(item["downloadStatus"]) != "pending" {
+		return false
+	}
+	source := asString(item["source"])
+	if source == "" {
+		source = "hongguo"
+	}
+	id := asString(item["id"])
+	title := asString(item["title"])
+	now := nowMs()
+	availableAt := toInt64(item["availableAt"])
+	if availableAt == 0 && !force {
+		// 先查预计上线时间：没到点不扫上游，等到点那轮再查分集
+		if sched := toInt64(item["schedulePublishTime"]); sched > 0 && sched*1000 > now {
+			return false
+		}
+	}
+	hitID := id
+	if availableAt == 0 {
+		hit, err := reservationDetect(source, id, title)
+		if err != nil {
+			log.Printf("[reservation-download] %s 上线检测失败，下轮重试: %v", title, err)
+			return false
+		}
+		if hit == nil {
+			return false // 还没上线，保持 pending
+		}
+		hitID = hit.ID
+		// 写回上线状态；换新 id 时迁移预约 key 与收藏 id
+		var finalKey string
+		_ = reservStore.update(func(all *map[string]any) error {
+			bucket := asMap((*all)[uid])
+			finalKey = reservationApplyHit(bucket, key, hit, now)
+			return nil
+		})
+		if finalKey == "" {
+			return false
+		}
+		if hitID != id {
+			migrateBookmarkID(uid, source, id, hitID, hit.Cover)
+		}
+		key = finalKey
+		id = hitID
+	}
+	count := reservationEpisodeCount(id, asString(item["episodeLabel"]))
+	if count <= 0 {
+		log.Printf("[reservation-download] %s 已上线但取不到全集集数，下轮重试", title)
+		_ = reservStore.update(func(all *map[string]any) error {
+			if m := asMap(asMap((*all)[uid])[key]); m != nil {
+				m["downloadError"] = "已上线但取不到全集集数，下一轮自动重试"
+			}
+			return nil
+		})
+		return false
+	}
+	eps := make([]any, count)
+	for i := range eps {
+		eps[i] = i + 1
+	}
+	target := asMap(item["downloadTarget"])
+	mergeAfter, _ := item["downloadMergeAfter"].(bool)
+	deleteAfterMerge, _ := item["downloadDeleteAfterMerge"].(bool)
+	isAdmin := false
+	usersStore.view(func(m *map[string]*userRecord) {
+		if u := (*m)[uid]; u != nil && u.Role == "admin" {
+			isAdmin = true
+		}
+	})
+	actor := &actorInfo{Owner: uid, UserID: uid, IsAdmin: isAdmin}
+	result, err := dispatchDownload(actor, map[string]any{
+		"source": source, "title": title, "seriesId": id,
+		"cover": asString(item["cover"]), "episodes": eps,
+		"target": target, "mergeAfterDownload": mergeAfter,
+		"deleteEpisodesAfterMerge": deleteAfterMerge,
+	})
+	if err != nil {
+		log.Printf("[reservation-download] %s 下发失败: %v", title, err)
+		_ = reservStore.update(func(all *map[string]any) error {
+			if m := asMap(asMap((*all)[uid])[key]); m != nil &&
+				asString(m["downloadStatus"]) == "pending" {
+				m["downloadStatus"] = "failed"
+				m["downloadError"] = err.Error()
+			}
+			return nil
+		})
+		return false
+	}
+	_ = reservStore.update(func(all *map[string]any) error {
+		if m := asMap(asMap((*all)[uid])[key]); m != nil {
+			m["downloadStatus"] = "dispatched"
+			m["downloadDispatchedAt"] = nowMs()
+			m["downloadEpisodeCount"] = count
+			m["downloadError"] = ""
+			m["downloadCommandId"] = asString(result["commandId"])
+			if task := asMap(result["task"]); task != nil {
+				m["downloadTaskId"] = asString(task["id"])
+			}
+			if toInt64(m["availableAt"]) == 0 {
+				m["availableAt"] = nowMs()
+			}
+		}
+		return nil
+	})
+	log.Printf("[reservation-download] %s 已上线，预约下载全集 %d 集已下发（%s）",
+		title, count, asString(result["mode"]))
+	return true
+}
+
+// scanReservationDownloads 扫全部账号待执行的预约下载（每小时一轮）。
+func scanReservationDownloads() {
+	type job struct{ uid, key string }
+	var jobs []job
+	reservStore.view(func(all *map[string]any) {
+		for uid, raw := range *all {
+			for key, v := range asMap(raw) {
+				if m := asMap(v); m != nil &&
+					asString(m["downloadStatus"]) == "pending" {
+					jobs = append(jobs, job{uid, key})
+				}
+			}
+		}
+	})
+	for _, j := range jobs {
+		tryDispatchReservationDownload(j.uid, j.key, false)
+	}
+}
+
+// startReservationDownloadMonitor 374 后端每小时监控预约下载上线。
+// 启动后先扫一轮（补重启期间上线的），之后每小时一轮。
+// 只扫预约下载任务，不做提醒巡检（提醒仍客户端本地）。
+func startReservationDownloadMonitor() {
+	go func() {
+		time.Sleep(30 * time.Second)
+		scanReservationDownloads()
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for range tick.C {
+			scanReservationDownloads()
+		}
+	}()
 }

@@ -44,6 +44,8 @@ func main() {
 	initAdminSessions()
 	initAppUpdater()
 	initDownloader()
+	// 374 预约下载后端每小时监控（只管下载，提醒仍客户端本地）
+	startReservationDownloadMonitor()
 	startStreamCacheSweeper()
 	// 370 预约检测改客户端本地，后端不再定时巡检，只做同步存储。
 

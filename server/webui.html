@@ -1079,6 +1079,11 @@ html[data-binge-boot] #scroll{visibility:hidden}
 .dl-ep-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(58px,1fr));gap:9px;max-height:38vh;max-height:38dvh;overflow-y:auto;padding:2px}
 .dl-ep-grid button{height:48px;border-radius:9px;border:1px solid var(--line);background:rgba(255,255,255,.03);color:var(--text);font-size:14px}
 .dl-ep-grid button.checked{background:rgba(18,184,166,.16);color:var(--teal);border-color:rgba(18,184,166,.5);font-weight:700}
+.dl-merge-choice{display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin:4px 0 12px}
+.dl-merge-row{display:flex;align-items:center;gap:8px;font-size:14px;cursor:pointer}
+.dl-merge-row.disabled{opacity:.45;cursor:default}
+.dl-merge-row input{width:16px;height:16px}
+.dl-merge-note{font-size:12px;opacity:.65;line-height:1.5}
 /* 我的-下载任务卡 */
 .task-card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:12px}
 .task-top{display:flex;align-items:center;gap:12px}
@@ -1644,6 +1649,7 @@ let privateCats = {};
 let detail = null;
 let libraryCache = {};
 let reservedMap = {};
+let reservedItems = {}; /* 374 预约条目缓存：收藏页合并上线/下载状态 */
 let searchState = null;
 let libTab = 'history';
 /* WebUI 取流固定后端转发（Gy 2026-12-15）：不给用户改的入口，忽略历史本地设置 */
@@ -2772,11 +2778,16 @@ async function toggleBookmark(item) {
     p.bookmarkDeleted = p.bookmarkDeleted || {};
     p.bookmarkDeleted[site ? site + '|' + key : key] = Date.now();
   } else {
-    p.bookmarks[key] = { id: key, title: item.title || '', cover: item.cover || '', description: item.description || '', site: item._site || (source === 'hongguo' ? '' : source), ledger: 2, addedAt: Date.now(), updatedAt: Date.now() };
+    /* 374 预约收藏：未上线带排期进我的收藏，点进详情按分集判定 */
+    const upcoming = !!(detail && detail.item && String(detail.item.id) === key && !detail.eps.length);
+    p.bookmarks[key] = { id: key, title: item.title || '', cover: item.cover || '', description: item.description || '', site: item._site || (source === 'hongguo' ? '' : source), ledger: 2, addedAt: Date.now(), updatedAt: Date.now(),
+      ...(upcoming ? { upcoming: true } : {}),
+      ...(Number(item.schedulePublishTime) > 0 ? { schedulePublishTime: Number(item.schedulePublishTime) } : {}),
+      ...(item.episodeLabel ? { episodeLabel: String(item.episodeLabel) } : {}) };
     on = true;
   }
   await saveLibrary(src);
-  toast(on ? '已加入收藏（多端同步）' : '已取消收藏');
+  toast(on ? '已加入我的收藏' : '已取消收藏');
   return on;
 }
 function progressOf(id) {
@@ -2808,8 +2819,11 @@ async function recordProgress(item, episode, positionMs, durationMs) {
 async function loadReservations() {
   try {
     const d = await api('/api/reservations');
-    reservedMap = {};
-    asArray(d.items).forEach(it => { reservedMap[(it.source || 'hongguo') + '|' + it.id] = true; });
+    reservedMap = {}; reservedItems = {};
+    asArray(d.items).forEach(it => {
+      const k = (it.source || 'hongguo') + '|' + it.id;
+      reservedMap[k] = true; reservedItems[k] = it;
+    });
   } catch (e) { }
 }
 /* 370 边界：WebUI 无本地签名链，不做本地上线检测，也不声称能检测；
@@ -4272,7 +4286,17 @@ function renderLibrary() {
     const go = $('[data-go-home]', body); if (go) go.onclick = () => showHome();
     return;
   }
-  const subOf = it => libTab === 'favorites' ? '已收藏'
+  if (libTab === 'favorites' && !Object.keys(reservedItems).length) {
+    loadReservations().then(() => { if (route === 'library' && libTab === 'favorites') renderLibrary(); });
+  }
+  const favSub = it => {
+    const r = reservedItems[libSource() + '|' + it.id];
+    if (r && (Number(r.availableAt) > 0 || Number(r.notifiedAt) > 0)) return '已上线';
+    if (r) return reservationScheduleText(r) || '预计上线时间待公布';
+    if (it.upcoming) return reservationScheduleText(it) || '预计上线时间待公布';
+    return '已收藏';
+  };
+  const subOf = it => libTab === 'favorites' ? favSub(it)
     : it.completed ? '已看完' : it.episode ? '第 ' + it.episode + ' 集' + (it.episodeCount ? ' / 共 ' + it.episodeCount + ' 集' : '') : '';
   body.innerHTML = '<div class="page-head"><span class="page-count">共 ' + items.length + ' 部</span>'
     + '<span class="head-actions"><button type="button" class="dl-btn" data-clear-lib="1">' + (libTab === 'favorites' ? '清空收藏' : '清空历史') + '</button></span></div>'
@@ -4324,8 +4348,11 @@ async function renderReservations(body) {
   try {
     const d = await api('/api/reservations');
     const all = asArray(d.items);
-    reservedMap = {};
-    all.forEach(it => { reservedMap[(it.source || 'hongguo') + '|' + it.id] = true; });
+    reservedMap = {}; reservedItems = {};
+    all.forEach(it => {
+      const k = (it.source || 'hongguo') + '|' + it.id;
+      reservedMap[k] = true; reservedItems[k] = it;
+    });
     if (route !== 'library' || libTab !== 'reservations') return;
     const items = all.filter(it => (it.source || 'hongguo') === libSource())
       .map(it => Object.assign({}, it, { _site: source === 'hongguo' ? '' : source }));
@@ -4339,7 +4366,10 @@ async function renderReservations(body) {
       + '<div class="wall">' + items.map(it => {
         const online = Number(it.availableAt) > 0 || Number(it.notifiedAt) > 0;
         const card = online ? Object.assign({}, it, { badge: '已上线' }) : it;
-        const sub = online ? '已上线' : (reservationScheduleText(it) || '预计上线时间待公布');
+        const dlNote = it.downloadStatus === 'pending' ? ' · 已预约下载全集'
+          : it.downloadStatus === 'dispatched' ? ' · 预约下载已开始'
+          : it.downloadStatus === 'failed' ? ' · 预约下载失败' : '';
+        const sub = (online ? '已上线' : (reservationScheduleText(it) || '预计上线时间待公布')) + dlNote;
         return '<div class="lib-card">' + itemCard(card, { subText: sub })
           + '<button type="button" class="lib-reserve-cancel" data-reserve-cancel="' + esc(it.id)
           + '" data-reserve-source="' + esc(it.source || 'hongguo')
@@ -4490,29 +4520,71 @@ function updateDownloadBadge(tasks) {
 async function openDownloadSheet(item, eps) {
   const ov = $('#download-overlay');
   ov.hidden = false;
-  $('#download-title').textContent = '下载《' + (item.title || '') + '》';
-  $('#download-sub').textContent = '点集数选中/取消，默认全选；再选下载目标';
   const sheet = $('#download-sheet');
   const numbers = asArray(eps).map(e => e.number).filter(n => n > 0);
-  if (!numbers.length) { sheet.innerHTML = '<p class="pop-note">选集未就绪，稍后再试。</p>'; return; }
+  /* 374 未上线：预约下载全集不选集，后端每小时监控上线后自动下载 */
+  const reserveMode = !numbers.length && source === 'hongguo';
+  $('#download-title').textContent = (reserveMode ? '预约下载《' : '下载《') + (item.title || '') + '》';
+  $('#download-sub').textContent = reserveMode
+    ? '预约下载全集 · 上线后自动下载（后端每小时监控，需保持后端在线）'
+    : '点集数选中/取消，默认全选；再选下载目标';
+  if (!numbers.length && !reserveMode) { sheet.innerHTML = '<p class="pop-note">选集未就绪，稍后再试。</p>'; return; }
   const selected = new Set(numbers);
-  sheet.innerHTML = '<div class="dl-ep-grid" id="dl-ep-grid">'
-    + numbers.map(n => '<button type="button" data-dl-ep="' + n + '" class="checked">' + n + '</button>').join('') + '</div>'
+  sheet.innerHTML = (reserveMode ? '' : '<div class="dl-ep-grid" id="dl-ep-grid">'
+    + numbers.map(n => '<button type="button" data-dl-ep="' + n + '" class="checked">' + n + '</button>').join('') + '</div>')
     + '<div class="dl-sheet-targets">'
     + '<label class="field-label" for="dl-target-kind">下载到</label>'
-    + '<select id="dl-target-kind"><option value="nas">服务器（NAS 下载管理）</option><option value="device">我的设备（手机 / 电脑）</option><option value="storage">远程存储（WebDAV / SMB / FTP）</option></select>'
+    + '<select id="dl-target-kind"><option value="nas">服务器（NAS 下载管理）</option><option value="device">我的设备（手机 / 电脑 / Linux）</option><option value="storage">远程存储（WebDAV / SMB / FTP）</option></select>'
     + '<select id="dl-target-id" hidden></select>'
     + '<p class="pop-note" id="dl-target-hint"></p></div>'
-    + '<div class="pop-buttons"><button type="button" class="btn-secondary" id="dl-all">全选 / 反选</button>'
-    + '<button type="button" class="btn-primary" id="dl-confirm">开始下载（' + selected.size + ' 集）</button></div>';
-  const paintCount = () => { $('#dl-confirm').textContent = '开始下载（' + selected.size + ' 集）'; };
+    + '<div class="dl-merge-choice" id="dl-merge-choice"></div>'
+    + '<div class="pop-buttons">'
+    + (reserveMode ? '' : '<button type="button" class="btn-secondary" id="dl-all">全选 / 反选</button>')
+    + '<button type="button" class="btn-primary" id="dl-confirm">'
+    + (reserveMode ? '预约下载全集' : '开始下载（' + selected.size + ' 集）') + '</button></div>';
+  let mergeAfter = false, deleteAfterMerge = false;
+  const kindSel0 = $('#dl-target-kind'), idSel0 = $('#dl-target-id');
+  const paintMerge = () => {
+    const box = $('#dl-merge-choice');
+    const opt = idSel0.options[idSel0.selectedIndex];
+    const platform = opt ? (opt.dataset.platform || '') : '';
+    if (kindSel0.value === 'storage') {
+      box.innerHTML = '<span class="dl-merge-note">远程服务器不支持合并勾选（内部合并后上传）</span>';
+      return;
+    }
+    if (kindSel0.value === 'device' && platform === 'ios') {
+      box.innerHTML = '<span class="dl-merge-note">iOS 不支持合并</span>';
+      return;
+    }
+    box.innerHTML = '<label class="dl-merge-row"><input type="checkbox" id="dl-merge-after"'
+      + (mergeAfter ? ' checked' : '') + '><span>下载完合并</span></label>'
+      + '<label class="dl-merge-row' + (mergeAfter ? '' : ' disabled') + '">'
+      + '<input type="checkbox" id="dl-delete-after"' + (deleteAfterMerge ? ' checked' : '')
+      + (mergeAfter ? '' : ' disabled') + '><span>合并完删除分集</span></label>';
+    $('#dl-merge-after').onchange = e => {
+      mergeAfter = e.target.checked;
+      if (!mergeAfter) deleteAfterMerge = false;
+      paintMerge();
+    };
+    $('#dl-delete-after').onchange = e => { deleteAfterMerge = mergeAfter && e.target.checked; };
+  };
+  const mergeFlags = () => {
+    const opt = idSel0.options[idSel0.selectedIndex];
+    const platform = opt ? (opt.dataset.platform || '') : '';
+    if (kindSel0.value === 'storage' || (kindSel0.value === 'device' && platform === 'ios')) {
+      return { mergeAfterDownload: false, deleteEpisodesAfterMerge: false };
+    }
+    return { mergeAfterDownload: mergeAfter, deleteEpisodesAfterMerge: mergeAfter && deleteAfterMerge };
+  };
+  paintMerge();
+  const paintCount = () => { if (!reserveMode) $('#dl-confirm').textContent = '开始下载（' + selected.size + ' 集）'; };
   $$('[data-dl-ep]', sheet).forEach(b => b.onclick = () => {
     const n = Number(b.dataset.dlEp);
     if (selected.has(n)) { selected.delete(n); b.classList.remove('checked'); }
     else { selected.add(n); b.classList.add('checked'); }
     paintCount();
   });
-  $('#dl-all').onclick = () => {
+  if ($('#dl-all')) $('#dl-all').onclick = () => {
     const all = selected.size !== numbers.length;
     selected.clear();
     $$('[data-dl-ep]', sheet).forEach(b => {
@@ -4522,10 +4594,12 @@ async function openDownloadSheet(item, eps) {
     paintCount();
   };
   const kindSel = $('#dl-target-kind'), idSel = $('#dl-target-id'), hint = $('#dl-target-hint');
+  idSel.onchange = paintMerge;
   kindSel.onchange = async () => {
     const kind = kindSel.value;
     idSel.hidden = kind === 'nas';
     hint.textContent = '';
+    paintMerge();
     if (kind === 'nas') return;
     idSel.innerHTML = '<option value="">加载中…</option>';
     try {
@@ -4533,7 +4607,10 @@ async function openDownloadSheet(item, eps) {
         const d = await api('/api/devices');
         const devices = asArray(d.devices).filter(v => v.platform !== 'tv');
         idSel.innerHTML = devices.length
-          ? devices.map(v => '<option value="' + esc(v.id) + '">' + esc(v.name || '设备') + '（' + (v.online ? '在线' : '离线，上线后开始') + '）</option>').join('')
+          ? devices.map(v => '<option value="' + esc(v.id) + '" data-platform="' + esc(v.platform || '') + '">'
+            + esc(v.name || '设备')
+            + (v.platform === 'desktop' ? (v.os === 'linux' ? ' · Linux' : v.os === 'win32' ? ' · Windows' : ' · 电脑') : '')
+            + '（' + (v.online ? '在线' : '离线，上线后开始') + '）</option>').join('')
           : '<option value="">还没有可下载的设备</option>';
         hint.textContent = '电视端没有下载器，不在列表里。';
       } else {
@@ -4545,9 +4622,10 @@ async function openDownloadSheet(item, eps) {
         hint.textContent = 'WebDAV 由服务器下完直传；SMB / FTP 由添加它的设备中转。';
       }
     } catch (e) { idSel.innerHTML = '<option value="">加载失败</option>'; hint.textContent = e.message; }
+    paintMerge();
   };
   $('#dl-confirm').onclick = async () => {
-    if (!selected.size) { toast('请至少选择 1 集', true); return; }
+    if (!reserveMode && !selected.size) { toast('请至少选择 1 集', true); return; }
     const kind = kindSel.value;
     const target = kind === 'nas' ? { kind: 'nas' }
       : kind === 'device' ? { kind: 'device', deviceId: idSel.value }
@@ -4555,17 +4633,34 @@ async function openDownloadSheet(item, eps) {
     if (kind !== 'nas' && !idSel.value) { toast('请先选择下载目标', true); return; }
     const btn = $('#dl-confirm'); btn.disabled = true;
     try {
+      if (reserveMode) {
+        const d = await api('/api/reservations/download', {
+          body: {
+            id: String(item.id), source: libSource(), title: item.title || '', cover: item.cover || '',
+            seasonIndex: Number(item.seasonIndex) || reservationSeasonOf(item.title) || 0,
+            albumId: String(item.albumId || ''), episodeLabel: item.episodeLabel || item.badge || '',
+            schedulePublishTime: Number(item.schedulePublishTime) || 0,
+            subInfo: String(item.subInfo || ''), subscribeNum: Number(item.subscribeNum) || 0,
+            target, ...mergeFlags()
+          }
+        });
+        toast(d.message || '已预约下载全集，上线后自动下载');
+        reservedMap[libSource() + '|' + item.id] = true;
+        loadReservations();
+        ov.hidden = true;
+        return;
+      }
       const d = await api('/api/download/dispatch', {
         body: {
           source: libSource(), site: source === 'hongguo' ? '' : source, title: item.title || '', seriesId: String(item.id),
-          cover: item.cover || '', episodes: Array.from(selected).sort((a, b) => a - b), target
+          cover: item.cover || '', episodes: Array.from(selected).sort((a, b) => a - b), target, ...mergeFlags()
         }
       });
       toast(d.message || '下载任务已创建');
       ov.hidden = true;
       libTab = 'downloads';
       showLibrary();
-    } catch (e) { toast('下载失败：' + e.message, true); }
+    } catch (e) { toast((reserveMode ? '预约下载失败：' : '下载失败：') + e.message, true); }
     btn.disabled = false;
   };
 }

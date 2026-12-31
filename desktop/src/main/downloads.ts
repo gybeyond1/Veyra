@@ -42,7 +42,19 @@ export function list(): DownloadTask[] {
   });
 }
 
-const PLATFORM_TEXT: Record<string, string> = { android: '手机', tv: '电视', desktop: '电脑' };
+const PLATFORM_TEXT: Record<string, string> = { android: '手机', tv: '电视', desktop: '电脑', ios: 'iPhone/iPad' };
+
+/** 374 本机目标按系统命名：Windows 电脑 / Linux 分开 */
+export function localTargetName(): string {
+  if (process.platform === 'win32') return '本机（Windows 电脑）';
+  if (process.platform === 'linux') return '本机（Linux）';
+  return '本机';
+}
+function deviceTargetName(platform: string, osName: string, name: string): string {
+  if (platform === 'desktop' && osName === 'win32') return `电脑（Windows） · ${name}`;
+  if (platform === 'desktop' && osName === 'linux') return `Linux · ${name}`;
+  return `${PLATFORM_TEXT[platform] || '设备'} · ${name}`;
+}
 
 /**
  * 「下载到」下拉的数据源：本机 / 服务器 / 同账号在线设备 / 共享的远程存储。
@@ -50,7 +62,7 @@ const PLATFORM_TEXT: Record<string, string> = { android: '手机', tv: '电视',
  */
 export async function targets(): Promise<DownloadTarget[]> {
   const list: DownloadTarget[] = [
-    { key: 'local', kind: 'local', name: '本机', hint: readSettings().downloadDir, available: true },
+    { key: 'local', kind: 'local', name: localTargetName(), hint: readSettings().downloadDir, available: true },
   ];
   const current = session();
   if (!current) return list;
@@ -58,7 +70,7 @@ export async function targets(): Promise<DownloadTarget[]> {
   list.push({ key: 'nas', kind: 'nas', name: '服务器（NAS）', hint: '由服务器下载并合并，其它设备可直接播放', available: true });
 
   const [devices, storages] = await Promise.all([
-    requestJson<{ devices?: { id?: string; name?: string; platform?: string; online?: boolean }[] }>(
+    requestJson<{ devices?: { id?: string; name?: string; platform?: string; os?: string; online?: boolean }[] }>(
       current.server, '/api/devices', { token: current.token, timeoutMs: 8000 },
     ).catch(() => ({ devices: [] })),
     requestJson<{ storages?: Record<string, unknown>[] }>(current.server, '/api/storages', {
@@ -85,7 +97,7 @@ export async function targets(): Promise<DownloadTarget[]> {
     list.push({
       key: `device:${id}`,
       kind: 'device',
-      name: `${PLATFORM_TEXT[platform] || '设备'} · ${String(device.name || '未命名')}`,
+      name: deviceTargetName(platform, String(device.os || ''), String(device.name || '未命名')),
       hint: device.online ? '在线，立即开始下载' : '离线，上线后自动开始',
       platform,
       online: Boolean(device.online),
@@ -127,7 +139,11 @@ export async function create(payload: {
   source?: string;
   episodes?: number[];
   target?: string;
+  mergeAfterDownload?: boolean;
+  deleteEpisodesAfterMerge?: boolean;
 }): Promise<DownloadDispatchResult> {
+  const mergeAfterDownload = !!payload.mergeAfterDownload;
+  const deleteEpisodesAfterMerge = mergeAfterDownload && !!payload.deleteEpisodesAfterMerge;
   const episodes = Array.isArray(payload.episodes) && payload.episodes.length ? payload.episodes : [];
   if (!episodes.length) throw new Error('没有选择要下载的集数');
   const target = String(payload.target || 'local');
@@ -142,6 +158,8 @@ export async function create(payload: {
       cover: String(payload.cover || ''),
       episodes: episodes.map((index) => ({ index })),
       owner: OWNER,
+      mergeAfterDownload,
+      deleteEpisodesAfterMerge,
     }) as DownloadTask;
     // 私密任务记下当前源：下载器本身只认 hongguo/huangguo，隔离靠这个字段
     if (task.source === 'huangguo') {
@@ -171,6 +189,9 @@ export async function create(payload: {
         cover: String(payload.cover || ''),
         episodes,
         target: targetBody,
+        // 远程服务器不给合并勾选
+        mergeAfterDownload: target.startsWith('storage:') ? false : mergeAfterDownload,
+        deleteEpisodesAfterMerge: target.startsWith('storage:') ? false : deleteEpisodesAfterMerge,
       },
     },
   );
@@ -209,4 +230,134 @@ export function taskFolder(id: string): string {
   if (!task) return readSettings().downloadDir;
   if (task.output && fs.existsSync(task.output)) return path.dirname(task.output);
   return dl().taskDirOf(task);
+}
+
+/** 374 预约下载全集：目标交给后端每小时监控上线后下发。
+ *  本机目标转成自己的 deviceId 指令目标，上线后后端下发 download 指令，
+ *  本机轮询拉取执行（见 device.ts）。 */
+export async function createReservationDownload(payload: {
+  id: string;
+  source?: string;
+  title?: string;
+  cover?: string;
+  target?: string;
+  seasonIndex?: number;
+  albumId?: string;
+  episodeLabel?: string;
+  schedulePublishTime?: number;
+  subInfo?: string;
+  subscribeNum?: number;
+  mergeAfterDownload?: boolean;
+  deleteEpisodesAfterMerge?: boolean;
+}): Promise<{ ok: boolean; message?: string }> {
+  const current = session();
+  if (!current) throw new Error('预约下载需要登录并连接后端（后端每小时监控上线）');
+  const target = String(payload.target || 'local');
+  let targetBody: Record<string, string>;
+  if (target === 'local' || target === '') {
+    targetBody = { kind: 'device', deviceId: deviceId() };
+  } else if (target === 'nas') {
+    targetBody = { kind: 'nas' };
+  } else if (target.startsWith('device:')) {
+    targetBody = { kind: 'device', deviceId: target.slice(7) };
+  } else if (target.startsWith('storage:')) {
+    targetBody = { kind: 'storage', storageId: target.slice(8) };
+  } else {
+    throw new Error('不支持的下载目标');
+  }
+  const mergeAfterDownload = target.startsWith('storage:')
+    ? false : !!payload.mergeAfterDownload;
+  const result = await requestJson<{ ok?: boolean; message?: string }>(
+    current.server, '/api/reservations/download', {
+      method: 'POST',
+      token: current.token,
+      timeoutMs: 20000,
+      body: {
+        id: String(payload.id || ''),
+        source: payload.source === 'huangguo' ? 'huangguo' : 'hongguo',
+        title: String(payload.title || ''),
+        cover: String(payload.cover || ''),
+        seasonIndex: Number(payload.seasonIndex) || 0,
+        albumId: String(payload.albumId || ''),
+        episodeLabel: String(payload.episodeLabel || ''),
+        schedulePublishTime: Number(payload.schedulePublishTime) || 0,
+        subInfo: String(payload.subInfo || ''),
+        subscribeNum: Number(payload.subscribeNum) || 0,
+        target: targetBody,
+        mergeAfterDownload,
+        deleteEpisodesAfterMerge: mergeAfterDownload && !!payload.deleteEpisodesAfterMerge,
+      },
+    },
+  );
+  return { ok: result?.ok !== false, message: String(result?.message || '已预约下载全集，上线后自动下载') };
+}
+
+/** 374 设备指令 download 落地：后端下发（含预约下载上线后）→ 本机建任务。
+ *  remote 为远程存储中转配置：WebDAV 合并后 PUT 上传；SMB/FTP 桌面暂无
+ *  中转实现，明确报错回执，不假装已开始。 */
+export function startPushedDownload(payload: Record<string, unknown>): DownloadTask {
+  const episodes = (Array.isArray(payload.episodes) ? payload.episodes : [])
+    .map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0);
+  if (!episodes.length) throw new Error('指令缺少分集');
+  const remote = (payload.remote && typeof payload.remote === 'object')
+    ? payload.remote as Record<string, unknown> : null;
+  if (remote && String(remote.type || '') !== 'webdav') {
+    throw new Error('桌面端暂不支持 SMB/FTP 中转，请选手机中转或 WebDAV');
+  }
+  const task = dl().createTask({
+    source: payload.source === 'huangguo' ? 'huangguo' : 'hongguo',
+    title: String(payload.title || '未命名'),
+    seriesId: String(payload.seriesId || ''),
+    cover: String(payload.cover || ''),
+    episodes: episodes.map((index) => ({ index })),
+    owner: OWNER,
+    // 远程中转内部合并后上传，不带用户勾选
+    mergeAfterDownload: remote ? true : !!payload.mergeAfterDownload,
+    deleteEpisodesAfterMerge: remote ? false
+      : !!(payload.mergeAfterDownload && payload.deleteEpisodesAfterMerge),
+  }) as DownloadTask;
+  if (remote) watchWebdavUpload(task.id, remote);
+  return task;
+}
+
+function watchWebdavUpload(taskId: string, remote: Record<string, unknown>): void {
+  const timer = setInterval(() => {
+    const raw = dl().getRawTask(taskId, OWNER, true) as
+      { status?: string; output?: string; title?: string } | null;
+    if (!raw || raw.status === 'failed' || raw.status === 'canceled') {
+      clearInterval(timer);
+      return;
+    }
+    if (raw.status !== 'done' || !raw.output) return;
+    clearInterval(timer);
+    void uploadWebdav(raw.output, remote).then(() => {
+      if (remote.cleanup) {
+        try { fs.rmSync(String(raw.output), { force: true }); } catch { /* ignore */ }
+      }
+    }).catch((error) => {
+      console.warn('[download] WebDAV 中转上传失败', (error as Error).message);
+    });
+  }, 5000);
+  // 进程退出不被这个监视器拖住
+  if (typeof timer.unref === 'function') timer.unref();
+}
+
+async function uploadWebdav(file: string, remote: Record<string, unknown>): Promise<void> {
+  const host = String(remote.host || '').replace(/^https?:\/\//i, '').replace(/\/+$/, '');
+  if (!host) throw new Error('WebDAV 地址为空');
+  const secure = Boolean(remote.secure);
+  const port = Number(remote.port) || (secure ? 443 : 80);
+  const dir = String(remote.path || '').replace(/^\/+|\/+$/g, '');
+  const name = path.basename(file);
+  const url = `${secure ? 'https' : 'http'}://${host}:${port}/`
+    + (dir ? `${dir.split('/').map(encodeURIComponent).join('/')}/` : '')
+    + encodeURIComponent(name);
+  const headers: Record<string, string> = {};
+  if (remote.user) {
+    headers.Authorization = 'Basic ' + Buffer.from(
+      `${String(remote.user)}:${String(remote.pass || '')}`).toString('base64');
+  }
+  const body = fs.readFileSync(file);
+  const res = await fetch(url, { method: 'PUT', headers, body });
+  if (!res.ok) throw new Error(`WebDAV 上传失败（${res.status}）`);
 }

@@ -824,6 +824,8 @@ public final class MainActivity extends Activity {
     /** 按指令里的剧集号在本机取流，再交给本地 DownloadManager（合并逻辑与手动下载一致）。 */
     private JSONObject startPushedDownload(JSONObject payload) throws Exception {
         if (payload == null) throw new IllegalArgumentException("指令内容为空");
+        // 374 电视下载不行：TV/老 TV 收到 download 指令直接拒绝回执
+        if (DeviceProfile.isTvRole(this)) throw new IllegalArgumentException("电视端不承担下载");
         if ("huangguo".equals(payload.optString("source"))) throw new IllegalArgumentException("私密内容暂不支持网页推送");
         String seriesId = payload.optString("seriesId").trim();
         String title = payload.optString("title").trim();
@@ -853,7 +855,9 @@ public final class MainActivity extends Activity {
             }
         }
         return DownloadManager.get(this).start("hongguo", title.isEmpty() ? seriesId : title,
-                episodes, false, payload.optString("cover"), remoteId);
+                episodes, false, payload.optString("cover"), remoteId,
+                payload.optBoolean("mergeAfterDownload", false),
+                payload.optBoolean("deleteEpisodesAfterMerge", false));
     }
 
     private void toast(String message) {
@@ -1730,6 +1734,8 @@ public final class MainActivity extends Activity {
                 out.put("devices", devices.optJSONArray("devices") == null ? new JSONArray() : devices.optJSONArray("devices"));
                 JSONObject storages = account.api("GET", "api/storages", null);
                 out.put("storages", storages.optJSONArray("storages") == null ? new JSONArray() : storages.optJSONArray("storages"));
+                // 374 预约下载选「本机」时前端要知道自己的 deviceId 交给后端下发指令
+                out.put("selfId", DeviceLink.deviceId(this));
                 return out;
             }
             // 设备管理：改名不需要动态码；移除设备等于让它退出登录，要 6 位动态码
@@ -1753,10 +1759,14 @@ public final class MainActivity extends Activity {
                 body.put("seriesId", args.optString("seriesId"));
                 body.put("cover", args.optString("cover"));
                 body.put("episodes", args.optJSONArray("episodes") == null ? new JSONArray() : args.optJSONArray("episodes"));
+                body.put("site", args.optString("site"));
+                body.put("mergeAfterDownload", args.optBoolean("mergeAfterDownload", false));
+                body.put("deleteEpisodesAfterMerge", args.optBoolean("deleteEpisodesAfterMerge", false));
                 JSONObject target = new JSONObject();
                 target.put("kind", args.optString("kind", "device"));
                 if (args.has("deviceId")) target.put("deviceId", args.optString("deviceId"));
                 if (args.has("storageId")) target.put("storageId", args.optString("storageId"));
+                if (args.has("storageLocalId")) target.put("storageLocalId", args.optString("storageLocalId"));
                 body.put("target", target);
                 return account.api("POST", "api/download/dispatch", body);
             }
@@ -1766,7 +1776,7 @@ public final class MainActivity extends Activity {
             case "change-password": return account.changePassword(args.optString("oldPassword"), args.optString("newPassword"));
             case "logout": account.logout(); return account.profile();
             case "sync": return account.sync();
-            case "download-start": return DownloadManager.get(this).start(args.optString("source"), args.optString("title"), args.optJSONArray("episodes"), args.optBoolean("debug", false), args.optString("cover"), args.optString("remoteId"));
+            case "download-start": return DownloadManager.get(this).start(args.optString("source"), args.optString("title"), args.optJSONArray("episodes"), args.optBoolean("debug", false), args.optString("cover"), args.optString("remoteId"), args.optBoolean("mergeAfterDownload", false), args.optBoolean("deleteEpisodesAfterMerge", false));
             case "download-list": return DownloadManager.get(this).list();
             case "download-files": return DownloadManager.get(this).localFiles(args.optString("id"));
             case "open-local-player": {
@@ -1789,8 +1799,9 @@ public final class MainActivity extends Activity {
             /* 取消进行中的任务：只清记录与临时目录，不碰已导出的成片（delete 会按剧名清整个目录） */
             case "download-discard": DownloadManager.get(this).discard(args.optString("id")); return new JSONObject().put("ok", true);
             case "download-retry": DownloadManager.get(this).retry(args.optString("id")); return new JSONObject().put("ok", true);
-            case "download-merge": return DownloadManager.get(this).merge(args.optString("id"));
-            case "download-forward-prepare": return DownloadManager.get(this).forwardPrepare(args.optString("title"), args.optJSONArray("episodes"), args.optString("nasTaskId"));
+            case "download-merge": return DownloadManager.get(this).merge(args.optString("id"),
+                    args.has("keepEpisodes") ? args.optBoolean("keepEpisodes") : null);
+            case "download-forward-prepare": return DownloadManager.get(this).forwardPrepare(args.optString("title"), args.optJSONArray("episodes"), args.optString("nasTaskId"), args.optBoolean("mergeAfterDownload", true), args.optBoolean("deleteEpisodesAfterMerge", true));
             /* 转发模式：逐集流式拉取（边读边写盘）。老实现把整集几百 MB 读进 byte[]，中端机必 OOM。 */
             case "download-forward-pull": {
                 String nasId = args.optString("nasTaskId");
@@ -1831,7 +1842,9 @@ public final class MainActivity extends Activity {
                         .put("site", args.optString("site")).put("title", args.optString("title"))
                         .put("seriesId", args.optString("seriesId")).put("episodes", args.optJSONArray("episodes"))
                         // 封面带给后端落库：下载列表 NAS 行直接出图（此前 NAS 行永远灰块）
-                        .put("cover", args.optString("cover"));
+                        .put("cover", args.optString("cover"))
+                        .put("mergeAfterDownload", args.optBoolean("mergeAfterDownload", false))
+                        .put("deleteEpisodesAfterMerge", args.optBoolean("deleteEpisodesAfterMerge", false));
                 // 红果源：手机端直接解析官方 vid 推给 NAS（NAS 端 video_detail/searchSeries 常被风控导致
                 // "未注入 App vid" 而走网页源 403）；NAS 拿到 vids 后直接用 vid 签名取流
                 if ("hongguo".equals(args.optString("source"))) {
@@ -2167,6 +2180,46 @@ public final class MainActivity extends Activity {
                             + "&source=" + URLEncoder.encode(args.optString("source", "hongguo"), "UTF-8");
                     return account.api("DELETE", q, null);
                 } catch (Exception error) { Log.w(TAG, "预约取消失败", error); return new JSONObject().put("ok", false); }
+            }
+            /* 374 预约下载全集：后端每小时监控上线后自动下载。
+               target.kind: nas|device|storage；选本机前端传 deviceId=selfId，
+               远程服务器传 storageLocalId（本地 id，后端按同步记录反查）。 */
+            case "reservation-download": {
+                if (account == null || !account.isLoggedIn())
+                    throw new IllegalStateException("预约下载需要登录并连接后端（后端每小时监控上线）");
+                JSONObject body = new JSONObject();
+                body.put("id", args.optString("id"));
+                body.put("source", args.optString("source", "hongguo"));
+                body.put("title", args.optString("title"));
+                body.put("cover", args.optString("cover"));
+                body.put("seasonIndex", args.optInt("seasonIndex", 0));
+                body.put("albumId", args.optString("albumId"));
+                body.put("episodeLabel", args.optString("episodeLabel"));
+                body.put("schedulePublishTime", args.optLong("schedulePublishTime", 0));
+                body.put("subInfo", args.optString("subInfo"));
+                body.put("subscribeNum", args.optLong("subscribeNum", 0));
+                body.put("mergeAfterDownload", args.optBoolean("mergeAfterDownload", false));
+                body.put("deleteEpisodesAfterMerge", args.optBoolean("deleteEpisodesAfterMerge", false));
+                JSONObject target = args.optJSONObject("target");
+                if (target == null) target = new JSONObject().put("kind", "nas");
+                if ("self".equals(target.optString("kind"))) {
+                    target = new JSONObject().put("kind", "device")
+                            .put("deviceId", DeviceLink.deviceId(this));
+                }
+                body.put("target", target);
+                JSONObject result = account.api("POST", "api/reservations/download", body);
+                JSONArray items = result.optJSONArray("items");
+                if (items != null) cacheReservations(mergeReservationSchedule(items));
+                return result;
+            }
+            case "reservation-download-cancel": {
+                if (account == null || !account.isLoggedIn()) return new JSONObject().put("ok", false);
+                String q = "api/reservations/download?id=" + URLEncoder.encode(args.optString("id"), "UTF-8")
+                        + "&source=" + URLEncoder.encode(args.optString("source", "hongguo"), "UTF-8");
+                JSONObject result = account.api("DELETE", q, null);
+                JSONArray items = result.optJSONArray("items");
+                if (items != null) cacheReservations(items);
+                return result;
             }
             case "reservation-check": return reservationCheckLocal();
             /* 确认制：check 只回「已上线未提醒」的项，不写 notifiedAt；
@@ -2670,6 +2723,14 @@ public final class MainActivity extends Activity {
             JSONObject it = items.optJSONObject(i);
             if (it == null) continue;
             if ((it.optString("source", "hongguo") + "|" + it.optString("id")).equals(key)) {
+                // 374 本地回写不许冲掉预约下载状态
+                for (String k : new String[]{"downloadStatus", "downloadTarget",
+                        "downloadMergeAfter", "downloadDeleteAfterMerge",
+                        "downloadRequestedAt", "downloadError"}) {
+                    if (it.has(k) && !body.has(k)) {
+                        try { body.put(k, it.opt(k)); } catch (Exception ignored) { }
+                    }
+                }
                 out.put(body); done = true;
             } else out.put(it);
         }

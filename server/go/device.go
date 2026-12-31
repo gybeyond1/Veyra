@@ -35,7 +35,7 @@ func publicDevice(d *deviceRecord) map[string]any {
 	}
 	return map[string]any{
 		"id": d.ID, "userId": d.UserID, "username": d.Username, "name": d.Name,
-		"model": d.Model, "brand": d.Brand, "platform": d.Platform, "appVersion": d.AppVersion,
+		"model": d.Model, "brand": d.Brand, "platform": d.Platform, "os": d.OS, "appVersion": d.AppVersion,
 		"createdAt": d.CreatedAt, "lastSeen": d.LastSeen,
 		"online": nowMs()-d.LastSeen < onlineMS, "lan": d.LAN, "tasks": tasks,
 	}
@@ -68,6 +68,7 @@ func handleDeviceRegister(c *Ctx) {
 		Model      string          `json:"model"`
 		Brand      string          `json:"brand"`
 		Platform   string          `json:"platform"`
+		OS         string          `json:"os"`
 		AppVersion string          `json:"appVersion"`
 		LAN        any             `json:"lan"`
 		Tasks      []deviceTask    `json:"tasks"`
@@ -148,7 +149,7 @@ func handleDeviceRegister(c *Ctx) {
 		}
 		dev := &deviceRecord{
 			ID: body.ID, UserID: c.User.ID, Username: c.User.Username, Name: name,
-			Model: model, Brand: brand, Platform: platform, AppVersion: cleanText(body.AppVersion, 24),
+			Model: model, Brand: brand, Platform: platform, OS: cleanText(body.OS, 20), AppVersion: cleanText(body.AppVersion, 24),
 			CreatedAt: created, LastSeen: nowMs(), LAN: lan, Tasks: tasks,
 			// Remotes 不落 devices.json：里面有存储口令，只同步进 storages 一份（原版同理）。
 		}

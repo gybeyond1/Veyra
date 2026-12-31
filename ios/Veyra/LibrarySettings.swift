@@ -144,6 +144,10 @@ struct LibraryLeaf: View {
     private func refresh() {
         Task {
             await app.refreshLibrary(app.libSource)
+            if id == "bookmarks" {
+                // 374 收藏合并预约状态（预计上线/已上线）
+                await app.loadReservations()
+            }
             if id == "reservations" {
                 // 进预约页：拉表+本地核对（>6h 刷排期、到点查分集弹提醒）
                 await app.loadReservations()
@@ -240,7 +244,23 @@ struct LibraryLeaf: View {
             if items.isEmpty {
                 emptyState("还没有收藏作品")
             } else {
-                WallGrid(items: items).padding(.top, 17)
+                WallGrid(items: items, subOf: { item in
+                    // 374 预约收藏：未上线显预计上线、已上线显已上线，
+                    // 点进详情按分集判定预约态/可播态
+                    if let r = app.reservationItems(app.libSource)
+                        .first(where: { $0.item.id == item.id }) {
+                        return r.isAvailable ? "已上线"
+                            : (r.scheduleText.isEmpty
+                               ? "预计上线时间待公布" : r.scheduleText)
+                    }
+                    if item.upcoming || item.schedulePublishTime > 0 {
+                        let text = ScheduleParse.expectedText(
+                            time: item.schedulePublishTime,
+                            info: item.subInfo, num: item.subscribeNum)
+                        return text.isEmpty ? "预计上线时间待公布" : text
+                    }
+                    return "已收藏"
+                }).padding(.top, 17)
             }
         }
     }
@@ -273,9 +293,11 @@ struct LibraryLeaf: View {
         ZStack(alignment: .topTrailing) {
             NavigationLink(destination: DetailView(item: entry.item)) {
                 ItemCard(item: entry.item,
-                         sub: entry.isAvailable ? "已上线"
+                         sub: (entry.isAvailable ? "已上线"
                             : (entry.scheduleText.isEmpty
                                ? "预计上线时间待公布" : entry.scheduleText))
+                            + (entry.downloadNote.isEmpty
+                               ? "" : " · " + entry.downloadNote))
             }
             .buttonStyle(.plain)
             .simultaneousGesture(TapGesture().onEnded {

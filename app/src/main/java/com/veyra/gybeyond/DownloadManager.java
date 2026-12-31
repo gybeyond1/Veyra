@@ -110,6 +110,13 @@ final class DownloadManager {
         /** 调试模式（私密模式专用）：只把 TS 分片+KEY+playlist 下全并打包导出，**不做自动合并**。
          *  用来取「单集黑屏」那集的原始素材，交给开发者离线分析（产物在 Download/Veyra/剧名/第NN集_调试包.zip）。 */
         volatile boolean keepRaw = false;
+        /** 374 下载弹窗两勾选：下载完合并 / 合并完删除分集（后者依赖前者）。
+         *  选择落任务持久化，重试/重触发沿用不回落默认。keepEpisodesSet=false
+         *  表示从未选过（手动合并保持旧行为：合并后删分集中间产物）。 */
+        volatile boolean mergeAfterDownload = false;
+        volatile boolean deleteEpisodesAfterMerge = false;
+        volatile boolean keepEpisodes = false;
+        volatile boolean keepEpisodesSet = false;
         final long createdAt = System.currentTimeMillis();
         volatile boolean canceled = false;
 
@@ -126,6 +133,9 @@ final class DownloadManager {
                         .put("percent", percent).put("detail", detail)
                         .put("nasTaskId", nasTaskId).put("keepRaw", keepRaw)
                         .put("remoteId", remoteId).put("site", site)
+                        .put("mergeAfterDownload", mergeAfterDownload)
+                        .put("deleteEpisodesAfterMerge", deleteEpisodesAfterMerge)
+                        .put("keepEpisodes", keepEpisodes).put("keepEpisodesSet", keepEpisodesSet)
                         .put("pulled", pulledIndexes())
                         .put("output", output).put("error", error).put("debug", debug).put("createdAt", createdAt);
             } catch (Exception e) { return new JSONObject(); }
@@ -157,6 +167,10 @@ final class DownloadManager {
                             .put("remoteId", t.remoteId)
                             .put("site", t.site)
                             .put("keepRaw", t.keepRaw)
+                            .put("mergeAfterDownload", t.mergeAfterDownload)
+                            .put("deleteEpisodesAfterMerge", t.deleteEpisodesAfterMerge)
+                            .put("keepEpisodes", t.keepEpisodes)
+                            .put("keepEpisodesSet", t.keepEpisodesSet)
                             .put("episodes", t.episodes)
                             .put("createdAt", t.createdAt));
                 }
@@ -208,6 +222,10 @@ final class DownloadManager {
                 t.remoteId = o.optString("remoteId", "");
                 t.site = o.optString("site", "");
                 t.keepRaw = o.optBoolean("keepRaw", false);
+                t.mergeAfterDownload = o.optBoolean("mergeAfterDownload", false);
+                t.deleteEpisodesAfterMerge = o.optBoolean("deleteEpisodesAfterMerge", false);
+                t.keepEpisodes = o.optBoolean("keepEpisodes", false);
+                t.keepEpisodesSet = o.optBoolean("keepEpisodesSet", false);
                 // 恢复分集列表（episodes 为 final JSONArray，用 put 拷贝），否则重试恢复的任务分集数=0
                 JSONArray saved = o.optJSONArray("episodes");
                 if (saved != null) {
@@ -392,6 +410,13 @@ final class DownloadManager {
      * @param remoteId 「下载到远程服务器」选的服务器 id：下载并合并完成后自动排一次上传（空 = 只落本机）。
      */
     JSONObject start(String source, String title, JSONArray episodes, boolean keepRaw, String cover, String remoteId) throws Exception {
+        return start(source, title, episodes, keepRaw, cover, remoteId, false, false);
+    }
+
+    /** 374 带合并选择的下载：mergeAfter=下载完合并，deleteAfterMerge=合并完删除分集（依赖前者）。
+     *  远程服务器不给勾选：remoteId 非空时内部强制合并后上传（旧行为），不看传入选择。 */
+    JSONObject start(String source, String title, JSONArray episodes, boolean keepRaw, String cover, String remoteId,
+                     boolean mergeAfter, boolean deleteAfterMerge) throws Exception {
         if (!"hongguo".equals(source) && !"huangguo".equals(source)) throw new IllegalArgumentException("无效来源");
         if (episodes == null || episodes.length() == 0) throw new IllegalArgumentException("没有可下载的分集");
         for (int i = 0; i < episodes.length(); i++) {
@@ -405,6 +430,19 @@ final class DownloadManager {
         task.keepRaw = keepRaw;
         task.cover = cover == null ? "" : cover;
         task.remoteId = remoteId == null ? "" : remoteId;
+        if (!task.remoteId.isEmpty()) {
+            task.mergeAfterDownload = true;
+            task.deleteEpisodesAfterMerge = true;
+            task.keepEpisodes = false;
+            task.keepEpisodesSet = true;
+        } else if (!keepRaw) {
+            task.mergeAfterDownload = mergeAfter;
+            task.deleteEpisodesAfterMerge = mergeAfter && deleteAfterMerge;
+            if (mergeAfter) {
+                task.keepEpisodes = !deleteAfterMerge;
+                task.keepEpisodesSet = true;
+            }
+        }
         task.site = "huangguo".equals(source) ? PrivateSite.get(context) : "";
         tasks.add(0, task);
         persist();
@@ -554,9 +592,14 @@ final class DownloadManager {
      * 合并落定（成功/失败）时由 merge() 里的 enqueueRemote 排上传；合并都排不上就直接传分集。
      */
     private void afterDownloadComplete(Task task) {
-        if (task == null || task.remoteId == null || task.remoteId.isEmpty() || task.keepRaw) return;
+        if (task == null || task.keepRaw) return;
+        // 374 勾了「下载完合并」（或远程服务器内部合并）才自动合并；
+        // 没勾停在 ready 等手动合并。有失败集时 run() 不会走到这里。
+        if (!task.mergeAfterDownload
+                && (task.remoteId == null || task.remoteId.isEmpty())) return;
         try {
-            task.detail = "已下载，正在合并后传输";
+            task.detail = task.remoteId != null && !task.remoteId.isEmpty()
+                    ? "已下载，正在合并后传输" : "已下载，正在自动合并";
             persist();
             merge(task.id);
         } catch (Exception error) {
@@ -901,6 +944,13 @@ final class DownloadManager {
      *  downloads/<id>/epNNN.mp4，拉满自动置 ready，可直接走 merge() 合并导出。
      *  @param episodeIndexes NAS 任务上的真实集号（只下 16/19/21 时就是这三个，不能从 1 数到 N） */
     JSONObject forwardPrepare(String title, JSONArray episodeIndexes, String nasTaskId) throws Exception {
+        return forwardPrepare(title, episodeIndexes, nasTaskId, true, true);
+    }
+
+    /** 374 转发模式带合并选择：前端 tick 据 mergeAfterDownload 决定拉满后
+     *  是否自动合并；旧调用默认合并+删分集（旧行为）。 */
+    JSONObject forwardPrepare(String title, JSONArray episodeIndexes, String nasTaskId,
+                              boolean mergeAfter, boolean deleteAfterMerge) throws Exception {
         if (title == null || title.trim().isEmpty() || episodeIndexes == null || episodeIndexes.length() == 0)
             throw new IllegalArgumentException("参数无效");
         String id = "fwd-" + Long.toHexString(System.currentTimeMillis());
@@ -915,6 +965,12 @@ final class DownloadManager {
         t.detail = "等待 NAS 下载完成";
         t.percent = 3;
         t.nasTaskId = nasTaskId == null ? "" : nasTaskId;
+        t.mergeAfterDownload = mergeAfter;
+        t.deleteEpisodesAfterMerge = mergeAfter && deleteAfterMerge;
+        if (mergeAfter) {
+            t.keepEpisodes = !deleteAfterMerge;
+            t.keepEpisodesSet = true;
+        }
         synchronized (tasks) { tasks.add(t); }
         persist();
         return t.snapshot();
@@ -1058,8 +1114,11 @@ final class DownloadManager {
         return found.snapshot();
     }
 
-    /** 手动合并：等待合并信号后执行（任务须处于 ready/failed 状态；合并失败保留分集可重试）。 */
-    JSONObject merge(String id) {
+    JSONObject merge(String id) { return merge(id, null); }
+
+    /** 手动合并：keepEpisodes 非空时把选择落任务持久化（重触发沿用）；
+     *  为空沿用任务上次选择，从未选过保持旧行为（合并后删分集中间产物）。 */
+    JSONObject merge(String id, Boolean keepEpisodes) {
         Task found = null;
         synchronized (tasks) {
             for (Task t : tasks) {
@@ -1068,6 +1127,12 @@ final class DownloadManager {
         }
         if (found == null) throw new IllegalStateException("任务不存在");
         final Task target = found;
+        if (keepEpisodes != null) {
+            target.keepEpisodes = keepEpisodes;
+            target.keepEpisodesSet = true;
+            target.deleteEpisodesAfterMerge = !keepEpisodes;
+            persist();
+        }
         synchronized (target) {
             if (!"ready".equals(target.status) && !"failed".equals(target.status))
                 throw new IllegalStateException("当前状态不可合并（需先完成下载）");
@@ -1217,7 +1282,12 @@ final class DownloadManager {
                 task.status = "done"; task.percent = 100;
                 task.detail = "完成（已合并）";
                 // 合并成功：删除分集（app 私有 ep*.mp4/norm_* + 公共 Downloads 第XX集.mp4），只保留合并产物
-                deleteEpisodesAfterMerge(task, subDir);
+                // 374 勾了保留分集（keepEpisodes）就不删；没选过保持旧行为删中间产物
+                if (!task.keepEpisodesSet || !task.keepEpisodes) {
+                    deleteEpisodesAfterMerge(task, subDir);
+                } else {
+                    cleanupTaskDir(task.id);
+                }
                 // 同剧其它待合并任务：分集已并入完整产物，同步标记完成，避免列表残留「待合并」假象
                 synchronized (tasks) {
                     for (Task t : tasks) {

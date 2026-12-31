@@ -23,6 +23,12 @@ export interface ReservationItem {
   subscribeNum?: number;
   /** 上次本地核对排期/分集的时间（毫秒）；距今 >6h 才再核对 */
   scheduleCheckedAt?: number;
+  /** 374 预约下载状态：pending 待上线 / dispatched 已下发 / failed */
+  downloadStatus?: string;
+  downloadTarget?: { kind?: string; name?: string; deviceId?: string; platform?: string; storageId?: string } | null;
+  downloadMergeAfter?: boolean;
+  downloadDeleteAfterMerge?: boolean;
+  downloadError?: string;
 }
 
 export interface AccountUser {
@@ -192,6 +198,9 @@ export interface DownloadTask {
   totalCount: number;
   /** 已落盘分集真实集号（跨设备未合并逐集播） */
   episodes?: number[];
+  mergeAfterDownload?: boolean;
+  deleteEpisodesAfterMerge?: boolean;
+  keepEpisodes?: boolean;
 }
 
 /**
@@ -386,7 +395,14 @@ export interface Api {
   'update.install': (payload: { url: string }) => Promise<void>;
 
   'downloads.list': () => Promise<DownloadTask[]>;
-  'downloads.create': (payload: { id: string; title: string; cover?: string; source?: string; episodes?: number[]; target?: string }) => Promise<DownloadDispatchResult>;
+  'downloads.create': (payload: { id: string; title: string; cover?: string; source?: string; episodes?: number[]; target?: string; mergeAfterDownload?: boolean; deleteEpisodesAfterMerge?: boolean }) => Promise<DownloadDispatchResult>;
+  /** 374 预约下载全集：后端每小时监控上线后自动下载到所选目标 */
+  'reservation.download': (payload: {
+    id: string; source?: string; title?: string; cover?: string; target?: string;
+    seasonIndex?: number; albumId?: string; episodeLabel?: string;
+    schedulePublishTime?: number; subInfo?: string; subscribeNum?: number;
+    mergeAfterDownload?: boolean; deleteEpisodesAfterMerge?: boolean;
+  }) => Promise<{ ok: boolean; message?: string }>;
   'downloads.targets': () => Promise<DownloadTarget[]>;
   'downloads.remove': (payload: { id: string; deleteFiles?: boolean }) => Promise<void>;
   /** keepEpisodes：本次合并后是否保留分集（不传则用设置里的默认） */
@@ -420,7 +436,7 @@ export interface Api {
   /** 查收藏状态 */
   'library.bookmarkState': (payload: { id: string; source?: string }) => Promise<{ bookmarked: boolean }>;
   /** 切换收藏（返回切换后的状态） */
-  'library.bookmarkToggle': (payload: { id: string; title: string; cover?: string; description?: string; source?: string }) => Promise<{ bookmarked: boolean }>;
+  'library.bookmarkToggle': (payload: { id: string; title: string; cover?: string; description?: string; source?: string; upcoming?: boolean; schedulePublishTime?: number; episodeLabel?: string }) => Promise<{ bookmarked: boolean }>;
 
   /** 剧集预约：账号级，跟手机/电视/web 同一份后端数据 */
   'reservation.list': () => Promise<{ items: ReservationItem[] }>;

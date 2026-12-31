@@ -1138,12 +1138,23 @@ final class AppState: ObservableObject {
             p["bookmarkDeleted"] = del
         } else {
             let now = Date().timeIntervalSince1970 * 1000
-            b[item.id] = ["id": item.id, "title": item.title,
+            var entry: JSONDict = ["id": item.id, "title": item.title,
                           "cover": Self.normalizeCover(item.cover),
                           "description": item.description,
                           "site": source == "hongguo" ? "" : privateSite(for: item),
                           "ledger": 2,
-                          "addedAt": now, "updatedAt": now] as JSONDict
+                          "addedAt": now, "updatedAt": now]
+            // 374 预约收藏：未上线带排期进我的收藏
+            if item.upcoming || item.schedulePublishTime > 0 {
+                entry["upcoming"] = true
+            }
+            if item.schedulePublishTime > 0 {
+                entry["schedulePublishTime"] = item.schedulePublishTime
+            }
+            if !item.episodeLabel.isEmpty {
+                entry["episodeLabel"] = item.episodeLabel
+            }
+            b[item.id] = entry
             on = true
         }
         p["bookmarks"] = b
@@ -1247,7 +1258,9 @@ final class AppState: ObservableObject {
              "episodeLabel": r.episodeLabel,
              "schedulePublishTime": r.schedulePublishTime,
              "subInfo": r.subInfo, "subscribeNum": r.subscribeNum,
-             "scheduleCheckedAt": r.scheduleCheckedAt]
+             "scheduleCheckedAt": r.scheduleCheckedAt,
+             "downloadStatus": r.downloadStatus,
+             "downloadError": r.downloadError]
         }
         if let data = try? JSONSerialization.data(withJSONObject: rows) {
             UserDefaults.standard.set(data, forKey: "reservations-cache")
