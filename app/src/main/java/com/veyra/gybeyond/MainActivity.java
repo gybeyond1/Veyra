@@ -2128,7 +2128,12 @@ public final class MainActivity extends Activity {
                 if (account != null && account.isLoggedIn()) {
                     try {
                         JSONObject data = account.api("GET", "api/reservations", null);
-                        cacheReservations(data.optJSONArray("items"));
+                        /* 372 单一数据源：后端（尤其旧镜像）可能不存排期字段，
+                           本地缓存的排期合并进后端列表再回前端并回写缓存，
+                           不许后端空字段把已知的预计时间盖回「待上线」。 */
+                        JSONArray merged = mergeReservationSchedule(data.optJSONArray("items"));
+                        data.put("items", merged);
+                        cacheReservations(merged);
                         return data;
                     } catch (Exception error) { Log.w(TAG, "预约列表读取失败，用本地缓存", error); }
                 }
@@ -2150,6 +2155,8 @@ public final class MainActivity extends Activity {
                 body.put("subInfo", args.optString("subInfo"));
                 body.put("subscribeNum", args.optLong("subscribeNum", 0));
                 body.put("scheduleCheckedAt", args.optLong("scheduleCheckedAt", 0));
+                /* 372 预约当下就把排期写进本地缓存：后端旧镜像丢字段也不影响本地显示 */
+                upsertCachedReservation(body);
                 try { return account.api("POST", "api/reservations", body); }
                 catch (Exception error) { Log.w(TAG, "预约添加失败", error); return new JSONObject().put("ok", false); }
             }
@@ -2627,6 +2634,48 @@ public final class MainActivity extends Activity {
         getSharedPreferences("reservations", MODE_PRIVATE).edit()
                 .putString("items", items.toString()).apply();
     }
+    /** 372 后端列表与本地缓存合并：排期/上线字段取两边较新/非空的一份，
+        后端空字段不覆盖本地已知值（旧后端不存这些字段是常态）。 */
+    private JSONArray mergeReservationSchedule(JSONArray backendItems) {
+        if (backendItems == null) return cachedReservations();
+        JSONArray cached = cachedReservations();
+        java.util.Map<String, JSONObject> byKey = new java.util.HashMap<>();
+        for (int i = 0; i < cached.length(); i++) {
+            JSONObject it = cached.optJSONObject(i);
+            if (it != null) byKey.put(it.optString("source", "hongguo") + "|" + it.optString("id"), it);
+        }
+        for (int i = 0; i < backendItems.length(); i++) {
+            JSONObject it = backendItems.optJSONObject(i);
+            if (it == null) continue;
+            JSONObject local = byKey.get(it.optString("source", "hongguo") + "|" + it.optString("id"));
+            if (local == null) continue;
+            try {
+                for (String k : new String[]{"schedulePublishTime", "subscribeNum",
+                        "scheduleCheckedAt", "availableAt", "notifiedAt"}) {
+                    if (local.optLong(k, 0) > it.optLong(k, 0)) it.put(k, local.optLong(k, 0));
+                }
+                if (it.optString("subInfo", "").isEmpty() && !local.optString("subInfo", "").isEmpty()) {
+                    it.put("subInfo", local.optString("subInfo"));
+                }
+            } catch (Exception ignored) { }
+        }
+        return backendItems;
+    }
+    private void upsertCachedReservation(JSONObject body) {
+        JSONArray items = cachedReservations();
+        String key = body.optString("source", "hongguo") + "|" + body.optString("id");
+        JSONArray out = new JSONArray();
+        boolean done = false;
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it == null) continue;
+            if ((it.optString("source", "hongguo") + "|" + it.optString("id")).equals(key)) {
+                out.put(body); done = true;
+            } else out.put(it);
+        }
+        if (!done) out.put(body);
+        cacheReservations(out);
+    }
     private void markReservationsNotified(JSONArray ackItems) {
         JSONArray items = cachedReservations();
         long now = System.currentTimeMillis();
@@ -2651,6 +2700,7 @@ public final class MainActivity extends Activity {
             catch (Exception ignored) { }
         }
         if (items == null) items = cachedReservations();
+        else items = mergeReservationSchedule(items);
         long now = System.currentTimeMillis();
         java.util.List<String> need = new java.util.ArrayList<>();
         for (int i = 0; i < items.length(); i++) {
@@ -2671,15 +2721,16 @@ public final class MainActivity extends Activity {
                 it.put("schedulePublishTime", fresh);
                 it.put("scheduleCheckedAt", now);
                 changed = true;
-            } else if (need.contains(it.optString("id"))) {
-                it.put("scheduleCheckedAt", now);
-                changed = true;
             }
+            /* 372 排期没查到（接口失败/无此 id）不推进 scheduleCheckedAt：
+               以前失败也标记已核对，6 小时内不再重试，预计时间一直出不来。 */
             long when = it.optLong("schedulePublishTime", 0);
             if (when > 0 && when < 100000000000L) when *= 1000; // 旧秒值归一
             if (it.optLong("availableAt", 0) <= 0 && it.optLong("notifiedAt", 0) <= 0
                     && (when == 0 || now >= when)) {
-                JSONObject info = appApi.fetch(it.optString("id"));
+                JSONObject info = null;
+                try { info = appApi.fetch(it.optString("id")); }
+                catch (Exception ignored) { /* 单条失败不拖垮整批排期回填 */ }
                 JSONArray vids = info == null ? null : info.optJSONArray("vids");
                 boolean playable = false;
                 for (int j = 0; vids != null && j < vids.length(); j++) {

@@ -3062,16 +3062,34 @@ function reservationMarkup(item, index) {
   var online = Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
   var source = item.source || 'hongguo';
   return '<div class="reserve-cell">'
-    + cardMarkup({ id: item.id, title: item.title, cover: item.cover, badgeText: online ? '已上线' : (scheduleTextOf(item) || '待上线') }, index)
+    + cardMarkup({ id: item.id, title: item.title, cover: item.cover, badgeText: online ? '已上线' : (scheduleTextOf(item) || '预计上线时间待公布') }, index)
     + '<button type="button" class="chip reserve-cancel" data-focusable data-key="reserve-cancel:'
     + esc(source) + '|' + esc(item.id) + '" data-reserve-cancel="' + esc(item.id)
     + '" data-reserve-source="' + esc(source) + '">取消预约</button></div>';
 }
 
+/* 372 单一数据源合并：新列表空排期字段不覆盖本地已知预计时间，
+   防 list/check 两路交替渲染时「待上线↔预计时间」来回跳。 */
+function mergeReservationItems(nextItems) {
+  var prev = {};
+  asArray(state.reservations).forEach(function (it) {
+    prev[(it.source || 'hongguo') + '|' + it.id] = it;
+  });
+  return asArray(nextItems).map(function (it) {
+    var old = prev[(it.source || 'hongguo') + '|' + it.id];
+    if (!old) return it;
+    var out = Object.assign({}, it);
+    ['schedulePublishTime','subscribeNum','scheduleCheckedAt','availableAt','notifiedAt'].forEach(function (k) {
+      if ((Number(old[k]) || 0) > (Number(out[k]) || 0)) out[k] = old[k];
+    });
+    if (!out.subInfo && old.subInfo) out.subInfo = old.subInfo;
+    return out;
+  });
+}
 function loadReservationList() {
   state.reservationsError = '';
   api('reservation-list').then(function (data) {
-    state.reservations = list(data && data.items);
+    state.reservations = mergeReservationItems(list(data && data.items));
     var next = {};
     for (var i = 0; i < state.reservations.length; i++) {
       next[reservationKey(state.reservations[i].source, state.reservations[i].id)] = true;
@@ -3182,6 +3200,7 @@ function paintDetailStatus() {
     if (state.detailLoading) btn.setAttribute('disabled', 'disabled');
     else btn.removeAttribute('disabled');
     btn.setAttribute('data-reserve', noEps ? '1' : '');
+    if (btn.classList) btn.classList.toggle('reserve-btn', !!noEps && !state.detailLoading);
   }
   var info = view.querySelector('.detail-info');
   if (!info) return;
@@ -3249,7 +3268,7 @@ function renderDetail() {
     + (resumeLine ? '<p class="resume-line">' + esc(resumeLine) + '</p>' : '')
     + '<p class="desc">' + esc(data.description || '') + '</p>'
     + '<div class="actions detail-actions">'
-    + '<button type="button" class="btn primary" data-focusable data-key="play" data-play="1" data-reserve="' + (!list(data.episodes).length ? '1' : '') + '"' + (state.detailLoading ? ' disabled' : '') + '>' + playText + '</button>'
+    + '<button type="button" class="btn primary' + (!list(data.episodes).length && !state.detailLoading ? ' reserve-btn' : '') + '" data-focusable data-key="play" data-play="1" data-reserve="' + (!list(data.episodes).length ? '1' : '') + '"' + (state.detailLoading ? ' disabled' : '') + '>' + playText + '</button>'
     + (resume ? restartBtnHtml() : '')
     + '<button type="button" class="btn" data-focusable data-key="bookmark" data-bookmark="1">' + (data.bookmarked ? '已收藏' : '收藏') + '</button>'
     + epTriggerHtml()

@@ -58,7 +58,10 @@ function reservationAvailable(item: ReservationItem): boolean {
   return Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
 }
 function reservationStatus(item: ReservationItem): string {
-  return reservationAvailable(item) ? '已上线' : '待上线';
+  if (reservationAvailable(item)) return '已上线';
+  const sched = Number(item.schedulePublishTime) || 0;
+  if (sched > 0) { const d = new Date(sched < 1e11 ? sched * 1000 : sched); return `预计${d.getMonth() + 1}月${d.getDate()}日上线`; }
+  return String(item.subInfo || '').trim() || '预计上线时间待公布';
 }
 
 function reservationSub(item: ReservationItem): string {

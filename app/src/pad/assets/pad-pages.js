@@ -827,7 +827,7 @@ function currentReservations() {
 }
 function reservationCard(item) {
   var online = Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
-  return '<div class="lib-card">' + itemCard(item, { subText: online ? '已上线' : (scheduleTextOf(item) || '待上线') })
+  return '<div class="lib-card">' + itemCard(item, { subText: online ? '已上线' : (scheduleTextOf(item) || '预计上线时间待公布') })
     + '<button type="button" class="lib-reserve-cancel" data-reserve-cancel="' + esc(item.id)
     + '" data-reserve-source="' + esc(item.source || 'hongguo')
     + '" aria-label="取消预约《' + esc(item.title || '剧集') + '》">取消预约</button></div>';
@@ -843,11 +843,29 @@ function reservationsBodyHtml() {
     + '<div class="wall">' + items.map(reservationCard).join('') + '</div>';
 }
 var libraryReservationsToken = 0;
+/* 372 单一数据源合并：新列表空排期字段不覆盖本地已知预计时间，
+   防 list/check 两路交替渲染时「待上线↔预计时间」来回跳。 */
+function mergeReservationItems(nextItems) {
+  var prev = {};
+  asArray(state.reservationItems).forEach(function (it) {
+    prev[(it.source || 'hongguo') + '|' + it.id] = it;
+  });
+  return asArray(nextItems).map(function (it) {
+    var old = prev[(it.source || 'hongguo') + '|' + it.id];
+    if (!old) return it;
+    var out = Object.assign({}, it);
+    ['schedulePublishTime','subscribeNum','scheduleCheckedAt','availableAt','notifiedAt'].forEach(function (k) {
+      if ((Number(old[k]) || 0) > (Number(out[k]) || 0)) out[k] = old[k];
+    });
+    if (!out.subInfo && old.subInfo) out.subInfo = old.subInfo;
+    return out;
+  });
+}
 function renderLibraryReservations() {
   var token = ++libraryReservationsToken;
   api('reservation-list').then(function (data) {
     if (token !== libraryReservationsToken) return;
-    state.reservationItems = asArray(data && data.items);
+    state.reservationItems = mergeReservationItems(asArray(data && data.items));
     var next = {};
     state.reservationItems.forEach(function (item) { next[reservationKey(item.source, item.id)] = true; });
     state.reserved = next;
@@ -1009,7 +1027,7 @@ function loadReservations() {
 function checkReservations() {
   api('reservation-check').then(function (data) {
     if (data && Array.isArray(data.items)) {
-      state.reservationItems = data.items;
+      state.reservationItems = mergeReservationItems(data.items);
       if (state.route === 'library' && state.libraryTab === 'reservations') renderLibraryReservations();
       else if (state.route === 'detail') renderDetail();
     }

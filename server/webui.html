@@ -4339,7 +4339,7 @@ async function renderReservations(body) {
       + '<div class="wall">' + items.map(it => {
         const online = Number(it.availableAt) > 0 || Number(it.notifiedAt) > 0;
         const card = online ? Object.assign({}, it, { badge: '已上线' }) : it;
-        const sub = online ? '已上线' : (reservationScheduleText(it) || '待上线');
+        const sub = online ? '已上线' : (reservationScheduleText(it) || '预计上线时间待公布');
         return '<div class="lib-card">' + itemCard(card, { subText: sub })
           + '<button type="button" class="lib-reserve-cancel" data-reserve-cancel="' + esc(it.id)
           + '" data-reserve-source="' + esc(it.source || 'hongguo')

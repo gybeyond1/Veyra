@@ -275,7 +275,7 @@ struct LibraryLeaf: View {
                 ItemCard(item: entry.item,
                          sub: entry.isAvailable ? "已上线"
                             : (entry.scheduleText.isEmpty
-                               ? "待上线" : entry.scheduleText))
+                               ? "预计上线时间待公布" : entry.scheduleText))
             }
             .buttonStyle(.plain)
             .simultaneousGesture(TapGesture().onEnded {

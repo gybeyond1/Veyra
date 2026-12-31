@@ -1264,3 +1264,6 @@ body[data-backdrop="custom"] #tv-bg{background:#0d1013}
 /* 371 预约按钮两行 */
 .btn .reserve-main{display:block;line-height:1.15}
 .btn .reserve-sub{display:block;font-size:.62em;font-weight:500;opacity:.72;line-height:1.2}
+
+/* 372 预约按钮两行整体垂直居中 */
+.btn.reserve-btn{display:inline-flex;flex-direction:column;align-items:center;justify-content:center}

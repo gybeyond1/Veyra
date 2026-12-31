@@ -1518,12 +1518,30 @@ function historyCard(item) {
 /* 我的预约：账号级预约列表，只看当前源（与历史/收藏一样不串源）。
    状态看后端 availableAt/notifiedAt：检测命中写 availableAt、提醒确认后写
    notifiedAt，任一有值 → 已上线；都还没有 → 待上线。 */
+/* 372 单一数据源合并：新列表空排期字段不覆盖本地已知预计时间，
+   防 list/check 两路交替渲染时「待上线↔预计时间」来回跳。 */
+function mergeReservationItems(nextItems) {
+  var prev = {};
+  asArray(state.reservationItems).forEach(function (it) {
+    prev[(it.source || 'hongguo') + '|' + it.id] = it;
+  });
+  return asArray(nextItems).map(function (it) {
+    var old = prev[(it.source || 'hongguo') + '|' + it.id];
+    if (!old) return it;
+    var out = Object.assign({}, it);
+    ['schedulePublishTime','subscribeNum','scheduleCheckedAt','availableAt','notifiedAt'].forEach(function (k) {
+      if ((Number(old[k]) || 0) > (Number(out[k]) || 0)) out[k] = old[k];
+    });
+    if (!out.subInfo && old.subInfo) out.subInfo = old.subInfo;
+    return out;
+  });
+}
 function currentReservations() {
   return asArray(state.reservationItems).filter(item => (item.source || 'hongguo') === contentSource);
 }
 function reservationCard(item) {
   const online = Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
-  const card = itemCard({ ...item, upcoming: !online, episodeLabel: online ? '已上线' : (scheduleTextOf(item) || '待上线') });
+  const card = itemCard({ ...item, upcoming: !online, episodeLabel: online ? '已上线' : (scheduleTextOf(item) || '预计上线时间待公布') });
   return `<div class="lib-reserve-wrap">${card}<button type="button" class="lib-reserve-cancel" data-reserve-cancel="${esc(item.id)}" data-reserve-source="${esc(item.source || 'hongguo')}" aria-label="取消预约《${esc(item.title || '剧集')}》">取消预约</button></div>`;
 }
 function reservationsBodyHtml() {
@@ -1538,7 +1556,7 @@ async function renderLibraryReservations() {
   try {
     const data = await api('reservation-list');
     if (token !== libraryReservationsToken) return;
-    state.reservationItems = asArray(data?.items);
+    state.reservationItems = mergeReservationItems(asArray(data?.items));
     const next = {};
     for (const item of state.reservationItems) next[reservationKey(item.source, item.id)] = true;
     state.reserved = next;
@@ -3549,7 +3567,7 @@ function loadReservations() {
 function checkReservations() {
   api('reservation-check').then(data => {
     if (Array.isArray(data?.items)) {
-      state.reservationItems = data.items;
+      state.reservationItems = mergeReservationItems(data.items);
       if (state.route === 'library' && state.libraryTab === 'reservations') paintLibraryBody();
       if (state.route === 'detail') updateDetailInPlace();
     }
@@ -5980,7 +5998,7 @@ async function swipePrefetchAll(force = false) {
     },
     (data) => {
       state.library = data.library; state.libraryTab = tab; state.libraryQuery = ''; state.query = '';
-      if (tab === 'reservations') state.reservationItems = data.reservations;
+      if (tab === 'reservations') state.reservationItems = mergeReservationItems(data.reservations);
       if (tab !== 'downloads') { renderLibrary(); return; }
       // 下载页：先按正常布局搭出壳，再同步填进真实列表（克隆前就填好，免得克隆里是「正在加载…」）
       renderLibrary();
