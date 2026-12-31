@@ -45,6 +45,7 @@ func main() {
 	initAppUpdater()
 	initDownloader()
 	startStreamCacheSweeper()
+	startReservationPatrol()
 
 	r := newRouter()
 	registerRoutes(r)
@@ -148,10 +149,8 @@ func registerRoutes(r *router) {
 	r.GET("/intro.mp4", handleStatic("intro.mp4", "video/mp4", "public, max-age=86400"))
 	// 登录页海报：先于 extras 注册（同路径先注册者胜），走带 ETag 的静态处理。
 	r.GET("/login-poster-:n.jpg", handleLoginPosterStatic)
-	// 预约上线检测：先于 extras 注册。extras 版把 notifiedAt 写在 get() 的深拷贝上
-	// 再 flushLocked，落盘的还是旧数据（只提醒一次变成每次打开都提醒）；
-	// 这里用 update 真落盘，并补 album 检测（UGC 合集在 video_detail 里是空壳）。
-	r.POST("/api/reservations/check", handleReservationsCheckFixed)
+	// 预约 check/ack 在 extras.go 统一注册（曾在此先注册覆盖 extras 旧版，
+	// 检测逻辑统一后不再重复注册，勿在此加同路径路由）。
 
 	registerAccountRoutes(r)
 	registerAdminRoutes(r)
@@ -357,94 +356,6 @@ func handleLoginPosterStatic(c *Ctx) {
 	}
 	name := "login-poster-" + n + ".jpg"
 	serveStaticFile(c, filepath.Join(serverDir(), name), name, "image/jpeg", "public, max-age=604800")
-}
-
-// ---------- 预约上线检测（notifiedAt 真落盘 + album 检测） ----------
-
-// reservationAvailableNow 一部剧现在是否有可播放分集：seriesInfo→albumInfo，
-// 和详情页同源（UGC 合集在 video_detail 里是空壳，只查分集表会永远判未上线）。
-// 带 10 分钟缓存（与 extras 共用同一份缓存表）。
-func reservationAvailableNow(source, id string) bool {
-	key := reservationKey(source, id)
-	resCheckMu.Lock()
-	if hit, ok := reservationCheckCache[key]; ok && nowMs()-hit.At < reservationTTLMS {
-		resCheckMu.Unlock()
-		return hit.Available
-	}
-	resCheckMu.Unlock()
-
-	available := false
-	if eps, _, err := episodeVids(id); err == nil && len(eps) > 0 {
-		available = true
-	}
-	if !available {
-		if alb, err := albumInfo(id); err == nil && len(alb.Vids) > 0 {
-			available = true
-		}
-	}
-	resCheckMu.Lock()
-	reservationCheckCache[key] = reservationCheck{At: nowMs(), Available: available}
-	for len(reservationCheckCache) > 400 {
-		for k := range reservationCheckCache {
-			delete(reservationCheckCache, k)
-			break
-		}
-	}
-	resCheckMu.Unlock()
-	return available
-}
-
-func handleReservationsCheckFixed(c *Ctx) {
-	if !auth(c) {
-		return
-	}
-	uid := c.User.ID
-	type pendingItem struct {
-		key, id, source, title, cover string
-	}
-	var pending []pendingItem
-	reservStore.view(func(all *map[string]any) {
-		for key, v := range asMap((*all)[uid]) {
-			m := asMap(v)
-			if m == nil || toInt64(m["notifiedAt"]) != 0 {
-				continue
-			}
-			id := asString(m["id"])
-			if id == "" {
-				continue
-			}
-			pending = append(pending, pendingItem{
-				key: key, id: id, source: asString(m["source"]),
-				title: asString(m["title"]), cover: asString(m["cover"]),
-			})
-		}
-	})
-	available := []any{}
-	var hitKeys []string
-	// 串行跑，预约数量通常个位数；并发会把上游打挂（原版同理）
-	for _, item := range pending {
-		if reservationAvailableNow(item.source, item.id) {
-			hitKeys = append(hitKeys, item.key)
-			available = append(available, map[string]any{
-				"id": item.id, "source": item.source, "title": item.title, "cover": item.cover,
-			})
-		}
-	}
-	if len(hitKeys) > 0 {
-		// notifiedAt 必须写回 store 本体并落盘：写在深拷贝上等于没写，
-		// 下次打开还会再提醒一次。update 同步落盘，强杀也不重复提醒。
-		now := nowMs()
-		_ = reservStore.update(func(all *map[string]any) error {
-			bucket := asMap((*all)[uid])
-			for _, key := range hitKeys {
-				if m := asMap(bucket[key]); m != nil && toInt64(m["notifiedAt"]) == 0 {
-					m["notifiedAt"] = now
-				}
-			}
-			return nil
-		})
-	}
-	jsonOK(c, map[string]any{"available": available})
 }
 
 // serverDir 返回静态文件所在目录（webui.html / logo.png 等），兼容从多处启动。

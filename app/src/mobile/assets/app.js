@@ -1516,12 +1516,13 @@ function historyCard(item) {
 }
 
 /* 我的预约：账号级预约列表，只看当前源（与历史/收藏一样不串源）。
-   状态看后端 notifiedAt：上线检测命中后写时间戳 → 已上线；还没命中 → 待上线。 */
+   状态看后端 availableAt/notifiedAt：检测命中写 availableAt、提醒确认后写
+   notifiedAt，任一有值 → 已上线；都还没有 → 待上线。 */
 function currentReservations() {
   return asArray(state.reservationItems).filter(item => (item.source || 'hongguo') === contentSource);
 }
 function reservationCard(item) {
-  const online = Number(item.notifiedAt) > 0;
+  const online = Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
   const card = itemCard({ ...item, upcoming: !online, episodeLabel: online ? '已上线' : '' });
   return `<div class="lib-reserve-wrap">${card}<button type="button" class="lib-reserve-cancel" data-reserve-cancel="${esc(item.id)}" data-reserve-source="${esc(item.source || 'hongguo')}" aria-label="取消预约《${esc(item.title || '剧集')}》">取消预约</button></div>`;
 }
@@ -3551,13 +3552,31 @@ function checkReservations() {
     }
   }).catch(() => { });
 }
+/* 确认制：check 回的是「已上线未提醒」，气泡真正展示后才 ack 写 notifiedAt；
+   没展示到（排队中/展示失败）不确认，下次 check 还会再回。ack 失败静默，
+   最多下次再提醒一次，不丢。 */
+function ackReservation(item) {
+  api('reservation-ack', {
+    items: [{ id: String(item.id), source: item.source || contentSource || 'hongguo' }]
+  }).catch(() => { });
+}
+/* 预约多传季号/album/集数标签供后端对季检测：详情数据常丢 albumId/seasonIndex，
+   回看点进来那张卡片（sourceItem，同 id 才认）；都取不到传 0/空不报错。 */
+function reservationMeta(data) {
+  const src = state.sourceItem && String(state.sourceItem.id) === String(data.id) ? state.sourceItem : {};
+  return {
+    seasonIndex: seasonNumber(data) || seasonNumber(src) || 0,
+    albumId: String(data.albumId || src.albumId || ''),
+    episodeLabel: src.episodeLabel || src.badge || data.episodeLabel || data.badge || ''
+  };
+}
 function toggleReservation() {
   const data = state.detail;
   if (!data?.id) return;
   const source = contentSource || data.source || 'hongguo';
   const next = !isReserved(data.id, source);
   const action = next ? 'reservation-add' : 'reservation-remove';
-  api(action, { id: String(data.id), source, title: data.title || '', cover: data.cover || '' })
+  api(action, { id: String(data.id), source, title: data.title || '', cover: data.cover || '', ...reservationMeta(data) })
     .then(() => {
       setReserved(data.id, source, next);
       updateDetailInPlace();
@@ -3567,9 +3586,16 @@ function toggleReservation() {
 }
 
 let reserveTimer = 0;
-function closeReserveNotice() {
+let reserveCurrent = null;
+function closeReserveNotice(showNext) {
   clearTimeout(reserveTimer);
   document.getElementById('reserve-notice')?.remove();
+  reserveCurrent = null;
+  /* 关掉一条接着弹队列里的下一条，每条展示时各自 ack；点「立即播放」不接着弹，
+     剩下的没展示不确认，下次 check 再提醒。 */
+  if (showNext && window.__reserveQueue?.length) {
+    showReserveNotice(window.__reserveQueue.shift());
+  }
 }
 function showReserveNotice(item) {
   if (!item?.id) return;
@@ -3588,15 +3614,27 @@ function showReserveNotice(item) {
       <button type="button" class="reserve-close" data-reserve-close="1">知道了</button>
     </div></div>`;
   layer.querySelector('[data-reserve-play]').onclick = () => playReserved(item);
-  layer.querySelector('[data-reserve-close]').onclick = closeReserveNotice;
+  layer.querySelector('[data-reserve-close]').onclick = () => closeReserveNotice(true);
   document.body.appendChild(layer);
-  reserveTimer = setTimeout(closeReserveNotice, 7000);
+  reserveTimer = setTimeout(() => closeReserveNotice(true), 7000);
+  /* 真正挂上 DOM 才算展示：这时才确认并清本地预约标记，展示失败不 ack。 */
+  if (document.getElementById('reserve-notice') === layer) {
+    reserveCurrent = item;
+    setReserved(item.id, item.source, false);
+    ackReservation(item);
+  }
 }
 window.hgReservationReady = items => {
   if (!Array.isArray(items) || !items.length) return;
-  for (const item of items) setReserved(item.id, item.source, false);
-  // 手机端一次弹一条，其余留在队列里依次弹
-  (window.__reserveQueue || (window.__reserveQueue = [])).push(...items);
+  // 手机端一次弹一条，其余留在队列里依次弹；未确认的下次 check 会再回，
+  // 与正在展示/已排队的同 id+源去重，别重复弹同一条。
+  const queue = window.__reserveQueue || (window.__reserveQueue = []);
+  const seen = new Set(queue.concat(reserveCurrent || []).map(it => reservationKey(it.source, it.id)));
+  for (const item of items) {
+    if (!item?.id || seen.has(reservationKey(item.source, item.id))) continue;
+    seen.add(reservationKey(item.source, item.id));
+    queue.push(item);
+  }
   if (!document.getElementById('reserve-notice') && window.__reserveQueue.length) {
     showReserveNotice(window.__reserveQueue.shift());
   }

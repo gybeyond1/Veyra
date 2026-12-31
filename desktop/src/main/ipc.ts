@@ -590,13 +590,22 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
       return { items: Array.isArray(data?.items) ? data.items : [] };
     } catch { return { items: [] }; }
   },
-  'reservation.add': async (payload: { id: string; source?: string; title?: string; cover?: string }) => {
+  'reservation.add': async (payload: {
+    id: string; source?: string; title?: string; cover?: string;
+    seasonIndex?: number; albumId?: string; episodeLabel?: string;
+  }) => {
     if (!payload?.id) return { ok: false };
     try {
       const { server, token } = requireOnline();
       await requestJson(server, '/api/reservations', {
         method: 'POST', token,
-        body: { id: String(payload.id), source: payload.source || 'hongguo', title: payload.title || '', cover: payload.cover || '' },
+        body: {
+          id: String(payload.id), source: payload.source || 'hongguo',
+          title: payload.title || '', cover: payload.cover || '',
+          seasonIndex: Number(payload.seasonIndex) || 0,
+          albumId: payload.albumId ? String(payload.albumId) : '',
+          episodeLabel: payload.episodeLabel || '',
+        },
       });
       return { ok: true };
     } catch { return { ok: false }; }
@@ -618,6 +627,20 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
       });
       return { available: Array.isArray(data?.available) ? data.available : [] };
     } catch { return { available: [] }; }
+  },
+  /* 确认制：气泡真正展示后 renderer 才调这里，后端写 notifiedAt */
+  'reservation.ack': async (payload: { items?: { id: string; source?: string }[] }) => {
+    const items = (Array.isArray(payload?.items) ? payload.items : [])
+      .filter((item) => item && item.id)
+      .map((item) => ({ id: String(item.id), source: item.source || 'hongguo' }));
+    if (!items.length) return { ok: false };
+    try {
+      const { server, token } = requireOnline();
+      await requestJson(server, '/api/reservations/ack', {
+        method: 'POST', token, body: { items },
+      });
+      return { ok: true };
+    } catch { return { ok: false }; }
   },
 };
 

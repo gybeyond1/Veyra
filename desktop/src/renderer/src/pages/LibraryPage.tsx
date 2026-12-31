@@ -53,13 +53,16 @@ function progressText(item: LibraryItem): string {
   return `第 ${episode} 集 · ${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
-/** 预约状态：后端只存 addedAt/notifiedAt，notifiedAt>0 即已确认上线并提醒过 */
+/** 预约状态（确认制）：availableAt>0 已检测上线、notifiedAt>0 已提醒过，任一算已上线 */
+function reservationAvailable(item: ReservationItem): boolean {
+  return Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
+}
 function reservationStatus(item: ReservationItem): string {
-  return Number(item.notifiedAt) > 0 ? '已上线' : '待上线';
+  return reservationAvailable(item) ? '已上线' : '待上线';
 }
 
 function reservationSub(item: ReservationItem): string {
-  if (Number(item.notifiedAt) > 0) return '已上线，点开即可观看';
+  if (reservationAvailable(item)) return '已上线，点开即可观看';
   const addedAt = Number(item.addedAt) || 0;
   if (!addedAt) return '已预约，上线后自动提醒';
   const date = new Date(addedAt);

@@ -2,7 +2,8 @@
 
 import type { CategoryOption } from './siteCategories';
 
-/** 剧集预约条目（账号级，四端共用） */
+/** 剧集预约条目（账号级，四端共用）。确认制：后端检测命中写 availableAt，
+ *  客户端弹过提醒后调 reservation.ack 写 notifiedAt；任一 >0 即已上线。 */
 export interface ReservationItem {
   id: string;
   source: string;
@@ -10,6 +11,10 @@ export interface ReservationItem {
   cover?: string;
   addedAt?: number;
   notifiedAt?: number;
+  availableAt?: number;
+  seasonIndex?: number;
+  albumId?: string;
+  episodeLabel?: string;
 }
 
 export interface AccountUser {
@@ -60,6 +65,10 @@ export interface SeriesCard {
   tags?: string[];
   score?: string;
   type?: string;
+  /** 预约检测用（上游给，取不到为空）：季号、合集 id、集数标签 */
+  seasonIndex?: number;
+  albumId?: string;
+  episodeLabel?: string;
 }
 
 export interface HomePayload {
@@ -87,6 +96,8 @@ export interface SeriesDetail {
   tags?: string[];
   vids?: string[];
   category?: string;
+  seasonIndex?: number;
+  albumId?: string;
 }
 
 /** 相关作品卡片（和移动端同结构） */
@@ -399,10 +410,15 @@ export interface Api {
 
   /** 剧集预约：账号级，跟手机/电视/web 同一份后端数据 */
   'reservation.list': () => Promise<{ items: ReservationItem[] }>;
-  'reservation.add': (payload: { id: string; source?: string; title?: string; cover?: string }) => Promise<{ ok: boolean }>;
+  'reservation.add': (payload: {
+    id: string; source?: string; title?: string; cover?: string;
+    seasonIndex?: number; albumId?: string; episodeLabel?: string;
+  }) => Promise<{ ok: boolean }>;
   'reservation.remove': (payload: { id: string; source?: string }) => Promise<{ ok: boolean }>;
-  /** 后台上线检测：返回刚确认上线、未提醒过的预约（后端会标记已提醒） */
+  /** 后台上线检测：返回 availableAt>0 且 notifiedAt==0 的预约（确认制，检测不标记已提醒） */
   'reservation.check': () => Promise<{ available: ReservationItem[] }>;
+  /** 提醒气泡已展示后确认：后端写 notifiedAt，之后 check 不再回这条 */
+  'reservation.ack': (payload: { items: { id: string; source?: string }[] }) => Promise<{ ok: boolean }>;
 
   /** 评论头像本地池：冷启动种子 + 成功加载缓存的缩略图（data URL）；加载失败/慢时用池内头像兜底 */
   'avatar.pool': () => Promise<string[]>;

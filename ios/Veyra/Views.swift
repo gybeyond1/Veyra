@@ -2361,6 +2361,8 @@ struct ShellView: View {
         }
         .padding(.top, 62)
         .task(id: item.id) {
+            // 气泡已上屏才 ack 确认（确认制）：展示前不写 notifiedAt
+            await app.ackReservationAlert(item)
             try? await Task.sleep(nanoseconds: 7_000_000_000)
             if app.reservationAlerts.first?.id == item.id {
                 app.reservationAlerts.removeFirst()

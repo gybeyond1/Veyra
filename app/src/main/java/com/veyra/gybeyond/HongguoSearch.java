@@ -137,6 +137,7 @@ final class HongguoSearch {
             android.util.Log.w("Veyra", "联想补全失败：" + error);
         }
         if (merged.length() == 0 && failure != null) throw failure;
+        merged = dedupeByTitle(merged);
         fillOwnCovers(merged);
         fillMissingCovers(merged, donors);
         fillCategoryFromSiblings(merged);
@@ -269,10 +270,29 @@ final class HongguoSearch {
      *  主结果接口常先给出无封面版，联想/App 补充后到带封面，去重直接丢弃会全是占位图。 */
     private static void mergeSearchItem(JSONObject dst, JSONObject src) {
         if (dst == null || src == null) return;
-        for (String k : new String[] { "cover", "description", "category", "title" }) {
+        for (String k : new String[] { "cover", "description", "category", "title", "albumId" }) {
             if (dst.optString(k).isEmpty() && !src.optString(k).isEmpty()) {
                 try { dst.put(k, src.optString(k)); } catch (Exception ignored) { }
             }
+        }
+        if (dst.optInt("seasonIndex", 0) <= 0 && src.optInt("seasonIndex", 0) > 0) {
+            try { dst.put("seasonIndex", src.optInt("seasonIndex", 0)); } catch (Exception ignored) { }
+        }
+        /* 同一剧一路说待上线、一路已可播：以可播为准，清 upcoming，
+           episodeLabel 的「待上线」换成可播那路的标签（可播路没标签就清掉，
+           别留着「待上线」误导前端）。两路都待上线/都可播则不动。 */
+        boolean dstUpcoming = dst.optBoolean("upcoming");
+        boolean srcUpcoming = src.optBoolean("upcoming");
+        if (dstUpcoming != srcUpcoming) {
+            String playableLabel = dstUpcoming ? src.optString("episodeLabel")
+                    : dst.optString("episodeLabel");
+            try {
+                dst.put("upcoming", false);
+                if ("待上线".equals(dst.optString("episodeLabel"))
+                        || dst.optString("episodeLabel").isEmpty()) {
+                    dst.put("episodeLabel", "待上线".equals(playableLabel) ? "" : playableLabel);
+                }
+            } catch (Exception ignored) { }
         }
         /* episodeLabel 单独处理：已上线项不能被后到的「待上线」污染 */
         if (dst.optString("episodeLabel").isEmpty() && !src.optString("episodeLabel").isEmpty()
@@ -283,6 +303,64 @@ final class HongguoSearch {
         if ((dstTags == null || dstTags.length() == 0) && srcTags != null && srcTags.length() > 0) {
             try { dst.put("tags", srcTags); } catch (Exception ignored) { }
         }
+    }
+
+    /** 标题键：归一 seasonBase + 季号；无季号用归一全名（番外/单季剧按全名对）。
+     *  季号先认标题后缀「第N季/部」（现有 seasonNumber），标题没写再认 seasonIndex 字段；
+     *  标题尾巴的「（全N集）」先剥掉再解析，不然后缀季号认不出来。
+     *  不同季季号不同、键不同，不会误并；无季号的「剧名」与「剧名第一季」键也不同，
+     *  不猜它就是第一季。归一除空白/大小写外再去标点，冒号/书名号形态差异不挡合并。 */
+    private static String titleKey(JSONObject item) {
+        String title = item == null ? "" : item.optString("title").trim();
+        if (title.isEmpty()) return "";
+        String cleaned = title.replaceAll("[（(【\\[]?[全共]?\\s*[0-9]{1,4}\\s*集[)）】\\]]?\\s*$", "");
+        int season = seasonNumber(cleaned);
+        if (season <= 0) season = item.optInt("seasonIndex", 0);
+        String base = season > 0 ? seasonBase(cleaned) : cleaned;
+        String key = normalize(base).replaceAll("[\\p{P}\\p{Z}]", "");
+        if (key.isEmpty()) return "";
+        return season > 0 ? key + "|" + season : key;
+    }
+
+    /** 最终结果按标题键去重：同季的待上线项与可播项常是两个 id（联想给预约 id、
+     *  站点/App 给正式 id），只按 id 去重会同屏出现一可播一待上线两张卡。
+     *  同键保留一条：可播优先替代 upcoming（位置不变，字段用 mergeSearchItem 互补），
+     *  其余情况先到优先、后到只补空字段。两条 category 都已知且不同（同名真人/漫剧）
+     *  视为两部作品不合并；category 未知（联想项）不挡合并。 */
+    private static JSONArray dedupeByTitle(JSONArray items) {
+        List<JSONObject> kept = new ArrayList<>();
+        List<String> keys = new ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String key = titleKey(item);
+            int at = -1;
+            if (!key.isEmpty()) {
+                for (int j = 0; j < kept.size(); j++) {
+                    if (!key.equals(keys.get(j))) continue;
+                    String a = kept.get(j).optString("category");
+                    String b = item.optString("category");
+                    if (!a.isEmpty() && !b.isEmpty() && !a.equals(b)) continue;
+                    at = j;
+                    break;
+                }
+            }
+            if (at < 0) {
+                kept.add(item);
+                keys.add(key);
+                continue;
+            }
+            JSONObject prev = kept.get(at);
+            if (prev.optBoolean("upcoming") && !item.optBoolean("upcoming")) {
+                mergeSearchItem(item, prev);
+                kept.set(at, item);
+            } else {
+                mergeSearchItem(prev, item);
+            }
+        }
+        JSONArray out = new JSONArray();
+        for (JSONObject item : kept) out.put(item);
+        return out;
     }
 
     /** 未上线项上游 video_data 为空、根本不给封面，详情接口也 unavailable 无封面；

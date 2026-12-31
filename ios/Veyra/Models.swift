@@ -48,6 +48,10 @@ struct Item: Identifiable, Hashable {
     var tags: [String]
     var site: String // 私密源 id，红果为 ""
     var upcoming: Bool
+    // 预约检测用（后端搜索/详情给，取不到为 0/空）：季号、合集 id、集数标签
+    var seasonIndex: Int = 0
+    var albumId: String = ""
+    var episodeLabel: String = ""
 
     init(_ d: JSONDict, site: String = "") {
         id = d.str("id")
@@ -62,6 +66,9 @@ struct Item: Identifiable, Hashable {
         tags = d.strArr("tags")
         self.site = site.isEmpty ? d.str("site") : site
         upcoming = d.bool("upcoming") || badge.contains("待上线")
+        seasonIndex = d.int("seasonIndex")
+        albumId = d.str("albumId")
+        episodeLabel = d.str("episodeLabel")
     }
 
     init(id: String, title: String, cover: String, badge: String = "",
@@ -164,16 +171,21 @@ struct CategoryTag: Identifiable, Hashable {
     }
 }
 
-// 剧集预约条目（账号级，/api/reservations）：后端只存 id/source/title/cover/
-// addedAt/notifiedAt，notifiedAt>0 即已确认上线并提醒过。
+// 剧集预约条目（账号级，/api/reservations）：确认制——后端检测命中写
+// availableAt，客户端弹过提醒后调 /ack 写 notifiedAt。availableAt>0 即已
+// 上线（哪怕还没提醒到本机），notifiedAt>0 是旧数据/已提醒，两者任一算已上线。
 // item.site 留空：预约只记 hongguo/huangguo 大源，封面/详情走当前源上下文。
 struct ReservationInfo: Identifiable, Hashable {
     var item: Item
     var source: String
     var addedAt: Double // 毫秒
-    var notifiedAt: Double // 毫秒，0 = 还没上线
+    var notifiedAt: Double // 毫秒，0 = 还没提醒过
+    var availableAt: Double = 0 // 毫秒，0 = 还没检测到上线
+    var seasonIndex: Int = 0
+    var albumId: String = ""
+    var episodeLabel: String = ""
     var id: String { source + "|" + item.id }
-    var isAvailable: Bool { notifiedAt > 0 }
+    var isAvailable: Bool { availableAt > 0 || notifiedAt > 0 }
     var statusText: String { isAvailable ? "已上线" : "待上线" }
     init(_ d: JSONDict) {
         item = Item(id: d.str("id"),
@@ -182,10 +194,22 @@ struct ReservationInfo: Identifiable, Hashable {
         source = d.str("source").isEmpty ? "hongguo" : d.str("source")
         addedAt = d.dbl("addedAt")
         notifiedAt = d.dbl("notifiedAt")
+        availableAt = d.dbl("availableAt")
+        seasonIndex = d.int("seasonIndex")
+        albumId = d.str("albumId")
+        episodeLabel = d.str("episodeLabel")
+        item.seasonIndex = seasonIndex
+        item.albumId = albumId
+        item.episodeLabel = episodeLabel
     }
-    init(item: Item, source: String, addedAt: Double, notifiedAt: Double = 0) {
+    init(item: Item, source: String, addedAt: Double, notifiedAt: Double = 0,
+         availableAt: Double = 0) {
         self.item = item; self.source = source
         self.addedAt = addedAt; self.notifiedAt = notifiedAt
+        self.availableAt = availableAt
+        seasonIndex = item.seasonIndex
+        albumId = item.albumId
+        episodeLabel = item.episodeLabel
     }
 }
 
@@ -320,5 +344,82 @@ enum SeriesSort {
             if sa != sb { return sa < sb }
             return a.offset < b.offset
         }.map { $0.element }
+    }
+
+    // 搜索结果去重（展示层）：同 id 或同标题键只留一条，位置取首次出现，
+    // 可播的替代待上线的（同一季既有预约占位 id 又有已上线 id 时只显可播那条）。
+    // 标题键：有季号（seasonIndex 字段优先，其次标题「第N季/部/期/篇」）=
+    // 归一(剥季号后的 seasonBase) + 季号；无季号 = 归一全名。
+    // 归一 = 小写 + 去标点/空白/符号，只留文字与数字。
+    private static func cnNumber(_ raw: String) -> Int {
+        if let n = Int(raw) { return n }
+        let digits: [Character: Int] = ["零": 0, "〇": 0, "一": 1, "二": 2,
+            "两": 2, "兩": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7,
+            "八": 8, "九": 9]
+        var total = 0, current = 0
+        for c in raw {
+            if let d = digits[c] { current = d; continue }
+            if c == "十" { total += (current == 0 ? 1 : current) * 10; current = 0; continue }
+            if c == "百" { total += (current == 0 ? 1 : current) * 100; current = 0; continue }
+            return 0
+        }
+        return total + current
+    }
+    static func titleSeason(_ title: String)
+        -> (season: Int, base: String)? {
+        let pattern = "第\\s*([0-9]+|[零〇一二两兩三四五六七八九十百]+)\\s*[季部期篇]"
+        guard let re = try? NSRegularExpression(pattern: pattern),
+              let m = re.firstMatch(
+                in: title,
+                range: NSRange(title.startIndex..., in: title)),
+              let whole = Range(m.range, in: title),
+              let num = Range(m.range(at: 1), in: title)
+        else { return nil }
+        let season = cnNumber(String(title[num]))
+        guard season > 0 else { return nil }
+        var base = title
+        base.removeSubrange(whole)
+        return (season, base)
+    }
+    private static func normalized(_ title: String) -> String {
+        title.lowercased().replacingOccurrences(
+            of: "[^\\p{L}\\p{N}]", with: "", options: .regularExpression)
+    }
+    private static func dedupKey(_ item: Item) -> String {
+        let parsed = titleSeason(item.title)
+        let season = item.seasonIndex > 0 ? item.seasonIndex
+            : (parsed?.season ?? 0)
+        if season > 0 {
+            let base = normalized(parsed?.base ?? item.title)
+            if !base.isEmpty { return base + "#" + String(season) }
+        }
+        let full = normalized(item.title)
+        return full.isEmpty ? "id:" + item.id : full
+    }
+    private static func playableScore(_ item: Item) -> Int {
+        if item.upcoming || item.badge.contains("待上线") { return 0 }
+        return item.episodeCount > 0 ? 2 : 1
+    }
+    static func deduped(_ items: [Item]) -> [Item] {
+        var out: [Item] = []
+        var slotByKey: [String: Int] = [:]
+        var slotById: [String: Int] = [:]
+        for item in items {
+            let key = dedupKey(item)
+            let slot = slotByKey[key]
+                ?? (item.id.isEmpty ? nil : slotById[item.id])
+            if let slot {
+                if playableScore(item) > playableScore(out[slot]) {
+                    out[slot] = item
+                    slotByKey[key] = slot
+                    if !item.id.isEmpty { slotById[item.id] = slot }
+                }
+                continue
+            }
+            slotByKey[key] = out.count
+            if !item.id.isEmpty { slotById[item.id] = out.count }
+            out.append(item)
+        }
+        return out
     }
 }

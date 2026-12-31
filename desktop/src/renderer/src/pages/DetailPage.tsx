@@ -53,6 +53,8 @@ export interface DetailFallback {
   cover: string;
   description?: string;
   episodeLabel?: string;
+  seasonIndex?: number;
+  albumId?: string;
 }
 
 interface Props {
@@ -78,7 +80,10 @@ function wgBase(title: string): string {
     .toLowerCase();
 }
 function wgSeason(w: CastWork): number {
-  const t = String(w.title || '');
+  return wgSeasonTitle(w.title);
+}
+function wgSeasonTitle(title: string): number {
+  const t = String(title || '');
   const d = t.match(/第\s*([0-9]{1,2})\s*[季部期篇]/);
   if (d) return Number(d[1]);
   const c = t.match(/第\s*([一二三四五六七八九十]{1,3})\s*[季部期篇]/);
@@ -360,7 +365,13 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
     setReserveBusy(true);
     try {
       const res = next
-        ? await call<{ ok: boolean }>('reservation.add', { id, source, title, cover })
+        ? await call<{ ok: boolean }>('reservation.add', {
+            id, source, title, cover,
+            // 季号：详情/卡片字段优先，取不到抠标题「第N季」，再取不到传 0/空
+            seasonIndex: Number(detail?.seasonIndex) || Number(fallback?.seasonIndex) || wgSeasonTitle(title),
+            albumId: detail?.albumId || fallback?.albumId || '',
+            episodeLabel: detail?.episodeLabel || fallback?.episodeLabel || '',
+          })
         : await call<{ ok: boolean }>('reservation.remove', { id, source });
       if (res && res.ok === false) throw new Error('请先登录');
       setReserved(next);

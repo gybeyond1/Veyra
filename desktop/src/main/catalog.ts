@@ -31,6 +31,9 @@ function toCard(raw: any): SeriesCard | null {
     episodeCount: Number(raw.episodeCount) || 0,
     tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
     type: raw.type ? String(raw.type) : '',
+    seasonIndex: Number(raw.seasonIndex) || 0,
+    albumId: raw.albumId != null ? String(raw.albumId) : '',
+    episodeLabel: raw.episodeLabel ? String(raw.episodeLabel) : '',
   };
 }
 
@@ -74,6 +77,69 @@ function fillMissingCovers(cards: SeriesCard[]): SeriesCard[] {
     if (bestCover) card.cover = bestCover;
   }
   return cards;
+}
+
+/** 搜索结果去重（展示层）：同 id 或同标题键只留一条，位置取首次出现，
+ *  可播的替代待上线的（同一季既有预约占位 id 又有已上线 id 时只显可播那条）。
+ *  标题键：有季号（seasonIndex 字段优先，其次标题「第N季/部/期/篇」）=
+ *  归一(剥季号后的 seasonBase) + 季号；无季号 = 归一全名。
+ *  归一 = 小写 + 去标点/空白/符号，只留文字与数字。 */
+const DEDUP_CN_DIGIT: Record<string, number> = {
+  零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5,
+  六: 6, 七: 7, 八: 8, 九: 9,
+};
+function dedupCnNumber(raw: string): number {
+  if (/^\d+$/.test(raw)) return Number(raw);
+  let total = 0;
+  let current = 0;
+  for (const c of raw) {
+    if (DEDUP_CN_DIGIT[c] != null) { current = DEDUP_CN_DIGIT[c]; continue; }
+    if (c === '十') { total += (current || 1) * 10; current = 0; continue; }
+    if (c === '百') { total += (current || 1) * 100; current = 0; continue; }
+    return 0;
+  }
+  return total + current;
+}
+function dedupNormalize(title: string): string {
+  return String(title || '').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+function dedupTitleKey(card: SeriesCard): string {
+  const title = String(card.title || '');
+  const match = /第\s*([0-9]+|[零〇一二两兩三四五六七八九十百]+)\s*[季部期篇]/.exec(title);
+  const titleSeason = match ? dedupCnNumber(match[1]) : 0;
+  const season = Number(card.seasonIndex) > 0 ? Number(card.seasonIndex) : titleSeason;
+  if (season > 0) {
+    const base = dedupNormalize(match ? title.replace(match[0], '') : title);
+    if (base) return `${base}#${season}`;
+  }
+  const full = dedupNormalize(title);
+  return full || `id:${card.id}`;
+}
+function dedupPlayableScore(card: SeriesCard): number {
+  if (card.upcoming || String(card.badge || '').includes('待上线')) return 0;
+  return Number(card.episodeCount) > 0 ? 2 : 1;
+}
+function dedupeSearchCards(cards: SeriesCard[]): SeriesCard[] {
+  const out: SeriesCard[] = [];
+  const slotByKey = new Map<string, number>();
+  const slotById = new Map<string, number>();
+  for (const card of cards) {
+    const key = dedupTitleKey(card);
+    const slot = slotByKey.has(key) ? slotByKey.get(key)
+      : (card.id && slotById.has(card.id) ? slotById.get(card.id) : undefined);
+    if (slot != null) {
+      if (dedupPlayableScore(card) > dedupPlayableScore(out[slot])) {
+        out[slot] = card;
+        slotByKey.set(key, slot);
+        if (card.id) slotById.set(card.id, slot);
+      }
+      continue;
+    }
+    slotByKey.set(key, out.length);
+    if (card.id) slotById.set(card.id, out.length);
+    out.push(card);
+  }
+  return out;
 }
 
 /* ---------------- 本地缓存（stale-while-revalidate） ----------------
@@ -236,9 +302,12 @@ export async function tags(source: ContentSource): Promise<{ items: { name: stri
 export async function search(source: ContentSource, q: string): Promise<{ items: SeriesCard[] }> {
   const keyword = String(q || '').trim();
   if (!keyword) return { items: [] };
-  if (source === 'huangguo') return privateSource.search(keyword);
+  if (source === 'huangguo') {
+    const result = await privateSource.search(keyword);
+    return { items: dedupeSearchCards(result.items || []) };
+  }
   const data = await serverModules().content.search(keyword);
-  const cards = toCards(data?.items);
+  const cards = dedupeSearchCards(toCards(data?.items));
   // 未上线项联想行无封面，但 video_detail 有本剧真实封面：先补本剧封面，
   // 借同系列封面只作拿不到时的兜底，不得张冠李戴。
   await Promise.all(cards.filter((c) => !c.cover).map(async (c) => {
@@ -256,7 +325,7 @@ export async function suggest(source: ContentSource, q: string): Promise<{ items
   const keyword = String(q || '').trim();
   if (!keyword || source === 'huangguo') return { items: [] };
   const data = await serverModules().content.searchSuggest(keyword);
-  return { items: fillMissingCovers(toCards(data?.items)) };
+  return { items: fillMissingCovers(dedupeSearchCards(toCards(data?.items))) };
 }
 
 export async function detail(source: ContentSource, id: string): Promise<SeriesDetail> {
@@ -356,6 +425,10 @@ export async function detail(source: ContentSource, id: string): Promise<SeriesD
     episodes,
     vids,
     tags: Array.isArray(video.category_list) ? video.category_list.map(String) : [],
+    seasonIndex: Number(page.season_index ?? page.seasonIndex
+      ?? video.season_index ?? video.seasonIndex) || 0,
+    albumId: String(page.album_id ?? page.albumId
+      ?? video.album_id ?? video.albumId ?? ''),
   };
   writeCache(`detail:${source}:${id}`, payload);
   return payload;

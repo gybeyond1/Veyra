@@ -2135,6 +2135,11 @@ public final class MainActivity extends Activity {
                 body.put("source", args.optString("source", "hongguo"));
                 body.put("title", args.optString("title"));
                 body.put("cover", args.optString("cover"));
+                /* 季号/album/集数标签：后端靠这三项把预约对到具体季检测上线，
+                   前端取不到就传 0/空，后端按旧口径只对 id 检测，不报错。 */
+                body.put("seasonIndex", args.optInt("seasonIndex", 0));
+                body.put("albumId", args.optString("albumId"));
+                body.put("episodeLabel", args.optString("episodeLabel"));
                 try { return account.api("POST", "api/reservations", body); }
                 catch (Exception error) { Log.w(TAG, "预约添加失败", error); return new JSONObject().put("ok", false); }
             }
@@ -2150,6 +2155,23 @@ public final class MainActivity extends Activity {
                 if (account == null || !account.isLoggedIn()) return new JSONObject().put("available", new JSONArray());
                 try { return account.api("POST", "api/reservations/check", new JSONObject()); }
                 catch (Exception error) { Log.w(TAG, "预约上线检测失败", error); return new JSONObject().put("available", new JSONArray()); }
+            }
+            /* 确认制：check 只回「已上线未提醒」的项，不写 notifiedAt；
+               前端气泡真正展示后才调这里确认，没展示的下次 check 还会再回，不丢提醒。 */
+            case "reservation-ack": {
+                if (account == null || !account.isLoggedIn()) return new JSONObject().put("ok", false);
+                JSONArray raw = args.optJSONArray("items");
+                JSONArray items = new JSONArray();
+                for (int i = 0; raw != null && i < raw.length(); i++) {
+                    JSONObject item = raw.optJSONObject(i);
+                    String id = item == null ? "" : item.optString("id");
+                    if (id.isEmpty()) continue;
+                    items.put(new JSONObject().put("id", id)
+                            .put("source", item.optString("source", "hongguo")));
+                }
+                if (items.length() == 0) return new JSONObject().put("ok", false);
+                try { return account.api("POST", "api/reservations/ack", new JSONObject().put("items", items)); }
+                catch (Exception error) { Log.w(TAG, "预约提醒确认失败", error); return new JSONObject().put("ok", false); }
             }
             case "open-binge": {
                 // 刷剧是手机端独有的全屏 feed。BingeActivity 只在手机包里编译，

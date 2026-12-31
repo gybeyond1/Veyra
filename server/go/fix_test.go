@@ -167,10 +167,11 @@ func TestSearchCoverFill(t *testing.T) {
 	if items[3]["cover"] != "https://img.example/b.jpg" {
 		t.Fatalf("续作未上线未借到封面: %v", items[3]["cover"])
 	}
-	// 同 id 多路合并：先入无封面、后到带封面须补齐
+	// 同 id 多路合并：先入无封面、后到带封面须补齐；
+	// 369 起任一可播则「待上线」badge 换成可播 badge（旧口径保留待上线已作废）
 	dst := map[string]any{"id": "9", "title": "x", "cover": "", "badge": "待上线"}
 	cgMergeSearchItem(dst, map[string]any{"id": "9", "cover": "https://img.example/c.jpg", "badge": "全 10 集"})
-	if dst["cover"] != "https://img.example/c.jpg" || dst["badge"] != "待上线" {
+	if dst["cover"] != "https://img.example/c.jpg" || dst["badge"] != "全 10 集" {
 		t.Fatalf("同 id 合并错: %v", dst)
 	}
 }

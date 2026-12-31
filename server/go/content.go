@@ -694,6 +694,33 @@ func cgSeasonNumber(title string) int {
 	return cgCNNumber(m[1])
 }
 
+// cgTitleKey 标题去重键：有季号按「季名基底 + 季号」，无季号按全名。
+// 同系列不同季键不同（不误并）；无季号的合集/全集版与单季版键也不同。
+func cgTitleKey(title string) string {
+	if n := cgSeasonNumber(title); n > 0 {
+		return "season|" + cgLoose(cgSeasonBase(title)) + "|" + strconv.Itoa(n)
+	}
+	return "title|" + cgLoose(title)
+}
+
+// cgTitleMatch 两标题是否同一部剧同一季：归一全名相等，或季名基底相等且季号相等。
+// 无季号与有季号不算同季（「剧名」合集版不冒充「剧名第一季」），
+// 无季号之间只认全名相等。
+func cgTitleMatch(a, b string) bool {
+	la, lb := cgLoose(a), cgLoose(b)
+	if la == "" || lb == "" {
+		return false
+	}
+	if la == lb {
+		return true
+	}
+	na, nb := cgSeasonNumber(a), cgSeasonNumber(b)
+	if na == 0 || na != nb {
+		return false
+	}
+	return cgLoose(cgSeasonBase(a)) == cgLoose(cgSeasonBase(b))
+}
+
 func cgSuggestionQueries(base string) []string {
 	queries := []string{base}
 	baseLen := len([]rune(base))
@@ -839,8 +866,24 @@ func cgFetch(target string, timeoutMS int) string {
 	return body
 }
 
+// cgSearchItemPlayable 搜索项是否可播：非待上线，且有集数或带可播 badge
+// （合集 badge「合集」集数可为 0）。只有 upcoming=false、集数与 badge 都空的
+// 裸项不算已证可播，不拿它去清别人的 upcoming。
+func cgSearchItemPlayable(item map[string]any) bool {
+	if item == nil || cgBool(item["upcoming"]) {
+		return false
+	}
+	if toInt64(item["episodeCount"]) > 0 {
+		return true
+	}
+	badge := asString(item["badge"])
+	return badge != "" && badge != "待上线"
+}
+
 // cgMergeSearchItem 同 id 多路结果合并：先入项字段为空时用后到项补齐。
 // 主结果接口常先给出无封面版，联想/App 补充后到带封面，去重直接丢弃会全是占位图。
+// 任一可播则清 upcoming：「待上线」badge 换成可播 badge，不能让待上线占位版
+// 把已可播版压住（同剧一路给预约占位、另一路已上线时最常见）。
 func cgMergeSearchItem(dst, src map[string]any) {
 	if dst == nil || src == nil {
 		return
@@ -856,6 +899,52 @@ func cgMergeSearchItem(dst, src map[string]any) {
 	if len(asSlice(dst["tags"])) == 0 && len(asSlice(src["tags"])) > 0 {
 		dst["tags"] = src["tags"]
 	}
+	if cgBool(dst["upcoming"]) && cgSearchItemPlayable(src) {
+		dst["upcoming"] = false
+	}
+	if !cgBool(dst["upcoming"]) && asString(dst["badge"]) == "待上线" {
+		switch {
+		case cgSearchItemPlayable(src) && asString(src["badge"]) != "" && asString(src["badge"]) != "待上线":
+			dst["badge"] = src["badge"]
+		case toInt64(dst["episodeCount"]) > 0:
+			dst["badge"] = fmt.Sprintf("全 %d 集", toInt64(dst["episodeCount"]))
+		default:
+			dst["badge"] = ""
+		}
+	}
+}
+
+// cgDedupSearchItems 最终结果按标题键去重：同剧同季多 id（待上线占位 id 与
+// 上线后新 id 并存）只留一条，可播优先替代 upcoming 并占原位置，
+// 被替代/被合并项的字段（封面等）补齐到保留项。不同季、无季号合集版键不同，不误并。
+func cgDedupSearchItems(items []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(items))
+	index := map[string]int{}
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		title := asString(item["title"])
+		if strings.TrimSpace(title) == "" {
+			out = append(out, item)
+			continue
+		}
+		key := cgTitleKey(title)
+		pos, ok := index[key]
+		if !ok {
+			index[key] = len(out)
+			out = append(out, item)
+			continue
+		}
+		prev := out[pos]
+		if cgSearchItemPlayable(item) && !cgSearchItemPlayable(prev) {
+			cgMergeSearchItem(item, prev)
+			out[pos] = item
+		} else {
+			cgMergeSearchItem(prev, item)
+		}
+	}
+	return out
 }
 
 // cgFillOwnCovers 给无封面项补本剧真实封面（video_detail.series_cover）。
@@ -1163,6 +1252,8 @@ func cgSearch(keyword string, page int) map[string]any {
 	for _, id := range order {
 		items = append(items, seen[id])
 	}
+	// 同剧同季待上线占位 id 与上线后新 id 并存时按标题键去重，可播替代 upcoming。
+	items = cgDedupSearchItems(items)
 	// 未上线项联想行无封面，但 video_detail 有本剧真实封面：先逐项补本剧封面，
 	// 借同系列封面只作拿不到时的兜底，不得张冠李戴。
 	cgFillOwnCovers(items)
@@ -1373,6 +1464,8 @@ func cgSearchCached(q string) map[string]any {
 			seen[id] = it
 			items = append(items, it)
 		}
+		// App 补充项可能与网页待上线占位同剧同季不同 id：再按标题键去重一遍。
+		items = cgDedupSearchItems(items)
 		cgFillMissingCovers(items)
 		data["items"] = items
 		data["counts"] = map[string]any{"total": len(items)}

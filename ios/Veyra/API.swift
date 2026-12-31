@@ -536,15 +536,16 @@ final class AppState: ObservableObject {
         let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? q
         if source == "hongguo" {
             if localFirst, let local = await HongguoLocal.search(q) {
-                return SeriesSort.sorted(local)
+                return SeriesSort.sorted(SeriesSort.deduped(local))
             }
             do {
                 let d = try await request("/api/web/hongguo/search?q=\(enc)",
                                           auth: false, timeout: 60)
-                return SeriesSort.sorted(d.arr("items").map { Item($0) })
+                return SeriesSort.sorted(SeriesSort.deduped(
+                    d.arr("items").map { Item($0) }))
             } catch {
                 if let local = await HongguoLocal.search(q) {
-                    return SeriesSort.sorted(local)
+                    return SeriesSort.sorted(SeriesSort.deduped(local))
                 }
                 throw error
             }
@@ -552,10 +553,11 @@ final class AppState: ObservableObject {
         if privateNetMode != 3 {
             let list = try await PrivateLocal.search(
                 site: privateSite(), keyword: q, page: 1, net: privateNetConfig)
-            return SeriesSort.sorted(list.items)
+            return SeriesSort.sorted(SeriesSort.deduped(list.items))
         }
         let d = try await request("/api/sources/\(privateSite())/search?q=\(enc)&page=1", timeout: 60)
-        return SeriesSort.sorted(d.arr("items").map { Item($0, site: privateSite()) })
+        return SeriesSort.sorted(SeriesSort.deduped(
+            d.arr("items").map { Item($0, site: privateSite()) }))
     }
 
     // MARK: 详情 / 演员 / 相关
@@ -1261,14 +1263,26 @@ final class AppState: ObservableObject {
             reservations.removeAll { $0.id == src + "|" + item.id }
             return false
         }
+        // 季号字段取不到就抠标题「第N季」；集数标签取不到且 badge 是集数
+        // 文案（全N集/更新至N集）就用 badge，再取不到传 0/空
+        let seasonIndex = item.seasonIndex > 0 ? item.seasonIndex
+            : (SeriesSort.titleSeason(item.title)?.season ?? 0)
+        let episodeLabel = !item.episodeLabel.isEmpty ? item.episodeLabel
+            : (item.badge.contains("集") ? item.badge : "")
         _ = try await request("/api/reservations", method: "POST",
                               body: ["id": item.id, "source": src,
-                                     "title": item.title, "cover": item.cover])
+                                     "title": item.title, "cover": item.cover,
+                                     "seasonIndex": seasonIndex,
+                                     "albumId": item.albumId,
+                                     "episodeLabel": episodeLabel])
         reservedKeys.insert(src + "|" + item.id)
         reservations.removeAll { $0.id == src + "|" + item.id }
+        var stored = Item(id: item.id, title: item.title, cover: item.cover)
+        stored.seasonIndex = seasonIndex
+        stored.albumId = item.albumId
+        stored.episodeLabel = episodeLabel
         reservations.insert(
-            ReservationInfo(item: Item(id: item.id, title: item.title, cover: item.cover),
-                            source: src,
+            ReservationInfo(item: stored, source: src,
                             addedAt: Date().timeIntervalSince1970 * 1000),
             at: 0)
         return true
@@ -1421,9 +1435,21 @@ final class AppState: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "searchHistory")
     }
     func checkReservations() async {
+        // 确认制：check 只回 availableAt>0 且 notifiedAt==0 的项，不再由
+        // 后端在检测时标记已提醒；气泡真正展示后由 ackReservationAlert 确认，
+        // 没展示就杀掉 App，下次 check 还会再提醒。
         guard let d = try? await request("/api/reservations/check", method: "POST", body: [:], timeout: 30) else { return }
         let items = d.arr("available").map { Item($0, site: $0.str("source")) }
         if !items.isEmpty { reservationAlerts.append(contentsOf: items) }
+    }
+    /// 预约气泡已展示后确认：后端写 notifiedAt，之后 check 不再回这条。
+    /// alert.site 在 check 处借存大源（hongguo/huangguo），空按 hongguo。
+    func ackReservationAlert(_ item: Item) async {
+        let src = item.site.isEmpty ? "hongguo" : item.site
+        _ = try? await request("/api/reservations/ack", method: "POST",
+                               body: ["items": [["id": item.id,
+                                                  "source": src]]],
+                               timeout: 15)
     }
     func uploadAvatar(jpeg: Data) async throws {
         let d = try await request("/api/avatar", method: "POST",

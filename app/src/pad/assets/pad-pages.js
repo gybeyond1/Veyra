@@ -818,14 +818,15 @@ function libraryBodyHtml() {
           + '<button type="button" class="btn-primary" data-nav-go="home">去首页看看</button></div>'));
 }
 /* 我的预约：账号级预约列表，只看当前源（与历史/收藏一样不串源）。
-   状态看后端 notifiedAt：上线检测命中后写时间戳 → 已上线；还没命中 → 待上线。 */
+   状态看后端 availableAt/notifiedAt：检测命中写 availableAt、提醒确认后写
+   notifiedAt，任一有值 → 已上线；都还没有 → 待上线。 */
 function currentReservations() {
   return asArray(state.reservationItems).filter(function (item) {
     return (item.source || 'hongguo') === contentSource;
   });
 }
 function reservationCard(item) {
-  var online = Number(item.notifiedAt) > 0;
+  var online = Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
   return '<div class="lib-card">' + itemCard(item, { subText: online ? '已上线' : '待上线' })
     + '<button type="button" class="lib-reserve-cancel" data-reserve-cancel="' + esc(item.id)
     + '" data-reserve-source="' + esc(item.source || 'hongguo')
@@ -1010,13 +1011,33 @@ function checkReservations() {
     if (data && asArray(data.available).length) window.hgReservationReady(data.available);
   }).catch(function () { });
 }
+/* 确认制：check 回的是「已上线未提醒」，气泡真正展示后才 ack 写 notifiedAt；
+   没展示到（排队中/展示失败）不确认，下次 check 还会再回。ack 失败静默，
+   最多下次再提醒一次，不丢。 */
+function ackReservation(item) {
+  api('reservation-ack', {
+    items: [{ id: String(item.id), source: item.source || contentSource || 'hongguo' }]
+  }).catch(function () { });
+}
+/* 预约多传季号/album/集数标签供后端对季检测：详情数据常丢 albumId/seasonIndex，
+   回看点进来那张卡片（sourceItem，同 id 才认）；都取不到传 0/空不报错。 */
+function reservationMeta(data) {
+  var src = state.sourceItem && String(state.sourceItem.id) === String(data.id) ? state.sourceItem : {};
+  return {
+    seasonIndex: relatedSeason(data) || relatedSeason(src) || 0,
+    albumId: String(data.albumId || src.albumId || ''),
+    episodeLabel: src.episodeLabel || src.badge || data.episodeLabel || data.badge || ''
+  };
+}
 function toggleReservation() {
   var data = state.detail;
   if (!data || !data.id) return;
   var source = contentSource || data.source || 'hongguo';
   var next = !isReserved(data.id, source);
+  var meta = reservationMeta(data);
   api(next ? 'reservation-add' : 'reservation-remove', {
-    id: String(data.id), source: source, title: data.title || '', cover: reliableDetailCover(data)
+    id: String(data.id), source: source, title: data.title || '', cover: reliableDetailCover(data),
+    seasonIndex: meta.seasonIndex, albumId: meta.albumId, episodeLabel: meta.episodeLabel
   }).then(function () {
     setReserved(data.id, source, next);
     renderDetail();
@@ -1024,10 +1045,18 @@ function toggleReservation() {
   }).catch(function (error) { toast(error.message || '操作失败', true); });
 }
 var reserveTimer = 0;
-function closeReserveNotice() {
+var reserveCurrent = null;
+function closeReserveNotice(showNext) {
   clearTimeout(reserveTimer);
   var el = document.getElementById('reserve-notice');
   if (el) el.remove();
+  reserveCurrent = null;
+  /* 关掉一条接着弹队列里的下一条，每条展示时各自 ack；点「立即播放」不接着弹，
+     剩下的没展示不确认，下次 check 再提醒。 */
+  if (showNext && window.__reserveQueue && window.__reserveQueue.length) {
+    showReserveNotice(window.__reserveQueue.shift());
+    return;
+  }
   updateBackEnabled();
 }
 function showReserveNotice(item) {
@@ -1042,16 +1071,30 @@ function showReserveNotice(item) {
     + '<button type="button" class="btn-primary" data-reserve-play="1">立即播放</button>'
     + '<button type="button" class="btn-secondary" data-reserve-close="1">知道了</button></div></div>';
   layer.querySelector('[data-reserve-play]').onclick = function () { playReserved(item); };
-  layer.querySelector('[data-reserve-close]').onclick = closeReserveNotice;
+  layer.querySelector('[data-reserve-close]').onclick = function () { closeReserveNotice(true); };
   document.body.appendChild(layer);
   updateBackEnabled();
-  reserveTimer = setTimeout(closeReserveNotice, 7000);
+  reserveTimer = setTimeout(function () { closeReserveNotice(true); }, 7000);
+  /* 真正挂上 DOM 才算展示：这时才确认并清本地预约标记，展示失败不 ack。 */
+  if (document.getElementById('reserve-notice') === layer) {
+    reserveCurrent = item;
+    setReserved(item.id, item.source, false);
+    ackReservation(item);
+  }
 }
 window.hgReservationReady = function (items) {
   if (!Array.isArray(items) || !items.length) return;
-  items.forEach(function (item) { setReserved(item.id, item.source, false); });
+  /* 未确认的下次 check 会再回，与正在展示/已排队的同 id+源去重，别重复弹同一条。 */
   var queue = window.__reserveQueue || (window.__reserveQueue = []);
-  queue.push.apply(queue, items);
+  var seen = {};
+  queue.concat(reserveCurrent || []).forEach(function (it) {
+    seen[reservationKey(it.source, it.id)] = true;
+  });
+  items.forEach(function (item) {
+    if (!item || !item.id || seen[reservationKey(item.source, item.id)]) return;
+    seen[reservationKey(item.source, item.id)] = true;
+    queue.push(item);
+  });
   if (!document.getElementById('reserve-notice') && queue.length) {
     showReserveNotice(queue.shift());
   }

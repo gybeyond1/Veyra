@@ -303,6 +303,21 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [reserveNotice]);
 
+  // 确认制：气泡真正展示后才 ack（后端写 notifiedAt）；没展示就关软件，
+  // 下次 check 还会再提醒。同一条只 ack 一次，失败清标记等下次 check 重弹。
+  const reserveAcked = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!reserveNotice?.id) return;
+    const key = `${reserveNotice.source || 'hongguo'}|${reserveNotice.id}`;
+    if (reserveAcked.current.has(key)) return;
+    reserveAcked.current.add(key);
+    call<{ ok: boolean }>('reservation.ack', {
+      items: [{ id: String(reserveNotice.id), source: reserveNotice.source || 'hongguo' }],
+    }).then((res) => {
+      if (!res?.ok) reserveAcked.current.delete(key);
+    }).catch(() => reserveAcked.current.delete(key));
+  }, [reserveNotice]);
+
   /** 当前私密源：下载任务按它隔离（公开模式忽略） */
   const privateSite = settings?.privateSite || 'huangguoai';
   /** 换源 / 换私密源 / 切网络三态都要把列表整份重来，用 key 直接重挂，
