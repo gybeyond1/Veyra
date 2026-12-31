@@ -1316,7 +1316,7 @@ final class AppState: ObservableObject {
     func reconcileReservations() async {
         if reservationReconciling { return }
         let now = Date().timeIntervalSince1970 * 1000
-        let recheck: Double = 6 * 3600 * 1000
+        let recheck: Double = 3 * 24 * 3600 * 1000
         let pending = reservations.indices.filter {
             reservations[$0].source == "hongguo"
                 && !reservations[$0].isAvailable
@@ -1337,8 +1337,6 @@ final class AppState: ObservableObject {
         let needSchedule = pending.filter { i in
             let r = reservations[i]
             return now - r.scheduleCheckedAt > recheck
-                && !(r.schedulePublishTime > 0
-                     && r.schedulePublishTime <= now)
         }
         if !needSchedule.isEmpty {
             let info = await HongguoLocal.scheduleInfo(
@@ -1375,6 +1373,8 @@ final class AppState: ObservableObject {
             if r.schedulePublishTime > 0 {
                 due = r.schedulePublishTime <= now
                     && (r.scheduleCheckedAt < r.schedulePublishTime
+                        || (r.scheduleCheckedAt < r.schedulePublishTime + 5 * 60 * 1000
+                            && now >= r.scheduleCheckedAt + 5 * 60 * 1000)
                         || now - r.scheduleCheckedAt > recheck)
             } else {
                 due = now - r.scheduleCheckedAt > recheck

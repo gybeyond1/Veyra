@@ -20,7 +20,8 @@ import { userDataDir } from './paths';
  *    写 notifiedAt，确认前每次 check 都重复返回、角标不清。
  */
 
-const RECHECK_MS = 6 * 3600 * 1000;
+const RECHECK_MS = 3 * 24 * 3600 * 1000; // 377 每3天核对排期
+const DUE_RETRY_MS = 5 * 60 * 1000; // 到点未上线5分钟后重试一次
 
 function cacheFile(): string {
   return path.join(userDataDir, 'reservations-cache.json');
@@ -191,9 +192,7 @@ export function reconcile(): Promise<ReservationItem[]> {
 
     // 1) 过期核对：multi-detail 批量刷新排期（未到点的才需要刷；
     //    已到点的直接查分集，不必先刷排期）
-    const needSchedule = stale.filter(
-      (it) => !(Number(it.schedulePublishTime) > 0 && Number(it.schedulePublishTime) <= now),
-    );
+    const needSchedule = stale; // 3天到期先核对新排期（提前/延迟）
     if (needSchedule.length) {
       try {
         const info: Map<string, any> = await serverModules().local.scheduleInfo(
@@ -223,7 +222,7 @@ export function reconcile(): Promise<ReservationItem[]> {
     const due = pending.filter((it) => {
       const sched = Number(it.schedulePublishTime) || 0;
       const checked = Number(it.scheduleCheckedAt) || 0;
-      if (sched > 0) return sched <= now && (checked < sched || now - checked > RECHECK_MS);
+      if (sched > 0) return sched <= now && (checked < sched || (checked < sched + DUE_RETRY_MS && now >= checked + DUE_RETRY_MS) || now - checked > RECHECK_MS);
       return now - checked > RECHECK_MS;
     });
     for (const item of due) {

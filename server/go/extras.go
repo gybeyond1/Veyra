@@ -1019,10 +1019,26 @@ func tryDispatchReservationDownload(uid, key string, force bool) bool {
 	now := nowMs()
 	availableAt := toInt64(item["availableAt"])
 	if availableAt == 0 && !force {
-		// 先查预计上线时间：没到点不扫上游，等到点那轮再查分集
-		if sched := toInt64(item["schedulePublishTime"]); sched > 0 && sched*1000 > now {
+		// 377 节奏：未到点不查；到点立即查，未上线5分钟重试一次，
+		// 仍未上线恢复3天一查（等新排期由客户端核对同步）。
+		sched := toInt64(item["schedulePublishTime"]) * 1000
+		checked := toInt64(item["scheduleCheckedAt"])
+		const day3 = int64(3 * 24 * 3600 * 1000)
+		if sched > now {
 			return false
 		}
+		if sched > 0 && checked >= sched+5*60*1000 && now-checked < day3 {
+			return false
+		}
+		if sched == 0 && checked > 0 && now-checked < day3 {
+			return false
+		}
+		_ = reservStore.update(func(all *map[string]any) error {
+			if m := asMap(asMap((*all)[uid])[key]); m != nil {
+				m["scheduleCheckedAt"] = now
+			}
+			return nil
+		})
 	}
 	hitID := id
 	if availableAt == 0 {
@@ -1141,7 +1157,7 @@ func startReservationDownloadMonitor() {
 	go func() {
 		time.Sleep(30 * time.Second)
 		scanReservationDownloads()
-		tick := time.NewTicker(time.Hour)
+		tick := time.NewTicker(5 * time.Minute) // 377 到点立即/5分钟重试，平时3天一查（门控在 tryDispatch）
 		defer tick.Stop()
 		for range tick.C {
 			scanReservationDownloads()

@@ -2767,7 +2767,7 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < items.length(); i++) {
             JSONObject it = items.optJSONObject(i);
             if (it == null || it.optLong("availableAt", 0) > 0 || it.optLong("notifiedAt", 0) > 0) continue;
-            if (now - it.optLong("scheduleCheckedAt", 0) > 6L * 3600 * 1000) need.add(it.optString("id"));
+            if (now - it.optLong("scheduleCheckedAt", 0) > 3L * 24 * 3600 * 1000) need.add(it.optString("id"));
         }
         java.util.Map<String, Long> sched = need.isEmpty()
                 ? java.util.Collections.emptyMap() : HongguoApi.scheduleInfo(need);
@@ -2787,8 +2787,13 @@ public final class MainActivity extends Activity {
                以前失败也标记已核对，6 小时内不再重试，预计时间一直出不来。 */
             long when = it.optLong("schedulePublishTime", 0);
             if (when > 0 && when < 100000000000L) when *= 1000; // 旧秒值归一
-            if (it.optLong("availableAt", 0) <= 0 && it.optLong("notifiedAt", 0) <= 0
-                    && (when == 0 || now >= when)) {
+            long checkedAt = it.optLong("scheduleCheckedAt", 0);
+            boolean dueCheck = when == 0
+                    ? now - checkedAt > 3L * 24 * 3600 * 1000
+                    : now >= when && (checkedAt < when
+                        || (checkedAt < when + 5L * 60 * 1000 && now >= checkedAt + 5L * 60 * 1000)
+                        || now - checkedAt > 3L * 24 * 3600 * 1000);
+            if (it.optLong("availableAt", 0) <= 0 && it.optLong("notifiedAt", 0) <= 0 && dueCheck) {
                 JSONObject info = null;
                 try { info = appApi.fetch(it.optString("id")); }
                 catch (Exception ignored) { /* 单条失败不拖垮整批排期回填 */ }
@@ -2797,7 +2802,8 @@ public final class MainActivity extends Activity {
                 for (int j = 0; vids != null && j < vids.length(); j++) {
                     if (vids.optString(j, "").matches("[0-9]{1,30}")) { playable = true; break; }
                 }
-                if (playable) { it.put("availableAt", now); changed = true; }
+                it.put("scheduleCheckedAt", now); changed = true;
+                if (playable) { it.put("availableAt", now); }
             }
             if (changed && account != null && account.isLoggedIn()) {
                 try {
