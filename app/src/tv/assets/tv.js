@@ -3094,10 +3094,10 @@ function reservationMarkup(item, index) {
    防 list/check 两路交替渲染时「待上线↔预计时间」来回跳。 */
 function mergeReservationItems(nextItems) {
   var prev = {};
-  asArray(state.reservations).forEach(function (it) {
+  list(state.reservations).forEach(function (it) {
     prev[(it.source || 'hongguo') + '|' + it.id] = it;
   });
-  return asArray(nextItems).map(function (it) {
+  return list(nextItems).map(function (it) {
     var old = prev[(it.source || 'hongguo') + '|' + it.id];
     if (!old) return it;
     var out = Object.assign({}, it);
