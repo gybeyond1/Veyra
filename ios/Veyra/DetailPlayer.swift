@@ -778,7 +778,10 @@ struct DetailView: View {
                             do {
                                 reserved = try await app.toggleReservation(current)
                                 app.showToast(reserved
-                                    ? "已预约，上线后自动提醒你" : "已取消预约")
+                                    ? (current.scheduleText.isEmpty
+                                       ? "已预约，上线后自动提醒你"
+                                       : "已预约，\(current.scheduleText)")
+                                    : "已取消预约")
                             } catch {
                                 app.showToast(error.localizedDescription)
                             }
@@ -1250,7 +1253,11 @@ struct DetailView: View {
                             Task {
                                 do {
                                     reserved = try await app.toggleReservation(current)
-                                    app.showToast(reserved ? "已预约，上线后自动提醒你" : "已取消预约")
+                                    app.showToast(reserved
+                                        ? (current.scheduleText.isEmpty
+                                           ? "已预约，上线后自动提醒你"
+                                           : "已预约，\(current.scheduleText)")
+                                        : "已取消预约")
                                 } catch { app.showToast(error.localizedDescription) }
                             }
                         } else {

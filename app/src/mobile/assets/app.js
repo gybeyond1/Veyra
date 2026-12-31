@@ -1523,7 +1523,7 @@ function currentReservations() {
 }
 function reservationCard(item) {
   const online = Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
-  const card = itemCard({ ...item, upcoming: !online, episodeLabel: online ? '已上线' : '' });
+  const card = itemCard({ ...item, upcoming: !online, episodeLabel: online ? '已上线' : (item.subInfo || (Number(item.schedulePublishTime)>0 ? '预计'+new Date(Number(item.schedulePublishTime)<1e11?Number(item.schedulePublishTime)*1000:Number(item.schedulePublishTime)).toLocaleDateString('zh-CN',{month:'long',day:'numeric'})+'上线' : '待上线')) });
   return `<div class="lib-reserve-wrap">${card}<button type="button" class="lib-reserve-cancel" data-reserve-cancel="${esc(item.id)}" data-reserve-source="${esc(item.source || 'hongguo')}" aria-label="取消预约《${esc(item.title || '剧集')}》">取消预约</button></div>`;
 }
 function reservationsBodyHtml() {
@@ -3567,7 +3567,10 @@ function reservationMeta(data) {
   return {
     seasonIndex: seasonNumber(data) || seasonNumber(src) || 0,
     albumId: String(data.albumId || src.albumId || ''),
-    episodeLabel: src.episodeLabel || src.badge || data.episodeLabel || data.badge || ''
+    episodeLabel: src.episodeLabel || src.badge || data.episodeLabel || data.badge || '',
+    schedulePublishTime: Number(data.schedulePublishTime || src.schedulePublishTime) || 0,
+    subInfo: data.subInfo || src.subInfo || '',
+    subscribeNum: Number(data.subscribeNum || src.subscribeNum) || 0
   };
 }
 function toggleReservation() {

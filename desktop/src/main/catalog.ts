@@ -34,6 +34,9 @@ function toCard(raw: any): SeriesCard | null {
     seasonIndex: Number(raw.seasonIndex) || 0,
     albumId: raw.albumId != null ? String(raw.albumId) : '',
     episodeLabel: raw.episodeLabel ? String(raw.episodeLabel) : '',
+    schedulePublishTime: Number(raw.schedulePublishTime) || 0,
+    subInfo: raw.subInfo ? String(raw.subInfo) : '',
+    subscribeNum: Number(raw.subscribeNum) || 0,
   };
 }
 
@@ -129,9 +132,19 @@ function dedupeSearchCards(cards: SeriesCard[]): SeriesCard[] {
       : (card.id && slotById.has(card.id) ? slotById.get(card.id) : undefined);
     if (slot != null) {
       if (dedupPlayableScore(card) > dedupPlayableScore(out[slot])) {
+        // 可播替代待上线时，排期/季号等预约字段别跟着丢
+        const prev = out[slot];
+        for (const k of ['schedulePublishTime', 'subInfo', 'subscribeNum', 'seasonIndex', 'albumId', 'episodeLabel'] as const) {
+          if (!card[k] && prev[k]) (card as any)[k] = prev[k];
+        }
         out[slot] = card;
         slotByKey.set(key, slot);
         if (card.id) slotById.set(card.id, slot);
+      } else {
+        const keep = out[slot];
+        for (const k of ['schedulePublishTime', 'subInfo', 'subscribeNum', 'seasonIndex', 'albumId', 'episodeLabel'] as const) {
+          if (!keep[k] && card[k]) (keep as any)[k] = card[k];
+        }
       }
       continue;
     }
@@ -328,6 +341,26 @@ export async function suggest(source: ContentSource, q: string): Promise<{ items
   return { items: fillMissingCovers(dedupeSearchCards(toCards(data?.items))) };
 }
 
+/** 详情页数据里若带 subscribe_items/排期字段，抽出来给预约透传；没有就全零。 */
+function detailSchedule(page: any, video: any, loader: any): {
+  schedulePublishTime: number; subInfo: string; subscribeNum: number;
+} {
+  try {
+    const fn = (serverModules().contentModule as any).scheduleFromContainer;
+    if (typeof fn !== 'function') return { schedulePublishTime: 0, subInfo: '', subscribeNum: 0 };
+    const out = { schedulePublishTime: 0, subInfo: '', subscribeNum: 0 };
+    for (const c of [page, video, loader]) {
+      const got = fn(c);
+      if (!out.schedulePublishTime && got?.schedulePublishTime) out.schedulePublishTime = Number(got.schedulePublishTime) || 0;
+      if (!out.subInfo && got?.subInfo) out.subInfo = String(got.subInfo);
+      if (!out.subscribeNum && got?.subscribeNum) out.subscribeNum = Number(got.subscribeNum) || 0;
+    }
+    return out;
+  } catch {
+    return { schedulePublishTime: 0, subInfo: '', subscribeNum: 0 };
+  }
+}
+
 export async function detail(source: ContentSource, id: string): Promise<SeriesDetail> {
   const seriesId = String(id || '').trim();
   if (!seriesId) throw new Error('缺少剧集 id');
@@ -429,6 +462,7 @@ export async function detail(source: ContentSource, id: string): Promise<SeriesD
       ?? video.season_index ?? video.seasonIndex) || 0,
     albumId: String(page.album_id ?? page.albumId
       ?? video.album_id ?? video.albumId ?? ''),
+    ...detailSchedule(page, video, loader),
   };
   writeCache(`detail:${source}:${id}`, payload);
   return payload;

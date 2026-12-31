@@ -144,7 +144,11 @@ struct LibraryLeaf: View {
     private func refresh() {
         Task {
             await app.refreshLibrary(app.libSource)
-            if id == "reservations" { await app.loadReservations() }
+            if id == "reservations" {
+                // 进预约页：拉表+本地核对（>6h 刷排期、到点查分集弹提醒）
+                await app.loadReservations()
+                await app.checkReservations()
+            }
         }
     }
 
@@ -269,7 +273,9 @@ struct LibraryLeaf: View {
         ZStack(alignment: .topTrailing) {
             NavigationLink(destination: DetailView(item: entry.item)) {
                 ItemCard(item: entry.item,
-                         sub: entry.isAvailable ? "已上线" : "待上线")
+                         sub: entry.isAvailable ? "已上线"
+                            : (entry.scheduleText.isEmpty
+                               ? "待上线" : entry.scheduleText))
             }
             .buttonStyle(.plain)
             Button {

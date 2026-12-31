@@ -2,7 +2,7 @@
 
 import type { CategoryOption } from './siteCategories';
 
-/** 剧集预约条目（账号级，四端共用）。确认制：后端检测命中写 availableAt，
+/** 剧集预约条目（账号级，四端共用）。确认制：本地（为主）/后端检测命中写 availableAt，
  *  客户端弹过提醒后调 reservation.ack 写 notifiedAt；任一 >0 即已上线。 */
 export interface ReservationItem {
   id: string;
@@ -15,6 +15,14 @@ export interface ReservationItem {
   seasonIndex?: number;
   albumId?: string;
   episodeLabel?: string;
+  /** 预计上线时间（毫秒 epoch，渠道 JSON 取 8662；0/缺省=未知） */
+  schedulePublishTime?: number;
+  /** 上游预约文案（sub_info，取不到为空） */
+  subInfo?: string;
+  /** 已预约人数（subscribe_num，取不到为 0） */
+  subscribeNum?: number;
+  /** 上次本地核对排期/分集的时间（毫秒）；距今 >6h 才再核对 */
+  scheduleCheckedAt?: number;
 }
 
 export interface AccountUser {
@@ -69,6 +77,9 @@ export interface SeriesCard {
   seasonIndex?: number;
   albumId?: string;
   episodeLabel?: string;
+  schedulePublishTime?: number;
+  subInfo?: string;
+  subscribeNum?: number;
 }
 
 export interface HomePayload {
@@ -98,6 +109,9 @@ export interface SeriesDetail {
   category?: string;
   seasonIndex?: number;
   albumId?: string;
+  schedulePublishTime?: number;
+  subInfo?: string;
+  subscribeNum?: number;
 }
 
 /** 相关作品卡片（和移动端同结构） */
@@ -413,9 +427,11 @@ export interface Api {
   'reservation.add': (payload: {
     id: string; source?: string; title?: string; cover?: string;
     seasonIndex?: number; albumId?: string; episodeLabel?: string;
+    schedulePublishTime?: number; subInfo?: string; subscribeNum?: number;
+    scheduleCheckedAt?: number; availableAt?: number;
   }) => Promise<{ ok: boolean }>;
   'reservation.remove': (payload: { id: string; source?: string }) => Promise<{ ok: boolean }>;
-  /** 后台上线检测：返回 availableAt>0 且 notifiedAt==0 的预约（确认制，检测不标记已提醒） */
+  /** 上线检测（本地为主、后端补充）：打开/进预约页时距上次核对 >6h 先本地 multi-detail 刷新排期，到点本地查分集确认；返回 availableAt>0 且 notifiedAt==0 的预约（确认制，检测不标记已提醒） */
   'reservation.check': () => Promise<{ available: ReservationItem[] }>;
   /** 提醒气泡已展示后确认：后端写 notifiedAt，之后 check 不再回这条 */
   'reservation.ack': (payload: { items: { id: string; source?: string }[] }) => Promise<{ ok: boolean }>;

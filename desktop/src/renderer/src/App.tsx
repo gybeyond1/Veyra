@@ -70,8 +70,10 @@ export default function App() {
    *  封面在隐藏页里照样解码，冷启动白占内存。挂载后仍保活，返回不重拉。 */
   const [libraryVisited, setLibraryVisited] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
-  /** 预约上线气泡：后端检测到已上线剧后推送，7 秒不操作自动消失 */
+  /** 预约上线气泡：本地（为主）检测到已上线剧后推送，7 秒不操作自动消失 */
   const [reserveNotice, setReserveNotice] = useState<ReservationItem | null>(null);
+  /** 预约角标：已上线未确认数，气泡 ack 成功才减（确认制） */
+  const [reserveBadge, setReserveBadge] = useState(0);
   /** 列表页滚动位置记忆：从详情/播放返回时回到「从哪里进的」，不回到顶部 */
   const mainRef = useRef<HTMLElement>(null);
   const scrollPos = useRef<Record<string, number>>({ home: 0, library: 0 });
@@ -263,9 +265,12 @@ export default function App() {
   const clearSearch = useCallback(() => setKeyword(''), []);
 
   // 搜索联想候选：直接进详情，不留搜索词（候选本身已是目标剧，不必再跑完整搜索）
-  const openSuggest = useCallback((id: string, title: string, cover: string) => {
+  const openSuggest = useCallback((
+    id: string, title: string, cover: string,
+    extra?: { seasonIndex?: number; albumId?: string; episodeLabel?: string; schedulePublishTime?: number; subInfo?: string; subscribeNum?: number },
+  ) => {
     setKeyword('');
-    openDetail(id, { title: title || '剧集', cover: cover || '' });
+    openDetail(id, { title: title || '剧集', cover: cover || '', ...extra });
   }, [openDetail]);
 
   const play = useCallback(
@@ -277,22 +282,33 @@ export default function App() {
   );
   playRef.current = play;
 
-  // 预约：登录后后台跑一次上线检测（失败静默）；多部剧排队，一次弹一个
+  // 预约：打开（登录后）与进「我的」时跑本地上线检测（主进程按
+  // scheduleCheckedAt 6h 节流，失败静默）；多部剧排队，一次弹一个，
+  // 角标记未确认数。已排队/已展示/已 ack 的不重复入队。
   const reserveQueue = useRef<ReservationItem[]>([]);
-  useEffect(() => {
-    if (!session.user) return;
-    let alive = true;
+  const reserveSeen = useRef<Set<string>>(new Set());
+  const runReserveCheck = useCallback(() => {
     call<{ available: ReservationItem[] }>('reservation.check')
       .then((res) => {
-        if (!alive) return;
-        const items = res?.available || [];
+        const items = (res?.available || []).filter((item) => {
+          const key = `${item.source || 'hongguo'}|${item.id}`;
+          if (reserveSeen.current.has(key)) return false;
+          reserveSeen.current.add(key);
+          return true;
+        });
         if (!items.length) return;
+        setReserveBadge((n) => n + items.length);
         reserveQueue.current.push(...items);
-        if (!reserveNotice) setReserveNotice(reserveQueue.current.shift() || null);
+        setReserveNotice((current) => current || reserveQueue.current.shift() || null);
       })
       .catch(() => undefined);
-    return () => { alive = false; };
-  }, [session.user]);
+  }, []);
+  useEffect(() => {
+    if (session.user) runReserveCheck();
+  }, [session.user, runReserveCheck]);
+  useEffect(() => {
+    if (session.user && view === 'library') runReserveCheck();
+  }, [session.user, view, runReserveCheck]);
 
   // 气泡 7 秒不操作自动消失，关掉后若还有排队就弹下一个
   useEffect(() => {
@@ -314,7 +330,8 @@ export default function App() {
     call<{ ok: boolean }>('reservation.ack', {
       items: [{ id: String(reserveNotice.id), source: reserveNotice.source || 'hongguo' }],
     }).then((res) => {
-      if (!res?.ok) reserveAcked.current.delete(key);
+      if (res?.ok) setReserveBadge((n) => Math.max(0, n - 1));
+      else reserveAcked.current.delete(key);
     }).catch(() => reserveAcked.current.delete(key));
   }, [reserveNotice]);
 
@@ -444,6 +461,7 @@ export default function App() {
           sites={sites}
           onPickSource={(id) => void pickSource(id)}
           activeDownloads={activeDownloads.length}
+          reserveBadge={reserveBadge}
           onOpenLibrary={() => { setLibraryVisited(true); setView('library'); }}
         />
       )}

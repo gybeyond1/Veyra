@@ -110,33 +110,59 @@ func TestCgTitleMatch(t *testing.T) {
 }
 
 // Add 新字段：缺失保留旧值（旧客户端/旧数据），传了覆盖；
-// availableAt 传 0 不抹掉已检测上线时间，notifiedAt 恒保留。
+// availableAt 传 0 不抹掉已记录上线时间，notifiedAt 恒保留。
+// 370 字段：schedulePublishTime/subscribeNum 正值更新、0 不抹旧值，
+// subInfo 非空更新、空不抹旧值，scheduleCheckedAt 取较大不回退。
 func TestReservationBuildItemCompat(t *testing.T) {
 	prev := map[string]any{
 		"id": "1", "source": "hongguo", "title": "山海经第二季", "cover": "c1",
 		"seasonIndex": int64(2), "albumId": "a1", "episodeLabel": "全 80 集",
 		"addedAt": int64(100), "availableAt": int64(111), "notifiedAt": int64(222),
+		"schedulePublishTime": int64(1700000000), "subInfo": "预计1月5日上线",
+		"subscribeNum": int64(1234), "scheduleCheckedAt": int64(555),
 	}
 	old := reservationBuildItem(prev, reservationAddInput{ID: "1", Source: "hongguo"})
 	if toInt64(old["seasonIndex"]) != 2 || asString(old["albumId"]) != "a1" ||
 		asString(old["episodeLabel"]) != "全 80 集" || toInt64(old["availableAt"]) != 111 ||
-		toInt64(old["notifiedAt"]) != 222 || toInt64(old["addedAt"]) != 100 {
+		toInt64(old["notifiedAt"]) != 222 || toInt64(old["addedAt"]) != 100 ||
+		toInt64(old["schedulePublishTime"]) != 1700000000 ||
+		asString(old["subInfo"]) != "预计1月5日上线" ||
+		toInt64(old["subscribeNum"]) != 1234 || toInt64(old["scheduleCheckedAt"]) != 555 {
 		t.Fatalf("旧客户端不传新字段应全保留旧值，实际 %v", old)
 	}
 	upd := reservationBuildItem(prev, reservationAddInput{
 		ID: "1", Source: "hongguo", SeasonIndex: int64(3), AlbumID: "a2",
 		EpisodeLabel: "更新至 10 集", AvailableAt: int64(0),
+		SchedulePublishTime: int64(0), SubInfo: "", SubscribeNum: int64(0),
+		ScheduleCheckedAt: int64(444), // 小于旧值，不得回退
 	})
 	if toInt64(upd["seasonIndex"]) != 3 || asString(upd["albumId"]) != "a2" ||
 		asString(upd["episodeLabel"]) != "更新至 10 集" {
 		t.Fatalf("传了新字段应覆盖，实际 %v", upd)
 	}
 	if toInt64(upd["availableAt"]) != 111 {
-		t.Fatalf("availableAt 传 0 不得抹掉已检测上线时间，实际 %v", upd)
+		t.Fatalf("availableAt 传 0 不得抹掉已记录上线时间，实际 %v", upd)
+	}
+	if toInt64(upd["schedulePublishTime"]) != 1700000000 ||
+		asString(upd["subInfo"]) != "预计1月5日上线" ||
+		toInt64(upd["subscribeNum"]) != 1234 || toInt64(upd["scheduleCheckedAt"]) != 555 {
+		t.Fatalf("370 字段传 0/空/较小值不得抹旧值或回退，实际 %v", upd)
+	}
+	upd2 := reservationBuildItem(prev, reservationAddInput{
+		ID: "1", Source: "hongguo",
+		SchedulePublishTime: int64(1700100000), SubInfo: "预计1月6日上线",
+		SubscribeNum: int64(2000), ScheduleCheckedAt: int64(666),
+	})
+	if toInt64(upd2["schedulePublishTime"]) != 1700100000 ||
+		asString(upd2["subInfo"]) != "预计1月6日上线" ||
+		toInt64(upd2["subscribeNum"]) != 2000 || toInt64(upd2["scheduleCheckedAt"]) != 666 {
+		t.Fatalf("370 字段传正值/非空/较大值应更新，实际 %v", upd2)
 	}
 	fresh := reservationBuildItem(nil, reservationAddInput{ID: "9", Source: "hongguo", Title: "新剧"})
 	if toInt64(fresh["seasonIndex"]) != 0 || asString(fresh["albumId"]) != "" ||
-		toInt64(fresh["availableAt"]) != 0 || toInt64(fresh["addedAt"]) == 0 {
+		toInt64(fresh["availableAt"]) != 0 || toInt64(fresh["addedAt"]) == 0 ||
+		toInt64(fresh["schedulePublishTime"]) != 0 || asString(fresh["subInfo"]) != "" ||
+		toInt64(fresh["subscribeNum"]) != 0 || toInt64(fresh["scheduleCheckedAt"]) != 0 {
 		t.Fatalf("全新预约新字段应为零值、addedAt 应写入，实际 %v", fresh)
 	}
 }
@@ -176,9 +202,10 @@ func TestReservationApplyHitMigration(t *testing.T) {
 	}
 }
 
-// 确认制：已上线未确认每次 scan 都返回（直到 ack），ack 后不再返回；
-// 旧数据 notifiedAt>0 不返回。scan 只含已上线/已确认项时不触发上游检测。
-func TestReservationScanAndAck(t *testing.T) {
+// 确认制 + 370 存量口径：check 只回 availableAt>0 未确认的存量（重复回
+// 直到 ack），未上线项不触发后端检测、不被写 availableAt；旧数据
+// notifiedAt>0 不返回。返回项带 370 新字段。
+func TestReservationCheckStoredOnlyAndAck(t *testing.T) {
 	dir := t.TempDir()
 	oldDir, oldStore := cfg.DataDir, reservStore
 	cfg.DataDir = dir
@@ -188,26 +215,42 @@ func TestReservationScanAndAck(t *testing.T) {
 	_ = reservStore.update(func(all *map[string]any) error {
 		(*all)["u1"] = map[string]any{
 			"hongguo|1": map[string]any{"id": "1", "source": "hongguo", "title": "已上线未确认",
-				"addedAt": int64(100), "availableAt": int64(500), "notifiedAt": int64(0)},
+				"addedAt": int64(100), "availableAt": int64(500), "notifiedAt": int64(0),
+				"schedulePublishTime": int64(1700000000), "subInfo": "预计1月5日上线",
+				"subscribeNum": int64(1234), "scheduleCheckedAt": int64(555)},
 			"hongguo|2": map[string]any{"id": "2", "source": "hongguo", "title": "旧版已提醒",
 				"addedAt": int64(100), "availableAt": int64(0), "notifiedAt": int64(600)},
+			"hongguo|3": map[string]any{"id": "3", "source": "hongguo", "title": "未上线待客户端本地检测",
+				"addedAt": int64(100), "availableAt": int64(0), "notifiedAt": int64(0)},
 		}
 		return nil
 	})
 	for i := 0; i < 2; i++ {
-		available, _, failures := reservationScanUser("u1")
-		if failures != 0 || len(available) != 1 || asString(asMap(available[0])["id"]) != "1" {
-			t.Fatalf("第 %d 次 check 应重复返回未确认项，实际 %v failures=%d", i+1, available, failures)
+		available := reservationAvailableItems("u1")
+		if len(available) != 1 || asString(asMap(available[0])["id"]) != "1" {
+			t.Fatalf("第 %d 次 check 应只重复返回存量未确认项，实际 %v", i+1, available)
+		}
+		it := asMap(available[0])
+		if toInt64(it["schedulePublishTime"]) != 1700000000 ||
+			asString(it["subInfo"]) != "预计1月5日上线" ||
+			toInt64(it["subscribeNum"]) != 1234 || toInt64(it["scheduleCheckedAt"]) != 555 {
+			t.Fatalf("check 返回应带 370 新字段，实际 %v", it)
 		}
 	}
+	// 未上线项不得被后端检测改写（370 后端不扫上游）。
+	reservStore.view(func(all *map[string]any) {
+		m := asMap(asMap((*all)["u1"])["hongguo|3"])
+		if toInt64(m["availableAt"]) != 0 {
+			t.Fatalf("check 不得给未上线项写 availableAt，实际 %v", m)
+		}
+	})
 	if acked := reservationAck("u1", []struct{ ID, Source string }{{"1", "hongguo"}}); acked != 1 {
 		t.Fatalf("ack 应新确认 1 条，实际 %d", acked)
 	}
 	if acked := reservationAck("u1", []struct{ ID, Source string }{{"1", "hongguo"}}); acked != 0 {
 		t.Fatalf("重复 ack 不应再计，实际 %d", acked)
 	}
-	available, _, _ := reservationScanUser("u1")
-	if len(available) != 0 {
+	if available := reservationAvailableItems("u1"); len(available) != 0 {
 		t.Fatalf("ack 后 check 不应再返回，实际 %v", available)
 	}
 }
@@ -227,18 +270,4 @@ func TestReservationRoutesRegistered(t *testing.T) {
 	if reflect.ValueOf(ack).Pointer() != reflect.ValueOf(handleReservationsAck).Pointer() {
 		t.Fatal("ack 应指向 handleReservationsAck")
 	}
-}
-
-// 巡检防重入：上一轮锁未释放时本轮直接跳过、不阻塞。
-func TestReservationPatrolTryLock(t *testing.T) {
-	dir := t.TempDir()
-	oldDir, oldStore := cfg.DataDir, reservStore
-	cfg.DataDir = dir
-	reservStore = newStore[map[string]any]("reservations.json", map[string]any{})
-	t.Cleanup(func() { cfg.DataDir, reservStore = oldDir, oldStore })
-
-	reservationPatrolMu.Lock()
-	reservationPatrolOnce() // 应立即跳过返回，而非等锁
-	reservationPatrolMu.Unlock()
-	reservationPatrolOnce() // 空预约正常跑完
 }

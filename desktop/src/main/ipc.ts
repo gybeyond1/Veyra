@@ -27,6 +27,7 @@ import * as device from './device';
 import * as mpv from './mpv';
 import * as pip from './pip';
 import * as avatars from './avatars';
+import * as reservations from './reservations';
 import { info as mediaInfo, fileUrl, prepareLocal, cacheEpisode, cacheInfo, clearCache, wallpaperUrl } from './media';
 import { current as wallpaperCurrent, refresh as wallpaperRefresh, cleanup as wallpaperCleanup } from './wallpaper';
 import { setEmitter } from './bus';
@@ -582,66 +583,21 @@ const handlers: { [K in ApiName]: (...args: any[]) => any } = {
     return { bookmarked: result };
   },
 
-  /* 剧集预约：账号级，直接转发到后端 /api/reservations。未登录给空结果，不报错。 */
-  'reservation.list': async () => {
-    try {
-      const { server, token } = requireOnline();
-      const data = await requestJson<{ items?: unknown[] }>(server, '/api/reservations', { token });
-      return { items: Array.isArray(data?.items) ? data.items : [] };
-    } catch { return { items: [] }; }
-  },
+  /* 剧集预约：账号级存后端，排期刷新/上线检测本地为主（见 reservations.ts）。
+     打开/进预约页距上次核对 >6h 本地 multi-detail 刷新排期、到点查分集确认。 */
+  'reservation.list': async () => reservations.listReservations(),
   'reservation.add': async (payload: {
     id: string; source?: string; title?: string; cover?: string;
     seasonIndex?: number; albumId?: string; episodeLabel?: string;
-  }) => {
-    if (!payload?.id) return { ok: false };
-    try {
-      const { server, token } = requireOnline();
-      await requestJson(server, '/api/reservations', {
-        method: 'POST', token,
-        body: {
-          id: String(payload.id), source: payload.source || 'hongguo',
-          title: payload.title || '', cover: payload.cover || '',
-          seasonIndex: Number(payload.seasonIndex) || 0,
-          albumId: payload.albumId ? String(payload.albumId) : '',
-          episodeLabel: payload.episodeLabel || '',
-        },
-      });
-      return { ok: true };
-    } catch { return { ok: false }; }
-  },
-  'reservation.remove': async (payload: { id: string; source?: string }) => {
-    if (!payload?.id) return { ok: false };
-    try {
-      const { server, token } = requireOnline();
-      const q = '/api/reservations?id=' + encodeURIComponent(String(payload.id)) + '&source=' + encodeURIComponent(payload.source || 'hongguo');
-      await requestJson(server, q, { method: 'DELETE', token });
-      return { ok: true };
-    } catch { return { ok: false }; }
-  },
-  'reservation.check': async () => {
-    try {
-      const { server, token } = requireOnline();
-      const data = await requestJson<{ available?: unknown[] }>(server, '/api/reservations/check', {
-        method: 'POST', token, body: {},
-      });
-      return { available: Array.isArray(data?.available) ? data.available : [] };
-    } catch { return { available: [] }; }
-  },
-  /* 确认制：气泡真正展示后 renderer 才调这里，后端写 notifiedAt */
-  'reservation.ack': async (payload: { items?: { id: string; source?: string }[] }) => {
-    const items = (Array.isArray(payload?.items) ? payload.items : [])
-      .filter((item) => item && item.id)
-      .map((item) => ({ id: String(item.id), source: item.source || 'hongguo' }));
-    if (!items.length) return { ok: false };
-    try {
-      const { server, token } = requireOnline();
-      await requestJson(server, '/api/reservations/ack', {
-        method: 'POST', token, body: { items },
-      });
-      return { ok: true };
-    } catch { return { ok: false }; }
-  },
+    schedulePublishTime?: number; subInfo?: string; subscribeNum?: number;
+    scheduleCheckedAt?: number; availableAt?: number;
+  }) => reservations.addReservation(payload),
+  'reservation.remove': async (payload: { id: string; source?: string }) =>
+    reservations.removeReservation(payload),
+  'reservation.check': async () => reservations.checkReservations(),
+  /* 确认制：气泡真正展示后 renderer 才调这里，后端写 notifiedAt、角标才清 */
+  'reservation.ack': async (payload: { items?: { id: string; source?: string }[] }) =>
+    reservations.ackReservations(payload),
 };
 
 export function registerIpc(): void {

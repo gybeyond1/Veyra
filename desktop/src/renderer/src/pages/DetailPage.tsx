@@ -55,6 +55,9 @@ export interface DetailFallback {
   episodeLabel?: string;
   seasonIndex?: number;
   albumId?: string;
+  schedulePublishTime?: number;
+  subInfo?: string;
+  subscribeNum?: number;
 }
 
 interface Props {
@@ -371,11 +374,19 @@ export default function DetailPage({ id, source, fallback, settings, onBack, onD
             seasonIndex: Number(detail?.seasonIndex) || Number(fallback?.seasonIndex) || wgSeasonTitle(title),
             albumId: detail?.albumId || fallback?.albumId || '',
             episodeLabel: detail?.episodeLabel || fallback?.episodeLabel || '',
+            schedulePublishTime: Number(detail?.schedulePublishTime) || Number(fallback?.schedulePublishTime) || 0,
+            subInfo: detail?.subInfo || fallback?.subInfo || '',
+            subscribeNum: Number(detail?.subscribeNum) || Number(fallback?.subscribeNum) || 0,
           })
         : await call<{ ok: boolean }>('reservation.remove', { id, source });
       if (res && res.ok === false) throw new Error('请先登录');
       setReserved(next);
-      notify(next ? '已预约，上线后自动提醒你' : '已取消预约');
+      const sched = Number(detail?.schedulePublishTime) || Number(fallback?.schedulePublishTime) || 0;
+      notify(next
+        ? (sched > Date.now()
+          ? `已预约，预计 ${new Date(sched).getMonth() + 1}月${new Date(sched).getDate()}日上线`
+          : '已预约，上线后自动提醒你')
+        : '已取消预约');
     } catch (issue) {
       notify(`预约失败：${errorText(issue)}`, 'error');
     } finally {

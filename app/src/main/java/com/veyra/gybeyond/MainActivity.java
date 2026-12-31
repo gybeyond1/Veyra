@@ -2124,9 +2124,15 @@ public final class MainActivity extends Activity {
             /* 剧集预约：跟账号走，读写与上线检测都在后端。未登录/无后端时给空结果，
                不让详情页因为这条支路报错。 */
             case "reservation-list": {
-                if (account == null || !account.isLoggedIn()) return new JSONObject().put("items", new JSONArray());
-                try { return account.api("GET", "api/reservations", null); }
-                catch (Exception error) { Log.w(TAG, "预约列表读取失败", error); return new JSONObject().put("items", new JSONArray()); }
+                /* 本地缓存兜底：关后端也能看预约与预计上线日期。 */
+                if (account != null && account.isLoggedIn()) {
+                    try {
+                        JSONObject data = account.api("GET", "api/reservations", null);
+                        cacheReservations(data.optJSONArray("items"));
+                        return data;
+                    } catch (Exception error) { Log.w(TAG, "预约列表读取失败，用本地缓存", error); }
+                }
+                return new JSONObject().put("items", cachedReservations());
             }
             case "reservation-add": {
                 if (account == null || !account.isLoggedIn()) return new JSONObject().put("ok", false);
@@ -2140,6 +2146,10 @@ public final class MainActivity extends Activity {
                 body.put("seasonIndex", args.optInt("seasonIndex", 0));
                 body.put("albumId", args.optString("albumId"));
                 body.put("episodeLabel", args.optString("episodeLabel"));
+                body.put("schedulePublishTime", args.optLong("schedulePublishTime", 0));
+                body.put("subInfo", args.optString("subInfo"));
+                body.put("subscribeNum", args.optLong("subscribeNum", 0));
+                body.put("scheduleCheckedAt", args.optLong("scheduleCheckedAt", 0));
                 try { return account.api("POST", "api/reservations", body); }
                 catch (Exception error) { Log.w(TAG, "预约添加失败", error); return new JSONObject().put("ok", false); }
             }
@@ -2151,15 +2161,10 @@ public final class MainActivity extends Activity {
                     return account.api("DELETE", q, null);
                 } catch (Exception error) { Log.w(TAG, "预约取消失败", error); return new JSONObject().put("ok", false); }
             }
-            case "reservation-check": {
-                if (account == null || !account.isLoggedIn()) return new JSONObject().put("available", new JSONArray());
-                try { return account.api("POST", "api/reservations/check", new JSONObject()); }
-                catch (Exception error) { Log.w(TAG, "预约上线检测失败", error); return new JSONObject().put("available", new JSONArray()); }
-            }
+            case "reservation-check": return reservationCheckLocal();
             /* 确认制：check 只回「已上线未提醒」的项，不写 notifiedAt；
                前端气泡真正展示后才调这里确认，没展示的下次 check 还会再回，不丢提醒。 */
             case "reservation-ack": {
-                if (account == null || !account.isLoggedIn()) return new JSONObject().put("ok", false);
                 JSONArray raw = args.optJSONArray("items");
                 JSONArray items = new JSONArray();
                 for (int i = 0; raw != null && i < raw.length(); i++) {
@@ -2170,6 +2175,8 @@ public final class MainActivity extends Activity {
                             .put("source", item.optString("source", "hongguo")));
                 }
                 if (items.length() == 0) return new JSONObject().put("ok", false);
+                markReservationsNotified(items);
+                if (account == null || !account.isLoggedIn()) return new JSONObject().put("ok", true);
                 try { return account.api("POST", "api/reservations/ack", new JSONObject().put("items", items)); }
                 catch (Exception error) { Log.w(TAG, "预约提醒确认失败", error); return new JSONObject().put("ok", false); }
             }
@@ -2607,6 +2614,91 @@ public final class MainActivity extends Activity {
 
     /** 片单同步（节流版）：进「我的」/切源时后台拉取合并，30 秒内不重复。
      *  同步完成回调页面重画（TV 以前没接 hgCloudSynced，同步了也不刷新）。 */
+
+    /* ---- 370 预约本地化：排期核对/到点判定全在客户端，不依赖后端巡检 ---- */
+    private JSONArray cachedReservations() {
+        try {
+            String raw = getSharedPreferences("reservations", MODE_PRIVATE).getString("items", "[]");
+            return new JSONArray(raw == null ? "[]" : raw);
+        } catch (Exception e) { return new JSONArray(); }
+    }
+    private void cacheReservations(JSONArray items) {
+        if (items == null) return;
+        getSharedPreferences("reservations", MODE_PRIVATE).edit()
+                .putString("items", items.toString()).apply();
+    }
+    private void markReservationsNotified(JSONArray ackItems) {
+        JSONArray items = cachedReservations();
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it == null) continue;
+            for (int j = 0; j < ackItems.length(); j++) {
+                JSONObject a = ackItems.optJSONObject(j);
+                if (a != null && it.optString("id").equals(a.optString("id"))) {
+                    try { it.put("notifiedAt", now); } catch (Exception ignored) { }
+                }
+            }
+        }
+        cacheReservations(items);
+    }
+    /** 打开/进预约页触发：距上次核对超6小时本地 multi-detail 刷新排期（提前/延迟都更新）；
+        到点本地查分集确认可播才写 availableAt。关后端照常（用本地缓存列表）。 */
+    private JSONObject reservationCheckLocal() throws Exception {
+        JSONArray items = null;
+        if (account != null && account.isLoggedIn()) {
+            try { items = account.api("GET", "api/reservations", null).optJSONArray("items"); }
+            catch (Exception ignored) { }
+        }
+        if (items == null) items = cachedReservations();
+        long now = System.currentTimeMillis();
+        java.util.List<String> need = new java.util.ArrayList<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it == null || it.optLong("availableAt", 0) > 0 || it.optLong("notifiedAt", 0) > 0) continue;
+            if (now - it.optLong("scheduleCheckedAt", 0) > 6L * 3600 * 1000) need.add(it.optString("id"));
+        }
+        java.util.Map<String, Long> sched = need.isEmpty()
+                ? java.util.Collections.emptyMap() : HongguoApi.scheduleInfo(need);
+        JSONArray available = new JSONArray();
+        HongguoAppApi appApi = new HongguoAppApi();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it == null) continue;
+            boolean changed = false;
+            Long fresh = sched.get(it.optString("id"));
+            if (fresh != null && fresh > 0) {
+                it.put("schedulePublishTime", fresh);
+                it.put("scheduleCheckedAt", now);
+                changed = true;
+            } else if (need.contains(it.optString("id"))) {
+                it.put("scheduleCheckedAt", now);
+                changed = true;
+            }
+            long when = it.optLong("schedulePublishTime", 0);
+            if (when > 0 && when < 100000000000L) when *= 1000; // 旧秒值归一
+            if (it.optLong("availableAt", 0) <= 0 && it.optLong("notifiedAt", 0) <= 0
+                    && (when == 0 || now >= when)) {
+                JSONObject info = appApi.fetch(it.optString("id"));
+                JSONArray vids = info == null ? null : info.optJSONArray("vids");
+                boolean playable = false;
+                for (int j = 0; vids != null && j < vids.length(); j++) {
+                    if (vids.optString(j, "").matches("[0-9]{1,30}")) { playable = true; break; }
+                }
+                if (playable) { it.put("availableAt", now); changed = true; }
+            }
+            if (changed && account != null && account.isLoggedIn()) {
+                try {
+                    JSONObject body = new JSONObject(it.toString());
+                    account.api("POST", "api/reservations", body);
+                } catch (Exception ignored) { }
+            }
+            if (it.optLong("availableAt", 0) > 0 && it.optLong("notifiedAt", 0) <= 0) available.put(it);
+        }
+        cacheReservations(items);
+        return new JSONObject().put("available", available).put("items", items);
+    }
+
     private void syncLibraryThrottled() {
         if (account == null || !account.isLoggedIn()) return;
         long now = System.currentTimeMillis();

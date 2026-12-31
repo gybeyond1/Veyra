@@ -117,10 +117,17 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 struct VeyraApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var app = AppState()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
             RootView().environmentObject(app)
+        }
+        .onChange(of: scenePhase) { phase in
+            // 回前台本地核对预约（排期刷新/到点提醒，6h 节流在内）
+            if phase == .active {
+                Task { await app.onForeground() }
+            }
         }
     }
 }

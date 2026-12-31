@@ -3844,13 +3844,45 @@ extension HongguoLocal {
             let n = $0.str("name"); return n.isEmpty ? nil : n
         }
         if item.tags.isEmpty { item.tags = o.strArr("tags") }
+        item.seasonIndex = o.int("season_index") > 0
+            ? o.int("season_index") : o.int("seasonIndex")
+        item.albumId = o.str("related_album_id").isEmpty
+            ? o.str("album_id") : o.str("related_album_id")
+        item.episodeLabel = item.badge
+        // 预约排期：subscribe_items 可能挂行上也可能在 video_data 里
+        let schedRow = ScheduleParse.from(row)
+        let schedVideo = ScheduleParse.from(o)
+        item.schedulePublishTime = schedRow.time > 0
+            ? schedRow.time : schedVideo.time
+        item.subInfo = schedRow.info.isEmpty ? schedVideo.info : schedRow.info
+        item.subscribeNum = schedRow.num > 0 ? schedRow.num : schedVideo.num
         item.upcoming = count == 0 && o.int("accessible_episode_cnt") == 0
-            && item.badge.contains("待上线")
+            && (item.badge.contains("待上线") || item.schedulePublishTime > 0)
+        if item.upcoming, item.badge.isEmpty { item.badge = "待上线" }
         return item
     }
     private static func dedup(_ items: [Item]) -> [Item] {
-        var seen = Set<String>()
-        return items.filter { seen.insert($0.id).inserted }
+        var out: [Item] = []
+        var slot: [String: Int] = [:]
+        for item in items {
+            if let at = slot[item.id] {
+                if out[at].schedulePublishTime == 0 {
+                    out[at].schedulePublishTime = item.schedulePublishTime
+                }
+                if out[at].subInfo.isEmpty { out[at].subInfo = item.subInfo }
+                if out[at].subscribeNum == 0 {
+                    out[at].subscribeNum = item.subscribeNum
+                }
+                if out[at].seasonIndex == 0 {
+                    out[at].seasonIndex = item.seasonIndex
+                }
+                if out[at].albumId.isEmpty { out[at].albumId = item.albumId }
+                continue
+            }
+            slot[item.id] = out.count
+            out.append(item)
+        }
+        return out
     }
     /// 分类墙一页：short=官网分类推荐流，comic=漫剧榜，genre slug=题材页，
     /// board slug=四榜（hot-drama/hot-real-drama/hot-comic-drama/hot-ai-drama）。
@@ -4123,6 +4155,28 @@ extension HongguoLocal {
                 items.append(Item(id: "", title: row.str("name"), cover: ""))
             }
         }
+        // subscribe_items 也可能与 suggest_list 并列挂在顶层，按 id 贴回
+        for sub in json.arr("subscribe_items") {
+            let subId = [sub.str("book_id"), sub.str("series_id"),
+                         sub.str("id"), sub.str("keyword")]
+                .first { !$0.isEmpty } ?? ""
+            guard !subId.isEmpty,
+                  let at = items.firstIndex(where: { $0.id == subId })
+            else { continue }
+            let sched = ScheduleParse.from(["subscribe_items": [sub]])
+            if items[at].schedulePublishTime == 0 {
+                items[at].schedulePublishTime = sched.time
+            }
+            if items[at].subInfo.isEmpty { items[at].subInfo = sched.info }
+            if items[at].subscribeNum == 0 {
+                items[at].subscribeNum = sched.num
+            }
+            if items[at].schedulePublishTime > 0,
+               items[at].episodeCount == 0 {
+                items[at].upcoming = true
+                if items[at].badge.isEmpty { items[at].badge = "待上线" }
+            }
+        }
         return dedup(items.filter { !$0.id.isEmpty })
             + items.filter { $0.id.isEmpty }
     }
@@ -4193,12 +4247,97 @@ extension HongguoLocal {
                         : video.str("rec_text")
                     item.tags = video.str("sub_title").isEmpty
                         ? [] : [video.str("sub_title")]
+                    item.seasonIndex = video.int("season_index")
+                    item.albumId = video.str("related_album_id").isEmpty
+                        ? video.str("album_id")
+                        : video.str("related_album_id")
+                    item.episodeLabel = item.badge
+                    // 预约排期：subscribe_items 可能挂 cell/row/video 任一层
+                    for container in [cell, row, video] {
+                        let sched = ScheduleParse.from(container)
+                        if item.schedulePublishTime == 0 {
+                            item.schedulePublishTime = sched.time
+                        }
+                        if item.subInfo.isEmpty { item.subInfo = sched.info }
+                        if item.subscribeNum == 0 {
+                            item.subscribeNum = sched.num
+                        }
+                    }
+                    // 待上线（content_type 1007 / disable_play / 有排期
+                    // 且无集数）：标 upcoming 走预约，不当可播卡
+                    item.upcoming = video.int("content_type") == 1007
+                        || video.bool("disable_play")
+                        || (item.schedulePublishTime > 0 && count == 0)
+                    if item.upcoming, item.badge.isEmpty {
+                        item.badge = "待上线"
+                    }
                     items.append(item)
                 }
             }
             return dedup(items)
         }
         return nil
+    }
+
+    /// 预约排期刷新（370 本地化，新增逻辑不碰冻结的身份/详情/取流口径）：
+    /// multi-detail book_id（逗号批量 ≤20）+ book_type=2，data[] 每行
+    /// schedule_publish_time 是渠道 JSON 取 8662。签名/身份复用现有
+    /// 本地通道（detailValues + sign GET，同 appSearch），不经后端。
+    /// 返回 [id: (time, info, num, chapters)]，失败返回空表，
+    /// 调用方保持旧排期、不误判上线。
+    static func scheduleInfo(_ ids: [String])
+        async -> [String: (time: Double, info: String, num: Int,
+                           chapters: Int)] {
+        var out: [String: (time: Double, info: String, num: Int,
+                           chapters: Int)] = [:]
+        var wanted: [String] = []
+        for id in ids where isNumericId(id) && !wanted.contains(id) {
+            wanted.append(id)
+        }
+        guard !wanted.isEmpty, let device = await identity() else {
+            return out
+        }
+        var at = 0
+        while at < wanted.count {
+            let batch = Array(wanted[at..<min(at + 20, wanted.count)])
+            at += batch.count
+            var values = detailValues(device)
+            HongguoV5.setParam(&values, "book_id",
+                               batch.joined(separator: ","))
+            HongguoV5.setParam(&values, "book_type", "2")
+            for host in hosts {
+                guard let signed = HongguoV5.sign(
+                    base: host + "/reading/bookapi/multi-detail/v1/",
+                    values: values, body: nil, nowMs: nowMs())
+                else { continue }
+                var headers = signed.headers
+                headers.append(("User-Agent",
+                                "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)"))
+                headers.append(("Accept", "application/json"))
+                headers.append(("x-ss-dp", "8662"))
+                headers.append(("lc", "101"))
+                guard let text = await httpText(
+                    url: signed.url, method: "GET", headers: headers,
+                    body: nil, timeout: 15),
+                      let json = parseJSON(text),
+                      json.int("code") == 0 else { continue }
+                for row in json.arr("data") {
+                    let id = [row.str("book_id"), row.str("series_id"),
+                              row.str("id")]
+                        .first { !$0.isEmpty } ?? ""
+                    guard isNumericId(id) else { continue }
+                    let sched = ScheduleParse.from(row)
+                    let chapters = row.int("total_chapter_num") > 0
+                        ? row.int("total_chapter_num")
+                        : (row.int("chapter_number") > 0
+                           ? row.int("chapter_number")
+                           : row.int("final_chapter_number"))
+                    out[id] = (sched.time, sched.info, sched.num, chapters)
+                }
+                break
+            }
+        }
+        return out
     }
 }
 

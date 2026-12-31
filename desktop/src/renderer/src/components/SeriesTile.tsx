@@ -4,7 +4,7 @@ import { rememberCover } from '../titleCover';
 
 interface Props {
   item: SeriesCard;
-  onOpen: (id: string, fallback: { title: string; cover: string; description?: string; episodeLabel?: string; seasonIndex?: number; albumId?: string }) => void;
+  onOpen: (id: string, fallback: { title: string; cover: string; description?: string; episodeLabel?: string; seasonIndex?: number; albumId?: string; schedulePublishTime?: number; subInfo?: string; subscribeNum?: number }) => void;
 }
 
 export default function SeriesTile({ item, onOpen }: Props) {
@@ -22,6 +22,9 @@ export default function SeriesTile({ item, onOpen }: Props) {
           episodeLabel: item.episodeLabel || (item.episodeCount ? `全 ${item.episodeCount} 集` : ''),
           seasonIndex: item.seasonIndex,
           albumId: item.albumId,
+          schedulePublishTime: item.schedulePublishTime,
+          subInfo: item.subInfo,
+          subscribeNum: item.subscribeNum,
         });
       }}
       title={item.title}

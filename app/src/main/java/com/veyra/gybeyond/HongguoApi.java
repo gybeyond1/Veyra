@@ -135,6 +135,33 @@ final class HongguoApi {
                 if (row != null) rows.add(row);
             }
             for (JSONObject row : rows) {
+                /* 370：预约格 subscribe_items 含预计上线时间，旧代码整格丢弃。
+                   解析为 upcoming 条目，排期字段随卡片透传到预约。 */
+                JSONArray subs = row.optJSONArray("subscribe_items");
+                for (int j = 0; subs != null && j < subs.length(); j++) {
+                    JSONObject sub = subs.optJSONObject(j);
+                    if (sub == null) continue;
+                    String sid = sub.optString("item_id_str", sub.optString("item_id", ""));
+                    if (!sid.matches("[0-9]{1,30}") || !seen.add(sid)) continue;
+                    String stitle = sub.optString("name", "");
+                    JSONArray stl = sub.optJSONArray("sub_title_list");
+                    for (int k = 0; stl != null && k < stl.length(); k++) {
+                        String c = stl.optJSONObject(k) == null ? "" : stl.optJSONObject(k).optString("content", "");
+                        if (c.startsWith("原名：")) stitle = c.substring(3);
+                    }
+                    if (stitle.isEmpty()) continue;
+                    if (!query.isEmpty() && !normalize(stitle).contains(query)
+                            && !normalize(sub.optString("name", "")).contains(query) && !isPinyin(query)) continue;
+                    long sched = parseSchedule(sub.opt("schedule_publish_time"));
+                    items.put(new JSONObject().put("id", sid).put("title", stitle)
+                            .put("cover", coverOf(sub)).put("description", "")
+                            .put("episodeLabel", sub.optString("sub_info", "待上线"))
+                            .put("upcoming", true).put("category", "short")
+                            .put("schedulePublishTime", sched)
+                            .put("subInfo", sub.optString("sub_info", ""))
+                            .put("subscribeNum", sub.optLong("subscribe_num", 0))
+                            .put("tags", new JSONArray()));
+                }
                 Object raw = row.opt("video_data");
                 List<JSONObject> videos = new ArrayList<>();
                 if (raw instanceof JSONArray) {
@@ -571,6 +598,59 @@ final class HongguoApi {
         }
         if (!batch.isEmpty()) fetchCredits(batch, who, out);
         return out;
+    }
+
+    /** 排期解析：秒/毫秒/数字串/渠道JSON串/{"8662":...}，统一毫秒；无8662不冒充。 */
+    static long parseSchedule(Object raw) {
+        if (raw == null) return 0;
+        if (raw instanceof JSONObject) {
+            JSONObject o = (JSONObject) raw;
+            return o.has("8662") ? parseSchedule(o.opt("8662")) : 0;
+        }
+        String s = String.valueOf(raw).trim();
+        if (s.startsWith("{")) {
+            try { return parseSchedule(new JSONObject(s)); } catch (Exception e) { return 0; }
+        }
+        try {
+            double v = Double.parseDouble(s);
+            if (v <= 0) return 0;
+            return v < 100000000000d ? (long) (v * 1000) : (long) v;
+        } catch (Exception e) { return 0; }
+    }
+
+    /** 本地核对排期：multi-detail 批量查 schedule_publish_time，不依赖后端。 */
+    static Map<String, Long> scheduleInfo(java.util.List<String> ids) {
+        Map<String, Long> out = new LinkedHashMap<>();
+        try {
+            String[] who = identity();
+            java.util.List<String> batch = new ArrayList<>();
+            for (String id : ids) {
+                if (id != null && id.matches("[0-9]{1,30}") && !batch.contains(id)) batch.add(id);
+                if (batch.size() >= 20) { fetchSchedule(batch, who, out); batch.clear(); }
+            }
+            if (!batch.isEmpty()) fetchSchedule(batch, who, out);
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    private static void fetchSchedule(java.util.List<String> batch, String[] who, Map<String, Long> out) {
+        try {
+            LinkedHashMap<String, String> values = new LinkedHashMap<>(HongguoV5.DEVICE);
+            values.put("iid", who[1]);
+            values.put("device_id", who[0]);
+            values.put("book_id", join(batch, ","));
+            values.put("book_type", "2");
+            JSONObject root = parse(execute(HongguoV5.sign(DETAIL, values, null,
+                    System.currentTimeMillis()), null), "排期");
+            JSONArray rows = root.optJSONArray("data");
+            for (int i = 0; rows != null && i < rows.length(); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                if (row == null) continue;
+                String id = row.optString("book_id", "");
+                long sched = parseSchedule(row.opt("schedule_publish_time"));
+                if (id.matches("[0-9]{1,30}") && sched > 0) out.put(id, sched);
+            }
+        } catch (Exception ignored) { }
     }
 
     private static void fetchCredits(List<String> batch, String[] who, Map<String, JSONObject> out) throws Exception {

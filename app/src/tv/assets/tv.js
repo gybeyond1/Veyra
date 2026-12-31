@@ -3062,7 +3062,7 @@ function reservationMarkup(item, index) {
   var online = Number(item.availableAt) > 0 || Number(item.notifiedAt) > 0;
   var source = item.source || 'hongguo';
   return '<div class="reserve-cell">'
-    + cardMarkup({ id: item.id, title: item.title, cover: item.cover, badgeText: online ? '已上线' : '待上线' }, index)
+    + cardMarkup({ id: item.id, title: item.title, cover: item.cover, badgeText: online ? '已上线' : (item.subInfo || (Number(item.schedulePublishTime)>0 ? '预计'+new Date(Number(item.schedulePublishTime)<1e11?Number(item.schedulePublishTime)*1000:Number(item.schedulePublishTime)).toLocaleDateString('zh-CN',{month:'long',day:'numeric'})+'上线' : '待上线')) }, index)
     + '<button type="button" class="chip reserve-cancel" data-focusable data-key="reserve-cancel:'
     + esc(source) + '|' + esc(item.id) + '" data-reserve-cancel="' + esc(item.id)
     + '" data-reserve-source="' + esc(source) + '">取消预约</button></div>';
@@ -4348,7 +4348,7 @@ function toggleReservation() {
     title: data.title || '', cover: data.cover || '',
     seasonIndex: seasonNumberOf(data) || 0,
     albumId: String(data.albumId || ''),
-    episodeLabel: data.episodeLabel || data.badge || ''
+    episodeLabel: data.episodeLabel || data.badge || '', schedulePublishTime: Number(data.schedulePublishTime)||0, subInfo: data.subInfo||'', subscribeNum: Number(data.subscribeNum)||0
   }).then(function () {
     setReserved(data.id, source, next);
     paintDetailStatus();

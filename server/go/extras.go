@@ -3,7 +3,6 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,7 +10,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 )
 
 // 片单同步 / 剧集预约：账号级，四端共用。对齐 Node index.js 的 /api/library 与 /api/reservations。
@@ -193,11 +191,20 @@ type reservationAddInput struct {
 	AlbumID      any
 	EpisodeLabel any
 	AvailableAt  any
+	// 370 预约客户端本地化：预计上线信息由客户端本地链路取得后同步存储，
+	// 后端只存不巡检。schedulePublishTime 为秒级时间戳，scheduleCheckedAt
+	// 为客户端上次本地检测时间（原样存储、只取较大值，不做单位换算）。
+	SchedulePublishTime any
+	SubInfo             any
+	SubscribeNum        any
+	ScheduleCheckedAt   any
 }
 
 // reservationBuildItem 合并存量预约与本次入参。availableAt 只接受正值覆盖，
-// 客户端传 0/不传都不能把后端已检测到的上线时间抹掉；notifiedAt 恒保留旧值，
-// 提醒确认只能走 ack。
+// 客户端传 0/不传都不能把已记录的上线时间抹掉；notifiedAt 恒保留旧值，
+// 提醒确认只能走 ack。370 新字段同理：schedulePublishTime/subscribeNum
+// 传正值才更新、传 0/不传保留旧值，subInfo 传非空才更新、传空保留旧值，
+// scheduleCheckedAt 取新旧较大值（多端同步不回退）。
 func reservationBuildItem(prev map[string]any, in reservationAddInput) map[string]any {
 	addedAt := toInt64(prev["addedAt"])
 	if addedAt == 0 {
@@ -227,11 +234,29 @@ func reservationBuildItem(prev map[string]any, in reservationAddInput) map[strin
 	if v := toInt64(in.AvailableAt); v > 0 {
 		availableAt = v
 	}
+	schedulePublishTime := toInt64(prev["schedulePublishTime"])
+	if v := toInt64(in.SchedulePublishTime); v > 0 {
+		schedulePublishTime = v
+	}
+	subInfo := asString(prev["subInfo"])
+	if v := strings.TrimSpace(asString(in.SubInfo)); v != "" {
+		subInfo = v
+	}
+	subscribeNum := toInt64(prev["subscribeNum"])
+	if v := toInt64(in.SubscribeNum); v > 0 {
+		subscribeNum = v
+	}
+	scheduleCheckedAt := toInt64(prev["scheduleCheckedAt"])
+	if v := toInt64(in.ScheduleCheckedAt); v > scheduleCheckedAt {
+		scheduleCheckedAt = v
+	}
 	return map[string]any{
 		"id": in.ID, "source": in.Source, "title": title, "cover": cover,
 		"seasonIndex": seasonIndex, "albumId": albumID, "episodeLabel": episodeLabel,
 		"addedAt": addedAt, "availableAt": availableAt,
-		"notifiedAt": toInt64(prev["notifiedAt"]),
+		"notifiedAt":          toInt64(prev["notifiedAt"]),
+		"schedulePublishTime": schedulePublishTime, "subInfo": subInfo,
+		"subscribeNum": subscribeNum, "scheduleCheckedAt": scheduleCheckedAt,
 	}
 }
 
@@ -240,14 +265,18 @@ func handleReservationsAdd(c *Ctx) {
 		return
 	}
 	var body struct {
-		ID           string `json:"id"`
-		Source       string `json:"source"`
-		Title        string `json:"title"`
-		Cover        string `json:"cover"`
-		SeasonIndex  any    `json:"seasonIndex"`
-		AlbumID      any    `json:"albumId"`
-		EpisodeLabel any    `json:"episodeLabel"`
-		AvailableAt  any    `json:"availableAt"`
+		ID                  string `json:"id"`
+		Source              string `json:"source"`
+		Title               string `json:"title"`
+		Cover               string `json:"cover"`
+		SeasonIndex         any    `json:"seasonIndex"`
+		AlbumID             any    `json:"albumId"`
+		EpisodeLabel        any    `json:"episodeLabel"`
+		AvailableAt         any    `json:"availableAt"`
+		SchedulePublishTime any    `json:"schedulePublishTime"`
+		SubInfo             any    `json:"subInfo"`
+		SubscribeNum        any    `json:"subscribeNum"`
+		ScheduleCheckedAt   any    `json:"scheduleCheckedAt"`
 	}
 	if c.bodyJSON(&body) != nil {
 		jsonErr(c, 400, "参数错误")
@@ -275,6 +304,8 @@ func handleReservationsAdd(c *Ctx) {
 			ID: id, Source: source, Title: body.Title, Cover: body.Cover,
 			SeasonIndex: body.SeasonIndex, AlbumID: body.AlbumID,
 			EpisodeLabel: body.EpisodeLabel, AvailableAt: body.AvailableAt,
+			SchedulePublishTime: body.SchedulePublishTime, SubInfo: body.SubInfo,
+			SubscribeNum: body.SubscribeNum, ScheduleCheckedAt: body.ScheduleCheckedAt,
 		})
 		bucket[key] = item
 		return nil
@@ -301,12 +332,15 @@ func handleReservationsDelete(c *Ctx) {
 	jsonOK(c, map[string]any{"ok": true, "items": reservationItems(uid)})
 }
 
-// ---------- 预约上线检测：确认制提醒 + 标题兜底 + 定时巡检 ----------
+// ---------- 预约上线状态：确认制提醒（370 起检测在客户端本地） ----------
 //
-// 状态机：availableAt=0 未上线；检测命中只写 availableAt（不写 notifiedAt）；
-// check 返回全部 availableAt>0 且 notifiedAt=0 的已上线项，客户端展示提醒后
-// 调 ack 写 notifiedAt，确认前每次 check 都重复返回，不会因客户端没展示成功
-// （杀进程/切后台）把提醒吞掉。
+// 状态机：availableAt=0 未上线；客户端本地检测命中后经 Add 传正值
+// availableAt 写回同步（不写 notifiedAt）；check 只返回存量中全部
+// availableAt>0 且 notifiedAt=0 的已上线项，不再扫上游、不依赖后端检测，
+// 客户端展示提醒后调 ack 写 notifiedAt，确认前每次 check 都重复返回，
+// 不会因客户端没展示成功（杀进程/切后台）把提醒吞掉。
+// 下面的按 id 探测/标题兜底函数 370 起后端不再调用（巡检已停、check 不扫
+// 上游），保留逻辑备查/复用；搜索去重在 content.go，不受影响。
 
 type reservationHit struct {
 	ID    string // 可播 id，标题兜底命中时可能与原预约 id 不同
@@ -419,7 +453,7 @@ func reservationNowAvailable(source, id string) bool {
 // reservationMergeInto 把 src 预约合并进 dst（id 迁移撞上已有预约时用）：
 // 空字段补齐，时间取较早的非零值。
 func reservationMergeInto(dst, src map[string]any) {
-	for _, k := range []string{"title", "cover", "albumId", "episodeLabel"} {
+	for _, k := range []string{"title", "cover", "albumId", "episodeLabel", "subInfo"} {
 		if asString(dst[k]) == "" && asString(src[k]) != "" {
 			dst[k] = src[k]
 		}
@@ -431,6 +465,14 @@ func reservationMergeInto(dst, src map[string]any) {
 		if a, b := toInt64(dst[k]), toInt64(src[k]); b != 0 && (a == 0 || b < a) {
 			dst[k] = b
 		}
+	}
+	for _, k := range []string{"schedulePublishTime", "subscribeNum"} {
+		if toInt64(dst[k]) == 0 && toInt64(src[k]) != 0 {
+			dst[k] = src[k]
+		}
+	}
+	if toInt64(src["scheduleCheckedAt"]) > toInt64(dst["scheduleCheckedAt"]) {
+		dst["scheduleCheckedAt"] = src["scheduleCheckedAt"]
 	}
 }
 
@@ -479,61 +521,20 @@ func reservationPublicItem(m map[string]any) map[string]any {
 		"seasonIndex": toInt64(m["seasonIndex"]), "albumId": asString(m["albumId"]),
 		"episodeLabel": asString(m["episodeLabel"]),
 		"addedAt":      toInt64(m["addedAt"]), "availableAt": toInt64(m["availableAt"]),
+		"schedulePublishTime": toInt64(m["schedulePublishTime"]),
+		"subInfo":             asString(m["subInfo"]),
+		"subscribeNum":        toInt64(m["subscribeNum"]),
+		"scheduleCheckedAt":   toInt64(m["scheduleCheckedAt"]),
 	}
 }
 
-// reservationScanUser 扫一个用户的未上线预约（availableAt=0 且未确认过提醒），
-// 命中写 availableAt 并落盘；返回全部已上线未确认项（确认前重复返回）。
-// 旧数据 notifiedAt>0 而 availableAt=0 是旧版已提醒过的，不再检测、不再返回。
-// 检测失败逐条打日志与「未上线」区分，巡检汇总也单独计数。
-func reservationScanUser(uid string) (available []any, newHits, failures int) {
-	type pendingItem struct{ key, id, source, title string }
-	var pending []pendingItem
-	reservStore.view(func(all *map[string]any) {
-		for key, v := range asMap((*all)[uid]) {
-			m := asMap(v)
-			if m == nil || toInt64(m["availableAt"]) != 0 || toInt64(m["notifiedAt"]) != 0 {
-				continue
-			}
-			if id := asString(m["id"]); id != "" {
-				pending = append(pending, pendingItem{
-					key: key, id: id,
-					source: asString(m["source"]), title: asString(m["title"]),
-				})
-			}
-		}
-	})
-	type hitItem struct {
-		key string
-		hit *reservationHit
-	}
-	var hits []hitItem
-	// 串行跑，预约数量通常个位数；并发会把上游打挂（原版同理）
-	for _, item := range pending {
-		hit, err := reservationDetect(item.source, item.id, item.title)
-		if err != nil {
-			failures++
-			log.Printf("[reservations] 上线检测失败 uid=%s source=%s id=%s title=%q: %v",
-				uid, item.source, item.id, item.title, err)
-			continue
-		}
-		if hit != nil {
-			hits = append(hits, hitItem{item.key, hit})
-		}
-	}
-	if len(hits) > 0 {
-		now := nowMs()
-		_ = reservStore.update(func(all *map[string]any) error {
-			bucket := asMap((*all)[uid])
-			for _, h := range hits {
-				if reservationApplyHit(bucket, h.key, h.hit, now) != "" {
-					newHits++
-				}
-			}
-			return nil
-		})
-	}
-	available = []any{}
+// reservationAvailableItems 只读存量：返回全部已上线未确认项
+// （availableAt>0 且 notifiedAt=0，确认前重复返回）。370 起后端不扫上游、
+// 不做上线检测——availableAt 由客户端本地检测后经 Add 同步写回，或为
+// 369 及以前后端检测留下的存量。旧数据 notifiedAt>0 而 availableAt=0 是
+// 旧版已提醒过的，不返回。
+func reservationAvailableItems(uid string) []any {
+	available := []any{}
 	reservStore.view(func(all *map[string]any) {
 		for _, v := range asMap((*all)[uid]) {
 			m := asMap(v)
@@ -550,15 +551,17 @@ func reservationScanUser(uid string) (available []any, newHits, failures int) {
 		}
 		return toInt64(ai["addedAt"]) > toInt64(aj["addedAt"])
 	})
-	return available, newHits, failures
+	return available
 }
 
+// handleReservationsCheck 兼容保留：只回存量已上线未确认项，不触发后端
+// 检测。客户端本地检测命中后先经 Add 更新 availableAt/新字段，再靠本接口
+// （或列表）拿提醒、展示后 ack。无本地签名链的 WebUI 也走这条存量提醒。
 func handleReservationsCheck(c *Ctx) {
 	if !auth(c) {
 		return
 	}
-	available, _, _ := reservationScanUser(c.User.ID)
-	jsonOK(c, map[string]any{"available": available})
+	jsonOK(c, map[string]any{"available": reservationAvailableItems(c.User.ID)})
 }
 
 // reservationAck 把确认过的已上线项写 notifiedAt（只写第一次，重复 ack 不刷新）。
@@ -625,69 +628,6 @@ func handleReservationsAck(c *Ctx) {
 	}
 	acked := reservationAck(c.User.ID, acks)
 	jsonOK(c, map[string]any{"ok": true, "acked": acked, "items": reservationItems(c.User.ID)})
-}
-
-// ---------- 后端定时巡检 ----------
-
-const (
-	reservationPatrolDelay    = 3 * time.Minute // 启动后先延迟，避免与启动抢资源
-	reservationPatrolInterval = time.Hour
-)
-
-var reservationPatrolMu sync.Mutex
-
-// startReservationPatrol main() 启动：延迟几分钟首扫，之后每小时扫一轮。
-func startReservationPatrol() {
-	go func() {
-		time.Sleep(reservationPatrolDelay)
-		reservationPatrolOnce()
-		ticker := time.NewTicker(reservationPatrolInterval)
-		defer ticker.Stop()
-		for range ticker.C {
-			reservationPatrolOnce()
-		}
-	}()
-}
-
-// reservationPatrolOnce 扫全部用户未上线预约，复用 check 的同一检测逻辑，
-// 命中只写 availableAt，等客户端下次 check 时提醒并 ack。防重入：
-// 上一轮没跑完本轮直接跳过。
-func reservationPatrolOnce() {
-	if !reservationPatrolMu.TryLock() {
-		log.Printf("[reservations] 巡检上一轮未结束，本轮跳过")
-		return
-	}
-	defer reservationPatrolMu.Unlock()
-	var uids []string
-	pendingCount := 0
-	reservStore.view(func(all *map[string]any) {
-		for uid, v := range *all {
-			has := false
-			for _, item := range asMap(v) {
-				m := asMap(item)
-				if m != nil && toInt64(m["availableAt"]) == 0 &&
-					toInt64(m["notifiedAt"]) == 0 && asString(m["id"]) != "" {
-					has = true
-					pendingCount++
-				}
-			}
-			if has {
-				uids = append(uids, uid)
-			}
-		}
-	})
-	if len(uids) == 0 {
-		return
-	}
-	sort.Strings(uids)
-	totalHits, totalFailures := 0, 0
-	for _, uid := range uids {
-		_, hits, failures := reservationScanUser(uid)
-		totalHits += hits
-		totalFailures += failures
-	}
-	log.Printf("[reservations] 巡检完成 users=%d pending=%d newAvailable=%d failures=%d",
-		len(uids), pendingCount, totalHits, totalFailures)
 }
 
 func handleLoginPoster(c *Ctx) {

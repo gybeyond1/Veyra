@@ -8,7 +8,7 @@
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
-const { parseJsonPreservingIds } = require('./hongguo-content');
+const { parseJsonPreservingIds, scheduleFromContainer } = require('./hongguo-content');
 const zlib = require('zlib');
 const V5 = require('./hongguo-v5');
 
@@ -630,9 +630,52 @@ async function related(seriesId) {
   }
   return [];
 }
+/** 预约排期刷新（370 本地化）：multi-detail book_id（逗号批量 ≤20）+
+ *  book_type=2，data[] 每行 schedule_publish_time 是渠道 JSON 取 8662。
+ *  与安卓 HongguoApi.producer/credits 同一条签名 GET 链，本机直连不经后端。
+ *  返回 Map<id, {schedulePublishTime, subInfo, subscribeNum, chapterCount}>，
+ *  失败返回空 Map，调用方保持旧排期、不误判上线。 */
+async function scheduleInfo(ids) {
+  const out = new Map();
+  const wanted = [...new Set((ids || []).map((id) => String(id || '').trim())
+    .filter((id) => /^\d{1,30}$/.test(id)))];
+  if (!wanted.length) return out;
+  await ensureIdentity();
+  for (let at = 0; at < wanted.length; at += 20) {
+    const batch = wanted.slice(at, at + 20);
+    const values = extraValues(batch.join(','), '');
+    values.book_type = '2';
+    let done = false;
+    for (const host of EXTRA_HOSTS) {
+      if (done) break;
+      try {
+        const signed = V5.sign(host + '/reading/bookapi/multi-detail/v1/', values, null, Date.now());
+        const headers = { ...signed.headers, 'User-Agent': V5.APP_UA, 'Accept': 'application/json', 'x-ss-dp': '8662', 'lc': '101' };
+        const textBody = await getText(signed.url, headers);
+        if (!textBody) continue;
+        const root = parseJsonPreservingIds(textBody);
+        if (Number(root.code ?? -1) !== 0) continue;
+        const rows = Array.isArray(root.data) ? root.data : [];
+        for (const row of rows) {
+          if (!row || typeof row !== 'object') continue;
+          const id = String(row.book_id || row.series_id || row.id || '');
+          if (!/^\d{1,30}$/.test(id)) continue;
+          const schedule = scheduleFromContainer(row);
+          out.set(id, {
+            ...schedule,
+            chapterCount: Number(row.total_chapter_num
+              ?? row.chapter_number ?? row.final_chapter_number) || 0,
+          });
+        }
+        done = true;
+      } catch (e) { /* 换域名 */ }
+    }
+  }
+  return out;
+}
 // 演员表 / 参演作品：复用 cast.js（纯 Node，V5 直连，与 Web 后端同一份实现）
 const _cast = require('./cast');
 async function cast(seriesId) { return _cast.getCast(seriesId); }
 async function castWorks(uid, encId) { return _cast.getActorWorks(uid, encId); }
 
-module.exports = { playDirect, episodeVids, setDeriveKey, setIdentityFile, ensureIdentity, comments, danmaku, related, cast, castWorks, HOSTS, normalizeQuality, effectiveDefinition, betterForTarget, parsePlay };
+module.exports = { playDirect, episodeVids, scheduleInfo, setDeriveKey, setIdentityFile, ensureIdentity, comments, danmaku, related, cast, castWorks, HOSTS, normalizeQuality, effectiveDefinition, betterForTarget, parsePlay };

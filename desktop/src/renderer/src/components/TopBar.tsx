@@ -8,6 +8,12 @@ interface SuggestItem {
   cover?: string;
   badge?: string;
   episodeCount?: number;
+  seasonIndex?: number;
+  albumId?: string;
+  episodeLabel?: string;
+  schedulePublishTime?: number;
+  subInfo?: string;
+  subscribeNum?: number;
 }
 
 export interface SiteRow {
@@ -22,7 +28,7 @@ interface Props {
   onSubmit: (value: string) => void;
   onClear: () => void;
   /** 点了联想候选：直接进详情，不再把候选词当搜索词重搜一遍 */
-  onPickId: (id: string, title: string, cover: string) => void;
+  onPickId: (id: string, title: string, cover: string, extra?: { seasonIndex?: number; albumId?: string; episodeLabel?: string; schedulePublishTime?: number; subInfo?: string; subscribeNum?: number }) => void;
   /** 当前内容源：hongguo 公开 / huangguo 私密 */
   source: 'hongguo' | 'huangguo';
   /** 私密模式下正在用哪个源 */
@@ -32,6 +38,8 @@ interface Props {
   /** 选了一个源：'hongguo' 或私密源 id。要不要验证动态码由 App 判断 */
   onPickSource: (id: string) => void;
   activeDownloads: number;
+  /** 预约已上线未确认数（确认制角标，ack 后才清） */
+  reserveBadge?: number;
   onOpenLibrary: () => void;
 }
 
@@ -51,6 +59,7 @@ export default function TopBar({
   sites,
   onPickSource,
   activeDownloads,
+  reserveBadge = 0,
   onOpenLibrary,
 }: Props) {
   const [text, setText] = useState(keyword);
@@ -152,7 +161,12 @@ export default function TopBar({
     setSuggestOn(false); setSuggests([]); setSuggestIdx(-1);
     setText('');
     onClear();
-    onPickId(item.id, item.title, item.cover || '');
+    onPickId(item.id, item.title, item.cover || '', {
+      seasonIndex: item.seasonIndex, albumId: item.albumId,
+      episodeLabel: item.episodeLabel || item.badge,
+      schedulePublishTime: item.schedulePublishTime,
+      subInfo: item.subInfo, subscribeNum: item.subscribeNum,
+    });
   }
 
   function submit() {
@@ -347,6 +361,9 @@ export default function TopBar({
             <path d="M12 7.2v5.2l3.8 1.9" />
           </svg>
           {activeDownloads > 0 && <span className="icon-badge">{activeDownloads}</span>}
+          {reserveBadge > 0 && (
+            <span className="icon-badge reserve-badge" title="预约的剧已上线">{reserveBadge}</span>
+          )}
         </button>
       </div>
     </header>

@@ -1231,6 +1231,28 @@ final class AppState: ObservableObject {
     }
 
     // MARK: 预约
+    // 370 本地化：预约表仍账号级存后端四端同步，但排期刷新/上线检测
+    // 本机做——打开/回前台/进预约页时距上次核对（scheduleCheckedAt）
+    // >6h 先本地 multi-detail 刷新排期，到点本地查分集确认上线；
+    // 后端 check 只作补充（私密源/换 id 标题命中）。确认制不变：
+    // 气泡展示后 ack 写 notifiedAt，确认前每次 check 都重复提醒。
+    private var reservationReconciling = false
+
+    private func cacheReservations() {
+        let rows: [JSONDict] = reservations.map { r in
+            ["id": r.item.id, "source": r.source, "title": r.item.title,
+             "cover": r.item.cover, "addedAt": r.addedAt,
+             "notifiedAt": r.notifiedAt, "availableAt": r.availableAt,
+             "seasonIndex": r.seasonIndex, "albumId": r.albumId,
+             "episodeLabel": r.episodeLabel,
+             "schedulePublishTime": r.schedulePublishTime,
+             "subInfo": r.subInfo, "subscribeNum": r.subscribeNum,
+             "scheduleCheckedAt": r.scheduleCheckedAt]
+        }
+        if let data = try? JSONSerialization.data(withJSONObject: rows) {
+            UserDefaults.standard.set(data, forKey: "reservations-cache")
+        }
+    }
     func loadReservations() async {
         if reservations.isEmpty, let data = UserDefaults.standard.data(forKey: "reservations-cache"),
            let raw = (try? JSONSerialization.jsonObject(with: data)) as? [Any] {
@@ -1240,14 +1262,132 @@ final class AppState: ObservableObject {
             reservedKeys = Set(reservations.map { $0.id })
         }
         if let d = try? await request("/api/reservations", timeout: 8) {
-            reservations = d.arr("items").map(ReservationInfo.init)
+            var fresh = d.arr("items").map(ReservationInfo.init)
                 .filter { !$0.item.id.isEmpty }
-                .sorted { $0.addedAt > $1.addedAt }
-            reservedKeys = Set(reservations.map { $0.id })
-            if let data = try? JSONSerialization.data(
-                withJSONObject: d.arr("items")) {
-                UserDefaults.standard.set(data, forKey: "reservations-cache")
+            // 本机核对可能比后端新（回写失败过）：checkedAt/availableAt/
+            // notifiedAt 取新者，别让后端旧表冲掉本地已确认的结果
+            let local = Dictionary(reservations.map { ($0.id, $0) },
+                                   uniquingKeysWith: { a, _ in a })
+            for i in fresh.indices {
+                guard let old = local[fresh[i].id] else { continue }
+                if old.scheduleCheckedAt > fresh[i].scheduleCheckedAt {
+                    if old.schedulePublishTime > 0 {
+                        fresh[i].schedulePublishTime = old.schedulePublishTime
+                        fresh[i].item.schedulePublishTime = old.schedulePublishTime
+                    }
+                    if !old.subInfo.isEmpty {
+                        fresh[i].subInfo = old.subInfo
+                        fresh[i].item.subInfo = old.subInfo
+                    }
+                    if old.subscribeNum > 0 {
+                        fresh[i].subscribeNum = old.subscribeNum
+                        fresh[i].item.subscribeNum = old.subscribeNum
+                    }
+                    fresh[i].scheduleCheckedAt = old.scheduleCheckedAt
+                }
+                if old.availableAt > 0, fresh[i].availableAt == 0 {
+                    fresh[i].availableAt = old.availableAt
+                }
+                if old.notifiedAt > 0, fresh[i].notifiedAt == 0 {
+                    fresh[i].notifiedAt = old.notifiedAt
+                }
             }
+            reservations = fresh.sorted { $0.addedAt > $1.addedAt }
+            reservedKeys = Set(reservations.map { $0.id })
+            cacheReservations()
+        }
+        await reconcileReservations()
+    }
+    /// 本地核对一轮（单飞）：过期排期 multi-detail 刷新 + 到点查分集。
+    /// 无待核对项直接返回，不打上游。结果回写后端透传合并。
+    func reconcileReservations() async {
+        if reservationReconciling { return }
+        let now = Date().timeIntervalSince1970 * 1000
+        let recheck: Double = 6 * 3600 * 1000
+        let pending = reservations.indices.filter {
+            reservations[$0].source == "hongguo"
+                && !reservations[$0].isAvailable
+        }
+        if pending.isEmpty { return }
+        reservationReconciling = true
+        defer { reservationReconciling = false }
+        var changed: Set<String> = []
+        // 1) 核对过期且未到点：multi-detail 批量刷新排期
+        let needSchedule = pending.filter { i in
+            let r = reservations[i]
+            return now - r.scheduleCheckedAt > recheck
+                && !(r.schedulePublishTime > 0
+                     && r.schedulePublishTime <= now)
+        }
+        if !needSchedule.isEmpty {
+            let info = await HongguoLocal.scheduleInfo(
+                needSchedule.map { reservations[$0].item.id })
+            for i in needSchedule {
+                // await 期间列表可能被取消/重拉，下标先验 id 再写
+                guard reservations.indices.contains(i) else { continue }
+                let id = reservations[i].item.id
+                // 没回这条不推进 checkedAt，下次打开再试
+                guard let got = info[id] else { continue }
+                reservations[i].scheduleCheckedAt = now
+                if got.time > 0 {
+                    reservations[i].schedulePublishTime = got.time
+                    reservations[i].item.schedulePublishTime = got.time
+                }
+                if !got.info.isEmpty {
+                    reservations[i].subInfo = got.info
+                    reservations[i].item.subInfo = got.info
+                }
+                if got.num > 0 {
+                    reservations[i].subscribeNum = got.num
+                    reservations[i].item.subscribeNum = got.num
+                }
+                changed.insert(reservations[i].id)
+            }
+        }
+        // 2) 到点（排期已过且上次核对在排期之前，或核对已过期）/
+        //    排期未知且核对过期 → 本地查分集确认（现有本地详情通道，
+        //    有数字 vid 才算真上线，预览令牌不算）
+        for i in pending {
+            let r = reservations[i]
+            if r.isAvailable { continue }
+            let due: Bool
+            if r.schedulePublishTime > 0 {
+                due = r.schedulePublishTime <= now
+                    && (r.scheduleCheckedAt < r.schedulePublishTime
+                        || now - r.scheduleCheckedAt > recheck)
+            } else {
+                due = now - r.scheduleCheckedAt > recheck
+            }
+            guard due else { continue }
+            let detail = await HongguoLocal.detail(seriesId: r.item.id)
+            guard reservations.indices.contains(i),
+                  reservations[i].id == r.id else { continue }
+            let hasEpisodes = (detail?.vids ?? []).contains {
+                Self.isNumericVid($0)
+            }
+            reservations[i].scheduleCheckedAt =
+                Date().timeIntervalSince1970 * 1000
+            if hasEpisodes, reservations[i].availableAt == 0 {
+                reservations[i].availableAt =
+                    Date().timeIntervalSince1970 * 1000
+            }
+            changed.insert(reservations[i].id)
+        }
+        if changed.isEmpty { return }
+        cacheReservations()
+        for r in reservations where changed.contains(r.id) {
+            _ = try? await request("/api/reservations", method: "POST",
+                body: ["id": r.item.id, "source": r.source,
+                       "title": r.item.title, "cover": r.item.cover,
+                       "seasonIndex": r.seasonIndex,
+                       "albumId": r.albumId,
+                       "episodeLabel": r.episodeLabel,
+                       "schedulePublishTime": r.schedulePublishTime,
+                       "subInfo": r.subInfo,
+                       "subscribeNum": r.subscribeNum,
+                       "scheduleCheckedAt": r.scheduleCheckedAt,
+                       "availableAt": r.availableAt],
+                timeout: 10)
         }
     }
     /// 「我的预约」只显示当前源那一份，和历史/收藏同口径
@@ -1261,6 +1401,7 @@ final class AppState: ObservableObject {
             _ = try await request("/api/reservations?id=\(item.id)&source=\(src)", method: "DELETE")
             reservedKeys.remove(src + "|" + item.id)
             reservations.removeAll { $0.id == src + "|" + item.id }
+            cacheReservations()
             return false
         }
         // 季号字段取不到就抠标题「第N季」；集数标签取不到且 badge 是集数
@@ -1269,22 +1410,32 @@ final class AppState: ObservableObject {
             : (SeriesSort.titleSeason(item.title)?.season ?? 0)
         let episodeLabel = !item.episodeLabel.isEmpty ? item.episodeLabel
             : (item.badge.contains("集") ? item.badge : "")
+        let checkedAt = Date().timeIntervalSince1970 * 1000
         _ = try await request("/api/reservations", method: "POST",
                               body: ["id": item.id, "source": src,
                                      "title": item.title, "cover": item.cover,
                                      "seasonIndex": seasonIndex,
                                      "albumId": item.albumId,
-                                     "episodeLabel": episodeLabel])
+                                     "episodeLabel": episodeLabel,
+                                     "schedulePublishTime": item.schedulePublishTime,
+                                     "subInfo": item.subInfo,
+                                     "subscribeNum": item.subscribeNum,
+                                     "scheduleCheckedAt": checkedAt])
         reservedKeys.insert(src + "|" + item.id)
         reservations.removeAll { $0.id == src + "|" + item.id }
         var stored = Item(id: item.id, title: item.title, cover: item.cover)
         stored.seasonIndex = seasonIndex
         stored.albumId = item.albumId
         stored.episodeLabel = episodeLabel
+        stored.schedulePublishTime = item.schedulePublishTime
+        stored.subInfo = item.subInfo
+        stored.subscribeNum = item.subscribeNum
         reservations.insert(
             ReservationInfo(item: stored, source: src,
-                            addedAt: Date().timeIntervalSince1970 * 1000),
+                            addedAt: Date().timeIntervalSince1970 * 1000,
+                            scheduleCheckedAt: checkedAt),
             at: 0)
+        cacheReservations()
         return true
     }
     /// 「我的预约」列表里取消：按条目自己的 source 删（不假设当前源）
@@ -1294,6 +1445,7 @@ final class AppState: ObservableObject {
             method: "DELETE")
         reservedKeys.remove(entry.id)
         reservations.removeAll { $0.id == entry.id }
+        cacheReservations()
     }
 
     // MARK: 下载（后端任务 + 拉回本地离线）
@@ -1435,17 +1587,71 @@ final class AppState: ObservableObject {
         UserDefaults.standard.removeObject(forKey: "searchHistory")
     }
     func checkReservations() async {
-        // 确认制：check 只回 availableAt>0 且 notifiedAt==0 的项，不再由
-        // 后端在检测时标记已提醒；气泡真正展示后由 ackReservationAlert 确认，
-        // 没展示就杀掉 App，下次 check 还会再提醒。
-        guard let d = try? await request("/api/reservations/check", method: "POST", body: [:], timeout: 30) else { return }
-        let items = d.arr("available").map { Item($0, site: $0.str("source")) }
-        if !items.isEmpty { reservationAlerts.append(contentsOf: items) }
+        // 本地为主：先本地核对（排期刷新+到点查分集），已上线未确认的
+        // 直接弹提醒；后端 check 只作补充（私密源/换 id 标题命中），
+        // 后端不可达不影响本地提醒。确认制：气泡展示后 ack 写
+        // notifiedAt，没展示就杀掉 App，下次 check 还会再提醒。
+        if reservations.isEmpty { await loadReservations() }
+        else { await reconcileReservations() }
+        var alerted = Set(reservationAlerts.map {
+            ($0.site.isEmpty ? "hongguo" : $0.site) + "|" + $0.id
+        })
+        for r in reservations
+        where r.availableAt > 0 && r.notifiedAt == 0
+            && !alerted.contains(r.id) {
+            var item = r.item
+            item.site = r.source
+            reservationAlerts.append(item)
+            alerted.insert(r.id)
+        }
+        guard let d = try? await request("/api/reservations/check",
+                                         method: "POST", body: [:],
+                                         timeout: 30) else { return }
+        for raw in d.arr("available") {
+            let src = raw.str("source").isEmpty
+                ? "hongguo" : raw.str("source")
+            let key = src + "|" + raw.str("id")
+            // 后端命中的同步标到本地表（availableAt/排期），我的预约
+            // 立刻显示已上线，不等下次拉表
+            if let i = reservations.firstIndex(where: { $0.id == key }) {
+                if reservations[i].availableAt == 0 {
+                    reservations[i].availableAt = raw.dbl("availableAt") > 0
+                        ? raw.dbl("availableAt")
+                        : Date().timeIntervalSince1970 * 1000
+                }
+                let sched = ScheduleParse.from(raw)
+                if reservations[i].schedulePublishTime == 0 {
+                    reservations[i].schedulePublishTime =
+                        raw.dbl("schedulePublishTime") > 0
+                        ? raw.dbl("schedulePublishTime") : sched.time
+                }
+                cacheReservations()
+            }
+            guard !alerted.contains(key) else { continue }
+            reservationAlerts.append(Item(raw, site: src))
+            alerted.insert(key)
+        }
     }
-    /// 预约气泡已展示后确认：后端写 notifiedAt，之后 check 不再回这条。
+    /// 回前台：重拉预约表并本地核对（6h 节流在 reconcile 内），
+    /// 到点上线立刻弹提醒。冷启动 afterLogin 已跑一轮，这里重复
+    /// 调用靠单飞+提醒去重兜住。
+    func onForeground() async {
+        guard isLoggedIn else { return }
+        await loadReservations()
+        await checkReservations()
+    }
+    /// 预约气泡已展示后确认：后端写 notifiedAt，之后 check 不再回这条；
+    /// 本地表同步标记，后端一时不可达也不重复弹。
     /// alert.site 在 check 处借存大源（hongguo/huangguo），空按 hongguo。
     func ackReservationAlert(_ item: Item) async {
         let src = item.site.isEmpty ? "hongguo" : item.site
+        if let i = reservations.firstIndex(
+            where: { $0.id == src + "|" + item.id }),
+           reservations[i].notifiedAt == 0 {
+            reservations[i].notifiedAt =
+                Date().timeIntervalSince1970 * 1000
+            cacheReservations()
+        }
         _ = try? await request("/api/reservations/ack", method: "POST",
                                body: ["items": [["id": item.id,
                                                   "source": src]]],

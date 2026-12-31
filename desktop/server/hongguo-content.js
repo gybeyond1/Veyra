@@ -391,6 +391,106 @@ function searchType(genre) {
   return '';
 }
 
+/* ---------------- 预约排期（370 本地化） ----------------
+ * 搜索响应 subscribe_items 与 multi-detail 的 schedule_publish_time
+ * 都是「渠道 JSON」：可能是数字（秒/毫秒）、数字字符串、JSON 字符串，
+ * 或 {"8662": <时间>, ...} 渠道映射——只取红果渠道 8662 那一份，
+ * 没有 8662 不拿别的渠道时间冒充。统一归一成毫秒 epoch，取不到 0。 */
+function parseScheduleTime(value) {
+  if (value == null) return 0;
+  if (typeof value === 'number' || (typeof value === 'string' && /^\d+(\.\d+)?$/.test(value.trim()))) {
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    if (n >= 1e11) return Math.floor(n); // 已是毫秒
+    if (n >= 1e9) return Math.floor(n * 1000); // 秒
+    return 0;
+  }
+  if (typeof value === 'string') {
+    const s = value.trim();
+    if (!s) return 0;
+    if (s[0] === '{' || s[0] === '[') {
+      try { return parseScheduleTime(parseJsonPreservingIds(s)); } catch { return 0; }
+    }
+    const parsed = Date.parse(s.replace(' ', 'T'));
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+  if (Array.isArray(value)) {
+    const hit = value.find((v) => v && typeof v === 'object'
+      && String(v.channel ?? v.aid ?? v.app_id ?? '') === '8662');
+    if (hit) return parseScheduleTime(hit);
+    for (const v of value) {
+      const t = parseScheduleTime(v);
+      if (t > 0) return t;
+    }
+    return 0;
+  }
+  if (typeof value === 'object') {
+    if (value['8662'] != null) return parseScheduleTime(value['8662']);
+    for (const k of ['schedule_publish_time', 'publish_time', 'schedule_time', 'time', 'timestamp', 'value']) {
+      if (value[k] != null) {
+        const t = parseScheduleTime(value[k]);
+        if (t > 0) return t;
+      }
+    }
+    return 0;
+  }
+  return 0;
+}
+
+function parseSubInfo(value) {
+  if (value == null) return '';
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'object') {
+    for (const k of ['text', 'title', 'content', 'desc', 'description', 'sub_info', 'info']) {
+      if (typeof value[k] === 'string' && value[k].trim()) return value[k].trim();
+    }
+  }
+  return '';
+}
+
+function parseSubscribeNum(value) {
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+  if (typeof value === 'string') {
+    const s = value.trim().replace(/,/g, '');
+    const m = /^([\d.]+)\s*(万|亿)?/.exec(s);
+    if (!m) return 0;
+    const base = Number(m[1]) || 0;
+    const mult = m[2] === '万' ? 1e4 : m[2] === '亿' ? 1e8 : 1;
+    return Math.floor(base * mult);
+  }
+  return 0;
+}
+
+/** 从一个容器对象里抽预约排期三件套：subscribe_items（数组/对象）、
+ *  subscribe_info，或容器自身就带 schedule_publish_time。 */
+function scheduleFromContainer(container) {
+  const empty = { schedulePublishTime: 0, subInfo: '', subscribeNum: 0 };
+  if (!container || typeof container !== 'object') return empty;
+  const candidates = [];
+  const push = (v) => {
+    if (Array.isArray(v)) v.forEach((x) => x && typeof x === 'object' && candidates.push(x));
+    else if (v && typeof v === 'object') candidates.push(v);
+  };
+  push(container.subscribe_items);
+  push(container.subscribe_info);
+  push(container.subscription);
+  candidates.push(container);
+  const out = { ...empty };
+  for (const c of candidates) {
+    if (!out.schedulePublishTime) {
+      out.schedulePublishTime = parseScheduleTime(
+        c.schedule_publish_time ?? c.schedulePublishTime ?? c.publish_time);
+    }
+    if (!out.subInfo) out.subInfo = parseSubInfo(c.sub_info ?? c.subInfo);
+    if (!out.subscribeNum) {
+      out.subscribeNum = parseSubscribeNum(
+        c.subscribe_num ?? c.subscribeNum ?? c.sub_num ?? c.subscribe_count);
+    }
+    if (out.schedulePublishTime && out.subInfo && out.subscribeNum) break;
+  }
+  return out;
+}
+
 function searchItemFromRow(row, fallbackTitle) {
   const video = (row && row.video_data) || {};
   /* 联想接口的合集项（word_type=album）video_data 是空的，id 放在 keyword 里。
@@ -403,6 +503,14 @@ function searchItemFromRow(row, fallbackTitle) {
   const album = String((row && row.word_type) || '') === 'album';
   /* 预约/番外：video_data 空、id 在 keyword 里（与原生同形态），标 upcoming 待上线。 */
   const upcoming = !album && !text(video.series_id);
+  // 预约排期：subscribe_items 可能挂在行上也可能在 video_data 里，两处都认
+  const schedRow = scheduleFromContainer(row);
+  const schedVideo = scheduleFromContainer(video);
+  const schedule = {
+    schedulePublishTime: schedRow.schedulePublishTime || schedVideo.schedulePublishTime,
+    subInfo: schedRow.subInfo || schedVideo.subInfo,
+    subscribeNum: schedRow.subscribeNum || schedVideo.subscribeNum,
+  };
   return {
     id, title, cover: cleanUrl(video.series_cover || video.cover || video.cover_url || video.series_cover_url
       || video.thumb_url || video.poster || video.image || video.cover_uri || video.thumb_uri
@@ -412,6 +520,10 @@ function searchItemFromRow(row, fallbackTitle) {
     upcoming,
     episodeCount: count,
     tags: tagTextList(video.category_list || video.tags),
+    seasonIndex: Number(video.season_index ?? video.seasonIndex ?? (row && row.season_index)) || 0,
+    albumId: text(video.related_album_id || video.album_id || video.albumId),
+    episodeLabel: text(video.episode_right_text) || (count > 0 ? `全 ${count} 集` : ''),
+    ...schedule,
   };
 }
 
@@ -438,8 +550,16 @@ function createHongguoContent(fetchText) {
     const needle = loose(base);
     const seen = new Map();
     const add = (item) => {
-      if (!item || seen.has(item.id)) return;
+      if (!item) return;
       if (!loose(item.title).includes(needle)) return;
+      const prev = seen.get(item.id);
+      if (prev) {
+        // 同 id 多路命中：一路带预约排期、另一路不带，补齐别丢
+        for (const k of ['schedulePublishTime', 'subInfo', 'subscribeNum', 'seasonIndex', 'albumId', 'episodeLabel', 'cover']) {
+          if (!prev[k] && item[k]) prev[k] = item[k];
+        }
+        return;
+      }
       seen.set(item.id, item);
     };
     const parseRows = (body, fallbackTitle) => {
@@ -450,9 +570,34 @@ function createHongguoContent(fetchText) {
       /* word_type 标了 album 的也要：那是 UGC 合集（个人创作者上传的多集视频），
          只在联想里出现，主搜索结果里没有它。以前一律按 short_play_name 过滤，
          这类剧在 Web 上就搜不出来。 */
-      return rows.filter(row => !row || !row.word_type
+      const items = rows.filter(row => !row || !row.word_type
         || row.word_type === 'short_play_name' || row.word_type === 'album')
         .map(row => searchItemFromRow(row, fallbackTitle)).filter(Boolean);
+      /* subscribe_items 也可能与 suggest_list 并列挂在响应顶层：
+         按 id（book_id/series_id/keyword）把排期贴回对应结果；
+         贴不上且自带标题的，单独成一条待上线结果。 */
+      const subs = Array.isArray(json.subscribe_items) ? json.subscribe_items : [];
+      for (const sub of subs) {
+        if (!sub || typeof sub !== 'object') continue;
+        const subId = text(sub.book_id || sub.series_id || sub.id || sub.keyword);
+        const schedule = scheduleFromContainer({ subscribe_items: [sub] });
+        const hit = items.find((it) => subId && it.id === subId);
+        if (hit) {
+          for (const k of ['schedulePublishTime', 'subInfo', 'subscribeNum']) {
+            if (!hit[k] && schedule[k]) hit[k] = schedule[k];
+          }
+        } else if (/^\d{1,30}$/.test(subId) && text(sub.title || sub.book_name || sub.name)) {
+          items.push({
+            id: subId, title: text(sub.title || sub.book_name || sub.name),
+            cover: cleanUrl(sub.cover || sub.series_cover || ''),
+            description: '', type: '', badge: '待上线', upcoming: true,
+            episodeCount: 0, tags: [], seasonIndex: Number(sub.season_index) || 0,
+            albumId: text(sub.related_album_id || sub.album_id), episodeLabel: '',
+            ...schedule,
+          });
+        }
+      }
+      return items;
     };
 
     const sentSuggest = new Set();
@@ -516,8 +661,23 @@ function createHongguoContent(fetchText) {
           id: item.id, title: item.title, cover: item.cover,
           description: item.description, badge: item.badge, episodeLabel: item.badge,
           episodeCount: item.episodeCount, tags: item.tags,
+          upcoming: item.upcoming, seasonIndex: item.seasonIndex,
+          albumId: item.albumId,
+          schedulePublishTime: item.schedulePublishTime,
+          subInfo: item.subInfo, subscribeNum: item.subscribeNum,
         });
         if (items.length >= 8) break;
+      }
+      const subs = (json && Array.isArray(json.subscribe_items)) ? json.subscribe_items : [];
+      for (const sub of subs) {
+        if (!sub || typeof sub !== 'object') continue;
+        const subId = text(sub.book_id || sub.series_id || sub.id || sub.keyword);
+        const hitItem = items.find((it) => subId && it.id === subId);
+        if (!hitItem) continue;
+        const schedule = scheduleFromContainer({ subscribe_items: [sub] });
+        for (const k of ['schedulePublishTime', 'subInfo', 'subscribeNum']) {
+          if (!hitItem[k] && schedule[k]) hitItem[k] = schedule[k];
+        }
       }
     }
     suggestCache.set(q, { at: Date.now(), items });
@@ -607,4 +767,4 @@ function createHongguoContent(fetchText) {
   return { category, home, tags, search, searchSuggest };
 }
 
-module.exports = { SITE, parseJsonPreservingIds, extractRouterData, parseSeriesCard, parseCategory, parseComicRank, parseTags, normalizeQuery, categoryUrl, seasonBase, createHongguoContent };
+module.exports = { SITE, parseJsonPreservingIds, extractRouterData, parseSeriesCard, parseCategory, parseComicRank, parseTags, normalizeQuery, categoryUrl, seasonBase, createHongguoContent, parseScheduleTime, parseSubInfo, parseSubscribeNum, scheduleFromContainer };

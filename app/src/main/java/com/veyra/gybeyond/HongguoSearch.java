@@ -294,6 +294,14 @@ final class HongguoSearch {
                 }
             } catch (Exception ignored) { }
         }
+        for (String k : new String[]{"schedulePublishTime", "subscribeNum"}) {
+            if (dst.optLong(k, 0) <= 0 && src.optLong(k, 0) > 0) {
+                try { dst.put(k, src.optLong(k, 0)); } catch (Exception ignored) { }
+            }
+        }
+        if (dst.optString("subInfo").isEmpty() && !src.optString("subInfo").isEmpty()) {
+            try { dst.put("subInfo", src.optString("subInfo")); } catch (Exception ignored) { }
+        }
         /* episodeLabel 单独处理：已上线项不能被后到的「待上线」污染 */
         if (dst.optString("episodeLabel").isEmpty() && !src.optString("episodeLabel").isEmpty()
                 && (dst.optBoolean("upcoming") || !"待上线".equals(src.optString("episodeLabel")))) {

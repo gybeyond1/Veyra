@@ -35,6 +35,159 @@ extension Dictionary where Key == String, Value == Any {
     }
 }
 
+
+// 预约排期解析（370 本地化）：搜索 subscribe_items 与 multi-detail 的
+// schedule_publish_time 都是「渠道 JSON」——数字（秒/毫秒）、数字字符串、
+// JSON 字符串或 {"8662": <时间>} 渠道映射，只取红果渠道 8662。
+// 统一归一毫秒 epoch，取不到 0。
+enum ScheduleParse {
+    static func time(_ value: Any?) -> Double {
+        guard let value else { return 0 }
+        if let n = value as? NSNumber {
+            return normalize(n.doubleValue)
+        }
+        if let s = value as? String {
+            let t = s.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty { return 0 }
+            if let n = Double(t) { return normalize(n) }
+            if t.hasPrefix("{") || t.hasPrefix("["),
+               let data = t.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) {
+                return time(obj)
+            }
+            for fmt in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd HH:mm",
+                        "yyyy/MM/dd HH:mm:ss", "yyyy-MM-dd"] {
+                let f = DateFormatter()
+                f.locale = Locale(identifier: "en_US_POSIX")
+                f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+                f.dateFormat = fmt
+                if let d = f.date(from: t) {
+                    return d.timeIntervalSince1970 * 1000
+                }
+            }
+            if let d = ISO8601DateFormatter().date(from: t) {
+                return d.timeIntervalSince1970 * 1000
+            }
+            return 0
+        }
+        if let arr = value as? [Any] {
+            for v in arr {
+                if let d = v as? JSONDict,
+                   ["channel", "aid", "app_id"].contains(where: {
+                       d.str($0) == "8662"
+                   }) {
+                    return time(d)
+                }
+            }
+            for v in arr {
+                let t = time(v)
+                if t > 0 { return t }
+            }
+            return 0
+        }
+        if let d = value as? JSONDict {
+            if let v = d["8662"] { return time(v) }
+            for k in ["schedule_publish_time", "publish_time",
+                      "schedule_time", "time", "timestamp", "value"] {
+                if let v = d[k] {
+                    let t = time(v)
+                    if t > 0 { return t }
+                }
+            }
+            return 0
+        }
+        return 0
+    }
+    private static func normalize(_ n: Double) -> Double {
+        if n >= 1e11 { return n }
+        if n >= 1e9 { return n * 1000 }
+        return 0
+    }
+    static func subInfo(_ value: Any?) -> String {
+        if let s = value as? String {
+            return s.trimmingCharacters(in: .whitespaces)
+        }
+        if let d = value as? JSONDict {
+            for k in ["text", "title", "content", "desc",
+                      "description", "sub_info", "info"] {
+                let s = d.str(k).trimmingCharacters(in: .whitespaces)
+                if !s.isEmpty { return s }
+            }
+        }
+        return ""
+    }
+    static func num(_ value: Any?) -> Int {
+        if let n = value as? NSNumber { return max(0, n.intValue) }
+        if let s = value as? String {
+            let t = s.replacingOccurrences(of: ",", with: "")
+                .trimmingCharacters(in: .whitespaces)
+            var mult = 1.0
+            var body = t
+            if t.hasSuffix("万") { mult = 1e4; body = String(t.dropLast()) }
+            if t.hasSuffix("亿") { mult = 1e8; body = String(t.dropLast()) }
+            if let n = Double(body) { return Int(n * mult) }
+        }
+        return 0
+    }
+    /// 从容器抽排期三件套：subscribe_items（数组/对象）、subscribe_info，
+    /// 或容器自身带 schedule_publish_time。
+    static func from(_ container: JSONDict)
+        -> (time: Double, info: String, num: Int) {
+        var candidates: [JSONDict] = []
+        func push(_ v: Any?) {
+            if let arr = v as? [Any] {
+                candidates += arr.compactMap { $0 as? JSONDict }
+            } else if let d = v as? JSONDict {
+                candidates.append(d)
+            }
+        }
+        push(container["subscribe_items"])
+        push(container["subscribe_info"])
+        push(container["subscription"])
+        candidates.append(container)
+        var out: (time: Double, info: String, num: Int) = (0, "", 0)
+        for c in candidates {
+            if out.time == 0 {
+                out.time = time(c["schedule_publish_time"]
+                                ?? c["schedulePublishTime"]
+                                ?? c["publish_time"])
+            }
+            if out.info.isEmpty {
+                out.info = subInfo(c["sub_info"] ?? c["subInfo"])
+            }
+            if out.num == 0 {
+                out.num = num(c["subscribe_num"] ?? c["subscribeNum"]
+                              ?? c["sub_num"] ?? c["subscribe_count"])
+            }
+            if out.time > 0, !out.info.isEmpty, out.num > 0 { break }
+        }
+        return out
+    }
+    /// 预计上线文案：预计 yyyy年M月d日上线（+ subInfo/人数）
+    static func expectedText(time: Double, info: String, num: Int) -> String {
+        var parts: [String] = []
+        if time > 0 {
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "zh_CN")
+            f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+            f.dateFormat = "yyyy年M月d日"
+            parts.append("预计 \(f.string(from: Date(timeIntervalSince1970: time / 1000)))上线")
+        }
+        let sub = info.trimmingCharacters(in: .whitespaces)
+        if !sub.isEmpty, !parts.contains(where: { sub.contains($0) }) {
+            parts.append(sub)
+        }
+        if num >= 10000 {
+            let wan = Double(num) / 10000
+            parts.append(String(format: wan.truncatingRemainder(dividingBy: 1) == 0
+                                ? "%.0f万人已预约" : "%.1f万人已预约", wan))
+        } else if num > 0 {
+            parts.append("\(num)人已预约")
+        }
+        return parts.joined(separator: " · ")
+    }
+}
+
 struct Item: Identifiable, Hashable {
     var id: String
     var title: String
@@ -52,6 +205,10 @@ struct Item: Identifiable, Hashable {
     var seasonIndex: Int = 0
     var albumId: String = ""
     var episodeLabel: String = ""
+    // 预约排期（搜索 subscribe_items / multi-detail，毫秒 epoch）
+    var schedulePublishTime: Double = 0
+    var subInfo: String = ""
+    var subscribeNum: Int = 0
 
     init(_ d: JSONDict, site: String = "") {
         id = d.str("id")
@@ -69,6 +226,17 @@ struct Item: Identifiable, Hashable {
         seasonIndex = d.int("seasonIndex")
         albumId = d.str("albumId")
         episodeLabel = d.str("episodeLabel")
+        schedulePublishTime = d.dbl("schedulePublishTime")
+        subInfo = d.str("subInfo")
+        subscribeNum = d.int("subscribeNum")
+        if schedulePublishTime == 0 || subInfo.isEmpty || subscribeNum == 0 {
+            let sched = ScheduleParse.from(d)
+            if schedulePublishTime == 0 { schedulePublishTime = sched.time }
+            if subInfo.isEmpty { subInfo = sched.info }
+            if subscribeNum == 0 { subscribeNum = sched.num }
+        }
+        if schedulePublishTime > 0, badge.isEmpty { badge = "待上线" }
+        if schedulePublishTime > 0 { upcoming = upcoming || episodeCount == 0 }
     }
 
     init(id: String, title: String, cover: String, badge: String = "",
@@ -86,6 +254,10 @@ struct Item: Identifiable, Hashable {
                 .trimmingCharacters(in: .whitespaces)
         }
         return heat.trimmingCharacters(in: .whitespaces)
+    }
+    var scheduleText: String {
+        ScheduleParse.expectedText(time: schedulePublishTime,
+                                   info: subInfo, num: subscribeNum)
     }
     var isComic: Bool {
         type.contains("comic") || type.contains("漫") || tags.contains { $0.contains("漫剧") }
@@ -171,8 +343,8 @@ struct CategoryTag: Identifiable, Hashable {
     }
 }
 
-// 剧集预约条目（账号级，/api/reservations）：确认制——后端检测命中写
-// availableAt，客户端弹过提醒后调 /ack 写 notifiedAt。availableAt>0 即已
+// 剧集预约条目（账号级，/api/reservations）：确认制——本地（为主）/后端
+// 检测命中写 availableAt，客户端弹过提醒后调 /ack 写 notifiedAt。availableAt>0 即已
 // 上线（哪怕还没提醒到本机），notifiedAt>0 是旧数据/已提醒，两者任一算已上线。
 // item.site 留空：预约只记 hongguo/huangguo 大源，封面/详情走当前源上下文。
 struct ReservationInfo: Identifiable, Hashable {
@@ -184,9 +356,19 @@ struct ReservationInfo: Identifiable, Hashable {
     var seasonIndex: Int = 0
     var albumId: String = ""
     var episodeLabel: String = ""
+    // 预约排期（370 本地化）：预计上线毫秒 epoch / 上游文案 / 已预约人数 /
+    // 上次本地核对毫秒 epoch（距今 >6h 才再 multi-detail 刷新）
+    var schedulePublishTime: Double = 0
+    var subInfo: String = ""
+    var subscribeNum: Int = 0
+    var scheduleCheckedAt: Double = 0
     var id: String { source + "|" + item.id }
     var isAvailable: Bool { availableAt > 0 || notifiedAt > 0 }
     var statusText: String { isAvailable ? "已上线" : "待上线" }
+    var scheduleText: String {
+        ScheduleParse.expectedText(time: schedulePublishTime,
+                                   info: subInfo, num: subscribeNum)
+    }
     init(_ d: JSONDict) {
         item = Item(id: d.str("id"),
                     title: d.str("title").isEmpty ? "剧集" : d.str("title"),
@@ -198,18 +380,29 @@ struct ReservationInfo: Identifiable, Hashable {
         seasonIndex = d.int("seasonIndex")
         albumId = d.str("albumId")
         episodeLabel = d.str("episodeLabel")
+        schedulePublishTime = d.dbl("schedulePublishTime")
+        subInfo = d.str("subInfo")
+        subscribeNum = d.int("subscribeNum")
+        scheduleCheckedAt = d.dbl("scheduleCheckedAt")
         item.seasonIndex = seasonIndex
         item.albumId = albumId
         item.episodeLabel = episodeLabel
+        item.schedulePublishTime = schedulePublishTime
+        item.subInfo = subInfo
+        item.subscribeNum = subscribeNum
     }
     init(item: Item, source: String, addedAt: Double, notifiedAt: Double = 0,
-         availableAt: Double = 0) {
+         availableAt: Double = 0, scheduleCheckedAt: Double = 0) {
         self.item = item; self.source = source
         self.addedAt = addedAt; self.notifiedAt = notifiedAt
         self.availableAt = availableAt
         seasonIndex = item.seasonIndex
         albumId = item.albumId
         episodeLabel = item.episodeLabel
+        schedulePublishTime = item.schedulePublishTime
+        subInfo = item.subInfo
+        subscribeNum = item.subscribeNum
+        self.scheduleCheckedAt = scheduleCheckedAt
     }
 }
 
@@ -410,9 +603,38 @@ enum SeriesSort {
                 ?? (item.id.isEmpty ? nil : slotById[item.id])
             if let slot {
                 if playableScore(item) > playableScore(out[slot]) {
-                    out[slot] = item
+                    var winner = item
+                    let prev = out[slot]
+                    if winner.schedulePublishTime == 0 {
+                        winner.schedulePublishTime = prev.schedulePublishTime
+                    }
+                    if winner.subInfo.isEmpty { winner.subInfo = prev.subInfo }
+                    if winner.subscribeNum == 0 {
+                        winner.subscribeNum = prev.subscribeNum
+                    }
+                    if winner.seasonIndex == 0 {
+                        winner.seasonIndex = prev.seasonIndex
+                    }
+                    if winner.albumId.isEmpty { winner.albumId = prev.albumId }
+                    out[slot] = winner
                     slotByKey[key] = slot
                     if !item.id.isEmpty { slotById[item.id] = slot }
+                } else {
+                    if out[slot].schedulePublishTime == 0 {
+                        out[slot].schedulePublishTime = item.schedulePublishTime
+                    }
+                    if out[slot].subInfo.isEmpty {
+                        out[slot].subInfo = item.subInfo
+                    }
+                    if out[slot].subscribeNum == 0 {
+                        out[slot].subscribeNum = item.subscribeNum
+                    }
+                    if out[slot].seasonIndex == 0 {
+                        out[slot].seasonIndex = item.seasonIndex
+                    }
+                    if out[slot].albumId.isEmpty {
+                        out[slot].albumId = item.albumId
+                    }
                 }
                 continue
             }

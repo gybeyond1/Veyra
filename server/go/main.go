@@ -45,7 +45,7 @@ func main() {
 	initAppUpdater()
 	initDownloader()
 	startStreamCacheSweeper()
-	startReservationPatrol()
+	// 370 预约检测改客户端本地，后端不再定时巡检，只做同步存储。
 
 	r := newRouter()
 	registerRoutes(r)

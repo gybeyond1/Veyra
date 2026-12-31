@@ -2811,6 +2811,10 @@ async function loadReservations() {
     asArray(d.items).forEach(it => { reservedMap[(it.source || 'hongguo') + '|' + it.id] = true; });
   } catch (e) { }
 }
+/* 370 边界：WebUI 无本地签名链，不做本地上线检测，也不声称能检测；
+   提醒只走后端 check 返回的存量已上线项（availableAt 由 App 客户端本地
+   检测后同步写回，或 369 及以前后端检测的存量）。只用 WebUI 预约、
+   从没在 App 打开过的剧，上线后可能没有提醒，列表里靠预计日期/角标看。 */
 async function checkReservations() {
   try {
     const d = await api('/api/reservations/check', { method: 'POST', body: {} });
@@ -2861,14 +2865,21 @@ async function toggleReservation(item) {
     await api('/api/reservations?id=' + encodeURIComponent(item.id) + '&source=' + src, { method: 'DELETE' });
     delete reservedMap[key]; toast('已取消预约'); return false;
   }
-  /* 多传季号/album/集数标签供后端对季检测：季号先认条目字段、没有再抠标题
-     「第N季/部」，都取不到传 0/空不报错（seasonOf 有默认 1/番外 900，不适合这里）。 */
+  /* 多传季号/album/集数标签供 App 客户端本地检测对季、跨端同步：季号先认
+     条目字段、没有再抠标题「第N季/部」，都取不到传 0/空不报错（seasonOf 有
+     默认 1/番外 900，不适合这里）。370 新字段条目上有就透传（预计上线秒级
+     时间戳/文案/预约人数/上次本地检测时间），没有传 0/空，后端合并时
+     0/空不抹旧值。WebUI 自己不做本地检测。 */
   const seasonIndex = Number(item.seasonIndex) || reservationSeasonOf(item.title) || 0;
   await api('/api/reservations', {
     body: {
       id: String(item.id), source: src, title: item.title || '', cover: item.cover || '',
       seasonIndex, albumId: String(item.albumId || ''),
-      episodeLabel: item.episodeLabel || item.badge || ''
+      episodeLabel: item.episodeLabel || item.badge || '',
+      schedulePublishTime: Number(item.schedulePublishTime) || 0,
+      subInfo: String(item.subInfo || ''),
+      subscribeNum: Number(item.subscribeNum) || 0,
+      scheduleCheckedAt: Number(item.scheduleCheckedAt) || 0
     }
   });
   reservedMap[key] = true; toast('预约成功，上线后提醒你'); return true;
@@ -4282,9 +4293,24 @@ function renderLibrary() {
   };
 }
 const DL_STATUS = { queued: '排队中', downloading: '下载中', merging: '合并中', ready: '待合并', done: '已完成', failed: '失败' };
+/* 预计上线文案：优先 subInfo 原文（上游/客户端同步来的预计文案），没有
+   再把 schedulePublishTime（秒）格式化成日期；都没有回空，调用方兜底
+   「待上线」。只是展示同步来的预计信息，WebUI 不做本地检测。 */
+function reservationScheduleText(it) {
+  const info = String((it && it.subInfo) || '').trim();
+  if (info) return info;
+  const sec = Number(it && it.schedulePublishTime) || 0;
+  if (sec <= 0) return '';
+  const d = new Date(sec < 1e11 ? sec * 1000 : sec);
+  if (isNaN(d.getTime())) return '';
+  const md = (d.getMonth() + 1) + '月' + d.getDate() + '日';
+  return '预计' + (d.getFullYear() === new Date().getFullYear() ? md : d.getFullYear() + '年' + md) + '上线';
+}
 /* 我的预约：账号级预约列表，只看当前源（与历史/收藏一样不串源）。
-   状态看后端 availableAt/notifiedAt：检测命中写 availableAt、提醒确认后写
-   notifiedAt，任一有值 → 已上线；都还没有 → 待上线。 */
+   状态看同步存量 availableAt/notifiedAt：App 客户端本地检测命中后写回
+   availableAt、提醒确认后写 notifiedAt，任一有值 → 已上线角标；都还没
+   有 → 显示预计上线日期（subInfo/schedulePublishTime），没有预计信息
+   显示「待上线」。WebUI 无本地签名链，不做本地检测。 */
 async function renderReservations(body) {
   body.innerHTML = '<p class="muted-note">正在加载预约…</p>';
   try {
@@ -4304,7 +4330,9 @@ async function renderReservations(body) {
     body.innerHTML = '<div class="page-head"><span class="page-count">共 ' + items.length + ' 部</span></div>'
       + '<div class="wall">' + items.map(it => {
         const online = Number(it.availableAt) > 0 || Number(it.notifiedAt) > 0;
-        return '<div class="lib-card">' + itemCard(it, { subText: online ? '已上线' : '待上线' })
+        const card = online ? Object.assign({}, it, { badge: '已上线' }) : it;
+        const sub = online ? '已上线' : (reservationScheduleText(it) || '待上线');
+        return '<div class="lib-card">' + itemCard(card, { subText: sub })
           + '<button type="button" class="lib-reserve-cancel" data-reserve-cancel="' + esc(it.id)
           + '" data-reserve-source="' + esc(it.source || 'hongguo')
           + '" aria-label="取消预约《' + esc(it.title || '剧集') + '》">取消预约</button></div>';

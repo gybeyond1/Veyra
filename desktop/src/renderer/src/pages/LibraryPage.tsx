@@ -63,6 +63,18 @@ function reservationStatus(item: ReservationItem): string {
 
 function reservationSub(item: ReservationItem): string {
   if (reservationAvailable(item)) return '已上线，点开即可观看';
+  const sched = Number(item.schedulePublishTime) || 0;
+  if (sched > 0) {
+    const date = new Date(sched);
+    const when = `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+    const sub = String(item.subInfo || '').trim();
+    const num = Number(item.subscribeNum) || 0;
+    const numText = num >= 10000 ? `${(num / 10000).toFixed(1).replace(/\.0$/, '')}万人已预约`
+      : num > 0 ? `${num}人已预约` : '';
+    return [`预计 ${when}上线`, sub && !sub.includes(when) ? sub : '', numText]
+      .filter(Boolean).join(' · ');
+  }
+  if (String(item.subInfo || '').trim()) return String(item.subInfo).trim();
   const addedAt = Number(item.addedAt) || 0;
   if (!addedAt) return '已预约，上线后自动提醒';
   const date = new Date(addedAt);
