@@ -859,5 +859,5 @@ html[data-binge-boot] #scroll{visibility:hidden}
 
 /* 371 预约按钮两行 + 详情底部留白 */
 .detail-play{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;line-height:1.15}
-.detail-play .reserve-sub{font-size:11px;font-weight:500;opacity:.72}
+.detail-play .reserve-sub{margin:0;font-size:11px;font-weight:500;opacity:.72}
 .detail-wrap{padding-bottom:40px}
