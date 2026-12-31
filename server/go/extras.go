@@ -85,6 +85,7 @@ func registerExtrasRoutes(r *router) {
 	r.DELETE("/api/reservations", handleReservationsDelete)
 	r.POST("/api/reservations/check", handleReservationsCheck)
 	r.POST("/api/reservations/ack", handleReservationsAck)
+	r.POST("/api/reservations/available", handleReservationAvailable)
 	r.POST("/api/reservations/download", handleReservationDownload)
 	r.DELETE("/api/reservations/download", handleReservationDownloadCancel)
 	r.GET("/login-poster-:n.jpg", handleLoginPoster)
@@ -329,7 +330,50 @@ func handleReservationsAdd(c *Ctx) {
 		bucket[key] = item
 		return nil
 	})
+	// 375 本地检测联动：客户端回写 availableAt>0 即已上线通知，
+	// 立即触发预约下载下发（幂等，见 reservationNotifyAvailable）。
+	if toInt64(item["availableAt"]) > 0 {
+		go reservationNotifyAvailable(uid, source, id)
+	}
 	jsonOK(c, map[string]any{"ok": true, "item": item, "items": reservationItems(uid)})
+}
+
+// reservationNotifyAvailable 375 任一设备本地检测到已上线后通知后端：
+// 写 availableAt 并立即尝试下发预约下载。下发成功后 downloadStatus
+// 变 dispatched，每小时扫描只扫 pending，该剧的定时检测即被取消；
+// 多设备重复通知幂等（tryDispatch 持锁且只处理 pending，不重复下发）。
+// 下发暂时失败（取不到集数等）保持 pending，每小时扫描作重试兜底。
+func reservationNotifyAvailable(uid, source, id string) bool {
+	key := reservationKey(source, id)
+	_ = reservStore.update(func(all *map[string]any) error {
+		if m := asMap(asMap((*all)[uid])[key]); m != nil &&
+			toInt64(m["availableAt"]) == 0 && toInt64(m["notifiedAt"]) == 0 {
+			m["availableAt"] = nowMs()
+		}
+		return nil
+	})
+	return tryDispatchReservationDownload(uid, key, true)
+}
+
+func handleReservationAvailable(c *Ctx) {
+	if !auth(c) {
+		return
+	}
+	var body struct {
+		ID     string `json:"id"`
+		Source string `json:"source"`
+	}
+	if c.bodyJSON(&body) != nil || strings.TrimSpace(body.ID) == "" {
+		jsonErr(c, 400, "缺少剧集 id")
+		return
+	}
+	source := body.Source
+	if source == "" {
+		source = "hongguo"
+	}
+	dispatched := reservationNotifyAvailable(c.User.ID, source, strings.TrimSpace(body.ID))
+	jsonOK(c, map[string]any{"ok": true, "dispatched": dispatched,
+		"items": reservationItems(c.User.ID)})
 }
 
 func handleReservationsDelete(c *Ctx) {

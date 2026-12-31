@@ -171,8 +171,20 @@ export function reconcile(): Promise<ReservationItem[]> {
   inflight = (async () => {
     const { items } = await fetchItems();
     const now = Date.now();
+    // 375 本地检测联动：已上线且挂着预约下载的，通知后端立即下发
+    // 并取消该剧每小时检测（后端幂等，重复通知不重复下发）
+    const notifyAvailable = async (list: ReservationItem[]) => {
+      const conn = online();
+      if (!conn) return;
+      await Promise.all(list
+        .filter((it) => isAvailable(it) && it.downloadStatus === 'pending')
+        .map((it) => requestJson(conn.server, '/api/reservations/available', {
+          method: 'POST', token: conn.token, timeoutMs: 15000,
+          body: { id: it.id, source: it.source || 'hongguo' },
+        }).catch(() => undefined)));
+    };
     const pending = items.filter((it) => (it.source || 'hongguo') === 'hongguo' && !isAvailable(it));
-    if (!pending.length) return items;
+    if (!pending.length) { await notifyAvailable(items); return items; }
 
     const stale = pending.filter((it) => now - (Number(it.scheduleCheckedAt) || 0) > RECHECK_MS);
     const changed = new Set<string>();
@@ -225,6 +237,7 @@ export function reconcile(): Promise<ReservationItem[]> {
       writeCache(items);
       await Promise.all(items.filter((it) => changed.has(keyOf(it))).map(pushItem));
     }
+    await notifyAvailable(items);
     return items;
   })().finally(() => {
     inflight = null;

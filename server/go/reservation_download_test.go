@@ -91,3 +91,38 @@ func TestReservationPendingDownloadTasks(t *testing.T) {
 		t.Fatalf("合成卡片异常: %v", tasks)
 	}
 }
+
+// 375 本地检测联动：通知写 availableAt；无预约下载时幂等不下发，
+// 重复通知不改 availableAt。
+func TestReservationNotifyAvailableIdempotent(t *testing.T) {
+	dir := t.TempDir()
+	oldDir, oldStore := cfg.DataDir, reservStore
+	cfg.DataDir = dir
+	reservStore = newStore[map[string]any]("reservations.json", map[string]any{})
+	t.Cleanup(func() { cfg.DataDir, reservStore = oldDir, oldStore })
+	_ = reservStore.update(func(all *map[string]any) error {
+		(*all)["u1"] = map[string]any{
+			"hongguo|1": map[string]any{"id": "1", "source": "hongguo",
+				"title": "剧", "addedAt": int64(100)},
+		}
+		return nil
+	})
+	if reservationNotifyAvailable("u1", "hongguo", "1") {
+		t.Fatalf("无预约下载不应下发")
+	}
+	var first int64
+	reservStore.view(func(all *map[string]any) {
+		first = toInt64(asMap(asMap((*all)["u1"])["hongguo|1"])["availableAt"])
+	})
+	if first == 0 {
+		t.Fatalf("通知应写 availableAt")
+	}
+	if reservationNotifyAvailable("u1", "hongguo", "1") {
+		t.Fatalf("重复通知不应下发")
+	}
+	reservStore.view(func(all *map[string]any) {
+		if got := toInt64(asMap(asMap((*all)["u1"])["hongguo|1"])["availableAt"]); got != first {
+			t.Fatalf("重复通知改了 availableAt: %d != %d", got, first)
+		}
+	})
+}

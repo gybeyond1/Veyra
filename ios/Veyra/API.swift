@@ -1321,7 +1321,15 @@ final class AppState: ObservableObject {
             reservations[$0].source == "hongguo"
                 && !reservations[$0].isAvailable
         }
-        if pending.isEmpty { return }
+        if pending.isEmpty {
+            // 375 已上线但预约下载还 pending：通知后端立即下发（幂等）
+            for r in reservations where r.isAvailable && r.downloadStatus == "pending" {
+                _ = try? await request("/api/reservations/available",
+                    method: "POST",
+                    body: ["id": r.item.id, "source": r.source], timeout: 15)
+            }
+            return
+        }
         reservationReconciling = true
         defer { reservationReconciling = false }
         var changed: Set<String> = []
@@ -1385,6 +1393,13 @@ final class AppState: ObservableObject {
                     Date().timeIntervalSince1970 * 1000
             }
             changed.insert(reservations[i].id)
+        }
+        // 375 本地检测联动：已上线且挂着预约下载，通知后端立即下发
+        // 并取消该剧每小时检测（后端幂等，重复通知不重复下发）
+        for r in reservations where r.isAvailable && r.downloadStatus == "pending" {
+            _ = try? await request("/api/reservations/available",
+                method: "POST",
+                body: ["id": r.item.id, "source": r.source], timeout: 15)
         }
         if changed.isEmpty { return }
         cacheReservations()

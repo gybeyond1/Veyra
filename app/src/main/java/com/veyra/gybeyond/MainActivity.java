@@ -2805,6 +2805,17 @@ public final class MainActivity extends Activity {
                     account.api("POST", "api/reservations", body);
                 } catch (Exception ignored) { }
             }
+            /* 375 本地检测联动：已上线且挂着预约下载，通知后端立即下发
+               并取消该剧每小时检测（后端幂等，多设备重复通知不重复下发） */
+            if (account != null && account.isLoggedIn()
+                    && it.optLong("availableAt", 0) > 0
+                    && "pending".equals(it.optString("downloadStatus"))) {
+                try {
+                    account.api("POST", "api/reservations/available",
+                            new JSONObject().put("id", it.optString("id"))
+                                    .put("source", it.optString("source", "hongguo")));
+                } catch (Exception ignored) { }
+            }
             if (it.optLong("availableAt", 0) > 0 && it.optLong("notifiedAt", 0) <= 0) available.put(it);
         }
         cacheReservations(items);
