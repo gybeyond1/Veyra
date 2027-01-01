@@ -87,6 +87,7 @@ final class AppState: ObservableObject {
 
     // 片单原始 payload（hongguo/huangguo 两份），原样保留回写，不丢其它端字段
     var library: [String: JSONDict] = [:]
+    private var lastProgressSyncAt = Date.distantPast
     var reservedKeys: Set<String> = []
 
     var isLoggedIn: Bool { !token.isEmpty && user != nil }
@@ -1171,10 +1172,18 @@ final class AppState: ObservableObject {
         return ProgressInfo(d)
     }
     func recordProgress(item: Item, episode: Int, positionMs: Double,
-                        durationMs: Double, episodeCount: Int) async {
+                        durationMs: Double, episodeCount: Int,
+                        force: Bool = false) async {
         let src = libSource
-        // 写前先合并拉取：拿旧内存包整包 PUT 会冲掉别的设备新记录（issue #37）
-        await refreshLibrary(src)
+        // issue #42：整包 pull→合并→push 不能跟着 8 秒节拍走（后端全量重写
+        // JSON、多设备易冲突）。本地缓存每次都落，云端节流 30 秒，
+        // 暂停/停止/切集 force 补同步；关机最多丢 30 秒云端进度。
+        let due = force || Date().timeIntervalSince(lastProgressSyncAt) >= 30
+        if due {
+            lastProgressSyncAt = Date()
+            // 写前先合并拉取：拿旧内存包整包 PUT 会冲掉别的设备新记录（issue #37）
+            await refreshLibrary(src)
+        }
         var p = library[src] ?? [:]
         var h = p.dict("history")
         if h.isEmpty { h = p.dict("progress") }
@@ -1201,7 +1210,11 @@ final class AppState: ObservableObject {
         p["history"] = h
         p.removeValue(forKey: "progress")
         library[src] = p
-        await saveLibrary(src)
+        if due {
+            await saveLibrary(src)
+        } else {
+            cacheLibrary(src)
+        }
     }
     func clearLibrary(favorites: Bool) async {
         // 只清当前源的条目，别的私密源历史/收藏原样保留（按源隔离）

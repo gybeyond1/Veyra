@@ -635,7 +635,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     }
 
     // library.record 是整包 pull→改→push（后端还要全量重写 JSON），不能跟着 5 秒定时器走：
-    // 本地 localStorage 仍 5 秒即时记（断电/强杀不丢进度），上报节流到 20 秒，
+    // 本地 localStorage 仍 5 秒即时记（断电/强杀不丢进度），上报节流到 30 秒（issue #42 各端统一），
     // 暂停/播完切集/退出播放页时强制 flush。位置没变（如暂停后又卸载）不重复上报。
     let lastRecordAt = 0;
     let lastRecordPos = -1;
@@ -646,7 +646,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
       const posSec = Math.floor(video.currentTime);
       if (posSec === lastRecordPos) return;
       const now = Date.now();
-      if (!force && now - lastRecordAt < 20000) return;
+      if (!force && now - lastRecordAt < 30000) return;
       lastRecordAt = now;
       lastRecordPos = posSec;
       void call('library.record', {
@@ -664,6 +664,8 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
     const timer = window.setInterval(() => save(), 5000);
     const onPauseSave = () => save(true);
     video.addEventListener('pause', onPauseSave);
+    const onHiddenSave = () => { if (document.visibilityState === 'hidden') save(true); };
+    document.addEventListener('visibilitychange', onHiddenSave);
     let advanced = false;
     const goNext = () => {
       if (advanced) return;
@@ -685,9 +687,10 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
 
     return () => {
       alive = false;
-      // 切集/退出播放页/换源前把进度 flush 上去，别等下个 20 秒周期（位置没变时 save 内部去重）
+      // 切集/退出播放页/换源前把进度 flush 上去，别等下个 30 秒周期（位置没变时 save 内部去重）
       save(true);
       video.removeEventListener('pause', onPauseSave);
+      document.removeEventListener('visibilitychange', onHiddenSave);
       window.clearInterval(timer);
       window.clearTimeout(preCacheNext);
       video.removeEventListener('ended', goNext);
@@ -749,7 +752,7 @@ export default function PlayerPage({ source, id, episode, title, cover, descript
           setPlaying(!st.paused);
           if (lastPos > 5) localStorage.setItem(`pos:${source}:${id}:${episode}`, String(lastPos));
           const now = Date.now();
-          if (canSocial && lastDur > 0 && lastPos > 2 && now - lastRecordAt >= 20000) {
+          if (canSocial && lastDur > 0 && lastPos > 2 && now - lastRecordAt >= 30000) {
             lastRecordAt = now;
             void call('library.record', {
               id, episode, source,

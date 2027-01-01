@@ -279,6 +279,9 @@ public final class PlayerActivity extends Activity {
     private int queueIndex;
     private int loadToken;
     private long lastSaved;
+    private long lastCloudSyncAt;
+    private volatile boolean cloudSyncing;
+    private AccountService cloudAccount;
     private boolean seeking;
     private String currentSource;
     private String currentMime = MimeTypes.APPLICATION_M3U8;
@@ -422,6 +425,9 @@ public final class PlayerActivity extends Activity {
                     tvTime.setText(clock(position) + " / " + clock(duration));
                 }
                 if (System.currentTimeMillis() - lastSaved > 5000) saveProgress(false);
+                // issue #42：播放中每 30 秒把进度同步到云端，不再等退出播放器；
+                // 本地 5 秒落盘照旧，关机/划后台最多丢 30 秒云端进度。
+                syncProgressToCloud(false);
                 maybePrepareNext();
             }
             handler.postDelayed(this, 500);
@@ -573,6 +579,7 @@ public final class PlayerActivity extends Activity {
                     // 5s / 4MB 的上限，不会无限抢带宽，留着它更划算。
                 } else if (state == Player.STATE_ENDED) {
                     saveProgress(true);
+                    syncProgressToCloud(true);
                     if (!isAiQueue()) {
                         Selection next = adjacent(1);
                         /* 下一集已经预取好了，直接接上：不弹加载、不显示海报 */
@@ -3512,6 +3519,32 @@ public final class PlayerActivity extends Activity {
         } catch (Exception ignored) { }
     }
 
+    /* issue #42 进度云同步：整包 pull→合并→push 不能实时走（每秒全量读写
+       后端 JSON、多设备易冲突），播放中节流 30 秒，暂停/切集/退后台强制补。
+       未登录/关后端静默失败，下个周期重试，不打扰播放。 */
+    private void syncProgressToCloud(boolean force) {
+        long now = System.currentTimeMillis();
+        if (!force && now - lastCloudSyncAt < 30_000) return;
+        if (force && now - lastCloudSyncAt < 3_000) return;
+        if (cloudSyncing) return;
+        lastCloudSyncAt = now;
+        cloudSyncing = true;
+        try {
+            worker.execute(() -> {
+                try {
+                    if (cloudAccount == null)
+                        cloudAccount = new AccountService(getApplicationContext(), store);
+                    if (cloudAccount.isLoggedIn()) cloudAccount.sync();
+                } catch (Exception ignored) {
+                } finally {
+                    cloudSyncing = false;
+                }
+            });
+        } catch (Exception e) {
+            cloudSyncing = false;
+        }
+    }
+
     @Override protected void onPause() {
         /* 画中画（Pad/手机）：进 PiP 也会走 onPause，但小窗里要继续播——
            只存进度，不暂停播放器/弹幕/融合页。pipActive 在点按钮时已置位，
@@ -3538,7 +3571,7 @@ public final class PlayerActivity extends Activity {
         closeDanmakuPanel();
         stopSeekPreview();
         if (danmakuView != null && !inPip) danmakuView.setAnimating(false);
-        if (player != null) { saveProgress(false); if (!inPip) player.pause(); }
+        if (player != null) { saveProgress(false); syncProgressToCloud(true); if (!inPip) player.pause(); }
         super.onPause();
     }
 
@@ -3552,7 +3585,7 @@ public final class PlayerActivity extends Activity {
         super.onStop();
         foreground = false;
         if (danmakuView != null) danmakuView.setAnimating(false);
-        if (player != null) { saveProgress(false); player.pause(); }
+        if (player != null) { saveProgress(false); syncProgressToCloud(true); player.pause(); }
         if (tvMode) return;
         if (pipActive) {
             /* 还在 PiP 就被 stop：多半是叉了小窗（modeChanged(false) 随后到），

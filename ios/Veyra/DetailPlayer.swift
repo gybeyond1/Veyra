@@ -1802,7 +1802,7 @@ final class PlayerController: ObservableObject {
     private var playHeaders: [String: String] = [:]
     /// 本集是否已真正出画播放过；之前进度条钉在续播点，不许时钟先跑。
     private var hasStartedPlayback = false
-    var onTick: ((Double, Double) -> Void)? = nil
+    var onTick: ((Double, Double, Bool) -> Void)? = nil
     var onEnded: (() -> Void)? = nil
 
     init(startEpisode: Int) {
@@ -1990,7 +1990,7 @@ final class PlayerController: ObservableObject {
         playing = false
         loading = false
         // 未出画就暂停别把续播进度清成 0。
-        if hasStartedPlayback { onTick?(positionSec, durationSec) }
+        if hasStartedPlayback { onTick?(positionSec, durationSec, true) }
     }
     func togglePlay() {
         if wantsPlay {
@@ -2053,7 +2053,7 @@ final class PlayerController: ObservableObject {
             if self.playing != nowPlaying { self.playing = nowPlaying }
             if Date().timeIntervalSince(lastSave) > 8, self.positionSec > 0 {
                 lastSave = Date()
-                self.onTick?(self.positionSec, self.durationSec)
+                self.onTick?(self.positionSec, self.durationSec, false)
             }
         }
         if let endObserver {
@@ -2072,7 +2072,7 @@ final class PlayerController: ObservableObject {
         wantsPlay = false
         fallbackURLs = []
         fallbackLoader = nil
-        if hasStartedPlayback { onTick?(positionSec, durationSec) }
+        if hasStartedPlayback { onTick?(positionSec, durationSec, true) }
         player.pause()
         statusObservation?.invalidate()
         statusObservation = nil
@@ -2480,13 +2480,14 @@ struct PlayerView: View {
                     dismiss: { mode.wrappedValue.dismiss() })
             }
             bookmarked = app.isBookmarked(item.id)
-            controller.onTick = { pos, dur in
+            controller.onTick = { pos, dur, force in
                 let ep = controller.episode
                 Task {
                     await app.recordProgress(item: item, episode: ep,
                                              positionMs: pos * 1000,
                                              durationMs: dur * 1000,
-                                             episodeCount: episodes.count)
+                                             episodeCount: episodes.count,
+                                             force: force)
                 }
             }
             controller.onEnded = {

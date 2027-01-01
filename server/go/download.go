@@ -1811,6 +1811,7 @@ func runDownload(id string) {
 						}
 						got, err := serialHGFetch(epID, isAlbumVid(epID))
 						if err == nil {
+							eps[i].AppSource = true
 							eps[i].URL = asString(got["url"])
 							eps[i].Key = asString(got["key"])
 							for _, a := range asSlice(got["altUrls"]) {
@@ -1831,7 +1832,13 @@ func runDownload(id string) {
 			}
 		}
 	}
+	// 重启续数：已落盘的 AppSource 标记先灌回计数，重启前下的集不丢数。
 	appSource := map[int]bool{}
+	for _, e := range eps {
+		if e.AppSource {
+			appSource[e.Index] = true
+		}
+	}
 	var appSourceMu sync.Mutex
 
 	// 单集一次尝试：取流（App→网页兜底）→ 下载 → 解密 → 逐集转 H.265。
@@ -1896,9 +1903,15 @@ func runDownload(id string) {
 							for _, a := range asSlice(got["altUrls"]) {
 								ep.AltURLs = append(ep.AltURLs, asString(a))
 							}
+							ep.AppSource = true
 							appSourceMu.Lock()
 							appSource[idx] = true
 							appSourceMu.Unlock()
+							updateTaskLazy(id, func(t *downloadTask) {
+								if e := findEp(t, idx); e != nil {
+									e.AppSource = true
+								}
+							})
 							updateTaskLazy(id, func(t *downloadTask) {
 								t.Progress.Detail = fmt.Sprintf("第 %d 集取流 %s", idx, asString(got["quality"]))
 							})
@@ -2166,6 +2179,9 @@ func runDownload(id string) {
 				e.OK = eps[i].OK
 				e.Failed = eps[i].Failed
 				e.Error = eps[i].Error
+				if eps[i].AppSource {
+					e.AppSource = true
+				}
 				if eps[i].URL != "" {
 					e.URL = eps[i].URL
 					e.Key = eps[i].Key

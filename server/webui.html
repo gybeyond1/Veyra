@@ -3501,14 +3501,27 @@ function openPlayer(epNumber, resumeSec) {
   loadRelated(d).then(() => { if (detail === d && route === 'player') renderFusionRelated(); });
   const video = $('#fusion-video');
   let lastSave = 0;
+  /* issue #42：整包 pull→合并→push 不能高频走，播放中 30 秒同步一次，
+     暂停/切后台/关页面立刻补；本地先记 localStorage，强关不丢本机进度。 */
+  const flushProgress = () => {
+    if (!detail || !playerState || !(video.currentTime > 0)) return;
+    lastSave = Date.now();
+    try {
+      localStorage.setItem('veyraPos:' + detail.item.id + ':' + playerState.episode,
+        String(Math.round(video.currentTime * 1000)));
+    } catch (e) { }
+    recordProgress(detail.item, playerState.episode, video.currentTime * 1000, (video.duration || 0) * 1000);
+  };
   video.addEventListener('timeupdate', () => {
     const now = Date.now();
-    if (now - lastSave > 8000 && video.currentTime > 0) {
-      lastSave = now;
-      recordProgress(detail.item, playerState.episode, video.currentTime * 1000, (video.duration || 0) * 1000);
-    }
+    if (now - lastSave > 30000 && video.currentTime > 0) flushProgress();
     tickDanmaku(video);
   });
+  video.addEventListener('pause', flushProgress);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushProgress();
+  });
+  window.addEventListener('pagehide', flushProgress);
   video.addEventListener('ended', () => {
     recordProgress(detail.item, playerState.episode, (video.duration || 0) * 1000, (video.duration || 0) * 1000);
     const next = playerState.episode + 1;

@@ -157,6 +157,9 @@ type episodeItem struct {
 	Failed  bool     `json:"failed,omitempty"`
 	Error   string   `json:"error,omitempty"`
 	OK      bool     `json:"_ok,omitempty"`
+	// AppSource 这集走红果 App 源取流成功。落盘持久化：以前只记内存 map，
+	// 容器重启后计数清零，detail 显示「红果 App 源 108/300」与实际不符（379）。
+	AppSource bool `json:"appSource,omitempty"`
 }
 
 type taskProgress struct {
