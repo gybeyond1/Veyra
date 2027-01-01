@@ -5097,6 +5097,10 @@ async function adminSettings(main) {
       + (s.transcodeEnvLocked ? '。注意：环境变量已关闭其中一处，面板开启不完全生效，需改 docker-compose 后重启' : '')
       + '。对新开始的下载和合并生效，已下载文件不回溯</small></div>'
       + '<span class="switch" aria-hidden="true"><i></i></span></button>'
+      + '<div style="margin-top:18px"><label class="field-label" for="admin-merge-qp">合并重编 QP（画质）</label>'
+      + '<p class="sub">核显合并重编的 QP 值，默认 34。值越小画质越高、文件越大；34 实测会把码率压到源的约八成，保画质可设 24。范围 18-40，对新开始的合并生效。</p>'
+      + '<div style="display:flex;gap:10px;align-items:center"><input id="admin-merge-qp" class="admin-input" type="number" min="18" max="40" step="1" style="max-width:120px" value="' + (s.mergeQP || 34) + '">'
+      + '<button type="button" class="btn-primary" id="admin-merge-qp-save">保存</button></div></div>'
       + '<button type="button" class="admin-row" id="admin-otp-exempt" role="switch" aria-checked="' + !!s.privateOtpExemptShared + '" style="width:100%;text-align:left;background:none;border:none;cursor:pointer;font:inherit;color:inherit;padding:14px 0 0">'
       + '<div><strong>桌面/电视管理员免动态码</strong><small id="admin-otp-exempt-note">' + (s.privateOtpExemptShared
           ? '已开启：桌面和电视端管理员/特权组/已解锁账号进私密源不再输动态码，普通账号照旧验'
@@ -5134,6 +5138,15 @@ async function adminSettings(main) {
         toast('重新编码已' + (r.transcodeEnabled !== false ? '开启' : '关闭') + '，对新开始的下载和合并生效');
       } catch (err) { toast(err.message, true); }
       btn.disabled = false;
+    };
+    $('#admin-merge-qp-save', main).onclick = async () => {
+      const v = parseInt($('#admin-merge-qp', main).value, 10);
+      if (!(v >= 18 && v <= 40)) { toast('合并 QP 需在 18-40 之间', true); return; }
+      try {
+        const r = await api('/api/admin/settings', { method: 'PUT', body: { mergeQP: v }, admin: true });
+        $('#admin-merge-qp', main).value = r.mergeQP;
+        toast('合并 QP 已设为 ' + r.mergeQP + '，对新开始的合并生效');
+      } catch (err) { toast(err.message, true); }
     };
     $('#admin-otp-exempt', main).onclick = async e => {
       const btn = e.currentTarget;

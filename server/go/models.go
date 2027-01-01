@@ -46,6 +46,9 @@ type settingsData struct {
 	// 默认关=现行规矩（电脑/电视非纯私人设备，管理员每次启动也要验码）；
 	// 开了之后桌面/电视端管理员/特权组/已解锁账号进私密源免码，普通账号照旧验。
 	PrivateOtpExemptShared bool            `json:"privateOtpExemptShared"`
+	// MergeQP 合并核显重编 QP（2027-01-01 Gy 拍板）：默认 34，管理员面板可调，
+	// 值越小画质越高体积越大。存量 settings.json 缺字段时 normalizeSettings 补 34。
+	MergeQP int `json:"mergeQP"`
 	BackendProxy           string          `json:"backendProxy"`
 	DownloadChannels       map[string]bool `json:"downloadChannels"`
 }
@@ -62,6 +65,9 @@ func defaultDownloadChannels() map[string]bool {
 
 // normalizeSettings 补齐缺失渠道（存量 settings 只有部分渠道时其余默认开），剔除未知渠道。
 func normalizeSettings(s *settingsData) {
+	if s.MergeQP < 18 || s.MergeQP > 40 {
+		s.MergeQP = 34
+	}
 	if s.DownloadChannels == nil {
 		s.DownloadChannels = map[string]bool{}
 	}

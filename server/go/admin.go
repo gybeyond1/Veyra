@@ -159,7 +159,7 @@ func handleAdminGetSettings(c *Ctx) {
 		"registerOpen": s.RegisterOpen, "backendProxy": s.BackendProxy, "downloadChannels": s.DownloadChannels,
 		"transcodeEnabled":       s.TranscodeEnabled,
 		"transcodeEnvLocked":     !transcodeHEVCEnabled() || !mergeH265,
-		"privateOtpExemptShared": s.PrivateOtpExemptShared,
+		"privateOtpExemptShared": s.PrivateOtpExemptShared, "mergeQP": s.MergeQP,
 	})
 }
 
@@ -171,6 +171,7 @@ func handleAdminSetSettings(c *Ctx) {
 		RegisterOpen           *bool           `json:"registerOpen"`
 		TranscodeEnabled       *bool           `json:"transcodeEnabled"`
 		PrivateOtpExemptShared *bool           `json:"privateOtpExemptShared"`
+		MergeQP                *int            `json:"mergeQP"`
 		BackendProxy           *string         `json:"backendProxy"`
 		DownloadChannels       map[string]bool `json:"downloadChannels"`
 	}
@@ -184,6 +185,10 @@ func handleAdminSetSettings(c *Ctx) {
 			jsonErr(c, 400, "代理地址需为 http/https/socks5")
 			return
 		}
+	}
+	if body.MergeQP != nil && (*body.MergeQP < 18 || *body.MergeQP > 40) {
+		jsonErr(c, 400, "合并 QP 需在 18-40 之间")
+		return
 	}
 	if body.DownloadChannels != nil {
 		valid := map[string]bool{}
@@ -207,6 +212,9 @@ func handleAdminSetSettings(c *Ctx) {
 		if body.PrivateOtpExemptShared != nil {
 			s.PrivateOtpExemptShared = *body.PrivateOtpExemptShared
 		}
+		if body.MergeQP != nil {
+			s.MergeQP = *body.MergeQP
+		}
 		if body.BackendProxy != nil {
 			s.BackendProxy = *body.BackendProxy
 		}
@@ -227,7 +235,7 @@ func handleAdminSetSettings(c *Ctx) {
 		"ok": true, "registerOpen": s.RegisterOpen, "backendProxy": s.BackendProxy, "downloadChannels": s.DownloadChannels,
 		"transcodeEnabled":       s.TranscodeEnabled,
 		"transcodeEnvLocked":     !transcodeHEVCEnabled() || !mergeH265,
-		"privateOtpExemptShared": s.PrivateOtpExemptShared,
+		"privateOtpExemptShared": s.PrivateOtpExemptShared, "mergeQP": s.MergeQP,
 	})
 }
 

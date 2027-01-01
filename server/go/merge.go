@@ -771,14 +771,15 @@ func hevcEncoderArgs(enc string) []string {
 	return []string{"-c:v", "libx265", "-preset", transcodePreset(), "-crf", crf, "-pix_fmt", "yuv420p", "-x265-params", "log-level=error", "-tag:v", "hvc1"}
 }
 
-// vaapiMergeQP 合并核显 QP 分档（2026-12-28 Gy 拍板）：源分辨率低于目标
-// 多数派（放大集，如 720→1080）用 QP30 保画质，源即目标分辨率用 QP34 控体积。
-// QP 只影响每集码率分配，不改变编码结构，全集同编码器拼接不花屏。
+// vaapiMergeQP 合并核显重编 QP（2027-01-01 Gy 拍板）：默认 34，管理员面板可调
+// （settings.mergeQP，18-40），全集统一用设定值，不再按源分辨率分档。
+// QP34 实测把约 1.13Mbps 的 1080 源压到 886kbps；调小（如 24）保画质、体积变大。
 func vaapiMergeQP(srcW, srcH, tgtW, tgtH int) int {
-	if (tgtW > 0 && srcW > 0 && srcW < tgtW) || (tgtH > 0 && srcH > 0 && srcH < tgtH) {
-		return 30
+	qp := settingsStore.get().MergeQP
+	if qp < 18 || qp > 40 {
+		return 34
 	}
-	return 34
+	return qp
 }
 
 // mergeHevcEncoderArgs 分集合并参数：tag hvc1（hev1 苹果不认），pix 跟多数派，crf21。
@@ -1022,15 +1023,7 @@ func mergeEpisodesGo(dir string, files []string, out string, reencode bool, repo
 	// 非统一重编路径（关重新编码的对齐转码）：保持原防混编口径，少数对齐集锁 libx265。
 	allowHardware := unifyEnc != "" && unifyEnc != "libx265"
 	if unifyEnc == "hevc_vaapi" {
-		qp30, qp34 := 0, 0
-		for _, info := range infos {
-			if vaapiMergeQP(info.width, info.height, plan.vWidth, plan.vHeight) == 30 {
-				qp30++
-			} else {
-				qp34++
-			}
-		}
-		log.Printf("[merge] VAAPI QP 分档：源低于目标 %dx%d 用 QP30 共 %d 集，源达目标用 QP34 共 %d 集", plan.vWidth, plan.vHeight, qp30, qp34)
+		log.Printf("[merge] VAAPI QP%d（管理员设定，默认 34），全集 %d 集统一", vaapiMergeQP(0, 0, plan.vWidth, plan.vHeight), len(infos))
 	}
 	if unifyEnc != "" {
 		log.Printf("[merge] 需转视频 %d/%d 集 → 全集统一 %s", needVideo, len(plan.steps), unifyEnc)
